@@ -33,7 +33,7 @@ On Linux, `--trace` observes the process tree's syscalls so CI/lock knows *which
 - **`ptrace+seccomp`** — the portable fallback. CI/lock stops the traced process at every system call with `ptrace` and records the ones it has handlers for; the name is historical, and no seccomp filter is installed. It needs no capabilities, but it reports the `syscalls-untraced` coverage gap on every run, so its traces are never complete in any coverage dimension.
 - **`eBPF`** — a CO-RE eBPF program that observes the same events with less per-syscall overhead, used when the kernel supports it (Linux 5.11 or later with BTF) and CI/lock holds `CAP_BPF` and `CAP_PERFMON` or runs as root.
 
-`--capture-mode trace:auto` (the default when `--trace` is on) probes eBPF and, if it isn't available, **silently falls back to `ptrace+seccomp`** — so tracing works either way. `--capture-mode trace:ebpf` forces eBPF and fails loudly if it can't load; `--capture-mode trace:ptrace` skips the probe and uses ptrace directly.
+`--capture-mode trace:auto` (the default when `--trace` is on) probes eBPF and, if it isn't available, **falls back to `ptrace+seccomp` and prints a warning to stderr naming the eBPF probe result** — so tracing works either way. `--capture-mode trace:ebpf` forces eBPF and fails loudly if it can't load; `--capture-mode trace:ptrace` skips the probe and uses ptrace directly.
 
 > eBPF availability varies a lot by host. On many CI runners the eBPF object can't load (kernel/BTF skew or missing capabilities), so `auto` lands on ptrace+seccomp. Use `--diagnose` to see which backend was chosen and why.
 

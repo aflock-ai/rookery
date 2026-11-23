@@ -99,7 +99,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`29-oscap` validated example](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/29-oscap) — the AL2023 + SSG `standard` reference run this page is built from\n- [SCAP Security Guide (ComplianceAsCode)](https://github.com/ComplianceAsCode/content) — the upstream source of every `ssg-*-ds.xml` datastream\n- [OpenSCAP project](https://www.open-scap.org/) — the `oscap` CLI, libraries, and SCAP toolchain\n- [`inspec`](./inspec)\n- [Tools index](./index)"
+      "markdown": "## See also\n\n- [`29-oscap` validated example](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/29-oscap) — the AL2023 + SSG `standard` reference run this page is built from\n- [SCAP Security Guide (ComplianceAsCode)](https://github.com/ComplianceAsCode/content) — the upstream source of every `ssg-*-ds.xml` datastream\n- [OpenSCAP project](https://www.open-scap.org/) — the `oscap` CLI, libraries, and SCAP toolchain\n- [`inspec`](./inspec)\n- [Tools index](../tools/index.md)"
     }
   ],
   "hasDoc": true

@@ -113,7 +113,7 @@ This was run with the released cilock 4.6.2: a two-identity file produced two `k
 
 ## Verifying it
 
-Because the envelope is exported, a policy names it under `externalAttestations`, not under a step's `attestations`. Rego for an external reads the predicate itself, so the field is `input.dataDigest`, not `input.predicate.dataDigest`:
+Because the envelope is exported, a policy names it under `externalAttestations`, not under a step's `attestations`. Rego for an external reads the predicate itself, and this attestor's predicate wraps its fields in a `predicate` object, so the field is `input.predicate.dataDigest` here too:
 
 ```json
 {
@@ -136,7 +136,7 @@ with a module such as:
 package structured_data
 
 deny[msg] {
-  input.subjectCount < 1
+  input.predicate.subjectCount < 1
   msg := "no identities attested"
 }
 ```

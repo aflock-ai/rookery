@@ -12,7 +12,7 @@ Reads an AWS Config `get-compliance-details-by-config-rule` JSON report from the
 | Name | `aws-config` |
 | Predicate type | `https://aflock.ai/attestations/aws-config/v0.1` |
 | Lifecycle | `postproduct` |
-| Default binary? | **Yes** |
+| Default binary? | **No**, build with `-tags aws_attestors` |
 
 ## What it captures
 

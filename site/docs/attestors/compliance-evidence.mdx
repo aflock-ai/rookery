@@ -65,14 +65,17 @@ Subjects, each with a sha256 digest:
 
 ## CLI example
 
+`-d out` makes `out/` the directory the wrapped command runs in, so the script path is relative to it and `--out .` writes the manifest where the attestor looks for it (`compliance-evidence.json` in that directory). cilock refuses a `-d` that does not exist.
+
 ```sh
+mkdir -p out
 cilock run --step soc2-pr-9278 -d out -a compliance-evidence -a github-review \
   --attestor-github-review-pr 9278 \
   --attestor-compliance-evidence-control 'secureframe:Code integration testing' \
   --attestor-compliance-evidence-audit soc2-2026 \
   --attestor-compliance-evidence-asset pr=testifysec/judge#9278 \
   --attestor-compliance-evidence-asset repo=testifysec/judge \
-  -- node compliance/scripts/capture-evidence.mjs --out out \
+  -- node ../compliance/scripts/capture-evidence.mjs --out . \
      --url https://github.com/testifysec/judge/pull/9278 \
      --exec 'pr.json=gh api repos/testifysec/judge/pulls/9278'
 ```

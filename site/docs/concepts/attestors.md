@@ -29,14 +29,14 @@ The `cilock` binary registers **30+ attestors** by default. The exact set depend
 
 - **Source & build context:** [`git`](../attestors/git.mdx), [`command-run`](../attestors/command-run.mdx), [`material`](../attestors/material.mdx), [`product`](../attestors/product.mdx), [`environment`](../attestors/environment.mdx), [`configuration`](../attestors/configuration.mdx), [`link`](../attestors/link.mdx), [`lockfiles`](../attestors/lockfiles.mdx)
 - **CI platform identity:** [`github-action`](../attestors/github-action.mdx), [`github`](../attestors/github.mdx), [`githubwebhook`](../attestors/githubwebhook.mdx), [`gitlab`](../attestors/gitlab.mdx), [`jenkins`](../attestors/jenkins.mdx), [`jwt`](../attestors/jwt.mdx)
-- **Cloud identity & infrastructure:** [`aws`](../attestors/aws.mdx), [`aws-codebuild`](../attestors/aws-codebuild.mdx), [`gcp-iit`](../attestors/gcp-iit.mdx), [`docker`](../attestors/docker.mdx), [`oci`](../attestors/oci.mdx), [`k8smanifest`](../attestors/k8smanifest.mdx)
+- **Cloud identity & infrastructure:** [`gcp-iit`](../attestors/gcp-iit.mdx), [`docker`](../attestors/docker.mdx), [`oci`](../attestors/oci.mdx), [`k8smanifest`](../attestors/k8smanifest.mdx)
 - **Security & compliance evidence:** [`sbom`](../attestors/sbom.mdx), [`sarif`](../attestors/sarif.mdx), [`slsa`](../attestors/slsa.mdx), [`cred-leak`](../attestors/cred-leak.mdx), [`vex`](../attestors/vex.mdx), [`omnitrail`](../attestors/omnitrail.mdx), [`system-packages`](../attestors/system-packages.mdx), [`policyverify`](../attestors/policyverify.mdx), [`maven`](../attestors/maven.mdx)
 
 The `Name()` value (what you pass via `--attestations`) uses hyphens (`command-run`, `github-action`, `aws`) even when the Go package directory uses concatenated form (`commandrun/`, `githubaction/`, `aws-iid/`). The [attestor catalog](../reference/attestor-catalog.md#naming-gotchas) lists the package-vs-Name() mapping.
 
 Per-attestor field schemas, flags, and gotchas are documented on each attestor's individual page (linked above) — those are the source-of-truth pages, generated from the actual Go struct definitions. The [attestor catalog](../reference/attestor-catalog.md) is the comparative overview.
 
-The wider [rookery](../ecosystem/rookery.md) monorepo contains additional attestors that aren't enabled in the default `cilock` binary but can be included via a builder opt-in (see [Build from source](../guides/build-a-custom-cilock.md)): [`sinkhole-flows`](../attestors/sinkhole-flows.md) and [`vsa`](../attestors/vsa.md).
+The wider [rookery](../ecosystem/rookery.md) monorepo contains additional attestors that aren't enabled in the default `cilock` binary but can be included via a builder opt-in (see [Build from source](../guides/build-a-custom-cilock.md)): [`sinkhole-flows`](../attestors/sinkhole-flows.md) and [`vsa`](../attestors/vsa.md). The AWS attestors, [`aws`](../attestors/aws.mdx), [`aws-codebuild`](../attestors/aws-codebuild.mdx) and [`aws-config`](../attestors/aws-config.md), are in the `cilock` source but compiled in only with `go build -tags aws_attestors ./cmd/cilock`.
 
 ## What to capture
 
@@ -65,7 +65,7 @@ Once the foundation is stable, add:
 
 After evidence is reliably produced and stored:
 
-- Secret scanning (`secretscan`) for credential exfiltration detection
+- Secret scanning (`cred-leak`) for credential exfiltration detection
 - Process tracing (`command-run --trace`) for behavioral attack detection
 - Policy verification summaries (`policyverify`)
 - Release promotion rules (via `cilock verify` policies)
@@ -76,13 +76,13 @@ After evidence is reliably produced and stored:
 
 Attestations are only as secure as the data that feeds them. Where possible, attestors validate cryptographic material from the environment and include evidence of that validation in the attestation itself for out-of-band verification. The cloud identity attestors (`aws`, `gcp-iit`, `gitlab`) are the canonical examples.
 
-## `secretscan` attestor
+## `cred-leak` attestor {#secretscan-attestor}
 
-The `secretscan` attestor is a `PostProductRunType` attestor that runs [Gitleaks](https://github.com/gitleaks/gitleaks) pattern detection over product files, prior attestations (which include stdout/stderr captured by `command-run`), and the values of sensitive environment variables. Because it runs post-product, it covers everything that finished before it but does not scan concurrent post-product attestors. It is one of the three layers in CI/lock's [defense model](./trust-model.md#the-three-layer-defense).
+The `cred-leak` attestor (registered under the name `secretscan` before; that name and the `--attestor-secretscan-*` flags still work with a deprecation warning and are removed in cilock 6.0) is a `PostProductRunType` attestor that runs [Gitleaks](https://github.com/gitleaks/gitleaks) pattern detection over product files, prior attestations (which include stdout/stderr captured by `command-run`), and the values of sensitive environment variables. Because it runs post-product, it covers everything that finished before it but does not scan concurrent post-product attestors. It is one of the three layers in CI/lock's [defense model](./trust-model.md#the-three-layer-defense).
 
 ### Recursive multi-layer decoding
 
-What makes `secretscan` more than a wrapper around Gitleaks is **recursive decoding**. Many real-world credential stealers hide payloads behind multiple layers of encoding, for example, the LiteLLM PyPI compromise of March 2026 used double-base64. `secretscan` recursively decodes through base64, hex, and URL-encoded content, running Gitleaks at every depth. The core loop, simplified from `rookery/plugins/attestors/secretscan/scanner.go`:
+What makes `cred-leak` more than a wrapper around Gitleaks is **recursive decoding**. Many real-world credential stealers hide payloads behind multiple layers of encoding, for example, the LiteLLM PyPI compromise of March 2026 used double-base64. `cred-leak` recursively decodes through base64, hex, and URL-encoded content, running Gitleaks at every depth. The core loop, simplified from `rookery/plugins/attestors/secretscan/scanner.go`:
 
 ```go
 // Simplified; the real condition also has special cases for double-encoded
@@ -104,18 +104,18 @@ if currentDepth < a.maxDecodeLayers {
 }
 ```
 
-The three encoding scanners are `base64`, `hex`, and `url`, defined in `encoding.go`. Default `maxDecodeLayers = 3` (`constants.go`); raise via `--attestor-secretscan-max-decode-layers <n>`. The upstream go-witness implementation is documented in detail at [go-witness/attestation/secretscan](https://github.com/in-toto/go-witness/tree/main/attestation/secretscan); CI/lock's rookery copy is functionally equivalent.
+The three encoding scanners are `base64`, `hex`, and `url`, defined in `encoding.go`. Default `maxDecodeLayers = 3` (`constants.go`); raise via `--attestor-cred-leak-max-decode-layers <n>`. The upstream go-witness implementation is documented in detail at [go-witness/attestation/secretscan](https://github.com/in-toto/go-witness/tree/main/attestation/secretscan); CI/lock's rookery copy is functionally equivalent.
 
 ### Fail-closed mode
 
-By default, `secretscan` records findings as evidence but does not fail the build (`defaultFailOnDetection = false`). Pass `--attestor-secretscan-fail-on-detection` to make any finding a build-blocker.
+By default, `cred-leak` records findings as evidence but does not fail the build (`defaultFailOnDetection = false`). Pass `--attestor-cred-leak-fail-on-detection` to make any finding a build-blocker.
 
 ### Enabling it
 
 ```bash
 cilock run --step build \
-  --attestations environment,git,github,secretscan \
-  --attestor-secretscan-fail-on-detection \
+  --attestations environment,git,github,cred-leak \
+  --attestor-cred-leak-fail-on-detection \
   -- make build
 ```
 

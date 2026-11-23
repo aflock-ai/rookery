@@ -24,7 +24,7 @@ Heading name MUST be exactly **"Validated invocation"** (not "Run it", "Capture 
 
 A single ```` ```bash ```` code block containing the EXACT command that's validated end-to-end in [`aflock-ai/attestor-compliance-examples`](https://github.com/aflock-ai/attestor-compliance-examples). When the example uses `_validation/key.pem`, the docs page may use `key.pem` for brevity — that's the only acceptable cosmetic difference.
 
-If the tool requires a flag like `-no-fail` / `-s` / `--soft-fail` to keep `command-run/v0.1` green, the flag MUST be in the canonical invocation, with the reason explained in the surrounding prose.
+If the tool requires a flag like `-no-fail` / `-s` / `--soft-fail` to keep `command-run/v0.2` green, the flag MUST be in the canonical invocation, with the reason explained in the surrounding prose.
 
 ### 3. `## What gets captured`
 Heading name MUST be exactly **"What gets captured"** (not "Captured predicate types", "Capture / predicate types", "What's in the envelope", etc.).
@@ -48,7 +48,7 @@ A 2–3 paragraph explanation or a contrast table comparing:
 - Correct: `cilock run -- <tool> <args> -o <out-file>`
 
 Three properties must be called out:
-1. `command-run/v0.1.cmd` records the real tool argv (not `bash`/`cp`).
+1. `command-run/v0.2` `cmd` records the real tool argv (not `bash`/`cp`).
 2. The ptrace spy traces the tool's syscalls because cilock is the tool's direct parent.
 3. `product/v0.3` captures the file the tool actually wrote, not a copy of one written outside cilock's view.
 
@@ -80,7 +80,7 @@ Expected output:
 ```
 ````
 
-b) **Captured argv** — the second jq selects `command-run/v0.1` and prints `attestation.cmd`. The expected output is the literal tool argv (proof the cp antipattern is gone).
+b) **Captured argv** — the second jq selects `command-run/v0.2` and prints `attestation.cmd`. The expected output is the literal tool argv (proof the cp antipattern is gone).
 
 ### 6. `## Notes` (optional)
 Tool-specific gotchas. Examples:
@@ -144,10 +144,10 @@ DO NOT put the JSON-LD inside a visible ```` ```json ```` fenced code block — 
 
 Before opening a PR, run the documented invocation end-to-end and capture the predicate types. The canonical jq command for that is in the **§5 Validate it locally** section of every page — if running it against your envelope doesn't produce the expected output your page documents, fix the page or fix the command.
 
-Maintainer-side checks (run in CI; see `scripts/check-tool-pages.py`):
+Maintainer-side checks (`scripts/check-tool-pages.py`, run by hand from `site/`; no CI job runs it, and it reads only the hand-written `docs/tools/*.md` pages, not the generated `.mdx` ones):
 - All required headings present, with canonical names
-- `description` frontmatter present, ≥ 20 words
+- `description` frontmatter present (the 20-word floor is not checked)
 - Invisible JSON-LD script tag present, no visible HowTo headings
 - No `bash -c.*\bcp\b.*\.(sarif|json|spdx|cdx)` matches in code blocks
 - No `--workingdir .` (redundant; cilock defaults to CWD)
-- Documented cilock command's `-- <tool> ...` tail matches the corresponding tool's `tool-<name>-<ext>/README.md` in attestor-compliance-examples
+- The page links attestor-compliance-examples (whether the command's `-- <tool> ...` tail matches that repo's `tool-<name>-<ext>/README.md` is a reviewer check, not a script check)

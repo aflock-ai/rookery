@@ -219,4 +219,4 @@ Yes. `oscap xccdf eval` exits 2 when any rule fails, like Checkov or gosec on fi
 - [SCAP Security Guide (ComplianceAsCode)](https://github.com/ComplianceAsCode/content) — the upstream source of every `ssg-*-ds.xml` datastream
 - [OpenSCAP project](https://www.open-scap.org/) — the `oscap` CLI, libraries, and SCAP toolchain
 - [`inspec`](./inspec)
-- [Tools index](./index)
+- [Tools index](../tools/index.md)

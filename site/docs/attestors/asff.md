@@ -22,7 +22,7 @@ The predicate is a `Summary` object with:
 - `totalFindings` — count of all findings in the report.
 - `bySeverity` — map of uppercased severity label (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFORMATIONAL`) to `{ count }`.
 - `byComplianceStatus` — map of uppercased compliance status (`PASSED`, `FAILED`, `WARNING`, `NOT_AVAILABLE`) to a count.
-- `failedFindings` — array of condensed records, one per finding whose `Compliance.Status == "FAILED"`. Each entry contains `findingArn`, `title`, `severity`, `productArn`, `awsAccountId`, and the list of `resources` (`type`, `id`). The full ASFF record is intentionally not embedded.
+- `failedFindings` — array of condensed records, one per finding whose `Compliance.Status == "FAILED"`. Each entry contains `findingArn`, `title`, `severity`, `productArn`, `awsAccountId`, and the list of `resources` (`Type`, `Id`, capitalised as in the ASFF input). The full ASFF record is intentionally not embedded.
 - `reportFile` — path of the JSON file consumed from products.
 - `reportDigest` — `cryptoutil.DigestSet` of that file, matching the product digest recorded by the attestation context.
 
@@ -68,7 +68,7 @@ None.
         "productArn": "arn:aws:securityhub:us-east-1::product/aws/securityhub",
         "awsAccountId": "123456789012",
         "resources": [
-          { "type": "AwsAccount", "id": "AWS::::Account:123456789012" }
+          { "Type": "AwsAccount", "Id": "AWS::::Account:123456789012" }
         ]
       }
     ],

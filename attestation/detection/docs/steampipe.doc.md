@@ -242,4 +242,4 @@ Yes — this is the same pattern, pointed at a SaaS plugin instead of a cloud on
 - [Steampipe Hub: mods](https://hub.steampipe.io/mods) — compliance benchmark catalogs (`aws_compliance`, `aws_cis`, `kubernetes_compliance`, …)
 - [Steampipe Hub: plugins](https://hub.steampipe.io/plugins) — 140+ cloud / SaaS data sources
 - [Steampipe docs](https://steampipe.io/docs)
-- [Tools index](./index)
+- [Tools index](../tools/index.md)

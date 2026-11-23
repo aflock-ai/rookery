@@ -42,7 +42,7 @@ All fields are `omitempty`; absent fields mean the corresponding source was miss
 
 - The flag parser is positional and naive: it does not consult cilock's option definitions. A value that happens to start with `-` (e.g. a negative number) will be treated as the next flag, not as the previous flag's value, and the previous flag will be recorded as `"true"`. The exception is a flag with a sensitive name (below): it always takes the next token as its value.
 - `flags` reflects what was typed on the command line, not the resolved configuration. Defaults applied by cilock and values sourced from env vars are not merged into `flags`.
-- The value of any flag whose name contains `token`, `password`, `passphrase`, `secret`, `credential` or `header` (case-insensitive) is recorded as `[REDACTED]`, for example `--signer-fulcio-token` and `--archivista-headers`. Flags named with `key` are not redacted, because they carry file paths. A secret passed through a flag with any other name is recorded verbatim; prefer env vars or file-based secret flags for sensitive values.
+- The value of any flag whose name contains `token`, `password`, `passphrase`, `secret`, `credential` or `header` (case-insensitive) is recorded as `[REDACTED]`, for example `--signer-fulcio-token` and `--archivista-headers`. Flags named with `key` are not redacted, because they carry file paths. Any other flag's value is scrubbed by shape only: the userinfo of a URL, the value of a credential-named query parameter, an Authorization header token and a JWT are removed. A secret of any other shape passed through such a flag is recorded verbatim; prefer env vars or file-based secret flags for sensitive values.
 
 ## CLI example
 
