@@ -408,7 +408,8 @@ func opensUnrecordedDetail(fanotifyOnly, witnessed, x32 uint64) string {
 	var parts []string
 	if fanotifyOnly > 0 {
 		parts = append(parts, fmt.Sprintf("%d files fanotify hashed for the build's processes while the tracer recorded no open "+
-			"(summary.fanotifyOnlyDigests): the trace lost the build's opens, and its material list is not the build's", fanotifyOnly))
+			"(summary.fanotifyOnlyDigests): the trace lost the build's opens; those files are materials only from fanotify's "+
+			"open-time digest (source fanotify-open), with no record of which process read them", fanotifyOnly))
 	}
 	if witnessed > 0 {
 		parts = append(parts, fmt.Sprintf("%d opens the kernel's security_file_open witnessed for the build's tasks outside any hooked "+

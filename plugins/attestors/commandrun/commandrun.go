@@ -3266,8 +3266,31 @@ func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 		log.Warnf("command-run: %s was read with %d different contents in one step; its material matches none of them", path, len(ds))
 		out[path] = attestation.CaptureEntry{Digest: conflictingReadsDigest(path, ds), Source: traceInputConflictSource}
 	}
+	// A file fanotify hashed at open for the build's process group that no
+	// process recorded is an open the tracer missed (#15636, #15637,
+	// #16138). It is a material with fanotify's open-time digest, source
+	// fanotify-open, and no process attribution: what fanotify observed,
+	// with no verdict on why the file was opened. An exec image the kernel
+	// opened to run a program is one too; the trace cannot tell that open
+	// from a read of the same file, so it is not left out. A write open is
+	// not one: the handler drops an open-time digest queued before the
+	// path's last close-write (fanotify.Handler, written), so what is left
+	// was opened after the last write. A path a process recorded keeps its
+	// record.
+	if rc.Summary != nil {
+		for path, h := range rc.Summary.FanotifyOnlyDigests {
+			if _, recorded := out[path]; recorded || h == "" {
+				continue
+			}
+			out[path] = attestation.CaptureEntry{Digest: map[string]string{"sha256": h}, Source: traceInputFanotifySource}
+		}
+	}
 	return out
 }
+
+// traceInputFanotifySource marks a material known only from fanotify's
+// open-time digest: no traced process recorded the open.
+const traceInputFanotifySource = "fanotify-open"
 
 // traceInputConflictSource marks a material that commits to several contents
 // read from one path.
