@@ -1021,9 +1021,9 @@ ENTRIES: list[tuple[str, dict]] = [
         categories=["vulnerability-scan"],
         upstream=dict(name="testssl.sh", source="https://github.com/testssl/testssl.sh",
                       license="GPL-2.0", vendor="Dirk Wetter / testssl.sh maintainers"),
-        emits_formats=["sarif"],
+        emits_formats=[],
         match=dict(argv_prefix=["testssl.sh"]),
-        on_match="testssl.sh scan observed. --jsonfile-pretty output is captured (parsed by the sarif attestor)."
+        on_match="testssl.sh scan observed. --jsonfile-pretty output is recorded as a product; it is testssl JSON, not SARIF, so the sarif attestor does not parse it."
     )),
 ]
 

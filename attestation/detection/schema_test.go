@@ -480,6 +480,24 @@ func TestEmbeddedCatalogParses(t *testing.T) {
 	}
 }
 
+// TestTestsslCatalogEntry pins testssl's emits_formats=[]: testssl.sh writes
+// its own JSON, not SARIF, so the sarif attestor refuses it ("not a SARIF
+// log"). Declaring sarif made an auto-detected testssl.sh run add an attestor
+// that fails the run.
+func TestTestsslCatalogEntry(t *testing.T) {
+	parsed, failures := Default().LookupAll()
+	if e, bad := failures["testssl"]; bad {
+		t.Fatalf("testssl catalog entry failed to parse: %v", e)
+	}
+	d, ok := parsed["testssl"]
+	if !ok {
+		t.Fatalf("expected testssl in catalog, names=%v", Default().Names())
+	}
+	if len(d.EmitsFormats) != 0 {
+		t.Errorf("testssl emits_formats=%v, want [] (testssl JSON is not SARIF; the sarif attestor refuses it)", d.EmitsFormats)
+	}
+}
+
 // TestZarfCatalogEntry pins the zarf detection-only entry: it must be
 // registered + parse, carry primary_category=build with emits_formats=[] (zarf
 // SBOMs are syft-json, which the sbom attestor does not ingest), and its matcher

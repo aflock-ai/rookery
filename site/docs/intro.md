@@ -80,11 +80,11 @@ deny[msg] {
 
 ### Layer 2: Content detection (catch credential leakage)
 
-If prevention fails (a trusted source is compromised, a human overrides a check), CI/lock's [`secretscan`](./concepts/attestors.md#secretscan-attestor) attestor catches credential patterns in the command output. It runs Gitleaks pattern detection on stdout and **recursively decodes** base64, hex, and URL-encoded content through multiple layers. The default decode depth is **3 layers** (configurable via `--attestor-secretscan-max-decode-layers`).
+If prevention fails (a trusted source is compromised, a human overrides a check), CI/lock's [`secretscan`](./concepts/attestors.md#secretscan-attestor) attestor catches credential patterns in the command output. It runs Gitleaks pattern detection on stdout and **recursively decodes** base64, hex, and URL-encoded content through multiple layers. The default decode depth is **3 layers** (configurable via `--attestor-cred-leak-max-decode-layers`).
 
 ![secretscan: Gitleaks patterns, recursive decode, env-var matching, encoded-secret detection. Each layer catches what the previous one missed](/img/layer2-content-detection.png)
 
-`--attestor-secretscan-fail-on-detection` blocks the build when any finding fires.
+`--attestor-cred-leak-fail-on-detection` blocks the build when any finding fires.
 
 ### Layer 3: Behavioral detection (catch what the attacker does)
 

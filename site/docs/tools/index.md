@@ -26,7 +26,7 @@ What lands in the signed envelope:
 
 | Predicate | Source |
 |---|---|
-| `command-run/v0.2` | The literal tool argv + exit code + opened-file traces via the ptrace spy |
+| `command-run/v0.2` | The literal tool argv + exit code; with `--trace`, also the process tree and the files it opened |
 | `material/v0.3` | Merkle root over the working tree before the tool runs |
 | `product/v0.3` | Merkle root over files the tool produced (the SARIF, the SBOM, the metadata file) |
 | Tool-specific | The matching attestor (`sarif`, `sbom`, `vex`, `docker`, `oci`, etc.) parses the captured output and emits its own predicate alongside |
@@ -62,7 +62,7 @@ Source-code analysis. Pattern matching, dataflow, type inference; every finding 
 
 ### SCA — Software Composition Analysis
 
-Match installed packages, lockfiles, or container layers against a vulnerability database. The `sarif` attestor captures SARIF 2.1.0 uniformly; tool-specific attestors are in development to preserve match metadata that flattens into SARIF.
+Match installed packages, lockfiles, or container layers against a vulnerability database. The `sarif` attestor captures SARIF 2.1.0 uniformly. Native `trivy` (Trivy JSON) and `govulncheck` attestors also ship in the default binary and keep the match metadata that SARIF flattens.
 
 - [**Trivy**](./trivy.mdx) — containers, IaC, secrets, licenses (multi-target). Also covers SCA via `trivy fs`.
 - [**Grype**](./grype.mdx) — image or directory vulnerability matching against the Anchore feed; can consume a pre-built SBOM.
@@ -84,15 +84,15 @@ Image scanning + live-cluster posture against compliance frameworks (NSA/CISA, M
 
 ### SBOM Generation
 
-Software Bill of Materials. The `sbom` attestor parses CycloneDX or SPDX JSON; the emitted predicate type is the SBOM's native URI (`https://cyclonedx.org/bom` or `https://spdx.dev/Document`), not an aflock namespace URI.
+Software Bill of Materials. The `sbom` attestor parses CycloneDX, SPDX or syft JSON; the emitted predicate type is the SBOM's native URI (`https://cyclonedx.org/bom` or `https://spdx.dev/Document`), or `https://aflock.ai/attestations/sbom/syft-json/v0.1` for syft's own JSON.
 
-- [**Syft**](./syft.mdx) — multi-source SBOM generator (containers, directories, archives, OCI layouts). CycloneDX or SPDX output.
+- [**Syft**](./syft.mdx) — multi-source SBOM generator (containers, directories, archives, OCI layouts). CycloneDX, SPDX or syft-json output.
 
 ## Categorized by output format
 
 | Output format | Tools | Attestor |
 |---|---|---|
-| **CycloneDX JSON / SPDX JSON** | Syft | `sbom` (emits `https://cyclonedx.org/bom` or `https://spdx.dev/Document`) |
+| **CycloneDX JSON / SPDX JSON / syft-json** | Syft | `sbom` (emits `https://cyclonedx.org/bom`, `https://spdx.dev/Document` or `https://aflock.ai/attestations/sbom/syft-json/v0.1`) |
 | **SARIF 2.1.0** | Trivy, Grype, OSV-Scanner, govulncheck, Semgrep, gosec, Checkov, Hadolint, Kubescape | `sarif` |
 | **OpenVEX** | (any VEX-emitting tool — `vexctl`, syft-vex, etc.) | `vex` |
 | **BuildKit JSON metadata** | docker buildx | `docker` |
@@ -132,7 +132,7 @@ Wrap with a minimal `sh -c '<tool> ... > out.sarif'`. The `command-run` attestor
 
 ### Can I use the same pattern in CI?
 
-Yes — every tool page shows the raw CI/lock invocation; the [GitHub Actions](../tutorials/github-actions-pipeline.md) and [GitLab CI](../tutorials/gitlab-ci-pipeline.md) tutorials translate it to the cilock-action / cilock-runner shapes. Each scan/build step becomes its own discrete `cilock` run; the release-gate Rego ties them together via `attestationsFrom` + the v0.3 Merkle root binding.
+Yes — every tool page shows the raw CI/lock invocation; the [GitHub Actions](../tutorials/github-actions-pipeline.md) and [GitLab CI](../tutorials/gitlab-ci-pipeline.md) tutorials translate it to cilock-action and its GitLab CI template (`cilock.gitlab-ci.yml`). Each scan/build step becomes its own discrete `cilock` run; the release-gate Rego ties them together via `attestationsFrom` + the v0.3 Merkle root binding.
 
 ## See also
 

@@ -7,15 +7,15 @@ sidebar_position: 5
 
 A CI/lock policy is a signed DSSE document that declares which attestation collections must appear, which functionaries are trusted to sign each step, and which OPA Rego rules must pass against attestation contents.
 
-> This page mirrors the witness policy schema, since CI/lock and witness use the same policy format. Source of truth: [`witness/docs/concepts/policy.md`](https://github.com/in-toto/witness/blob/main/docs/concepts/policy.md). Cilock-specific notes are called out where they exist.
+> CI/lock's policy format extends the [witness policy schema](https://github.com/in-toto/witness/blob/main/docs/concepts/policy.md): witness-signed policies verify under CI/lock, and CI/lock adds fields witness does not have (`externalAttestations`, `timestampConstraint`, step `threshold` and `about`, `aipolicies`, among others). Source of truth: [`rookery/attestation/policy/`](https://github.com/aflock-ai/rookery/tree/main/attestation/policy). Cilock-specific notes are called out where they exist.
 
 ## DSSE wrapper
 
 Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto.md) envelope and signed with `cilock sign`. CI/lock accepts three `payloadType` values:
 
 ```
-https://aflock.ai/policy/v0.1                  # current canonical; default for `cilock sign --datatype`
-https://witness.testifysec.com/policy/v0.1     # legacy witness alias of v0.1 (still accepted)
+https://aflock.ai/policy/v0.1                  # current canonical
+https://witness.testifysec.com/policy/v0.1     # legacy witness alias of v0.1 (still accepted); default for `cilock sign --datatype`
 https://aflock.ai/policy/v0.2                  # v0.1 plus a step-level `about` field; strict decoding
 ```
 
@@ -26,7 +26,7 @@ https://aflock.ai/policy/v0.2                  # v0.1 plus a step-level `about` 
 | Key | Type | Description |
 |---|---|---|
 | `expires` | string | ISO-8601 timestamp. Evaluation of expired policies always fails. |
-| `roots` | object | Trusted X.509 root certificates. Keys are the root certificate's Key ID (sha256 of the cert), values are a `root` object. Used for X.509 functionaries. |
+| `roots` | object | Trusted X.509 root certificates. Keys are any unique identifier you choose (for example `fulcio-root`), values are a `root` object. Used for X.509 functionaries. |
 | `publickeys` | object | Trusted public keys. Keys are the public key's Key ID (sha256 of the key, or KMS reference URI), values are a `publickey` object. |
 | `steps` | object | Expected steps that must appear to satisfy the policy. Keys are step names (must match `cilock run --step <name>`), values are a `step` object. |
 | `timestampauthorities` | object | Trusted X.509 roots for [RFC 3161](../concepts/timestamping.md) timestamp authorities. Same shape as `roots`. Listing a TSA here decides which timestamps are trusted; it does not make a timestamp mandatory for key-signed evidence. To require one, set `timestampConstraint` on each step. |
@@ -117,7 +117,7 @@ A certificate passes only if it satisfies every constraint in the object; a fail
 |---|---|---|
 | `type` | string | Attestation predicate type URL. Cilock-native types use `https://aflock.ai/attestations/<name>/v0.1`; legacy witness types `https://witness.dev/attestations/<name>/v0.1` are also accepted via aliases. SBOM attestations use the native CycloneDX (`https://cyclonedx.org/bom`) or SPDX (`https://spdx.dev/Document`) URI. See [attestor catalog](./attestor-catalog.md). |
 | `regopolicies` | array&lt;`regopolicy`&gt; | OPA Rego policies that will be run against the attestation. **All must pass.** |
-| `aipolicies` | array&lt;`aipolicy`&gt; | AI-evaluated policies that will be run against the attestation predicate. In the generative form, each policy sends the predicate body to the AI server configured via `--ai-server-url` and expects `\{"status":"PASS","reason":"..."\}` back; in the typed `decision` form the model answers a constrained question and the policy derives the verdict. **All must return `PASS`.** Names must be unique within this attestation. See [§aipolicy](#aipolicy-object). |
+| `aipolicies` | array&lt;`aipolicy`&gt; | AI-evaluated policies that will be run against the attestation predicate. In the generative form, each policy sends the predicate body to the AI server a library caller configures with `WithAiServerURL` (the `cilock` CLI has no flag for it, so under the CLI every `aipolicy` fails closed) and expects `\{"status":"PASS","reason":"..."\}` back; in the typed `decision` form the model answers a constrained question and the policy derives the verdict. **All must return `PASS`.** Names must be unique within this attestation. See [§aipolicy](#aipolicy-object). |
 
 ## `externalAttestation` object
 
@@ -409,7 +409,7 @@ Every rule below fails **closed**, and all of them are checked before any AI req
 8. `name` is non-empty and unique within its `attestation`.
 
 :::caution Decision policies are not evaluated yet
-The typed shape is accepted, validated and signed. The `cilock` CLI configures no decision provider, so with the CLI a policy carrying `decision` is **refused** at verification time with `no provider configured for decision policies` — it is never silently treated as a pass. Only the generative `prompt` form is evaluated by the shipped Ollama-compatible provider.
+The typed shape is accepted, validated and signed. The `cilock` CLI configures no decision provider, so with the CLI a policy carrying `decision` is **refused** at verification time with `no provider configured for decision policies` — it is never silently treated as a pass. Only the generative `prompt` form is evaluated by the shipped Ollama-compatible provider, and only for a library caller that sets `WithAiServerURL`; the CLI sets no server URL, so it refuses that form too.
 :::
 
 ## Verification process
@@ -427,7 +427,7 @@ The typed shape is accepted, validated and signed. The `cilock` CLI configures n
 
    See [What `input` looks like](#what-input-looks-like) for both shapes with runnable examples.
 6. **Evaluate every embedded Rego policy** against its target. All `deny` rules must be empty.
-7. **Evaluate every embedded AI policy** against its target. All must return `{"status":"PASS"}`. The AI server must be reachable; AI policies fail closed.
+7. **Evaluate every embedded AI policy** against its target. All must return `{"status":"PASS"}`. The AI server must be configured and reachable; AI policies fail closed. The `cilock` CLI configures none, so under the CLI this step refuses any policy with an `aipolicy`.
 
 Exit code 0 on pass, non-zero on any failure.
 

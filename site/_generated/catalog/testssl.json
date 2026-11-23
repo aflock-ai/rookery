@@ -26,13 +26,11 @@
       "value": "testssl.sh"
     }
   ],
-  "emitsFormats": [
-    "sarif"
-  ],
+  "emitsFormats": [],
   "emittedBy": [],
   "warnings": [],
   "llmHints": {
-    "on_match": "testssl.sh scan observed. --jsonfile-pretty output is captured (parsed by the sarif attestor)."
+    "on_match": "testssl.sh scan observed. --jsonfile-pretty output is recorded as a product; it is testssl JSON, not SARIF, so the sarif attestor does not parse it."
   },
   "predicateType": null,
   "runType": null,

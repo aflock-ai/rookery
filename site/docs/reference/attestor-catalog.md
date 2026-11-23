@@ -9,7 +9,7 @@ Every attestor compiled into the **default `cilock` binary** (verified against t
 
 > Source of truth: [`rookery/cilock/cmd/cilock/main.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/cmd/cilock/main.go) for the registered set; per-attestor source in [`rookery/plugins/attestors/<name>/`](https://github.com/aflock-ai/rookery/tree/main/plugins/attestors).
 
-The current Linux and macOS binary registers **59 attestors**: 3 always run, 3 are on by default, 4 are legacy verify-only decoders (`material-v0.1`, `product-v0.1`, `product-v0.2`, `command-run-v0.1`), and the rest are opt-in. The Windows binary has no `omnitrail`. The table below documents the most commonly used ones; run `cilock attestors list` for the authoritative, complete set for your exact binary.
+The current Linux and macOS binary registers **70 attestors**: 3 always run, 3 are on by default, 6 are verify-only decoders (`material-v0.1`, `product-v0.1`, `product-v0.2`, `command-run-v0.1`, `command-run-v0.3`, `cred-leak-v0.1`), and the rest are opt-in. The AWS attestors (`aws`, `aws-codebuild`, `aws-config`) are not in it; they need a build with `-tags aws_attestors`. The Windows binary has no `omnitrail`. The table below documents the most commonly used ones; run `cilock attestors list` for the authoritative, complete set for your exact binary.
 
 ## Inspecting your binary
 
@@ -59,8 +59,8 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 
 | Name | Predicate type | Lifecycle | What it captures | Upstream schema |
 |---|---|---|---|---|
-| `aws` | `https://aflock.ai/attestations/aws/v0.1` | prematerial | AWS EC2 instance identity document, cryptographically validated against the AWS public key | [witness/aws.md](https://github.com/in-toto/witness/blob/main/docs/attestors/aws.md) |
-| `aws-codebuild` | `https://aflock.ai/attestations/aws-codebuild/v0.1` | prematerial | AWS CodeBuild project identity and build metadata | [witness/aws-codebuild.md](https://github.com/in-toto/witness/blob/main/docs/attestors/aws-codebuild.md) |
+| `aws` | `https://aflock.ai/attestations/aws/v0.1` | prematerial | AWS EC2 instance identity document, cryptographically validated against the AWS public key. Only in a build with `-tags aws_attestors`. | [witness/aws.md](https://github.com/in-toto/witness/blob/main/docs/attestors/aws.md) |
+| `aws-codebuild` | `https://aflock.ai/attestations/aws-codebuild/v0.1` | prematerial | AWS CodeBuild project identity and build metadata. Only in a build with `-tags aws_attestors`. | [witness/aws-codebuild.md](https://github.com/in-toto/witness/blob/main/docs/attestors/aws-codebuild.md) |
 | `gcp-iit` | `https://aflock.ai/attestations/gcp-iit/v0.1` | prematerial | GCP Instance Identity Token, validated against GCP keys | [witness/gcp-iit.md](https://github.com/in-toto/witness/blob/main/docs/attestors/gcp-iit.md) |
 | `docker` | `https://aflock.ai/attestations/docker/v0.1` | postproduct | Docker buildx metadata file digests, image tags | [witness/docker.md](https://github.com/in-toto/witness/blob/main/docs/attestors/docker.md) |
 | `oci` | `https://aflock.ai/attestations/oci/v0.1` | postproduct | OCI image content from saved image tarball, layers, config, manifests | [witness/oci.md](https://github.com/in-toto/witness/blob/main/docs/attestors/oci.md) |
@@ -76,7 +76,7 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 | `slsa-provenance-v1` | `https://slsa.dev/provenance/v1` | verify | Typed SLSA Provenance v1, registered via the attestation factory. Distinct from the postproduct `slsa` attestor (which embeds provenance during a build). | (cilock-native) |
 | `govulncheck` | `https://aflock.ai/attestations/govulncheck/v0.1` | postproduct | Parses `govulncheck` JSON — reports both imported and **reachable** Go vulnerabilities (call-graph based), not just dependency presence. | (cilock-native) |
 | `test-results` | `https://aflock.ai/attestations/test-results/v0.1` | postproduct | Structured test-run results parsed from JUnit XML or CTRF JSON report files in the products (per-test pass/fail/skip). | (cilock-native) |
-| `secretscan` | `https://aflock.ai/attestations/secretscan/v0.1` | postproduct | Gitleaks pattern scan with **recursive base64/hex/URL decode** (default `maxDecodeLayers=3`); `--attestor-secretscan-fail-on-detection` blocks the build on hits. See [concepts → secretscan](../concepts/attestors.md#secretscan-attestor). | [witness/secretscan.md](https://github.com/in-toto/witness/blob/main/docs/attestors/secretscan.md) |
+| `cred-leak` | `https://aflock.ai/attestations/cred-leak/v0.2` | postproduct | Gitleaks pattern scan with **recursive base64/hex/URL decode** (default `maxDecodeLayers=3`); `--attestor-cred-leak-fail-on-detection` blocks the build on hits. Formerly `secretscan`: old `secretscan/v0.1` envelopes are read by the verify-only `cred-leak-v0.1` decoder, and the `secretscan` name and flag spellings are deprecated aliases removed in cilock 6.0. See [concepts → secretscan](../concepts/attestors.md#secretscan-attestor). | [witness/secretscan.md](https://github.com/in-toto/witness/blob/main/docs/attestors/secretscan.md) |
 | `vex` | `https://openvex.dev/ns` | postproduct | Vulnerability Exploit Exchange, explicit vulnerability disposition statements. Uses the upstream OpenVEX predicate type. | [witness/vex.md](https://github.com/in-toto/witness/blob/main/docs/attestors/vex.md) |
 | `omnitrail` | `https://aflock.ai/attestations/omnitrail/v0.1` | prematerial | OmniTrail tooling trail (Linux/Darwin only; Windows builds excluded for this reason) | [witness/omnitrail.md](https://github.com/in-toto/witness/blob/main/docs/attestors/omnitrail.md) |
 | `system-packages` | `https://aflock.ai/attestations/system-packages/v0.1` | prematerial | OS package inventory (deb/rpm/apk) | [witness/system-packages.md](https://github.com/in-toto/witness/blob/main/docs/attestors/system-packages.md) |
@@ -108,4 +108,4 @@ These attestors live in [`rookery/plugins/attestors/`](https://github.com/aflock
 
 `sinkhole-flows`, `vsa`
 
-Confirm against your own binary with `cilock attestors list` — the registered set changes between releases, and several attestors (`oscap`, `inspec`, `kube-bench`, `prowler`, `steampipe`, `pip-install`, `asff`, `aws-config`, `docker-bench`, `structured-data`) that were previously opt-in are now registered by default.
+Confirm against your own binary with `cilock attestors list` — the registered set changes between releases, and several attestors (`oscap`, `inspec`, `kube-bench`, `prowler`, `steampipe`, `pip-install`, `asff`, `docker-bench`, `structured-data`) that were previously opt-in are now registered by default.

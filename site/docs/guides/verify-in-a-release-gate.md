@@ -73,7 +73,7 @@ Fix: this usually means a missing required attestation type or a missing `regopo
 
 ### When evidence isn't available
 
-Symptoms: the verifier reports "no collections found for subject X."
+Symptoms: the verifier reports `no collection passed verification for step <name>`.
 
 Fix: either the build didn't produce the evidence (check the build workflow), or it didn't make it into Archivista (check the upload step). The [store-attestations-in-archivista guide](./store-attestations-in-archivista.md) has the troubleshooting table.
 
@@ -87,7 +87,7 @@ Fix: most slowness is fetching evidence from Archivista. Pre-fetch in parallel b
 
 The verification result *is itself useful evidence*. CI/lock has two patterns for capturing it, used together in production:
 
-**1. The built-in `policyverify` attestor.** `cilock verify` already runs an attestor named `policyverify` (predicate type `https://slsa.dev/verification_summary/v1`, the SLSA Verification Summary Attestation). When `--enable-archivista` is set, the resulting VSA is pushed to Archivista alongside the other collections, with the same key/identity that signed the inputs. No extra wrapping is needed.
+**1. The built-in `policyverify` attestor.** `cilock verify` already runs an attestor named `policyverify` (predicate type `https://slsa.dev/verification_summary/v1`, the SLSA Verification Summary Attestation). Pass `--vsa-outfile` to write the VSA to disk, and the `--signer-*` flags to sign it (without them it is written as an unsigned in-toto Statement). `--enable-archivista` makes verify read evidence from Archivista; it does not upload the VSA.
 
 ```bash
 # Envelope files, comma-separated (the flag is a StringSlice; spaces do not split)
@@ -97,7 +97,8 @@ cilock verify \
   --attestations "$ATTESTATIONS" \
   --artifactfile ./bin/myapp \
   --enable-archivista \
-  --archivista-server "$ARCHIVISTA_URL"
+  --archivista-server "$ARCHIVISTA_URL" \
+  --vsa-outfile ./verify.vsa.json
 ```
 
 The `policyverify` attestor is a *verify-type* attestor; it does not run in `cilock run` (attempting `cilock run -a policyverify` returns `attestors of type verify cannot be run in conjunction with other attestor types`).
@@ -107,7 +108,7 @@ The `policyverify` attestor is a *verify-type* attestor; it does not run in `cil
 ```bash
 cilock run --step promote-verify \
   --attestations environment,git,github \
-  --signer-fulcio-token "$OIDC" \
+  --signer-fulcio-token-path "$OIDC_TOKEN_FILE" \
   -o promote-verify.attestation.json \
   -- cilock verify \
        --policy policy-signed.json --publickey policy-pubkey.pem \

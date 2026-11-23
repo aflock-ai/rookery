@@ -44,7 +44,6 @@
     "semgrep",
     "staticcheck",
     "terrascan",
-    "testssl",
     "tflint",
     "tfsec",
     "trivy",

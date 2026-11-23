@@ -30,7 +30,7 @@ cilock run --step prowler-scan \
 
 This is the exact line validated end-to-end in [`tool-prowler-ocsf`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-prowler-ocsf) — don't paraphrase it.
 
-Prowler exits with code `3` when failures are found. The `-z` / `--ignore-exit-code-3` flag keeps `command-run/v0.2.exitcode == 0` so the postproduct stage runs cleanly even when the scan finds problems — the findings themselves are still recorded inside the `prowler/v0.1` predicate, so downstream policy still sees them. Drop `-z` if you want the runner to abort on any non-zero from the scanner.
+Prowler exits with code `3` when failures are found. The `-z` / `--ignore-exit-code-3` flag keeps `command-run/v0.2.exitcode == 0` so `cilock run` exits 0 even when the scan finds problems (the `prowler` attestor parses the report and the envelope is signed either way) — the findings themselves are still recorded inside the `prowler/v0.1` predicate, so downstream policy still sees them. Drop `-z` if you want the CI step to fail on any non-zero from the scanner. `--ignore-command-exit-code` on `cilock run` is the cilock-side alternative to `-z`.
 
 AWS authentication is read from the surrounding shell. For SSO-backed profiles run `aws sso login --profile <profile>` first; for keys export `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; for instance roles nothing extra is needed.
 
@@ -136,7 +136,7 @@ Write a Rego policy over the captured `prowler/v0.1` predicate. The `attestation
 
 ### Why pass `-z` / `--ignore-exit-code-3`?
 
-Prowler exits `3` whenever any check fails — that's its default "I found something" signal. Without `-z`, a real-world scan returns non-zero from `command-run`, CI/lock treats the wrapped command as failed, and the postproduct stage (which is where the `prowler/v0.1` attestor parses the report) doesn't run. `-z` keeps the exit code at `0` so the report is captured and parsed; the findings themselves are recorded inside the predicate, so downstream policy still sees every failure.
+Prowler exits `3` whenever any check fails — that's its default "I found something" signal. Without `-z`, a real-world scan returns non-zero from `command-run`. The postproduct `prowler/v0.1` attestor still parses the report and the envelope is still signed, but `cilock run` exits with prowler's `3`, so the CI step fails on the scanner's exit status. `-z` (or `--ignore-command-exit-code` on `cilock run`) keeps that from failing the step; the findings themselves are recorded inside the predicate, so downstream policy still sees every failure.
 
 ## See also
 

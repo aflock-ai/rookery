@@ -9,7 +9,7 @@ description: "How cilock reports an observed SLSA Build and ALPS ceiling for eve
 
 A ceiling is the highest level this evidence could support. It is not a verified level: a SLSA Build level needs an assessment of the build platform, and an ALPS level needs an independent verifier.
 
-`cilock verify` prints a `standards` block. `cilock run` prints it only with `--explain`. Without it the full summary (`--summary full` or `CILOCK_SUMMARY=full`, the default outside CI) has one standards line with both ceilings, and the CI default, `short`, has none. Under `--json` / `--format json` both carry a typed `standards` object (schema `cilock.standards-guidance/v1`) whatever the summary mode, with `slsa_build.ceiling`, `alps.ceiling`, `verified_level: null` and an ordered `next_steps[]`. A step's `action` reads the same for every reader, a person or a coding agent; its `actor` is `person` when the step needs a person's approval or decision, and `any` otherwise.
+`cilock verify` prints a `standards` block. `cilock run` prints it only with `--explain`. Without it the full summary (`--summary full` or `CILOCK_SUMMARY=full`, the default outside CI) has one standards line with both ceilings, and the CI default, `short`, has none. Under `--json` (also spelled `--format json` on `verify` and `--output-format json` on `run`) both carry a typed `standards` object (schema `cilock.standards-guidance/v1`) whatever the summary mode, with `slsa_build.ceiling`, `alps.ceiling`, `verified_level: null` and an ordered `next_steps[]`. A step's `action` reads the same for every reader, a person or a coding agent; its `actor` is `person` when the step needs a person's approval or decision, and `any` otherwise.
 
 ## SLSA Build
 
@@ -153,7 +153,7 @@ cilock enroll agent
 
 ALPS 1 needs a non-human principal the platform issued. In CI that is the job's workload OIDC identity, which this job did not sign with.
 
-**Action:** Sign with the job's workload identity against the platform Fulcio. On GitHub Actions grant the job `id-token: write`. On gitlab.com, Buildkite or CircleCI use a CI/lock newer than 4.5.0, which fetches the job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`). On Jenkins, a tenant admin registers the controller's issuer with the platform, then the job passes its OIDC token with `--signer-fulcio-token`. Other CI has no platform-issued identity yet.
+**Action:** Sign with the job's workload identity against the platform Fulcio. On GitHub Actions grant the job `id-token: write`. On gitlab.com, Buildkite or CircleCI use a CI/lock newer than 4.5.0, which fetches the job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`). On Jenkins, a tenant admin registers the controller's issuer with the platform, then the job passes its OIDC token with `--signer-fulcio-token-path`. Other CI has no platform-issued identity yet.
 
 #### `alps-workflow-identity-gitlab` (to ALPS-1, available)
 

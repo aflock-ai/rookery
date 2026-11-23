@@ -33,7 +33,7 @@ This is the [`29-oscap`](https://github.com/aflock-ai/attestor-compliance-exampl
 
 A few things to know about this invocation:
 
-- **No soft-fail flag needed.** `oscap xccdf eval` exits 0 when the scan completes, regardless of how many rules failed — the rule outcomes live inside the XCCDF results XML. `command-run/v0.2` records exit 0 even when `failCount > 0`. The gate belongs at `cilock verify` time over the parsed `oscap/v0.1` predicate, not at scan time.
+- **A failed rule makes oscap exit 2.** `oscap xccdf eval` exits 2 when any rule fails (and 1 on an error), so this scan, with 3 failed rules, makes `cilock run` exit 2. The envelope is still signed, with the exit code in `command-run/v0.2`. Add `--ignore-command-exit-code` to `cilock run` so CI does not fail on the scanner's exit status: the gate belongs at `cilock verify` time over the parsed `oscap/v0.1` predicate, not at scan time.
 - **`--results <file>` is required.** Without it `oscap` only prints to stdout and there is no XML file for CI/lock's `product/v0.3` and `oscap` attestors to ingest.
 - **Datastream path is distribution-specific.** AL2023 ships SSG content at `/usr/share/xml/scap/ssg/content/ssg-amzn2023-ds.xml`; RHEL 9 uses `ssg-rhel9-ds.xml`, Ubuntu 22.04 uses `ssg-ubuntu2204-ds.xml`, etc. The `scap-security-guide` package (RHEL/Fedora) or `ssg-base` (Debian/Ubuntu) installs them.
 
@@ -164,7 +164,7 @@ Yes. The raw XCCDF results XML lands in `product/v0.3` as a Merkle leaf, so it's
 
 ### Does `oscap` exit non-zero on findings?
 
-No — unlike SARIF tools like Checkov or gosec, `oscap xccdf eval` exits 0 whenever the scan completes successfully, even if many rules failed. The rule outcomes are inside the XCCDF XML, not in the process exit code. That means CI/lock's `command-run/v0.2` records exit 0 and no soft-fail flag is needed. Enforce thresholds in policy (e.g., `failCount == 0` in Rego against the `oscap/v0.1` predicate at `cilock verify` time).
+Yes. `oscap xccdf eval` exits 2 when any rule fails and 1 on an error. CI/lock's `command-run/v0.2` records that exit code and `cilock run` exits with it, although the envelope is still signed. Pass `--ignore-command-exit-code` to `cilock run` and enforce thresholds in policy (e.g., `failCount == 0` in Rego against the `oscap/v0.1` predicate at `cilock verify` time).
 
 ## See also
 

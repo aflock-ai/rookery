@@ -41,8 +41,8 @@ Defaults below match `cilock-action/gitlab/cilock.gitlab-ci.yml`. Variables set 
 | `CILOCK_ENABLE_ARCHIVISTA` | `true` | Store attestations in Archivista. |
 | `CILOCK_PLATFORM_URL` | `https://platform.testifysec.com` | Platform origin. cilock-action derives Archivista (`/archivista`), Fulcio and the TSA (`/api/v1/timestamp`) from it, but this template sets `CILOCK_ARCHIVISTA_SERVER` and `CILOCK_TIMESTAMP_SERVERS` itself, so those two do not follow it unless you set them too. The template in current source no longer sets them (#13115); that change ships with the next cilock-action release, so a pinned `v4.6.2` include still needs both set. Set but empty is refused. |
 | `CILOCK_PRODUCT` | (none) | Product to bind the evidence to. `CILOCK_PLATFORM_BINDING: skip` opts out of binding. |
-| `CILOCK_ARCHIVISTA_SERVER` | `https://web.platform.testifysec.com` | Archivista server URL. |
-| `CILOCK_TIMESTAMP_SERVERS` | `https://tsa.platform.testifysec.com/api/v1/timestamp` | RFC 3161 timestamp authority URLs, space-separated. This is the value the template sets. Set it to your platform's `<platform-url>/api/v1/timestamp` rather than relying on it. |
+| `CILOCK_ARCHIVISTA_SERVER` | derived from `CILOCK_PLATFORM_URL` | Archivista server URL. The current template does not set it; a pinned `v4.6.2` include sets `https://web.platform.testifysec.com`. |
+| `CILOCK_TIMESTAMP_SERVERS` | derived from `CILOCK_PLATFORM_URL` | RFC 3161 timestamp authority URLs, space-separated. The current template does not set it; a pinned `v4.6.2` include sets `https://tsa.platform.testifysec.com/api/v1/timestamp`, so with that include set it to your platform's `<platform-url>/api/v1/timestamp`. |
 | `CILOCK_PRODUCT_INCLUDE_GLOB` | `*` | Glob for product file inclusion. `CILOCK_PRODUCT_EXCLUDE_GLOB` excludes. |
 | `CILOCK_HASHES` | `sha256` | Hash algorithms. |
 | `CILOCK_ENABLE_SIGSTORE` | `false` | Enable Sigstore/Fulcio signing. The template does not set it; cilock-action's GitLab parser defaults it to `false`. `CILOCK_FULCIO_URL`, `CILOCK_FULCIO_OIDC_ISSUER`, `CILOCK_FULCIO_OIDC_CLIENT_ID` (default `sigstore`) and `CILOCK_FULCIO_TOKEN` configure it. |

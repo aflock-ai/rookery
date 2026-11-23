@@ -15,11 +15,9 @@ upstream:
   license: GPL-2.0
   vendor: Dirk Wetter / testssl.sh maintainers
 
-emits_formats: [sarif]
-
 pre:
   match:
     argv_prefix: [testssl.sh]
 
 llm_hints:
-  on_match: testssl.sh scan observed. --jsonfile-pretty output is captured (parsed by the sarif attestor).
+  on_match: "testssl.sh scan observed. --jsonfile-pretty output is recorded as a product; it is testssl JSON, not SARIF, so the sarif attestor does not parse it."

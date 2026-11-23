@@ -81,9 +81,19 @@ Every command that takes `--format` also takes `--json`, the same as `--format j
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Failure or refusal: a command that ran and failed, or a policy that denied. |
-| `2` | Verification could not be carried out (`cilock verify`), as distinct from `1`, a policy that denied. |
-| `64` | Usage error: an unknown command or flag, a malformed flag value, a wrong number of arguments, a missing required flag, or flags that may not be combined. A command's own check of its inputs, once parsed, fails with `1`. |
+| `1` | `cilock verify`: a policy denied. `cilock run`: also any code the wrapped command exited with. |
+| `2` | `cilock verify`: verification could not be carried out, as distinct from `1`, a policy that denied. |
+| `64` | Usage error: an unknown command or flag, a malformed flag value, a wrong number of arguments, a missing required flag, or flags that may not be combined. |
+| `65` | Evidence refused (an attestation over `--max-attestation-bytes`). |
+| `66` | The command to wrap or an input file does not exist. |
+| `69` | The platform, Archivista or a timestamp authority did not answer. |
+| `70` | Any other cilock failure or refusal. |
+| `73` | An output file could not be created. |
+| `74` | A write failed (disk full). |
+| `77` | A server refused the credential presented. |
+| `78` | No usable signer or key. |
+
+`cilock run` passes the wrapped command's exit code through unchanged, so a build that exits 3 makes `cilock run` exit 3. Every failure that is cilock's own uses one of the sysexits codes (64 to 78), so it cannot be mistaken for a build's `1` or `2`.
 
 ## Environment variables
 
@@ -639,7 +649,7 @@ By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_err
 
 Capture backend selection within `--trace` is controlled by the `--capture-mode` suffix — `trace:auto` (eBPF, else ptrace), `trace:ebpf` (require eBPF), or `trace:ptrace` (skip the eBPF probe) — plus the `CILOCK_FANOTIFY` / `CILOCK_FSVERITY` feature toggles.
 
-Plus the **signer flags** (see below) and **attestor-specific flags** prefixed `--attestor-<name>-*` (e.g. `--attestor-secretscan-fail-on-detection`, `--attestor-product-include-glob`).
+Plus the **signer flags** (see below) and **attestor-specific flags** prefixed `--attestor-<name>-*` (e.g. `--attestor-cred-leak-fail-on-detection`, `--attestor-product-include-glob`).
 
 ### Signer selection
 

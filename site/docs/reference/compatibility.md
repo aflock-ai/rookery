@@ -7,7 +7,7 @@ sidebar_position: 7
 
 What CI/lock is built for, tested against, and known to interoperate with.
 
-> Sources: [`rookery/cilock/go.mod`](https://github.com/aflock-ai/rookery/blob/main/cilock/go.mod), [`rookery/.github/workflows/release.yml`](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml), [`rookery/cilock/cmd/cilock/main.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/cmd/cilock/main.go).
+> Sources: [`rookery/cilock/go.mod`](https://github.com/aflock-ai/rookery/blob/main/cilock/go.mod), [`rookery/deploy/cilock/RELEASING.md`](https://github.com/aflock-ai/rookery/blob/main/deploy/cilock/RELEASING.md) (cilock is built and published by the testifysec/judge monorepo's `release-fanout.yml`; rookery's own `release.yml` is retired), [`rookery/cilock/cmd/cilock/main.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/cmd/cilock/main.go).
 
 ## Toolchain
 
@@ -31,7 +31,7 @@ macOS and Windows binaries are not OS code-signed (no Apple Developer ID or nota
 
 ## Container image
 
-The release pipeline publishes binaries only: it builds no container image and creates no GitHub Release (`release.yml`). Earlier versions of this page listed a `ghcr.io/aflock-ai/cilock` image; the current pipeline does not build or update it. To run CI/lock in a container, install the release binary into your own image.
+The release pipeline publishes binaries only: it builds no container image and creates no GitHub Release (`release-fanout.yml`). Earlier versions of this page listed a `ghcr.io/aflock-ai/cilock` image; the current pipeline does not build or update it. To run CI/lock in a container, install the release binary into your own image.
 
 ## CI platforms
 

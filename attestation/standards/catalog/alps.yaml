@@ -76,7 +76,7 @@ steps:
       newer than 4.5.0, which fetches the job token itself (on gitlab.com declare an
       `id_tokens` entry with audience `sigstore`). On Jenkins, a tenant admin registers the
       controller's issuer with the platform, then the job passes its OIDC token with
-      `--signer-fulcio-token`. Other CI has no platform-issued identity yet.
+      `--signer-fulcio-token-path`. Other CI has no platform-issued identity yet.
   - id: alps-workflow-identity-gitlab
     target_level: ALPS-1
     status: available

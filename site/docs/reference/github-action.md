@@ -19,7 +19,7 @@ The CI/lock GitHub Action wraps a command (or another GitHub Action) and produce
 
 **Name the destination.** With `enable-archivista` at its default (`true`), the action signs through the Fulcio derived from `platform-url` and uploads the evidence to that platform's Archivista. If you omit `platform-url`, both default to the hosted platform, `https://platform.testifysec.com`. Set it explicitly to the origin your administrator approved for this repository: the hosted platform, or your private or self-hosted deployment, with the tenant and product already set up there. See the [GitHub Actions tutorial](../tutorials/github-actions-pipeline.md) for a preflight step that refuses to run without it.
 
-**Release pinned in these docs:** [`v1.0.4`](https://github.com/aflock-ai/cilock-action/releases/tag/v1.0.4), commit `d39bb9b17e392520f9e7eef17cf355c027a5c283`, the release every recipe on this site was checked against. It bundles a CI/lock built from rookery `main` with `govulncheck`, `inclusion-proof`, `secretscan`, `slsa`, and the [PR #153 atomic-rename trace fix](https://github.com/aflock-ai/rookery/pull/153). It is not the newest release: GitHub lists [`v3.0.8`](https://github.com/aflock-ai/cilock-action/releases/tag/v3.0.8) (2026-06-10, commit `f3cf4e0487df980ee6aa3734229b4d2e9fd27a4d`), whose `platform-url` and `enable-archivista` defaults are the ones described on this page. Read a release's notes before moving a pipeline to it, then pin its commit SHA with the tag in a comment — never a moving tag or major-version ref, which can be re-pointed after you reviewed the workflow.
+**Release pinned in these docs:** [`v1.0.4`](https://github.com/aflock-ai/cilock-action/releases/tag/v1.0.4), commit `d39bb9b17e392520f9e7eef17cf355c027a5c283`, the release every recipe on this site was checked against. It bundles a CI/lock built from rookery `main` with `govulncheck`, `inclusion-proof`, `secretscan`, `slsa`, and the [PR #153 atomic-rename trace fix](https://github.com/aflock-ai/rookery/pull/153). It is not the newest release: later releases exist, including the v4.6.2 this page cites below. Read a release's notes before moving a pipeline to it, then pin its commit SHA with the tag in a comment — never a moving tag or major-version ref, which can be re-pointed after you reviewed the workflow.
 
 ### What v1.0.4 evidence cannot do
 
@@ -34,7 +34,7 @@ For a step that needs artifact (`-f`) or cross-step (`artifactsFrom`) verificati
 
 ## Multi-step chain via `step` names
 
-CI/lock's policy language lets you declare relationships between attested steps. By giving each step a distinct name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte. This is how CI/lock's own release pipeline chains `vendor-cilock-deps` → `release-build` — see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
+CI/lock's policy language lets you declare relationships between attested steps. By giving each step a distinct name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte.
 
 v1.0.4 evidence cannot pass that check (see above), so run chained steps with the plain CLI in the same workflow. Install `cilock` on `PATH` first, outside the checkout, as the [release promotion gate](../tutorials/release-promotion-gate.md#step-2-the-build-workflow-produces-evidence) does. `--material-manifest` keeps the file inventory the comparison reads, and the outfiles go under `$RUNNER_TEMP` so one step's evidence is not an input of the next:
 
@@ -78,10 +78,11 @@ One of `command` or `action-ref` is required.
 |---|---|---|
 | `step` | (required) | Step name for the attestation. |
 | `command` | (none) | Shell command to run, under `sh -c`. |
-| `argv` | (none) | Program to run with no shell, one argument per line, the program first. The recorded command is exactly this argv, so attestors that check the program (`oci` for `docker push` or `crane`) and policies see it. Use instead of `command`. |
+| `argv` | (none) | Program to run with no shell, one argument per line, the program first. The recorded command is exactly this argv, so attestors that check the program (`oci` for `docker push` or `crane`) and policies see it. Use instead of `command`. Current source; v1.0.4 has no `argv` input. |
 | `action-ref` | (none) | GitHub Action to wrap (`owner/repo@ref` or `docker://image`). |
 | `action-inputs` | (none) | JSON map of inputs to pass to the wrapped action. |
 | `action-env` | (none) | Additional env vars for the wrapped action (`KEY=VALUE` per line). |
+| `inherit-ci-oidc-credentials` | `false` | Let the wrapped command or action inherit the CI OIDC token variables. Off by default, because a step holding them can obtain a signing certificate for the same workflow identity cilock signs with. The choice is recorded in the attestation (`childEnv.ciOidcCredentials`). Current source. |
 
 ### Binary
 
@@ -97,15 +98,20 @@ One of `command` or `action-ref` is required.
 |---|---|---|
 | `attestations` | `environment git github` | Space-separated attestor list (the shim translates to the comma-separated form the `cilock` CLI expects). v1.0.4 reads `environment,git` as one unknown attestor; current source also accepts commas. |
 | `outfile` | (none) | Output file for signed envelope. |
-| `workingdir` | (none) | Working directory. |
+| `workingdir` | (none) | Working directory. A subdirectory of the repository makes the `git` attestor refuse unless `git-allow-subdirectory` is set. |
+| `git-allow-subdirectory` | `false` | Let the `git` attestor run when `workingdir` is a subdirectory of the repository; the subdirectory prefix is still signed. Current source. |
 | `trace` | `false` | Enable command tracing. |
+| `script-capture` | `content` | How much of the code that ran is recorded: `off`, `identity` (path and digest) or `content` (also the body). Under `content` the step fails before it runs if a script body holds the value of a sensitive environment variable or a known credential shape. Current source. |
 | `hashes` | `sha256` | Hash algorithms. |
+| `subjects` | (none) | Extra in-toto subjects, one per line: a bare name (its sha256 is computed) or `name=<alg>:<hex>`. Current source. |
 
 ### TestifySec platform
 
 | Input | Default | Description |
 |---|---|---|
 | `platform-url` | `https://platform.testifysec.com` | All service URLs are derived from this, including where evidence is uploaded. Set it explicitly to your administrator-approved origin; the default sends evidence to the hosted platform. |
+| `product` | (none) | Product UUID to bind the attestation to. Needed only when the repository is connected to more than one product in your tenant; with exactly one it is resolved automatically. Current source. |
+| `platform-binding` | (none) | `skip` turns off the product-binding gate, which otherwise fails an authenticated run whose repository maps to zero or several products. Current source. |
 
 ### Archivista
 
@@ -191,7 +197,7 @@ steps:
 TSA URLs use HTTPS by default. `timestamp-allow-http: "true"` loosens the transport and nothing else. An RFC 3161 token is signed by the TSA, and the Action checks that signature and that the token answers this request's digest and nonce, so an attacker on the network can block a timestamp but cannot forge or alter one. The digest being timestamped does travel in the clear. The CLI flag is `--timestamp-allow-http`; on GitLab set `CILOCK_TIMESTAMP_ALLOW_HTTP=true`.
 
 ```yaml
-- uses: testifysec/cilock-action@v1
+- uses: aflock-ai/cilock-action@<commit-sha> # pin the commit of a release you reviewed
   with:
     step: build
     command: make build

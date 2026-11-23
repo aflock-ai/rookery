@@ -33,7 +33,7 @@ This is the recipe exercised in [`tool-falco-events`](https://github.com/aflock-
 
 The `sh -c` wrapper is necessary because `kubectl logs` writes to stdout — the shell redirect routes that stream to `falco-events.jsonl` so the `product/v0.3` Merkle tree can hash it. The `command-run/v0.2` predicate records the full `sh -c` argv; this is **not** the cp antipattern (you're not making a copy of a file written outside CI/lock's view, you're routing a streaming-only tool's stdout into a file). The grep filters out Falco's startup banner so only event lines are captured.
 
-`FALCO_CLUSTER_NAME` is the only env var the falco attestor reads — it stamps the captured envelope's `falco.cluster` field so policies can branch on which cluster the events came from. If unset, the field is empty but the attestation still signs.
+`FALCO_CLUSTER_NAME` is the only env var the falco attestor reads — it stamps the predicate's `cluster_name` field so policies can branch on which cluster the events came from. If unset, the field is omitted but the attestation still signs.
 
 ## What gets captured
 
@@ -58,8 +58,9 @@ The `falco/v0.1` predicate body has this shape:
       { "rule": "Read sensitive file untrusted", "count": 2, "highest_priority": "Warning" }
     ]
   },
-  "cluster": "dropbox-clone-dev",
-  "source_file": { "path": "falco-events.jsonl", "sha256": "..." }
+  "cluster_name": "dropbox-clone-dev",
+  "report_file": "falco-events.jsonl",
+  "report_digest_set": { "sha256": "..." }
 }
 ```
 
@@ -108,7 +109,7 @@ Pull the Falco summary from the signed envelope:
 
 ```bash
 jq -r '.payload' attestation.json | base64 -d \
-  | jq '.predicate.attestations[] | select(.type=="https://aflock.ai/attestations/falco/v0.1") | .attestation | {total: .summary.total_events, priorities: .summary.priorities, rules: .summary.rule_hits, cluster}'
+  | jq '.predicate.attestations[] | select(.type=="https://aflock.ai/attestations/falco/v0.1") | .attestation | {total: .summary.total_events, priorities: .summary.priorities, rules: .summary.rule_hits, cluster: .cluster_name}'
 # {
 #   "total": 2,
 #   "priorities": { "warning": 2 },
@@ -121,7 +122,7 @@ jq -r '.payload' attestation.json | base64 -d \
 
 - **Falco install.** The validated example uses the [`falcosecurity/falco`](https://github.com/falcosecurity/charts) Helm chart with `driver.kind=modern-bpf`. JSON output is enabled via `--set json_output=true --set falco.json_output=true --set falco.json_include_output_property=true`. The full install + capture recipe is in [`tool-falco-events/reproduce.sh`](https://github.com/aflock-ai/attestor-compliance-examples/blob/main/tool-falco-events/reproduce.sh).
 - **Why `--tail=500`.** A long-running Falco daemonset's log buffer can be huge. `--tail=500` keeps the capture deterministic for a single release-gate step; for forensic captures, run without `--tail` or stream via `kubectl logs -f` against a separate sidecar.
-- **`FALCO_CLUSTER_NAME` env var.** The attestor reads this single env var to stamp the envelope's `falco.cluster` field. Set it in CI so policies can branch on cluster (`dropbox-clone-dev` vs `prod` vs `staging`). If unset, the field is empty but the attestation still signs.
+- **`FALCO_CLUSTER_NAME` env var.** The attestor reads this single env var to stamp the predicate's `cluster_name` field. Set it in CI so policies can branch on cluster (`dropbox-clone-dev` vs `prod` vs `staging`). If unset, the field is omitted but the attestation still signs.
 - **Streaming vs windowed capture.** This page documents a windowed capture (`kubectl logs --tail=500`). For continuous streaming, run Falco's JSON output to a file via the [`json_output_file`](https://falco.org/docs/reference/daemon/configuration-options/#outputs) chart option, then `cilock run -- cat /var/log/falco.jsonl > events.jsonl` for the capture step. Either way the attestor parses the same line-delimited JSON.
 - **Real-infra validation.** The captured envelope in [`tool-falco-events/raw/attestation.json`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events/raw) is from a real `dropbox-clone-dev` EKS cluster, not a synthetic fixture. The "Read sensitive file untrusted" rule firing is from a deliberate trigger pod (`kubectl run --image=alpine -- cat /etc/shadow`); the capture has no sensitive data because Falco redacts `output_fields` containing real file contents.
 
@@ -149,7 +150,7 @@ Standalone Falco emits a JSON event stream with no provenance — nothing binds 
 
 ## See also
 
-- `falco` attestor — the underlying ingestion path
+- `falco` attestor, the underlying ingestion path: it has no reference page yet, so see the [attestor index](../attestors/index.md) and [its source](https://github.com/aflock-ai/rookery/tree/main/plugins/attestors/falco)
 - [Validated example: tool-falco-events](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events) — real EKS-cluster capture + raw events + raw envelope + reproduce script
 - [Falco project](https://falco.org) — upstream
 - [Tools index](./index.md)

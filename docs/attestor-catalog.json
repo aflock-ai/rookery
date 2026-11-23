@@ -4917,9 +4917,6 @@
         "license": "GPL-2.0",
         "vendor": "Dirk Wetter / testssl.sh maintainers"
       },
-      "emits_formats": [
-        "sarif"
-      ],
       "detection_only": true,
       "registered": false,
       "has_contract": false,

@@ -158,7 +158,7 @@ The first stage of both Jenkinsfiles installs CI/lock into a tool folder of the 
           if pinned; then
             echo "cilock $CILOCK_VERSION already installed at $CILOCK, sha256 matches"
           else
-            mkdir -p "$CILOCK_DIR"                                  # install.sh does not create it
+            mkdir -p "$CILOCK_DIR"                                  # curl writes install.sh here first
             curl -fsSLo "$CILOCK_DIR/install.sh" "https://cilock.dev/dl/$CILOCK_VERSION/install.sh"
             echo "$CILOCK_INSTALLER_SHA256  $CILOCK_DIR/install.sh" | sha256sum -c -   # adapted: verify before it runs
             CILOCK_VERSION="$CILOCK_VERSION" CILOCK_BIN_DIR="$CILOCK_DIR" sh "$CILOCK_DIR/install.sh"
