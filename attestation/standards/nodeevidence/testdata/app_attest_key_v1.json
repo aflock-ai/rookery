@@ -1,0 +1,6 @@
+{
+  "about": "node-app-attest-key/v1 golden vector (docs/design/planned/node-app-attest-key-predicate.md D-1). statement is NewAppAttestKeyStatement(node_key_spki_sha256, app_attest_key_id, predicate) byte for byte; inputs are test-only digests.",
+  "node_key_spki_sha256": "8fec89bcb3203c08a29887e10ec86a2b74fcf6b9cac1409cd07f15d8c0bb0609",
+  "app_attest_key_id": "6908584072b2af7dcb58549b7d24bee21b903b310fa545824a961c9dc66ea330",
+  "statement": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"app-attest-key-id\",\"digest\":{\"sha256\":\"426152375aa512b2581b4db72cf056dbe62548a51b1e525a8298fba6587a4f87\"}},{\"name\":\"node-key-spki\",\"digest\":{\"sha256\":\"8fec89bcb3203c08a29887e10ec86a2b74fcf6b9cac1409cd07f15d8c0bb0609\"}}],\"predicateType\":\"https://pushgate.dev/attestations/node-app-attest-key/v1\",\"predicate\":{\"tenant_id\":\"5f0e2b1c-9a3d-4e7f-8b21-6c4d0a9e3f12\",\"node_id\":\"spiffe://platform.testifysec.com/tenant/5f0e2b1c-9a3d-4e7f-8b21-6c4d0a9e3f12/node/9333c13f-4bd4-5db6-adec-d09e69c6b247\",\"app_id\":\"ABCDE12345.com.testifysec.cilock\",\"environment\":\"production\",\"verified_at\":\"2026-11-07T15:04:05Z\",\"attestation_sha256\":\"5d087236bd4d7ecba84bf349564d1b5559fa527eb6d3a3567364de6d51304bde\",\"requested_by\":{\"kind\":\"user\",\"email\":\"approver@example.com\"}}}"
+}
