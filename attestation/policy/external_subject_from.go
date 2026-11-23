@@ -62,6 +62,27 @@ type SubjectFrom struct {
 	// collection's signed products. Another product with the same digest
 	// does not count.
 	Product string `json:"product" jsonschema:"title=Product,description=Product path the digest must be recorded under in the build's signed products"`
+	// ServedMain, when set, names where each collection of Step records the
+	// main it was built or scanned against. The verifier answers whether that
+	// commit is a main it holds (WithServedMain), and the external's rego
+	// reads the answer as input.servedMain {main, served}.
+	ServedMain *EvidencePath `json:"servedMain,omitempty" jsonschema:"title=Served Main,description=Where each collection of the step records the main it ran against; the verifier's answer reaches the rego as input.servedMain"`
+}
+
+// EvidencePath is a dotted path inside one attestor of a collection.
+type EvidencePath struct {
+	Attestation string `json:"attestation" jsonschema:"title=Attestation,description=Attestor type in the step's collection"`
+	Path        string `json:"path" jsonschema:"title=Path,description=Dotted path of a string inside that attestor's predicate"`
+}
+
+// ServedMain answers whether sha is a main the verifier itself holds or served.
+// An error is a refusal to answer.
+type ServedMain func(ctx context.Context, sha string) (bool, error)
+
+// WithServedMain supplies the answer a SubjectFrom external with servedMain
+// requires. A verify without it refuses such a policy (ErrEvidenceUnavailable).
+func WithServedMain(f ServedMain) VerifyOption {
+	return func(vo *verifyOptions) { vo.servedMain = f }
 }
 
 // MainReachability answers whether commit is reachable from the repository's
@@ -160,14 +181,21 @@ func (p Policy) validateSubjectFrom() error { //nolint:gocognit,gocyclo // one r
 		if !ok {
 			return bad("unknown step %q", sf.Step)
 		}
-		if !slices.ContainsFunc(step.Attestations, func(a Attestation) bool {
-			return attestation.ResolveLegacyType(a.Type) == attestation.ResolveLegacyType(sf.Attestation)
-		}) {
+		if !stepRequires(step, sf.Attestation) {
 			return bad("step %q does not require attestation %q", sf.Step, sf.Attestation)
 		}
-		segs := strings.Split(sf.Path, ".")
-		if len(segs) < 2 || slices.Contains(segs, "") {
+		if !dottedPath(sf.Path) {
 			return bad("path %q must be a dotted path of at least two keys", sf.Path)
+		}
+		if sm := sf.ServedMain; sm != nil {
+			switch {
+			case !dottedPath(sm.Path):
+				return bad("servedMain path %q must be a dotted path of at least two keys", sm.Path)
+			case !stepRequires(step, sm.Attestation):
+				return bad("step %q does not require servedMain attestation %q", sf.Step, sm.Attestation)
+			case len(ext.RegoPolicies) == 0:
+				return bad("servedMain is read only by the external's rego, and it has none")
+			}
 		}
 		for _, other := range p.sortedStepNames() {
 			s := p.Steps[other]
@@ -180,6 +208,19 @@ func (p Policy) validateSubjectFrom() error { //nolint:gocognit,gocyclo // one r
 		}
 	}
 	return nil
+}
+
+// dottedPath reports a path of at least two non-empty keys.
+func dottedPath(path string) bool {
+	segs := strings.Split(path, ".")
+	return len(segs) >= 2 && !slices.Contains(segs, "")
+}
+
+// stepRequires reports whether step requires an attestation of typ.
+func stepRequires(step Step, typ string) bool {
+	return slices.ContainsFunc(step.Attestations, func(a Attestation) bool {
+		return attestation.ResolveLegacyType(a.Type) == attestation.ResolveLegacyType(typ)
+	})
 }
 
 // sfBuildCandidate is a build that passed every check that does not depend on the
@@ -219,7 +260,7 @@ type sfOutcome struct {
 func (p Policy) applySubjectFrom(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, steps map[string]StepResult, externals map[string]ExternalResult) error {
 	original := map[string][]PassedCollection{}
 	outcomes := map[string]sfOutcome{}
-	reach := map[string]bool{}
+	reach := sfAnswers{reachable: map[string]bool{}, served: map[string]bool{}}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		ext := p.ExternalAttestations[name]
 		if ext.SubjectFrom == nil {
@@ -233,6 +274,9 @@ func (p Policy) applySubjectFrom(ctx context.Context, vo *verifyOptions, trustBu
 		}
 		if vo.reachableFromMain == nil {
 			return fmt.Errorf("%w: external attestation %q: this verify has no answer for whether a build's commit is reachable from main, so its subjectFrom cannot be decided", ErrEvidenceUnavailable, name)
+		}
+		if ext.SubjectFrom.ServedMain != nil && vo.servedMain == nil {
+			return fmt.Errorf("%w: external attestation %q: this verify has no answer for which mains it served, so its servedMain cannot be decided", ErrEvidenceUnavailable, name)
 		}
 		if _, seen := original[ext.SubjectFrom.Step]; !seen {
 			original[ext.SubjectFrom.Step] = sr.Passed
@@ -285,11 +329,17 @@ func keepAdmittedByAll(sr StepResult, step string, passed []PassedCollection, ou
 	return sr
 }
 
+// sfAnswers caches the verifier's answers within one verify, by commit.
+type sfAnswers struct {
+	reachable map[string]bool
+	served    map[string]bool
+}
+
 // judgeSubjectFrom decides each of passed against one external. Candidates
 // are searched once per distinct key; the external's rego runs once per
 // (collection, candidate) pair, with the collection as input.collection, and
 // reachability is asked once per commit (reach).
-func (p Policy) judgeSubjectFrom(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, name string, ext ExternalAttestation, passed []PassedCollection, reach map[string]bool) (sfOutcome, error) {
+func (p Policy) judgeSubjectFrom(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, name string, ext ExternalAttestation, passed []PassedCollection, reach sfAnswers) (sfOutcome, error) {
 	sf := ext.SubjectFrom
 	out := sfOutcome{step: sf.Step, admitted: map[string]SubjectFromAdmission{}, builds: map[string][]PassedExternal{}, reasons: map[string]error{}}
 	statics := map[string]sfStatic{}
@@ -311,12 +361,21 @@ func (p Policy) judgeSubjectFrom(ctx context.Context, vo *verifyOptions, trustBu
 			}
 			statics[key] = st
 		}
-		entry, _, ambiguous, skip := passedCollectionContext(pc, map[string]interface{}{}, sf.Step, nil)
-		if skip || ambiguous != nil {
-			out.reasons[ref] = unmatched(key, []string{fmt.Sprintf("the collection cannot be given to the external's rego: %v", ambiguous)})
+		if len(st.cands) == 0 {
+			// No build is left to ask about this collection: nothing the
+			// verifier answers could admit it, so it is not asked.
+			out.reasons[ref] = unmatched(key, subjectFromReasons(st.rejected))
 			continue
 		}
-		admitting, refused, err := p.admittingCandidates(ctx, vo, ext, st, entry, reach)
+		input, why, err := subjectFromRegoContext(ctx, vo, ext, pc, reach)
+		if err != nil {
+			return out, fmt.Errorf("external attestation %q: %w", name, err)
+		}
+		if why != "" {
+			out.reasons[ref] = unmatched(key, []string{why})
+			continue
+		}
+		admitting, refused, err := p.admittingCandidates(ctx, vo, ext, ref, st, input, reach)
 		if err != nil {
 			return out, fmt.Errorf("external attestation %q: %w", name, err)
 		}
@@ -342,16 +401,17 @@ func (p Policy) judgeSubjectFrom(ctx context.Context, vo *verifyOptions, trustBu
 // one, so a refusal is never hidden behind an earlier admission) and returns
 // those that admit it, in reference order, with every refusal including st's
 // own.
-func (p Policy) admittingCandidates(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, st sfStatic, entry map[string]interface{}, reach map[string]bool) ([]sfBuildCandidate, []RejectedExternal, error) {
+func (p Policy) admittingCandidates(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, ref string, st sfStatic, input map[string]interface{}, reach sfAnswers) ([]sfBuildCandidate, []RejectedExternal, error) {
 	refused := append([]RejectedExternal(nil), st.rejected...)
 	var admitting []sfBuildCandidate
 	for _, c := range st.cands {
-		rejection, err := p.subjectFromAdmits(ctx, vo, ext, c, entry, reach)
+		rejection, err := p.subjectFromAdmits(ctx, vo, ext, c, input, reach)
 		if err != nil {
 			return nil, nil, err
 		}
 		if rejection != nil {
-			refused = append(refused, RejectedExternal{Envelope: c.env, Reason: rejection})
+			// Named with the collection: one build can admit one scan and not another.
+			refused = append(refused, RejectedExternal{Envelope: c.env, Reason: fmt.Errorf("for collection %s: %w", ref, rejection)})
 			continue
 		}
 		admitting = append(admitting, c)
@@ -363,31 +423,68 @@ func (p Policy) admittingCandidates(ctx context.Context, vo *verifyOptions, ext 
 // external's rego with the collection as input.collection, then reachability
 // of the build's commit. It returns the candidate's rejection, or an error
 // for a question it could not answer (a rego deadline, a reachability error).
-func (p Policy) subjectFromAdmits(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, c sfBuildCandidate, entry map[string]interface{}, reach map[string]bool) (rejection, refusal error) {
-	input := externalSignerContext(ext, c.signers)
-	if input == nil {
-		input = map[string]interface{}{}
+func (p Policy) subjectFromAdmits(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, c sfBuildCandidate, input map[string]interface{}, reach sfAnswers) (rejection, refusal error) {
+	regoInput := externalSignerContext(ext, c.signers)
+	if regoInput == nil {
+		regoInput = map[string]interface{}{}
 	}
-	input[subjectFromCollectionKey] = entry
+	for k, v := range input {
+		regoInput[k] = v
+	}
 	typ := c.env.Statement.PredicateType
-	if err := EvaluateRegoPolicyForPredicateType(attestation.NewRawAttestation(typ, c.predicate), typ, ext.RegoPolicies, input); err != nil {
+	if err := EvaluateRegoPolicyForPredicateType(attestation.NewRawAttestation(typ, c.predicate), typ, ext.RegoPolicies, regoInput); err != nil {
 		if evaluationRefusal(err) != nil {
 			return nil, err
 		}
 		return err, nil
 	}
-	ok, known := reach[c.commit]
+	ok, known := reach.reachable[c.commit]
 	if !known {
 		var err error
 		if ok, err = vo.reachableFromMain(ctx, c.commit); err != nil {
 			return nil, fmt.Errorf("%w: is %s reachable from main: %w", ErrEvidenceUnavailable, c.commit, err)
 		}
-		reach[c.commit] = ok
+		reach.reachable[c.commit] = ok
 	}
 	if !ok {
 		return fmt.Errorf("the build's commit %s is not reachable from main", c.commit), nil
 	}
 	return nil, nil
+}
+
+// subjectFromRegoContext is what the external's rego reads besides the build:
+// the collection as input.collection and, with servedMain, the verifier's
+// answer as input.servedMain. With no rego nothing reads it and the verifier
+// is not asked. why names a collection that cannot be handed to the rego; an error
+// is a question the verifier could not answer.
+func subjectFromRegoContext(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, pc PassedCollection, reach sfAnswers) (input map[string]interface{}, why string, err error) {
+	// Every collection is held to the ambiguity refusal, read by a rego or not.
+	entry, _, ambiguous, skip := passedCollectionContext(pc, map[string]interface{}{}, ext.SubjectFrom.Step, nil)
+	if skip || ambiguous != nil {
+		return nil, fmt.Sprintf("the collection cannot be given to the external's rego: %v", ambiguous), nil
+	}
+	if len(ext.RegoPolicies) == 0 {
+		return nil, "", nil
+	}
+	input = map[string]interface{}{subjectFromCollectionKey: entry}
+	sm := ext.SubjectFrom.ServedMain
+	if sm == nil {
+		return input, "", nil
+	}
+	sha, _ := collectionString(pc, sm.Attestation, sm.Path)
+	served := false
+	if subjectFromCommitRe.MatchString(sha) {
+		var known bool
+		if served, known = reach.served[sha]; !known {
+			if served, err = vo.servedMain(ctx, sha); err != nil {
+				return nil, "", fmt.Errorf("%w: is %s a main the verifier served: %w", ErrEvidenceUnavailable, sha, err)
+			}
+			reach.served[sha] = served
+		}
+	}
+	// A malformed or absent main is answered not served; the rego decides.
+	input[servedMainContextKey] = map[string]interface{}{"main": sha, "served": served}
+	return input, "", nil
 }
 
 // subjectFromCollectionKey is where a SubjectFrom external's rego reads the
@@ -422,29 +519,38 @@ func subjectFromReasons(rejected []RejectedExternal) []string {
 
 // subjectFromKey reads the sha256 at sf.Path in pc's one sf.Attestation.
 func subjectFromKey(pc PassedCollection, sf SubjectFrom) (string, error) {
+	v, err := collectionString(pc, sf.Attestation, sf.Path)
+	if err != nil {
+		return "", err
+	}
+	if !subjectFromDigestRe.MatchString(v) {
+		return "", fmt.Errorf("%s %s is not 64 lower-case hex", sf.Attestation, sf.Path)
+	}
+	return v, nil
+}
+
+// collectionString reads the string at path in pc's one attestor of typ.
+func collectionString(pc PassedCollection, typ, path string) (string, error) {
 	coll, err := pc.hydratedCollection()
 	if err != nil {
 		return "", err
 	}
 	var found []attestation.Attestor
 	for _, a := range coll.Attestations {
-		if attestation.ResolveLegacyType(a.Type) == attestation.ResolveLegacyType(sf.Attestation) {
+		if attestation.ResolveLegacyType(a.Type) == attestation.ResolveLegacyType(typ) {
 			found = append(found, a.Attestation)
 		}
 	}
 	if len(found) != 1 {
-		return "", fmt.Errorf("the collection carries %d %s attestations, want exactly one", len(found), sf.Attestation)
+		return "", fmt.Errorf("the collection carries %d %s attestations, want exactly one", len(found), typ)
 	}
 	body, err := json.Marshal(found[0])
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", sf.Attestation, err)
+		return "", fmt.Errorf("read %s: %w", typ, err)
 	}
-	v, ok := jsonPath(body, strings.Split(sf.Path, "."))
+	v, ok := jsonPath(body, strings.Split(path, "."))
 	if !ok {
-		return "", fmt.Errorf("%s records no string at %s", sf.Attestation, sf.Path)
-	}
-	if !subjectFromDigestRe.MatchString(v) {
-		return "", fmt.Errorf("%s %s is not 64 lower-case hex", sf.Attestation, sf.Path)
+		return "", fmt.Errorf("%s records no string at %s", typ, path)
 	}
 	return v, nil
 }

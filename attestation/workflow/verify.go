@@ -74,6 +74,7 @@ type verifyOptions struct {
 	lazyWitness                  bool
 	commitBinding                string
 	reachableFromMain            policy.MainReachability
+	servedMain                   policy.ServedMain
 	classScope                   *policy.ClassScope
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
@@ -223,6 +224,16 @@ func VerifyWithReachableFromMain(f policy.MainReachability) VerifyOption {
 	}
 }
 
+// VerifyWithServedMain supplies policy.WithServedMain: whether a commit is a
+// main the caller served or holds. A subjectFrom external that declares
+// servedMain refuses to verify without it; like the reachability answer, it
+// is refused rather than dropped by an attestor that cannot take it.
+func VerifyWithServedMain(f policy.ServedMain) VerifyOption {
+	return func(vo *verifyOptions) {
+		vo.servedMain = f
+	}
+}
+
 // VerifyWithMaterialManifests supplies legacy manifests and modern inventories
 // to policy.WithMaterialManifests. Legacy digests bind compact JSON; modern
 // digests bind exact predicate bytes.
@@ -316,6 +327,13 @@ func applyOptionalVerifyCapabilities(att attestation.Attestor, vo *verifyOptions
 			return fmt.Errorf("policyverify attestor %T cannot take a main-reachability answer; refusing to verify without it", att)
 		}
 		rf.SetReachableFromMain(vo.reachableFromMain)
+	}
+	if vo.servedMain != nil {
+		sm, ok := att.(interface{ SetServedMain(policy.ServedMain) })
+		if !ok {
+			return fmt.Errorf("policyverify attestor %T cannot take a served-main answer; refusing to verify without it", att)
+		}
+		sm.SetServedMain(vo.servedMain)
 	}
 	cb, ok := att.(interface{ SetCommitBinding(string) })
 	if !ok {

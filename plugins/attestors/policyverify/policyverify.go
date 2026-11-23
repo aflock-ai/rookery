@@ -73,6 +73,7 @@ type Attestor struct {
 	lazyWitness        bool
 	commitBinding      string
 	reachableFromMain  policy.MainReachability
+	servedMain         policy.ServedMain
 	classScope         *policy.ClassScope
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
@@ -184,6 +185,12 @@ func (a *Attestor) SetCommitBinding(commit string) {
 // external requires (policy.WithReachableFromMain).
 func (a *Attestor) SetReachableFromMain(f policy.MainReachability) {
 	a.reachableFromMain = f
+}
+
+// SetServedMain supplies the served-main answer a subjectFrom external with
+// servedMain requires (policy.WithServedMain).
+func (a *Attestor) SetServedMain(f policy.ServedMain) {
+	a.servedMain = f
 }
 
 // SetClassScope supplies the review classes the change touches
@@ -384,6 +391,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	}
 	if a.reachableFromMain != nil {
 		opts = append(opts, policy.WithReachableFromMain(a.reachableFromMain))
+	}
+	if a.servedMain != nil {
+		opts = append(opts, policy.WithServedMain(a.servedMain))
 	}
 	if len(a.materialManifests) > 0 {
 		opts = append(opts, policy.WithMaterialManifests(a.materialManifests))

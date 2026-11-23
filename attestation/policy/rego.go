@@ -349,9 +349,13 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 		// nothing else. Engine-owned, so a predicate key cannot stand in.
 		in := map[string]interface{}{regoAttestationKey: attestorData, "signers": signers}
 		// A subjectFrom external's rego also reads the collection it is
-		// asked about (external_subject_from.go).
+		// asked about and the verifier's served-main answer
+		// (external_subject_from.go).
 		if collectionData != nil {
 			in["collection"] = collectionData
+		}
+		if served, ok := stepContext[0][servedMainContextKey]; ok {
+			in["servedMain"] = served
 		}
 		return in
 	}
@@ -367,8 +371,17 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	if collectionData != nil {
 		wrapped["collection"] = collectionData
 	}
+	// Engine-owned: the verifier's served-main answer for a subjectFrom
+	// external (external_subject_from.go). No predicate key can stand in.
+	if served, ok := stepContext[0][servedMainContextKey]; ok {
+		wrapped["servedMain"] = served
+	}
 	return wrapped
 }
+
+// servedMainContextKey carries a subjectFrom external's served-main answer
+// into its rego input as input.servedMain.
+const servedMainContextKey = "__servedMain__"
 
 // splitStepAndExternalContext separates the cross-step entries from the
 // external-attestation entry (stored under externalAttestationsContextKey) and
@@ -382,7 +395,7 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			}
 			continue
 		}
-		if k == preparedStepsContextKey || k == signersContextKey {
+		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey {
 			continue
 		}
 		if k == externalAttestationsContextKey {

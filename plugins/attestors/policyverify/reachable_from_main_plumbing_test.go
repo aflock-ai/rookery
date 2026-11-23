@@ -41,3 +41,19 @@ func TestAttestor_ReachableFromMainReachesTheEngine(t *testing.T) {
 		t.Fatalf("optionalVerifyOpts: %d options, want %d", got, before+1)
 	}
 }
+
+// The served-main answer reaches the engine the same way.
+func TestAttestor_ServedMainReachesTheEngine(t *testing.T) {
+	a := New()
+	before := len(a.optionalVerifyOpts())
+	var att any = a
+	sm, ok := att.(interface{ SetServedMain(policy.ServedMain) })
+	if !ok {
+		t.Fatal("*Attestor does not satisfy interface{ SetServedMain(policy.ServedMain) }; " +
+			"attestation/workflow/verify.go asserts exactly this shape")
+	}
+	sm.SetServedMain(func(context.Context, string) (bool, error) { return true, nil })
+	if got := len(a.optionalVerifyOpts()); got != before+1 {
+		t.Fatalf("optionalVerifyOpts: %d options, want %d", got, before+1)
+	}
+}

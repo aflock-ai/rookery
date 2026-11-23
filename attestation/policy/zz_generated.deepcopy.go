@@ -321,6 +321,10 @@ func (in *ExternalAttestation) DeepCopyInto(out *ExternalAttestation) {
 		in, out := &in.SubjectFrom, &out.SubjectFrom
 		*out = new(SubjectFrom)
 		**out = **in
+		if (*in).ServedMain != nil {
+			sm := *(*in).ServedMain
+			(*out).ServedMain = &sm
+		}
 	}
 }
 

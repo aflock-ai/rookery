@@ -189,3 +189,5 @@ open CilockEvaluators
 #print axioms SubjectFrom.rule2_mix_refused
 #print axioms SubjectFrom.verifyAll_order
 #print axioms SubjectFrom.strict_beside_lenient
+#print axioms SubjectFrom.no_externals_keep_the_step
+#print axioms SubjectFrom.served_error_refuses

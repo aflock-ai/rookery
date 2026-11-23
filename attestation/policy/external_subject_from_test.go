@@ -122,6 +122,9 @@ type sfRun struct {
 	reachable map[string]bool
 	reachErr  error
 	noReach   bool
+	served    map[string]bool
+	servedErr error
+	noServed  bool
 	lie       *lyingFinder
 	// extra verifiers the source accepts signatures from (not functionaries)
 	extra []*invFixture
@@ -149,6 +152,11 @@ func sfVerify(t *testing.T, scanner, builder *invFixture, r sfRun) (bool, map[st
 		src = *r.lie
 	}
 	opts := []VerifyOption{WithVerifiedSource(src), WithSubjectDigests([]string{sfCommit})}
+	if !r.noServed {
+		opts = append(opts, WithServedMain(func(_ context.Context, sha string) (bool, error) {
+			return r.served[sha], r.servedErr
+		}))
+	}
 	if !r.noReach {
 		opts = append(opts, WithReachableFromMain(func(_ context.Context, commit string) (bool, error) {
 			return r.reachable[commit], r.reachErr
@@ -456,4 +464,95 @@ func TestSubjectFromNamesEveryAdmittingBuild(t *testing.T) {
 	assert.False(t, pass)
 	require.Len(t, exts["main-build"].Rejected, 1)
 	assert.Equal(t, "build-1", exts["main-build"].Rejected[0].Envelope.Reference)
+}
+
+const (
+	sfServedMain = "3333333333333333333333333333333333333333"
+	sfStaleMain  = "4444444444444444444444444444444444444444"
+)
+
+// sfScanMain is a scan whose run records the main it ran against at scope.main.
+func sfScanMain(t *testing.T, f *invFixture, ref, main string) source.CollectionEnvelope {
+	t.Helper()
+	body := fmt.Sprintf(`{"exitcode":0,"scope":{"main":%q},"program":{"digest":{"sha256":%q}}}`, main, sfTrusted)
+	return invCollection(t, f, ref, "scan", []string{sfCommit}, map[string]string{sfRunType: body}, nil)
+}
+
+var sfServedRego = []RegoPolicy{{Name: "served", Module: []byte(`package sfserved
+deny[msg] {
+	not input.servedMain.served == true
+	msg := "the scan's main is not one the verifier served"
+}
+`)}}
+
+func sfServedPolicy(p *Policy) {
+	e := p.ExternalAttestations["main-build"]
+	sf := *e.SubjectFrom
+	sf.ServedMain = &EvidencePath{Attestation: sfRunType, Path: "scope.main"}
+	e.SubjectFrom, e.RegoPolicies = &sf, sfServedRego
+	p.ExternalAttestations["main-build"] = e
+}
+
+// The verifier's served-main answer reaches the external's rego for the
+// collection's own main, and the rego decides on it.
+func TestSubjectFromServedMainReachesTheRego(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	build := sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted})
+	run := func(main string, served map[string]bool) (bool, map[string]StepResult) {
+		pass, steps, _, err := sfVerify(t, scanner, builder, sfRun{edit: sfServedPolicy, served: served, reachable: map[string]bool{sfMain: true},
+			corpus: []source.CollectionEnvelope{sfScanMain(t, scanner, "scan-1", main), build}})
+		require.NoError(t, err)
+		return pass, steps
+	}
+	pass, steps := run(sfServedMain, map[string]bool{sfServedMain: true})
+	assert.True(t, pass, "steps %+v", steps)
+	pass, _ = run(sfStaleMain, map[string]bool{sfServedMain: true})
+	assert.False(t, pass, "a main the verifier did not serve")
+	pass, _ = run("main", map[string]bool{"main": true})
+	assert.False(t, pass, "a main that is not a commit is never asked about and never served")
+}
+
+func TestSubjectFromServedMainRefusesWhenItCannotAnswer(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	corpus := []source.CollectionEnvelope{sfScanMain(t, scanner, "scan-1", sfServedMain),
+		sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted})}
+	for name, r := range map[string]sfRun{
+		"no served-main answer": {corpus: corpus, noServed: true},
+		"served-main errs":      {corpus: corpus, servedErr: errors.New("ledger down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r.edit, r.reachable = sfServedPolicy, map[string]bool{sfMain: true}
+			pass, _, _, err := sfVerify(t, scanner, builder, r)
+			assert.False(t, pass)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrEvidenceUnavailable), "%v", err)
+		})
+	}
+}
+
+func TestSubjectFromServedMainValidate(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	p := sfPolicy(scanner, builder)
+	sfServedPolicy(&p)
+	require.NoError(t, p.Validate())
+	for name, m := range map[string]func(e *ExternalAttestation){
+		"no rego reads it":    func(e *ExternalAttestation) { e.RegoPolicies = nil },
+		"undotted path":       func(e *ExternalAttestation) { e.SubjectFrom.ServedMain.Path = "main" },
+		"unrequired attestor": func(e *ExternalAttestation) { e.SubjectFrom.ServedMain.Attestation = "x" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := sfPolicy(scanner, builder)
+			sfServedPolicy(&p)
+			e := p.ExternalAttestations["main-build"]
+			sf := *e.SubjectFrom
+			sm := *sf.ServedMain
+			sf.ServedMain = &sm
+			e.SubjectFrom = &sf
+			m(&e)
+			p.ExternalAttestations["main-build"] = e
+			err := p.Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "servedMain")
+		})
+	}
 }

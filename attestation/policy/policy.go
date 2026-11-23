@@ -258,6 +258,10 @@ type verifyOptions struct {
 	// every SubjectFrom external (WithReachableFromMain).
 	reachableFromMain MainReachability
 
+	// servedMain answers a SubjectFrom external's servedMain; nil refuses
+	// every one that declares it (WithServedMain).
+	servedMain ServedMain
+
 	// gateMemo, set by verifySteps for an attestationsFrom policy, replays gate
 	// verdicts across fixed-point rounds; stepGate is that memo scoped to the
 	// step and context currently being gated (withStepGate). Both nil means
