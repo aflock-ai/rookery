@@ -50,6 +50,8 @@ func TestPolicyHelpStatesTheContractsAuthorsHit(t *testing.T) {
 			[]string{"{attestations, name, reference, tsaTime}", "NO signer"}},
 		{"11 nested VSA", "policy guide --topic chain", guideTopicChain,
 			[]string{"childPolicyDigest", "commitSubject", "admitFailedVerdicts"}},
+		{"12 evidence-keyed external", "policy guide --topic chain", guideTopicChain,
+			[]string{"subjectFrom", "per collection", "reachable from main"}},
 		{"5 engine-owned fields", "policy input --help", PolicyInputCmd().Long,
 			[]string{"input.collection.tsaTime", "input.steps.<step>.collections[]", "No signer"}},
 		{"8 vsa subject", "verify --vsa-outfile", flag("vsa-outfile"),

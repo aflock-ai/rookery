@@ -5,6 +5,7 @@ import CilockEvaluators.Gate
 import CilockEvaluators.Vsa
 import CilockEvaluators.Verdict
 import CilockEvaluators.Nested
+import CilockEvaluators.SubjectFrom
 import CilockEvaluators.Holdout
 import CilockEvaluators.Seeded.Proofs
 import CilockEvaluators.Audit

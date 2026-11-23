@@ -18,6 +18,8 @@ proves when a later verification consumes it. It covers:
   combine per attestor, per required type, and per collection.
 - **External attestations.** The envelope gate and the external result
   (`policy.go`), plus the verify aggregation `VerifyWithExternals`.
+- **Externals keyed by evidence** (`subjectFrom`, `external_subject_from.go`):
+  per-collection admission after the steps.
 - **VSAs.** Emission (`plugins/attestors/policyverify`) and consumption as an
   external attestation (`plugins/attestors/vsa`).
 
@@ -52,6 +54,7 @@ core axioms (`propext`, `Quot.sound`, `Classical.choice`). There is no
 | `Vsa.lean` | VSA emission and consumption, `Assumptions`, **`accepts_default_passed`**, **`vsa_default_policy_sound`**, **`vsa_exact_policy_sound`**, `vsa_non_amplification`, `vsa_default_non_amplification`, and the non-vacuity `Witness` section. |
 | `Verdict.lean` | Failure verdicts: deny reasons over the error tree (`denies`), no-verdict failures and the `cilock verify` exit code (`noVerdict_exits_two`, `failure_never_zero`), `first_denied_drops_the_rest`; reading a VSA's stepResults (`passed_vsa_no_denials`, `denied_reads_failed`). |
 | `Nested.lean` | Nested externals (`childPolicyDigest`, `timestampConstraint`): the newest admitted child VSA decides, at its signed time. **`latest_sound`**, **`parent_sound`**, `admit_time_is_signed`; `tsa_ordering_restamp_passes` refutes ordering by TSA time. |
+| `SubjectFrom.lean` | Externals keyed by evidence (`subjectFrom`): decided per passed collection of a step, by a build admitted for that collection's own key. **`sound`**; `mix_refused` against `naive_admits_mix` (the once-per-release reading admits a clean untrusted scan beside a failing trusted one); `untrusted_builds_refused`; `no_reach_refuses` and `source_error_refuses` (a refusal, never a verdict). |
 | `Holdout.lean` | Predictions for four real test fixtures (below). |
 | `Oracle.lean`, `OracleMain.lean` | The model as an executable (`cilock-evaluators-oracle`) for differential testing. |
 | `Seeded/Json.lean`, `Seeded/Rules.lean` | The seeded Rego rules of `cilock policy` (`cilock/cli/policy_rules.go`), one function per rule over a JSON value type, following the Rego text rule by rule, including the total accessor `field()`, the unguarded `object.get` the tracing rules use (`oget`: a type error on a non-object, which StrictBuiltinErrors makes a refusal) and Rego's undefined-is-deny reading. |

@@ -104,7 +104,7 @@ theorem truncate_le (st : State) : State.le (truncate st) st := by
     A step's stream stops at its first passing candidate (`take 1`); when the
     verify does not settle on those witnesses the demand valve re-runs the
     truncated steps exhaustively, i.e. the eager result.
-    -- cite: attestation/policy/lazy.go:83-162 sha256:d94cfec424506893542e91f08bb83fd2e6c7970975fd9afbbd98a1bd0adc5b91
+    -- cite: attestation/policy/lazy.go:83-166 sha256:6f30df670083bc72aefd23c1ff2065cad69ac591993e2867a3b39683d7c8f996
     -/
 def verifyLazy (rego : Rego) (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options)
     (canonical : Bool) (E : List Envelope) : Bool :=

@@ -404,6 +404,11 @@ prefix, e.g. https://pushgate.dev/v0.1/commithash:; attestation/policy/step.go E
 cilock verify --subjects sha1:<sha> writes is named sha1:<sha>, so commitSubject does not match it.
 cilock verify signs a FAILED VSA too, so a VSA external refuses any verificationResult but PASSED before its rego
 runs; set "admitFailedVerdicts": true on the external only when its rego must see FAILED children.
+To require that the program each collection of a step ran was built by a trusted build, declare a required
+collection-type external with subjectFrom {step, attestation, path, collection, product} (e.g. command-run,
+program.digest.sha256, the build's step name, its product path): it is judged after the steps, per collection,
+and a collection whose digest no signed build records as that product, from a commit the verifier answers
+reachable from main, is rejected. cilock verify has no reachability answer, so it refuses such a policy.
 Add a chained step: cilock policy template -p <draft> --add-step test-built --goal tests --artifacts-from app-build
 Record producers first: a step's artifactsFrom and attestationsFrom read evidence its upstream already recorded.`
 

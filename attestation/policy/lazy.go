@@ -92,7 +92,11 @@ func WithLazyStepSatisfaction(enabled bool) VerifyOption {
 // exclusion lives in verifyStepStreamed, next to the tracker it is about, and
 // the per-step demand exclusion lives in the depth loop.
 func (p Policy) lazyWitnessEligible(vo *verifyOptions) bool {
+	// A SubjectFrom external drops passed collections after the steps, so a
+	// step that stopped at its first pass could lose its only witness while
+	// an unexamined collection would have held.
 	return vo.lazyStepSatisfaction &&
+		!p.hasSubjectFrom() &&
 		p.searchExpansionIsMonotone() &&
 		sourceHasCanonicalOrder(vo.verifiedSource)
 }

@@ -805,6 +805,12 @@ func TestOnlyTheDiagnosticIssuesAnUnfilteredSearch(t *testing.T) {
 				"%s issues an UNFILTERED %s — only the bounded diagnostic walk may do that", s.fn, s.method)
 			continue
 		}
+		// subjectFromSearch searches the build roots the producer index named
+		// for one digest; it returns before searching when there are none, so
+		// its search is filtered too (external_subject_from.go).
+		if s.fn == "subjectFromSearch" && s.digestArg == "seeds" {
+			continue
+		}
 		assert.Equal(t, "subjectDigests", s.digestArg,
 			"%s.%s passes an unexpected digest argument %q; verification searches must pass vo.subjectDigests",
 			s.fn, s.method, s.digestArg)

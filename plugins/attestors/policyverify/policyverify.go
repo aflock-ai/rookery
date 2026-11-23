@@ -72,6 +72,7 @@ type Attestor struct {
 	maxSubjectFanout   int
 	lazyWitness        bool
 	commitBinding      string
+	reachableFromMain  policy.MainReachability
 	classScope         *policy.ClassScope
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
@@ -177,6 +178,12 @@ func (a *Attestor) SetLazyWitness(enabled bool) {
 // whose subject is not a commit.
 func (a *Attestor) SetCommitBinding(commit string) {
 	a.commitBinding = commit
+}
+
+// SetReachableFromMain supplies the main-reachability answer a subjectFrom
+// external requires (policy.WithReachableFromMain).
+func (a *Attestor) SetReachableFromMain(f policy.MainReachability) {
+	a.reachableFromMain = f
 }
 
 // SetClassScope supplies the review classes the change touches
@@ -374,6 +381,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	}
 	if a.commitBinding != "" {
 		opts = append(opts, policy.WithCommitBinding(a.commitBinding))
+	}
+	if a.reachableFromMain != nil {
+		opts = append(opts, policy.WithReachableFromMain(a.reachableFromMain))
 	}
 	if len(a.materialManifests) > 0 {
 		opts = append(opts, policy.WithMaterialManifests(a.materialManifests))

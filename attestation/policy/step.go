@@ -207,6 +207,12 @@ type ExternalAttestation struct {
 	// cannot read it there; it reads it from the certificate the functionary
 	// check accepted. Off (the default) keeps the bare-predicate input.
 	SignerInput bool `json:"signerInput,omitempty" jsonschema:"title=Signer Input,description=When true the external's Rego input is {attestation, signers}: the bare predicate plus the verified facts (emails, uris, assurance level) of each functionary-matched signer"`
+
+	// SubjectFrom keys this external by evidence instead of the verify's
+	// subjects: it is evaluated after the steps, once per passed collection
+	// of SubjectFrom.Step, and a collection whose recorded digest no
+	// candidate admits is rejected (external_subject_from.go).
+	SubjectFrom *SubjectFrom `json:"subjectFrom,omitempty" jsonschema:"title=Subject From,description=Key this external by a sha256 each passed collection of a step recorded; a collection with no admitting build is rejected"`
 }
 
 // UnmarshalJSON applies the documented default for Required: when the "required"
@@ -607,6 +613,9 @@ type ExternalResult struct {
 	Rejected []RejectedExternal
 	Unbound  []RejectedExternal `json:"Unbound,omitempty"`
 	Skipped  bool
+	// Admitted lists, for a SubjectFrom external, the candidate that
+	// admitted each collection of its step.
+	Admitted []SubjectFromAdmission `json:"Admitted,omitempty"`
 }
 
 // PassedExternal holds an external attestation envelope that passed

@@ -8,6 +8,7 @@ import CilockEvaluators.Holdout
 import CilockEvaluators.Seeded.Proofs
 import CilockEvaluators.Verdict
 import CilockEvaluators.Nested
+import CilockEvaluators.SubjectFrom
 
 open CilockEvaluators
 
@@ -176,3 +177,12 @@ open CilockEvaluators
 #print axioms Nested.forward_dated_never_decides
 #print axioms Nested.nested_closes_holes
 #print axioms Nested.tsa_ordering_restamp_passes
+-- Externals keyed by evidence (subjectFrom)
+#print axioms SubjectFrom.judge_admitted
+#print axioms SubjectFrom.sound
+#print axioms SubjectFrom.no_reach_refuses
+#print axioms SubjectFrom.source_error_refuses
+#print axioms SubjectFrom.naive_admits_mix
+#print axioms SubjectFrom.mix_refused
+#print axioms SubjectFrom.trusted_scan_passes
+#print axioms SubjectFrom.untrusted_builds_refused

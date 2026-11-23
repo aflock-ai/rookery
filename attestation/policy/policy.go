@@ -254,6 +254,10 @@ type verifyOptions struct {
 	// bound to. Empty is the unbound zero value; see WithCommitBinding.
 	commitBinding string
 
+	// reachableFromMain answers a SubjectFrom candidate's commit; nil refuses
+	// every SubjectFrom external (WithReachableFromMain).
+	reachableFromMain MainReachability
+
 	// gateMemo, set by verifySteps for an attestationsFrom policy, replays gate
 	// verdicts across fixed-point rounds; stepGate is that memo scoped to the
 	// step and context currently being gated (withStepGate). Both nil means
@@ -581,6 +585,9 @@ func (p Policy) Validate() error { //nolint:gocognit,gocyclo
 	if err := p.validateExternalAiPolicies(); err != nil {
 		return err
 	}
+	if err := p.validateSubjectFrom(); err != nil {
+		return err
+	}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		warnURIGlobMissingRef(fmt.Sprintf("external attestation %q", name), p.ExternalAttestations[name].Functionaries)
 	}
@@ -802,6 +809,12 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 		return false, stepResults, externalResults, ctxErr
 	}
 	if err != nil {
+		return false, stepResults, externalResults, err
+	}
+	// Externals keyed by evidence hold each passed collection of their step
+	// (external_subject_from.go). Validate refused any step that reads such a
+	// step, so no verdict above was judged on a collection this drops.
+	if err := p.applySubjectFrom(ctx, vo, trustBundles, stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
 	}
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
@@ -1923,6 +1936,10 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 	// and a map range named a different one on every run.
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		ext := p.ExternalAttestations[name]
+		if ext.SubjectFrom != nil {
+			// Keyed by evidence: decided after the steps (applySubjectFrom).
+			continue
+		}
 		er := ExternalResult{Name: name}
 		// Nested semantics (external_latest.go): admitted candidates, latest decides.
 		var cands []latestCandidate

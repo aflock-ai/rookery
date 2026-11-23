@@ -73,6 +73,7 @@ type verifyOptions struct {
 	maxSubjectFanout             int
 	lazyWitness                  bool
 	commitBinding                string
+	reachableFromMain            policy.MainReachability
 	classScope                   *policy.ClassScope
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
@@ -211,6 +212,17 @@ func VerifyWithCommitBinding(commit string) VerifyOption {
 	}
 }
 
+// VerifyWithReachableFromMain supplies policy.WithReachableFromMain: whether a
+// commit is reachable from main as the caller holds it. A policy with a
+// subjectFrom external refuses to verify without it. Like a commit binding,
+// a non-nil answer is refused rather than dropped when the policyverify
+// attestor cannot take it.
+func VerifyWithReachableFromMain(f policy.MainReachability) VerifyOption {
+	return func(vo *verifyOptions) {
+		vo.reachableFromMain = f
+	}
+}
+
 // VerifyWithMaterialManifests supplies legacy manifests and modern inventories
 // to policy.WithMaterialManifests. Legacy digests bind compact JSON; modern
 // digests bind exact predicate bytes.
@@ -297,6 +309,13 @@ func applyOptionalVerifyCapabilities(att attestation.Attestor, vo *verifyOptions
 			return fmt.Errorf("policyverify attestor %T cannot take a class scope; refusing to verify without it", att)
 		}
 		cs.SetClassScope(*vo.classScope)
+	}
+	if vo.reachableFromMain != nil {
+		rf, ok := att.(interface{ SetReachableFromMain(policy.MainReachability) })
+		if !ok {
+			return fmt.Errorf("policyverify attestor %T cannot take a main-reachability answer; refusing to verify without it", att)
+		}
+		rf.SetReachableFromMain(vo.reachableFromMain)
 	}
 	cb, ok := att.(interface{ SetCommitBinding(string) })
 	if !ok {

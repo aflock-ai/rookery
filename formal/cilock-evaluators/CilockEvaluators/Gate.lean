@@ -2,7 +2,7 @@
 -- cite: attestation/policy/policy.go:1945-2097 sha256:e4e1990e80ea08f56ee7095a4c2cea689d25b9615e06f1fb6d423ec0669ef5a3
 -- cite: attestation/policy/policy.go:2111-2152 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:729-863 sha256:040f2ca90351d74b9ce1b0e9ed3ed88feebd53f9dbeca6820d918cae3ac4126b
+-- cite: attestation/policy/policy.go:742-882 sha256:7167fcb07d8691c5ae01fd267669efb5e973808d94d2366e4f96dd94f92d4386
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1901-2155 sha256:7195b997fb7f9dfd99a7e215e535fd9defd3963984458fa7917c7a3bf55710e2
+-- cite: attestation/policy/policy.go:1914-2172 sha256:0b311063ea470f43e4a59ba4082809acde2e854a24420bd7bb40833e1eafe5c3
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
@@ -323,7 +323,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:729-863 sha256:040f2ca90351d74b9ce1b0e9ed3ed88feebd53f9dbeca6820d918cae3ac4126b
+-- cite: attestation/policy/policy.go:742-882 sha256:7167fcb07d8691c5ae01fd267669efb5e973808d94d2366e4f96dd94f92d4386
 /-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
