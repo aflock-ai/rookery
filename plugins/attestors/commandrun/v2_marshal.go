@@ -561,11 +561,12 @@ type V02Predicate struct {
 	Cmd         []string        `json:"cmd,omitempty"`
 	// ExitCode is ALWAYS recorded, deliberately without omitempty.
 	//
-	// omitempty on an int drops ZERO — which is precisely the success case, and
-	// the only case that ever reaches this marshaller: a non-zero exit fails
-	// the attestor outright ("attestor command-run failed: exit status 3") and
-	// produces no attestation at all. Between the two, the exit status was
-	// never written to the wire under ANY outcome.
+	// omitempty on an int drops ZERO, which is precisely the success case.
+	// When this was written it was also the only case that reached this
+	// marshaller: a non-zero exit failed the attestor outright and produced no
+	// attestation at all. Between the two, the exit status was never written to
+	// the wire under ANY outcome. A non-zero exit is now kept and signed as
+	// evidence (nonzero_exit_evidence_test.go), so both reach this marshaller.
 	//
 	// Verified against cilock 3.1.3 before the change: a real successful
 	// attestation body carried keys _meta, cmd, comms, digests, paths,
@@ -1103,9 +1104,9 @@ func marshalV02Sections(p *V02Predicate, processes any) ([]byte, *V02Predicate, 
 		{"processes", processes, true},
 		{"closeWrites", p.CloseWrites, len(p.CloseWrites) > 0},
 		{"cmd", p.Cmd, len(p.Cmd) > 0},
-		// ALWAYS emitted, including zero. Zero is the only value that ever
-		// reaches here — a non-zero exit fails the attestor and produces no
-		// attestation at all — so gating on non-zero meant the field never
+		// ALWAYS emitted, including zero. Zero was once the only value that
+		// reached here (a non-zero exit produced no attestation; it is now
+		// signed as evidence), so gating on non-zero meant the field never
 		// shipped under ANY outcome, and every consumer was left inferring
 		// success from the attestation merely existing. Stating what was
 		// observed is the entire point of an attestation.

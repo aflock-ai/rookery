@@ -29,6 +29,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,6 +55,14 @@ func parseFlagsCapturingNotices(t *testing.T, cmd *cobra.Command, args ...string
 	cmd.Flags().SetOutput(&notices)
 	require.NoError(t, cmd.ParseFlags(args))
 	return notices.String()
+}
+
+// pflag takes the first backticked text in a usage string as the value
+// placeholder, so a backticked example in --format's usage rendered as
+// `--format if cilock verify ...; then` in --help.
+func TestVerifyFormatHelpPlaceholderIsString(t *testing.T) {
+	name, _ := pflag.UnquoteUsage(VerifyCmd().Flags().Lookup("format"))
+	require.Equal(t, "string", name)
 }
 
 func TestVerifyShortOIsADeprecatedAliasForFormat(t *testing.T) {

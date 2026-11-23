@@ -70,3 +70,16 @@ expect:
     - "jwt.claims.iat"
     - "jwt.claims.exp"
     - "jwt.verifiedBy.jwksUrl"
+    # The six instance fields below are zeroed for a different reason: the
+    # recorded producer read them from the google claim itself, but a real token
+    # nests them under google.compute_engine, so the signed recording has them
+    # empty while the corrected producer fills them. They are not volatile.
+    # TestAttestReadsComputeEngineClaimsFromARealToken (gcp-iit_test.go) checks
+    # each one against the verified token's own google.compute_engine claim, so
+    # no project or host literal is spelled out here.
+    - "project_id"
+    - "project_number"
+    - "zone"
+    - "instance_id"
+    - "instance_hostname"
+    - "instance_creation_timestamp"

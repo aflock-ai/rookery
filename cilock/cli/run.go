@@ -703,7 +703,8 @@ Evidence defaults:
 Exit-code policy (finding #221):
   Attestor errors are split into two classes:
 
-  Fatal (exit 1, logged under "Errors:")
+  Fatal (exit 70, or the wrapped command's own exit code when it exited
+  non-zero; logged under "Errors:")
     - signer failure
     - command exited non-zero
     - --trace requested on a platform that doesn't support tracing
@@ -1341,7 +1342,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	// after writing all output files. Soft attestor errors (sbom found no
 	// SBOM file, etc.) are demoted to warnings and the process exits 0;
 	// only contract violations (signer failure, tracing unsupported,
-	// command exit, etc.) propagate to exit 1. See finding #221.
+	// command exit, etc.) propagate to a non-zero exit (exit_codes.go). See finding #221.
 	runErr = errors.Join(storageErr, attestorErr)
 	// The wrapped command's own exit code is the process's (exit_codes.go): CI fails the step the way the build did.
 	if runErr != nil && summary.WrappedCommand != nil && summary.WrappedCommand.ExitCode > 0 {
@@ -2605,7 +2606,7 @@ func softenDefaultGitWithoutRepo(runErr error, attestationsDefaulted bool) error
 // classifyAttestorRunError splits a workflow.Run error into the two classes
 // finding #221 calls for: soft (attestor had nothing to do — exit 0,
 // warn-level log under a "Warnings:" header) and fatal (contract violation —
-// exit 1, error-level log under an "Errors:" header).
+// non-zero exit, error-level log under an "Errors:" header).
 //
 // When the deferred error is NOT a *workflow.AttestorRunErrors (e.g. a
 // signer or sidecar error returned earlier in the run pipeline), the error

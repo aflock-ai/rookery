@@ -106,3 +106,12 @@ func TestExitTableIsTheDecidedOne(t *testing.T) {
 	}
 	require.Equal(t, 1, strings.Count(stdout, "usage error\n"), "each row once")
 }
+
+// TestRunHelpStatesTheRealFatalExit: `cilock run --help` must not promise
+// exit 1 for a fatal attestor error. A cilock failure exits 70 and a failed
+// wrapped command passes its own code through (exitCodeFor).
+func TestRunHelpStatesTheRealFatalExit(t *testing.T) {
+	long := RunCmd().Long
+	require.NotContains(t, long, "Fatal (exit 1")
+	require.Contains(t, long, fmt.Sprintf("exit %d", exitFailure))
+}

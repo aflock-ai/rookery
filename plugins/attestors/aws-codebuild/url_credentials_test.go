@@ -97,3 +97,28 @@ func isolateAWSCredentials(t *testing.T) {
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 }
+
+// BatchGetBuilds takes the build ID as CODEBUILD_BUILD_ID spells it,
+// <project>:<uuid> (the AWS CLI reference example: batch-get-builds --ids
+// codebuild-demo-project:e9c4f4df-...). The uuid alone names no build.
+func TestBuildDetailsAsksForTheFullBuildID(t *testing.T) {
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		asked = in.IDs
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		_, _ = w.Write([]byte(`{"builds":[{"id":"my-project:0b1c2d3e"}]}`))
+	}))
+	defer srv.Close()
+	a := &Attestor{BuildInfo: BuildInfo{BuildID: "my-project:0b1c2d3e"}, awsConfig: aws.Config{
+		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), Retryer: func() aws.Retryer { return aws.NopRetryer{} },
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "example"}, nil
+		}),
+	}}
+	require.NoError(t, a.getBuildDetails())
+	assert.Equal(t, []string{"my-project:0b1c2d3e"}, asked)
+}

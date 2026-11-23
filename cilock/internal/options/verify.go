@@ -639,7 +639,7 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 		"How to report the verdict. 'text' (default) prints human-readable evidence + the matched-subject "+
 			"binding line to stderr. 'json' additionally emits a single machine-readable verdict object "+
 			"{passed, step, matchedSubject, slsaLevel} to stdout so a CI gate can branch without parsing logs. "+
-			"Branch on cilock's EXIT CODE, never on grepped output: `if cilock verify ...; then`. Piping to "+
+			"Branch on cilock's EXIT CODE, never on grepped output: 'if cilock verify ...; then'. Piping to "+
 			"tail/grep replaces the exit code with the pipe's and masks a verification failure.")
 	// -o is an output PATH on every other command (run, sign, bundle create,
 	// policy draft/from-bundles/from-commit). Here it selected a format, so

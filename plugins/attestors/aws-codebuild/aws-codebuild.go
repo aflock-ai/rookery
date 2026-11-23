@@ -208,13 +208,12 @@ func projectNameFromARN(arn string) string {
 func (a *Attestor) getBuildDetails() error {
 	ctx := context.Background()
 
-	// Extract the build ID without the project name prefix
-	// e.g., project-name:build-id -> build-id
-	buildIDParts := strings.Split(a.BuildInfo.BuildID, ":")
-	if len(buildIDParts) != 2 {
+	// BatchGetBuilds takes the whole ID, project-name:build-uuid, as
+	// CODEBUILD_BUILD_ID spells it; the uuid alone names no build.
+	if len(strings.Split(a.BuildInfo.BuildID, ":")) != 2 {
 		return fmt.Errorf("invalid CODEBUILD_BUILD_ID format: %s", a.BuildInfo.BuildID)
 	}
-	buildID := buildIDParts[1]
+	buildID := a.BuildInfo.BuildID
 
 	svc := codebuild.NewFromConfig(a.awsConfig)
 	input := &codebuild.BatchGetBuildsInput{

@@ -17,11 +17,13 @@ package gcpiit
 import (
 	"crypto"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -149,49 +151,63 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 		a.isWorkloadIdentity = true
 	}
 
-	if !a.isWorkloadIdentity { //nolint:nestif // GCP claim extraction requires nested checks
+	if !a.isWorkloadIdentity {
 		googClaim, ok := a.JWT.Claims["google"].(map[string]interface{})
 		if !ok {
 			return fmt.Errorf("unexpected type for google claim")
 		}
-
-		if v, ok := googClaim["project_id"].(string); ok {
-			a.ProjectID = v
-		}
-		if v, ok := googClaim["project_number"].(string); ok {
-			a.ProjectNumber = v
-		}
-		if v, ok := googClaim["zone"].(string); ok {
-			a.InstanceZone = v
-		}
-		if v, ok := googClaim["instance_id"].(string); ok {
-			a.InstanceID = v
-		}
-		if v, ok := googClaim["instance_name"].(string); ok {
-			a.InstanceHostname = v
-		}
-		if v, ok := googClaim["instance_creation_timestamp"].(string); ok {
-			a.InstanceCreationTimestamp = v
-		}
-		if v, ok := googClaim["instance_confidentiality"].(string); ok {
-			a.InstanceConfidentiality = v
-		}
-
-		switch v := googClaim["licence_id"].(type) {
-		case []string:
-			a.LicenceID = v
-		case []interface{}:
-			for _, item := range v {
-				if s, ok := item.(string); ok {
-					a.LicenceID = append(a.LicenceID, s)
-				}
-			}
-		}
+		a.setFromGoogleClaim(googClaim)
 	} else {
 		a.getInstanceData()
 	}
 
 	return nil
+}
+
+// setFromGoogleClaim reads the instance claims of a full-format GCE identity
+// token. Google nests them under google.compute_engine, with project_number
+// and instance_creation_timestamp as JSON numbers and the license IDs (sent
+// only with licenses=TRUE) as license_id. A google claim without that block is
+// read as-is.
+func (a *Attestor) setFromGoogleClaim(googClaim map[string]interface{}) {
+	if ce, ok := googClaim["compute_engine"].(map[string]interface{}); ok {
+		googClaim = ce
+	}
+	a.ProjectID = claimString(googClaim["project_id"])
+	a.ProjectNumber = claimString(googClaim["project_number"])
+	a.InstanceZone = claimString(googClaim["zone"])
+	a.InstanceID = claimString(googClaim["instance_id"])
+	a.InstanceHostname = claimString(googClaim["instance_name"])
+	a.InstanceCreationTimestamp = claimString(googClaim["instance_creation_timestamp"])
+	a.InstanceConfidentiality = claimString(googClaim["instance_confidentiality"])
+
+	licenses := googClaim["license_id"]
+	if licenses == nil {
+		licenses = googClaim["licence_id"]
+	}
+	switch v := licenses.(type) {
+	case []string:
+		a.LicenceID = v
+	case []interface{}:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				a.LicenceID = append(a.LicenceID, s)
+			}
+		}
+	}
+}
+
+// claimString renders a string or numeric JWT claim; any other type is "".
+func claimString(v interface{}) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case json.Number:
+		return t.String()
+	}
+	return ""
 }
 
 func (a *Attestor) getInstanceData() {

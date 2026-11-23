@@ -1423,7 +1423,7 @@
       "registered": true,
       "has_contract": false,
       "applies_when": {
-        "pre": "any_of(argv_prefix:[go build], argv_prefix:[go install], argv_regex:^(\\S*/)?go -C(=| )\\S+ (build|install)( |$))"
+        "pre": "any_of(argv_prefix:[go build], argv_prefix:[go install], argv_regex:^(\\S*/)?go -C(=| )\\S+ (build|install)( |$), file_exists:go.mod)"
       },
       "detection": {
         "pre": {
@@ -1442,6 +1442,9 @@
             },
             {
               "argv_regex": "^(\\S*/)?go -C(=| )\\S+ (build|install)( |$)"
+            },
+            {
+              "file_exists": "go.mod"
             }
           ]
         }

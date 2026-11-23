@@ -750,11 +750,14 @@ func (c *ghClient) fetchReviews(ctx context.Context, repo, prNum string) ([]Revi
 // ---- GitHub API DTOs ----
 
 type ghPull struct {
-	Number  int    `json:"number"`
-	State   string `json:"state"`
-	Merged  bool   `json:"merged"`
-	HTMLURL string `json:"html_url"`
-	Head    struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Merged bool   `json:"merged"`
+	// MergedAt is the only merge signal the commit-to-PR list endpoint
+	// returns (pull-request-simple has no merged boolean).
+	MergedAt *string `json:"merged_at"`
+	HTMLURL  string  `json:"html_url"`
+	Head     struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	Base struct {
@@ -763,7 +766,7 @@ type ghPull struct {
 }
 
 func (p ghPull) mergedOrState() string {
-	if p.Merged {
+	if p.Merged || p.MergedAt != nil && *p.MergedAt != "" {
 		return "merged"
 	}
 	return p.State

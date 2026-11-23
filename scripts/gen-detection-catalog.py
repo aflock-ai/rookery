@@ -780,11 +780,14 @@ ENTRIES: list[tuple[str, dict]] = [
                       license="BSD-3-Clause", vendor="Google / Go Authors"),
         # `go build` and `go install` both produce binaries with embedded
         # BuildInfo. `go run` is intentionally out of scope — it doesn't
-        # persist a binary worth attesting.
+        # persist a binary worth attesting. go.mod mirrors the go-build
+        # plugin's detector.yaml, which this entry shadows (the catalog
+        # registers first): a build wrapped by make never shows `go build`.
         match=dict(any_of=[
             dict(argv_prefix=["go", "build"]),
             dict(argv_prefix=["go", "install"]),
             dict(argv_regex=r"^(\S*/)?go -C(=| )\S+ (build|install)( |$)"),
+            dict(file_exists="go.mod"),
         ]),
         recommended_trace="light",
         on_match="go build/install observed. The go-build attestor captures BuildInfo (module graph + vcs.revision + build settings) and persists a .gobuild.json sidecar next to each binary so the evidence survives strip(1)."

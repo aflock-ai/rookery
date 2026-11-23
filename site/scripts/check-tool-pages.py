@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """
 Check that every docs/tools/*.md page (except index.md) follows the template
-documented in TOOL_PAGES.md. Run from the repo root; exits 1 on any violation.
+documented in TOOL_PAGES.md. Runs from any directory; exits 1 on any violation.
 """
 import re, os, sys
+
+SITE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def attestor_page_exists(stem):
+    """True when docs/attestors has a page for this tool (linkerd.md -> linkerd-check.mdx)."""
+    return any(a.split('.')[0].startswith(stem) for a in os.listdir(os.path.join(SITE, 'docs/attestors')))
 
 def has_frontmatter_field(text, field):
     m = re.match(r'---\n(.*?)\n---', text, re.DOTALL)
@@ -28,7 +34,6 @@ checks = [
     ('## Validate it locally',  lambda t: bool(re.search(r'^##\s+Validate it locally', t, re.MULTILINE)) and 'jq' in t),
     ('## FAQ',                  lambda t: bool(re.search(r'^##\s+(FAQ|Frequently asked questions)', t, re.MULTILINE))),
     ('## See also',             lambda t: bool(re.search(r'^##\s+See also', t, re.MULTILINE))),
-    ('matching attestor link',  lambda t: '../attestors/' in t),
     ('examples-repo link',      lambda t: 'attestor-compliance-examples' in t),
     ('NO cp antipattern',       lambda t: not has_real_antipattern(t)),
     ('NO --workingdir flag',    lambda t: '--workingdir' not in t),
@@ -36,12 +41,15 @@ checks = [
 ]
 
 failures = 0
-for f in sorted(os.listdir('docs/tools')):
+for f in sorted(os.listdir(os.path.join(SITE, 'docs/tools'))):
     if not f.endswith('.md') or f == 'index.md':
         continue
-    with open(f'docs/tools/{f}') as fp:
+    with open(os.path.join(SITE, 'docs/tools', f)) as fp:
         t = fp.read()
     fails = [name for name, fn in checks if not fn(t)]
+    # A tool whose attestor has no page yet (falco) cannot link one.
+    if '../attestors/' not in t and attestor_page_exists(f[:-len('.md')]):
+        fails.append('matching attestor link')
     if fails:
         print(f'FAIL  docs/tools/{f}')
         for fail in fails:

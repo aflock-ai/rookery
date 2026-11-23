@@ -15,7 +15,15 @@
 package gcpiit
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -214,4 +222,68 @@ func TestAttestFailsOutsideGCP(t *testing.T) {
 
 	err = a.Attest(ctx)
 	assert.Error(t, err, "Attest should fail when GCP metadata server is unreachable")
+}
+
+// A real GCE identity token (testdata/fixtures/gce-vm, minted on a VM) nests
+// the instance claims under google.compute_engine, with project_number and
+// instance_creation_timestamp as JSON numbers. Reading them from the google
+// claim itself left every field, and so every subject, empty.
+func TestAttestReadsComputeEngineClaimsFromARealToken(t *testing.T) {
+	token, err := os.ReadFile("testdata/fixtures/gce-vm/identity-token")
+	require.NoError(t, err)
+	jwks, err := os.ReadFile("testdata/fixtures/gce-vm/gcp-jwks.json")
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jwks" {
+			_, _ = w.Write(jwks)
+			return
+		}
+		_, _ = w.Write(token)
+	}))
+	defer srv.Close()
+	t.Setenv("GCE_METADATA_HOST", srv.URL)
+	t.Setenv("WITNESS_GCP_JWKS_URL", srv.URL+"/jwks")
+
+	a := New()
+	ctx, err := attestation.NewContext("test", []attestation.Attestor{})
+	require.NoError(t, err)
+	require.NoError(t, a.Attest(ctx))
+
+	// The expectations come from the token's own google.compute_engine claim,
+	// not from literals, so the test names no real project or host.
+	parts := strings.Split(strings.TrimSpace(string(token)), ".")
+	require.Len(t, parts, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	var claims struct {
+		Google struct {
+			ComputeEngine map[string]interface{} `json:"compute_engine"`
+		} `json:"google"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
+	require.NoError(t, dec.Decode(&claims))
+	for field, got := range map[string]string{
+		"project_id":                  a.ProjectID,
+		"project_number":              a.ProjectNumber,
+		"zone":                        a.InstanceZone,
+		"instance_id":                 a.InstanceID,
+		"instance_name":               a.InstanceHostname,
+		"instance_creation_timestamp": a.InstanceCreationTimestamp,
+	} {
+		v, ok := claims.Google.ComputeEngine[field]
+		require.True(t, ok, "token has no google.compute_engine.%s", field)
+		want := fmt.Sprint(v)
+		require.NotEmpty(t, want, field)
+		assert.Equal(t, want, got, field)
+	}
+}
+
+// With licenses=TRUE the token lists license IDs as google.compute_engine.license_id.
+func TestGoogleClaimLicenseIDs(t *testing.T) {
+	a := New()
+	a.setFromGoogleClaim(map[string]interface{}{
+		"compute_engine": map[string]interface{}{"license_id": []interface{}{"1000201"}},
+	})
+	assert.Equal(t, []string{"1000201"}, a.LicenceID)
 }

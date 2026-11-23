@@ -135,6 +135,17 @@ func TestGhPullMergedOrState(t *testing.T) {
 	assert.Equal(t, "merged", merged.mergedOrState())
 }
 
+// GET /repos/{r}/commits/{sha}/pulls returns pull-request-simple items, which
+// carry merged_at but no merged boolean (GitHub REST OpenAPI schema
+// pull-request-simple). A merged PR from that list must still read as merged.
+func TestGhPullMergedFromCommitPullsListShape(t *testing.T) {
+	var merged, closed ghPull
+	require.NoError(t, json.Unmarshal([]byte(`{"number":7,"state":"closed","merged_at":"2026-11-01T12:00:00Z","head":{"sha":"h"},"base":{"sha":"b"}}`), &merged))
+	require.NoError(t, json.Unmarshal([]byte(`{"number":8,"state":"closed","merged_at":null,"head":{"sha":"h"},"base":{"sha":"b"}}`), &closed))
+	assert.Equal(t, "merged", merged.mergedOrState())
+	assert.Equal(t, "closed", closed.mergedOrState())
+}
+
 func TestSubjectsBuildsAllKeys(t *testing.T) {
 	a := New()
 	a.Repo = "aflock-ai/rookery"

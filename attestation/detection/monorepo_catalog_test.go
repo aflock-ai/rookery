@@ -16,6 +16,8 @@
 package detection
 
 import (
+	"os"
+	"path/filepath"
 	"sort"
 	"testing"
 )
@@ -100,4 +102,23 @@ func TestMonorepoToolFormsDoNotOverMatch(t *testing.T) {
 			t.Errorf("%q: %s must not fire, fired %v", c.argv, c.refuse, got)
 		}
 	}
+}
+
+// A Go build wrapped by make or a script never shows `go build` in argv, so
+// go.mod in the working directory attaches go-build (the go-build plugin's
+// detector.yaml says so, and `cilock run --workload` help promises it). The
+// detection-only catalog entry registers first and shadows that detector, so
+// the catalog entry must carry the go.mod trigger itself.
+func TestGoModAttachesGoBuild(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := RunPrePlanWith(Default(), PrePlan{Argv: []string{"make"}, Env: map[string]string{}, Cwd: dir})
+	for _, f := range res.Fire {
+		if f.Attestor == "go-build" {
+			return
+		}
+	}
+	t.Errorf("go.mod in the working directory did not fire go-build: %+v", res.Fire)
 }
