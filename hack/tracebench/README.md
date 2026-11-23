@@ -25,7 +25,7 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
   (tracebench-1, 2026-10-25). A file read in several versions is recorded with the last one read. Requiring
   every file and digest all baseline runs happened to agree on failed an A/A of identical binaries. So for
   products, materials and subjects, missing files and changed digests are judged over **all replicates'
-  runs pooled** (10 baseline and 10 candidate runs at the default 5 rounds x 2):
+  runs pooled** (14 baseline and 14 candidate runs at the default 7 rounds x 2):
   - Each baseline run is held to the others (leave-one-out): did it miss a file all the others recorded, or
     record one with another digest than all of them agree on? Where no baseline run did, one missing (or
     changed) file in any candidate run fails, as before. The training workloads are all like this.
@@ -51,7 +51,7 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
     (30%). A compare whose candidate runs have no holes never escalates.
   - **Multiplicity.** `SET_ALPHA` = 0.01 is the false-reject rate for the whole compare, not per workload:
     half goes to the first-stage tests, divided by their number (Bonferroni), and half to the second stage,
-    divided by 15 (`STAGE2_TESTS`, five tests per kind) times the number of workloads, whether or not they
+    divided by 20 (`STAGE2_TESTS`: five tests for each of three kinds, plus the five gap and count tests) times the number of workloads, whether or not they
     escalate. A divisor counting only the workloads that escalated is picked after seeing their p values
     and breaks the bound (Codex review of #15585: about 1.15% over three null workloads). Each stage draws
     enough permutations that a p can reach a quarter of its share (`FLOOR_SHARES`): 10000 draws stop at
@@ -96,7 +96,7 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
 
   With 5 runs a side (`--replicates 1`) the smallest p is 1/252, above the share of any compare with more
   than two tests, so no test could reject there. A workload in that state with any p of `ESCALATE_P` or
-  less is extended to 40 a side like an escalated one, rather than passed. The default pools 10 a side.
+  less is extended to 40 a side like an escalated one, rather than passed. The default pools 14 a side.
 
   Measured on tracebench-1 (2026-10-25, 5 rounds x 2 replicates, code frozen for the batch) on the git
   checkout loop of #15555 (20k-file repo, sparse checkout of 9000 files, three tags and main switched three

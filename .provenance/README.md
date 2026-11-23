@@ -2,7 +2,10 @@
 
 Every file in this directory is a JSON record describing one piece of code,
 types, schema, or test fixture that was copied from an upstream project into
-rookery. CI verifies these records on every PR.
+rookery. `scripts/check-provenance.sh` verifies these records. The
+`provenance-check` job in this subtree's `.github/workflows/ci.yml` runs it,
+but the monorepo's CI does not, so run it yourself before merging a change
+here.
 
 Tracking issue: [#72](https://github.com/aflock-ai/rookery/issues/72).
 
@@ -78,13 +81,14 @@ Fields:
 3. Verifies `local_path` exists and its current SHA256 matches
    `sha256_of_inlined_content`.
 4. Fetches `upstream_url` and verifies it matches
-   `sha256_of_upstream_content`. Confirms the upstream commit's LICENSE
-   file's SPDX still equals `license_spdx`.
+   `sha256_of_upstream_content`. It does not fetch `license_url` or
+   re-check the upstream LICENSE.
 5. Greps repo for `// inlined from`, `// copied from`, `// ported from`
    comments and asserts each appears in an entry.
 
-Failures are loud and block the PR. To raise the LICENSE allowlist, edit
-`NOTICE.md` in the same PR.
+Failures exit non-zero. The allowlist is the `LICENSE_ALLOWLIST` array in
+`scripts/check-provenance.sh`; to raise it, edit that array and `NOTICE.md`
+in the same PR.
 
 ## Example: generating an entry
 

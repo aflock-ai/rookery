@@ -35,7 +35,9 @@ build from source instead:
 go install github.com/aflock-ai/rookery/cilock/cmd/cilock@latest
 ```
 
-The default binary ships every attestor and a sensible signer set. To build a
+The default binary ships every attestor except `aws`, `aws-codebuild` and
+`aws-config` (build with `-tags aws_attestors`), `sinkhole-flows` and `vsa`,
+and the `file`, `fulcio` and `piv` signers. To build a
 slimmer binary with only the plugins you need, see the [`builder`](../builder/).
 For a Judge-compatible distribution with compiled evidence defaults, see
 [Build a custom CI/lock](../site/docs/guides/build-a-custom-cilock.md#compiled-evidence-defaults).
@@ -659,7 +661,7 @@ activation.
 cilock login
 
 # CI/headless: provide a JWT directly (or '-' to read from stdin)
-cilock login --platform-url https://platform.example.com --token "$TESTIFYSEC_TOKEN"
+printenv TESTIFYSEC_TOKEN | cilock login --platform-url https://platform.example.com --token -
 
 # Show / clear the stored session
 cilock whoami

@@ -16,7 +16,7 @@ Each item lists:
   How: `colek42/cli@nk/cilock-smoke` smoke; run 26425519632.
   Accept: product treeSize == 1; material treeSize > 10000.
 - [x] **npm install (heavy products)** — 591 files attested across `node_modules/` + 1 overwrite (`package.json`).
-  How: local `TestTraceOutputs_NpmInstall_ManyProducts`; GHA: `cilock-action/.github/workflows/smoke-npm-install.yml` run 26426541224 on rc64+rc13.
+  How: local `TestTraceOutputs_NpmInstall_ManyProducts`; GHA: `cilock-action/.github/workflows/smoke-npm-install.yml` (since removed from `subtrees/cilock-action`) run 26426541224 on rc64+rc13.
   Result: local=591, prod=591 (exact match). Material treeSize=1285. Attestation 1.05 MB; trace duration 4.75s.
   Accept: ✓ product treeSize in [50, 50000]; ✓ overwrite tagged; ✓ express digest matches sha256.
 - [ ] **Cargo build (Rust)** — single binary product, multi-MB.
@@ -51,7 +51,7 @@ Each item lists:
 ### 1.4 Content-bypass syscalls
 - [x] **mmap-write (Go linker)** — write-tap blind, stat-fallback rescues with `trace-pathhash`.
   How: gh CLI smoke — link subprocesses have 0 sys_write events.
-  Note: file-backed `mmap` is recorded as a `SyscallEvent` (`Syscall: "mmap"`) — bytes written through the mapping bypass the read/write kprobes by design; the digest comes from the openat-time hash, not the mapped bytes. See `plugins/attestors/commandrun/tracing_ebpf_linux.go:1337-1346`.
+  Note: file-backed `mmap` is recorded as a `SyscallEvent` (`Syscall: "mmap"`) — bytes read through the mapping bypass the read kprobes by design; the digest comes from the openat-time hash, not the mapped bytes. See `plugins/attestors/commandrun/tracing_ebpf_linux.go:2541-2550`.
 - [!] **copy_file_range / splice / sendfile** — surfaced as `SyscallEvent` entries (`Syscall: "copy_file_range" | "splice" | "sendfile"`, with `Path`/`TargetPath`), but content is NOT digested from the moved bytes (zero-copy intra-kernel transfer bypasses the read kprobe). See `plugins/attestors/commandrun/tracing_ebpf_linux.go:1303-1336`.
   Accept: a `SyscallEvent` with the matching syscall name appears on the process; the produced file's content digest derives from the openat-time hash or read-tap on other reads, not the moved bytes.
 - [!] **Memory-mapped reads** — content gap documented in code (see mmap note above); no separate hook beyond the `mmap` `SyscallEvent`.
@@ -129,7 +129,7 @@ Run each on **ubuntu-22.04** and **ubuntu-24.04** to cover both hosted-runner ke
 - [x] **Zero-drop fanotify burst** — `TestZeroDropsGate_*` (`plugins/attestors/commandrun/zero_drops_gate_test.go`: `_NilSummary`, `_AllZero`, `_PartialReadFallbacksDontFail`, `_RingbufDropFails`, `_FanotifyTimeoutFails`, `_AllCountersAggregated`) + capstone harshness.
 - [x] **`--require-zero-drops` fails when drops > 0** — fail-closed gate (`cilock/internal/options/run.go:437` registers `--require-zero-drops`; derives from `--hardening strict`).
 - [ ] **Missing fanotify (no CAP_SYS_ADMIN)** — graceful BPF-only fallback with diagnostic surfaced.
-  Accept: `diagnostics.fanotifyAvailable: false` (real field, `plugins/attestors/commandrun/commandrun.go:592`) + reason in summary.
+  Accept: `diagnostics.fanotifyAvailable` absent (the field is `omitempty`, so false is not serialized; `plugins/attestors/commandrun/commandrun.go:1877`) + reason in summary.
 - [ ] **Process tree gap** — child process whose writes don't reach the trace (the gh linker scenario in production).
   Accept: surface as diagnostic OR rescued by stat-fallback.
 

@@ -90,7 +90,7 @@ GOWORK=off go test ./...    # isolation check
 ## Conventions (don't fight these)
 
 ### Commits
-- **Signed commits required** on `main`. CI rejects unsigned.
+- **Signed commits required** on `main` (`CONTRIBUTING.md`). No CI job checks signatures, so sign before you push.
 - **Conventional Commits format**: `type(scope): description`. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. CI rejects non-conventional commits on PRs.
 - **Never use `--no-verify`** — pre-commit hooks exist for a reason. If a hook fails, fix the cause.
 - **Never use `git rebase -i` or `git add -i`** — agents can't drive interactive prompts.
@@ -192,7 +192,7 @@ See `.github/workflows/ci.yml` for the source of truth. Highlights:
 - `witnessfixes.md` — record of breaking-bug fixes vs upstream witness
 - `NOTICE.md` — third-party code attributions and license allowlist
 - `cilock/README.md` — CLI usage and flag reference
-- `builder/README.md` — custom-binary build instructions
+- `site/docs/guides/build-a-custom-cilock.md` — custom-binary build instructions
 - Upstream: [`in-toto/witness`](https://github.com/in-toto/witness), [`in-toto/attestation`](https://github.com/in-toto/attestation), [SLSA spec](https://slsa.dev/)
 
 If something here is wrong or missing, fix it in the same PR as your other changes — agents read this file every session and stale instructions waste everyone's time.

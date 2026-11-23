@@ -26,15 +26,15 @@ cd presets/all && go build -o /tmp/cilock-all-cat ./cmd/cilock-all
 ```
 
 The script defaults to the `/tmp/cilock-all-cat` binary; override it with
-the `CILOCK_BIN` env var. The cloud-posture plugins (`aws-config`, `asff`)
-ship in the stock `cilock` binary, so the base binary works here too — point
-`CILOCK_BIN` at it if you prefer.
+the `CILOCK_BIN` env var. The stock `cilock` binary has `asff` but not
+`aws-config`, which needs `-tags aws_attestors`, so pointing `CILOCK_BIN` at
+the stock binary loses the `aws-config` recipes.
 
 ## Validated AWS recipes (testifysec-demo)
 
 A **recipe** is a test scenario in `scripts/test-catalog-tools.py`; an
 **attestor** is a registered plugin under `plugins/attestors/`. The two
-are distinct. Most cloud recipes only assert that the `command-run/v0.1`
+are distinct. Most cloud recipes only assert that the `command-run/v0.2`
 predicate is produced — the wrapped `aws ...` call is the evidence, and
 the generic command-run attestor captures it. A few recipes drive a
 dedicated plugin attestor as well:

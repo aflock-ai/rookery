@@ -77,7 +77,7 @@ go test ./attestation/policy -run 'TestFormal(Differential|Holdout)'   # from th
 ```
 
 A clean build (`rm -rf .lake/build && lake build`) takes **21.0 s wall** (measured 2026-11-16) on an
-M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 136
+M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 140
 results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`,
 and a `#core_axioms` command (`AuditCmd.lean`) over the same list fails the build on
 any other axiom; `Negative.lean` builds a theorem on a foreign constant and asserts the
@@ -267,7 +267,7 @@ evaluator model (formal/cilock-evaluators).
 
 Three real policies were set aside before modelling:
 `scripts/dr/verification.policy.json` and `deploy/dist/self-host-minimal.policy.json`
-(testifysec/judge), and this repository's `deploy/cilock/release.policy.json`.
+(testifysec/judge; the second was deleted in #17004), and this repository's `deploy/cilock/release.policy.json`.
 Their functionaries were encoded afterwards, together with a GitHub Actions
 keyless certificate shape. All 7 predictions match the engine
 (`attestation/policy/formal_holdout_test.go`). One prediction was

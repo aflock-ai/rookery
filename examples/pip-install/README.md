@@ -87,12 +87,13 @@ makes `--attestations` the exact set; `product` is always recorded.)
   (Package names/versions float as PyPI publishes new releases — yours may
   differ.)
 - **Per-package install provenance** — every package carries
-  `installType: "wheel"`, `installer: "pip"`, and `hasSetupPy: false`. These
+  `installType: "wheel"` and `installer: "pip"`, and no `hasSetupPy` key. These
   are read from on-disk markers: `installer` is the verbatim token from
   `<dist-info>/INSTALLER`; `installType` is `wheel` because each dist-info has
   a `WHEEL` marker and no `direct_url.json`/`setup.py` build step (a prebuilt
-  wheel was dropped — no source build); `hasSetupPy` is `false` because a wheel
-  install leaves no `setup.py` in pip's build cache. (Source builds — e.g.
+  wheel was dropped — no source build); `hasSetupPy` is false, and so omitted
+  (the field is `omitempty`), because a wheel install leaves no `setup.py` in
+  pip's build cache. (Source builds — e.g.
   `pip install --no-binary :all: docopt` — instead yield
   `installType: "sdist"`, `hasSetupPy: true`, and `hasCmdClass` per the
   package's `setup.py`; an editable `pip install -e .` yields

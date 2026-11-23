@@ -39,7 +39,7 @@ flags exist only in a build that links a KMS backend (see below); the default
 ## Default (shipped in `cilock`)
 
 The `file`, `fulcio`, and `piv` signers are registered in the stock binary
-(`cilock/cmd/cilock/main.go:67,68,74`). `piv` is pure Go (`CGO_ENABLED=0`) —
+(`cilock/cmd/cilock/main.go:88,89,95`). `piv` is pure Go (`CGO_ENABLED=0`) —
 it drives the YubiKey over PC/SC via goscard/purego, so it ships in the default
 static binary and only touches hardware when a `--signer-piv-*` flag is selected.
 
@@ -74,7 +74,10 @@ rookery-builder --preset cicd \
   --output ./cilock-aws
 ```
 
-To get the full set (all attestors + all signers), use `--preset all`.
+For a broad set, use `--preset all`: every signer except `piv`, and most
+attestors. It leaves out some the stock cilock links (`semgrep` and
+`github-review`, for example; compare `builder/cmd/builder/main.go` with
+`cilock/cmd/cilock/main.go`), so add those with `--with`.
 For per-plugin manifests (versions, git refs, local paths), see
 `builder/examples/manifest-with-git.yaml`.
 

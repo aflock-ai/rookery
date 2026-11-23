@@ -4,7 +4,8 @@ Design: `docs/design/catalog-attestor-evidence.md`.
 
 Three attestor behaviours decide what a signed predicate claims about the world.
 Each is modelled here with its invariant as a theorem, and exported as vectors
-that a Go differential test replays against the shipping function. Lean 4.34.1,
+for a Go differential test to replay against the shipping function (none
+exists yet; see "What is abstract, and what binds it"). Lean 4.34.1,
 no Mathlib.
 
 ```bash
@@ -50,8 +51,10 @@ theorem; all depend only on `propext`, `Quot.sound` and `Classical.choice`. No
   assumption about the shell, not a theorem. #10139's test runs those words
   through a real `/bin/sh` and compares.
 
-Each code PR adds a `// formal:differential attestor-evidence <Test>` Go test
-that runs `attestor-evidence-eval` and replays its slice through the Go
-function: `backRefsFromExtraction` (#10192), `windowsJoinExeDir` and
-`fileCapabilityOf` (#9683), `shCommandWords` and `scriptguard.Check` (#10139).
-The theorems are about that Go only while those tests agree.
+No `// formal:differential attestor-evidence` Go test exists yet, so nothing
+replays the vectors through the Go functions. The planned targets were
+`backRefsFromExtraction` (`plugins/attestors/sbom/sbom.go`), `fileCapabilityOf`
+(`plugins/attestors/commandrun/program_platform_linux.go`) and `shCommandWords`
+(`plugins/attestors/commandrun/script_operands.go`); `windowsJoinExeDir` and
+`scriptguard.Check` do not exist in the tree. Until such tests land, the
+theorems are about the model, not the shipping Go.

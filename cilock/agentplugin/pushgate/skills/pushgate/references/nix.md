@@ -1,5 +1,11 @@
 # Record a step in a Nix project
 
+**Not available yet.** cilock does not have a `nix` attestor: it is not in
+`cilock attestors list`, and the `--attestor-nix-*` flags below do not exist.
+Every command on this page fails with `attestor not found: nix`. If a refusal
+or policy asks for `nix` evidence, stop and tell your human. The rest of this
+page describes the planned attestor.
+
 Use this when the repository has a `flake.lock` or the machine runs its tools
 from `/nix/store`, and the assigned policy asks for the `nix` attestor (a
 `missing_evidence` command lists it, or `cilock policy guide` names it).
@@ -16,12 +22,12 @@ this page.
 1. Commit first. `flake.lock` is read from the working directory, and the
    evidence binds to the commit, so an uncommitted lock change records
    evidence for a tree nobody can check out.
-2. Run the step under `cilock run`, with `command-run` beside `nix` so the
-   executed binaries can be mapped to store paths, and with the profile the
+2. Run the step under `cilock run` (which always records `command-run`, so
+   the executed binaries can be mapped to store paths), with the profile the
    step really uses:
 
    ```
-   cilock run --step <step> --attestations git,command-run,nix -- <command>
+   cilock run --step <step> --attestations git,nix -- <command>
    ```
 
    Use the `command` from the refusal when there is one; this line only shows

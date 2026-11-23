@@ -34,11 +34,11 @@ openssl pkey -in signer.key -pubout -out signer.pub
 Pick one (highest precedence first):
 
 ```bash
-# Local dev: gh CLI already logged in — nothing extra needed
-gh auth status
-
-# Or set an env var (also what GitHub Actions does automatically)
+# Set an env var: GH_TOKEN, then GITHUB_TOKEN (GitHub Actions sets GITHUB_TOKEN)
 export GITHUB_TOKEN=ghp_yourtoken
+
+# Or local dev: gh CLI already logged in, used when neither env var is set
+gh auth status
 ```
 
 ### 3. Attest the HEAD commit's review state from a checkout
@@ -151,8 +151,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install cilock
         run: |
-          curl -L https://github.com/aflock-ai/rookery/releases/latest/download/cilock-linux-amd64 -o /usr/local/bin/cilock
-          chmod +x /usr/local/bin/cilock
+          curl -fsSL https://cilock.dev/install.sh | sh
       - name: Attest PR review state
         env:
           # The runner sets GITHUB_TOKEN automatically — but if you set
@@ -174,19 +173,19 @@ the exact YAML to add.
 ## GitHub Enterprise Server
 
 ```bash
-cilock attest \
+GH_TOKEN="$GHE_TOKEN" cilock attest \
   -a github-review \
   --attestor-github-review-api-url https://ghe.example.com/api/v3 \
-  --attestor-github-review-token   $GHE_TOKEN \
   --attestor-github-review-repo    myorg/myrepo \
   -k signer.key \
   -o review.bundle.json \
   -s review
 ```
 
-The token from the env-var chain (`GH_TOKEN`/`GITHUB_TOKEN`) is reused
-when `--token` isn't passed — pointing at GHE doesn't change the auth
-resolution order.
+The token comes from the usual chain (`GH_TOKEN`, `GITHUB_TOKEN`, then
+`gh auth token`); pointing at GHE doesn't change the resolution order. The
+`--attestor-github-review-token` flag is deprecated: a literal token is
+visible to `ps` and shell history.
 
 ## Anonymous use (public repos only)
 
@@ -211,8 +210,9 @@ wrapped command — the same shape as `github-review`:
 | `aws`      | EC2 instance identity document (when on EC2) |
 | `gcp-iit`  | GCP instance identity token (when on GCE)    |
 
-Both are confirmed present in `cilock attestors list` (run it to see the
-full, authoritative attestor set). Select either by its registered name:
+`gcp-iit` is in the default binary. `aws` is not: build cilock with
+`-tags aws_attestors` to get it (`cilock attestors list` shows the set your
+binary has). Select either by its registered name:
 
 ```bash
 cilock attest -a aws     -k signer.key -o iid.bundle.json -s iid

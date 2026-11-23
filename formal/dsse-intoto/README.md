@@ -78,7 +78,7 @@ real code. They skip when the vectors are not on disk and FAIL instead when
 | | verify | 819 | `Envelope.Verify` verdict and distinct-key count, real P-256 keys, real X.509 leaves under trusted and untrusted roots, FakeTimestamper TSAs, fallback on and off |
 | | decode | 288 | `json.Unmarshal` into `Envelope`, per base64 alphabet and field presence |
 | | alphabet | 32 | `decodeBase64Field` on the model's standard and URL-safe spellings of each byte string: both decode to exactly those bytes |
-| `cilock/cli/formal_sidecar_differential_test.go` (lands with #10165) | sidecar | 504 | `decodeSidecarEnvelope` accept/refuse per field presence, alphabet and payload content |
+| none yet: `cilock/cli/formal_sidecar_differential_test.go` was planned with #10165, which merged without it | sidecar | 504 exported | nothing compares these vectors with `decodeSidecarEnvelope` yet |
 | `attestation/intoto/formal_statement_differential_test.go` | statement | 70 | `NewStatement` refusals and emitted `_type`, subjects, predicateType, predicate kind |
 | `attestation/source/formal_consume_differential_test.go` | consume | 91 | `EnvelopeToCollectionEnvelope` |
 | | external | 27 | `VerifiedSource.SearchByPredicateType` over a source that lies about its decode, searched for the claimed or the signed type |

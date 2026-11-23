@@ -36,7 +36,7 @@ Subjects (only those whose driving env var is set):
 sidecar interface** (env vars `PIPW_SCAN_ID` / `PIPW_PACKAGE_NAME` /
 `PIPW_PACKAGE_VERSION`, the `/flows/out.jsonl` bind mount, and the
 `product,sinkhole-flows` cilock invocation). `pip-witness` is TestifySec's own
-tool (<https://github.com/testifysec/pip-witness>, Apache-2.0) but lives in a
+tool (`testifysec/pip-witness`) but lives in a
 **separate repo**, so this recipe has **not been executed end-to-end inside this
 catalog** — the mitmproxy CA + sidecar setup are outside the rookery tree.
 

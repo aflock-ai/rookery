@@ -28,12 +28,14 @@ Lean `v4.34.1` (pinned in `lean-toolchain`). Core only, no Mathlib.
 
 ```bash
 lake build                                         # model, proofs, audit, oracle (~5 s clean)
-go test ./plugins/attestors/secretscan -run TestFormalDifferentialSecretscanSkip -v   # from the rookery root
 ```
 
-The differential test builds every case as a real file system and git state in
+No Go differential test exists yet: nothing named
+`TestFormalDifferentialSecretscanSkip` and nothing that runs
+`secretscan-skip-oracle` is in the tree, so `go test -run` with that name
+matches no test and passes. The planned test builds every case as a real file system and git state in
 a temp directory, writes the ground-truth facts down from the construction,
-and compares the real `skipAsOwnOutput` with the oracle
+and would compare the real `skipAsOwnOutput` with the oracle
 (`secretscan-skip-oracle`, JSON Lines on stdin, `skip` or `scan` per line).
 
 ## Layout
