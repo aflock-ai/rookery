@@ -144,7 +144,12 @@ func PolicyPublishCmd() *cobra.Command {
 		Short: "Hydrate a policy, ask a human to sign it, and publish the release — one step",
 		Long: `publish is draft + sign + push as a single ceremony.
 
-It hydrates the hand-authored source against the platform, then starts a
+With an enrolled agent on this machine, the agent asks with its own
+credential instead: it opens a review on the platform, prints the approve URL
+and the policy digest for its human, and waits. It never signs and never
+falls back to a human login.
+
+Otherwise it hydrates the hand-authored source against the platform, then starts a
 sign-in whose approval names the exact hydrated document. A person opens the
 printed URL, reads what the policy requires, and approves with a passkey. The
 platform signs those exact bytes as that person, never as the caller and never
@@ -174,7 +179,19 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	out := cmd.OutOrStdout()
 	ctx := cmdContext(cmd)
 
-	sess, err := resolvePolicySession(o.platformURL)
+	// An enrolled agent asks with its own credential; the login is never
+	// its fallback (docs/design/agent-requested-policy-publish.md §7).
+	platformURL := resolvePolicyPlatformURL(o.platformURL)
+	agent, err := selectPublishAgent(platformURL)
+	if err != nil {
+		return err
+	}
+	if agent != nil {
+		return runAgentPolicyPublish(cmd, o, platformURL, agent)
+	}
+
+	// The platform resolved once: the agent check and the login use the same one.
+	sess, err := resolvePolicySession(platformURL)
 	if err != nil {
 		return err
 	}

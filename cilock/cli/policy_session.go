@@ -38,15 +38,7 @@ type policySession struct {
 // session with a working tenant. The tenant is required because every policy
 // create input (definition/release/binding) carries a mandatory tenantID.
 func resolvePolicySession(platformURLFlag string) (*policySession, error) {
-	platformURL := platformURLFlag
-	if platformURL == "" {
-		if active := auth.ActivePlatformURL(); active != "" {
-			platformURL = active
-		} else {
-			platformURL = config.DefaultPlatformURL
-		}
-	}
-
+	platformURL := resolvePolicyPlatformURL(platformURLFlag)
 	cred, err := auth.Lookup(platformURL)
 	if err != nil {
 		return nil, fmt.Errorf("read session: %w", err)
@@ -63,6 +55,18 @@ func resolvePolicySession(platformURLFlag string) (*policySession, error) {
 		return nil, fmt.Errorf("no working tenant on this session — run `cilock login` (or `cilock use`) to select a tenant")
 	}
 	return &policySession{platformURL: platformURL, cred: cred}, nil
+}
+
+// resolvePolicyPlatformURL is the target platform: the explicit flag, else
+// the logged-in platform, else the compiled default.
+func resolvePolicyPlatformURL(platformURLFlag string) string {
+	if platformURLFlag != "" {
+		return platformURLFlag
+	}
+	if active := auth.ActivePlatformURL(); active != "" {
+		return active
+	}
+	return config.DefaultPlatformURL
 }
 
 // enrolledAgentPresent reports whether an active or pending enrolled agent is
