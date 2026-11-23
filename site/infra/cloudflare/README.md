@@ -4,7 +4,7 @@ Everything the cilock docs analytics needs, defined as code:
 
 | Concern | Where | Apply with |
 |---|---|---|
-| Pages runtime bindings (D1 `DB`, Analytics Engine `ANALYTICS`) | `../../wrangler.toml` | `wrangler pages deploy` (CI deploy workflow) |
+| Pages runtime bindings (D1 `DB`; Analytics Engine `ANALYTICS` is commented out until WAE is enabled on the account) | `../../wrangler.toml` | `wrangler pages deploy` (CI deploy workflow) |
 | D1 database + schema | `../../schema.sql` | one-time bootstrap (below) |
 | Access (OAuth) gate on `/dash` → `@testifysec.com` | `main.tf` (this dir) | `terraform apply` |
 
@@ -33,5 +33,5 @@ external IdP; add a Google Workspace / OIDC provider later if desired.
 
 ## Token note for the deploy workflow
 `wrangler pages deploy` (CI) attaches the `wrangler.toml` bindings, so the
-`CLOUDFLARE_API_TOKEN` secret used by `deploy-cloudflare.yml` must include
+`CLOUDFLARE_API_TOKEN` secret used by `site-deploy.yml` must include
 **D1:Edit** and **Account Analytics** in addition to **Cloudflare Pages:Edit**.

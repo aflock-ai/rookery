@@ -56,7 +56,9 @@ variables:
 
 This pulls in the `.cilock` job template that downstream jobs `extends:`. Pin the include to a tag: the older `v1` ref serves a previous template that downloads from a release path that does not exist.
 
-`CILOCK_ACTION_BASE_URL` is required. The template has no public default, and every job stops before it runs if the variable is not an `https://` URL. It names a directory holding `<version>/cilock-action_linux_<arch>.tar.gz` and `<version>/checksums.txt`; the template checks the tarball against `checksums.txt` before it installs it. `CILOCK_VERSION` (default `latest`) is the directory name under that URL. The template sets it, and `CILOCK_TIMESTAMP_SERVERS`, in `.cilock`'s own `variables:`, which outrank a top-level `variables:` block, so pin a full release tag in each job's `variables:` (or as a project CI/CD variable). `CILOCK_ACTION_BASE_URL` is not set by the template, so a top-level value reaches every job. A GitHub release has the same layout under `https://github.com/aflock-ai/cilock-action/releases/download`.
+`CILOCK_ACTION_BASE_URL` is required. The template has no public default, and every job stops before it runs if the variable is not an `https://` URL. It names a directory laid out like `cilock.dev/dl`: for a release tag the template first fetches `<version>/cilock_action-<ver>-linux-<arch>.tar.gz` and its `.sha256`, and falls back to the GitHub-release layout, `<version>/cilock-action_linux_<arch>.tar.gz` and `<version>/checksums.txt`. It checks the tarball's sha256 before it installs it. `CILOCK_VERSION` (default `latest`) is the directory name under that URL; `latest` is resolved to a release tag through `<base>/manifest.json`. The template sets `CILOCK_VERSION` in `.cilock`'s own `variables:`, which outrank a top-level `variables:` block, so pin a full release tag in each job's `variables:` (or as a project CI/CD variable). `CILOCK_ACTION_BASE_URL` is not set by the template, so a top-level value reaches every job. A GitHub release has the fallback layout under `https://github.com/aflock-ai/cilock-action/releases/download`.
+
+The `v4.6.2` template pinned above predates the fan-out layout and the platform-derived defaults: it downloads only the GitHub-release layout, and its `.cilock` `variables:` set `CILOCK_ARCHIVISTA_SERVER` to `https://web.platform.testifysec.com` and `CILOCK_TIMESTAMP_SERVERS` to `https://tsa.platform.testifysec.com/api/v1/timestamp`. The template on `main` behaves as this page describes, so pin a recent tag to get it.
 
 ## Step 2: A multi-stage attested pipeline
 
@@ -196,12 +198,12 @@ Sourced from [`cilock-action/gitlab/README.md`](https://github.com/aflock-ai/cil
 |---|---|---|
 | `CILOCK_STEP` | required | Step name; matches `policy.steps.<name>`. |
 | `CILOCK_COMMAND` | required | Shell command to wrap. |
-| `CILOCK_ACTION_BASE_URL` | required | `https://` directory holding `<version>/cilock-action_<os>_<arch>.tar.gz` and `<version>/checksums.txt`. The job stops without it. |
+| `CILOCK_ACTION_BASE_URL` | required | `https://` directory holding `<version>/cilock_action-<ver>-<os>-<arch>.tar.gz` with its `.sha256` (or the GitHub-release layout, `<version>/cilock-action_<os>_<arch>.tar.gz` and `<version>/checksums.txt`), plus `manifest.json` for `latest`. The job stops without it. |
 | `CILOCK_VERSION` | `latest` | Release directory under `CILOCK_ACTION_BASE_URL`. Pin a full release tag. |
 | `CILOCK_ATTESTATIONS` | `environment git gitlab` | Space-separated attestor list. |
 | `CILOCK_ENABLE_ARCHIVISTA` | `true` | Push to Archivista. |
-| `CILOCK_ARCHIVISTA_SERVER` | `https://web.platform.testifysec.com` | Archivista URL. |
-| `CILOCK_TIMESTAMP_SERVERS` | `https://tsa.platform.testifysec.com/api/v1/timestamp` | Set by the template, so it replaces the `<platform-url>/api/v1/timestamp` default. Set it to your platform's `<platform-url>/api/v1/timestamp` rather than relying on the template value. |
+| `CILOCK_ARCHIVISTA_SERVER` | `<CILOCK_PLATFORM_URL>/archivista` | Archivista URL. |
+| `CILOCK_TIMESTAMP_SERVERS` | `<CILOCK_PLATFORM_URL>/api/v1/timestamp` | Space-separated timestamp server URLs. |
 | `CILOCK_ENABLE_SIGSTORE` | `false` | Off by default, most GitLab teams use file or KMS signing. Set `true` to use Sigstore Fulcio. |
 | `CILOCK_KEY` | (none) | Path to signing key (file signer). |
 | `CILOCK_OUTFILE` | (none) | Exact path the signed envelope is written to; no suffix or extension is added. Unset prints the envelope to the job log. |

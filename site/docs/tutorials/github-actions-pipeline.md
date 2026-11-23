@@ -25,7 +25,7 @@ A pipeline where every step is wrapped by cilock-action and produces a signed at
 
 ## Step 1: Set the right permissions
 
-Cilock-action needs `id-token: write` to request the OIDC token used by Fulcio (signing) and Archivista (upload). It needs `contents: read` for checkout. Nothing else.
+cilock-action needs `id-token: write` to request the OIDC token used by Fulcio (signing) and Archivista (upload). It needs `contents: read` for checkout. Nothing else.
 
 ```yaml
 permissions:

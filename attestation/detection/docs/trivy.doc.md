@@ -5,7 +5,7 @@ sidebar_position: 1
 examples_repo: tool-trivy-sarif
 ---
 
-Trivy is Aqua Security's all-in-one scanner — containers, filesystems, IaC, secrets, licenses, and OS/library vulnerabilities, all from one binary. Cilock wraps the same `trivy` invocation, signs its SARIF output, and links it to the git commit and host environment it ran against.
+Trivy is Aqua Security's all-in-one scanner — containers, filesystems, IaC, secrets, licenses, and OS/library vulnerabilities, all from one binary. CI/lock wraps the same `trivy` invocation, signs its SARIF output, and links it to the git commit and host environment it ran against.
 
 ## Validated invocation
 
@@ -32,7 +32,7 @@ A single run with `--attestations sarif,environment,git` produces these predicat
 - `https://aflock.ai/attestations/material/v0.3` — Merkle hashes of every input file Trivy read.
 - `https://aflock.ai/attestations/product/v0.3` — Merkle hash of `trivy.sarif` as written by the run.
 - `https://aflock.ai/attestations/sarif/v0.1` — structured parse of the SARIF report, ready for policy.
-- `https://aflock.ai/attestations/environment/v0.1` — host OS, kernel, env vars (with redaction).
+- `https://aflock.ai/attestations/environment/v0.1` — host OS, hostname, username, env vars (with redaction).
 - `https://aflock.ai/attestations/git/v0.1` — repo commit, branch, dirty/clean state.
 
 ## Why this shape
@@ -85,7 +85,7 @@ Yes, two ways. The native `trivy` attestor (`-a trivy`, predicate `https://afloc
 
 ### What does Trivy scan when called from cilock?
 
-Cilock doesn't change what Trivy scans — Trivy still scans whatever target you pass it (filesystem, container image, repository, Kubernetes cluster, IaC tree). The validated invocation runs `trivy fs --scanners vuln .`, which scans the working directory for OS-package and language-library vulnerabilities. Swap in `trivy image <ref>` or add `--scanners vuln,secret,misconfig,license` to widen coverage; cilock wraps whichever invocation you choose.
+CI/lock doesn't change what Trivy scans — Trivy still scans whatever target you pass it (filesystem, container image, repository, Kubernetes cluster, IaC tree). The validated invocation runs `trivy fs --scanners vuln .`, which scans the working directory for OS-package and language-library vulnerabilities. Swap in `trivy image <ref>` or add `--scanners vuln,secret,misconfig,license` to widen coverage; cilock wraps whichever invocation you choose.
 
 ### Will the SARIF be empty if Trivy finds nothing?
 

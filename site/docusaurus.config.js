@@ -229,7 +229,7 @@ const config = {
       attributes: {
         name: 'description',
         content:
-          "Cilock is an evidence collector for the software development lifecycle. SLSA-aligned in-toto attestations across CI, pre-production scans, and continuous compliance. Witness-compatible, built on the rookery attestor factory.",
+          "CI/lock is an evidence collector for the software development lifecycle. SLSA-aligned in-toto attestations across CI, pre-production scans, and continuous compliance. Witness-compatible, built on the rookery attestor factory.",
       },
     },
     {

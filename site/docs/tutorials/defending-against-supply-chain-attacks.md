@@ -33,7 +33,7 @@ The `tj-actions` and Trivy attacks both worked because workflows referenced acti
 - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
 ```
 
-Cilock-action records `refpinned: true|false` and `actionref: <full ref>` in every attestation, and emits a GitHub Actions warning annotation when an action isn't pinned to a 40-character commit SHA. A signed Rego policy decides whether the build is allowed:
+When cilock-action wraps another action (its `action-ref` input), the `github-action` attestation records `actionref: <full ref>` and `refpinned: true` when the ref is a 40-character commit SHA (the field is left out when it is not), and the action emits a GitHub Actions warning annotation for an unpinned ref. A `command` step records neither field. A signed Rego policy decides whether the build is allowed:
 
 ```rego
 # policy-source-restrict.rego (verbatim from 43-trivy-attack-detection)
@@ -78,7 +78,7 @@ The cleanest defense against the trivy-action compromise isn't to "pin trivy-act
 - name: Trivy scan wrapped with cilock
   run: |
     cilock run --step trivy-scan \
-      --attestations secretscan,environment,git \
+      --attestations cred-leak,environment,git \
       --outfile trivy-attestation.json \
       -- trivy image --format sarif --output trivy-results.sarif \
            --severity CRITICAL,HIGH example-api:test
@@ -88,7 +88,7 @@ The install step pins a released Trivy version and refuses the tarball unless it
 
 To sign in the public Sigstore trust domain instead, add `--offline` (no platform Fulcio, TSA or upload) together with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp`, and verify against the public Sigstore roots. On GitHub Actions CI/lock still fetches the job's token for that Fulcio itself.
 
-You get the same trivy scan, plus signed attestations of what trivy actually did, plus secretscan running over its output, and zero exposure to a future trivy-action tag rewrite. The wrapping pattern comes from the `wrap-real-trivy` job in [`43-trivy-attack-detection/protected-workflow.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/protected-workflow.yml).
+You get the same trivy scan, plus signed attestations of what trivy actually did, plus cred-leak running over its output, and zero exposure to a future trivy-action tag rewrite. The wrapping pattern comes from the `wrap-real-trivy` job in [`43-trivy-attack-detection/protected-workflow.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/protected-workflow.yml).
 
 For PyPI/npm/maven dependencies, the equivalent is a hash-pinned lock file:
 
@@ -139,15 +139,15 @@ if currentDepth < a.maxDecodeLayers {
 }
 ```
 
-Add it to your pipeline with the `secretscan` attestor and its fail-closed flag. The action has no input for that flag and refuses `cilock-args`, so run the CLI for this step:
+Add it to your pipeline with the `cred-leak` attestor (formerly `secretscan`; that spelling is removed in cilock 6.0) and its fail-closed flag. The action has no input for that flag and refuses `cilock-args`, so run the CLI for this step:
 
 ```yaml
 - name: install
   run: |
     cilock run --step install \
       --platform-url "${{ vars.CILOCK_PLATFORM_URL }}" \
-      -a environment,git,github,secretscan \
-      --attestor-secretscan-fail-on-detection \
+      -a environment,git,github,cred-leak \
+      --attestor-cred-leak-fail-on-detection \
       -- pip install -r requirements.txt
 ```
 
@@ -182,7 +182,7 @@ deny contains msg if {
 }
 ```
 
-These are the actual rules from [`43-trivy-attack-detection/policy-trace-behavioral.rego`](https://github.com/aflock-ai/attestor-compliance-examples/blob/main/43-trivy-attack-detection/policy-trace-behavioral.rego). The `verify-trace-behavioral` job in that repo's workflow confirms they fire against a covert attack that writes harvested credentials to `/tmp/runner_collected_<pid>.txt` and reads `/proc/self/environ`, exactly the TeamPCP fingerprint.
+These are the actual rules from [`43-trivy-attack-detection/policy-trace-behavioral.rego`](https://github.com/aflock-ai/attestor-compliance-examples/blob/main/43-trivy-attack-detection/policy-trace-behavioral.rego). The `verify-trace-behavioral` job in that repo's workflow confirms they fire against a covert attack that writes harvested credentials to `/tmp/runner_collected_<pid>.txt` and reads `/proc/self/environ`, exactly the TeamPCP fingerprint. These rules read the `command-run/v0.1` shape that cilock-action v1.0.4 (the version pinned below) emits: `processes[].openedfiles` keyed by path, and `proc.program`. The current `cilock` CLI emits `command-run/v0.2`, where `processes[].openedFiles` is a list of `{pathId, digestId}` indexes into the top-level `paths[]` and the process name is `comms[commId]`. Against v0.2 evidence these two rules match nothing, so rewrite them for that shape before you rely on them.
 
 A legitimate `pip install` does not read `/.ssh/`, `/.aws/`, and `/.kube/config`. A legitimate test runner does not write to `/tmp/runner_collected_*`. The behavioral signature has essentially zero false-positive rate inside a typical CI step.
 
@@ -209,30 +209,29 @@ Trace adds roughly **36% overhead** on an `npm install` workload (5.1s → 6.9s 
 | Covert file-based harvest | Credentials exfiltrated; no record | Layer 3 trace + behavioral OPA catches the filesystem pattern |
 | After the fact | No forensic trail; rotate everything | Signed attestation: which files were accessed by which process |
 
-## A secretscan policy as an alternative to fail-on-detection
+## A cred-leak policy as an alternative to fail-on-detection
 
-The finding lands in the attestation either way — `--attestor-secretscan-fail-on-detection` only decides *when* the build is rejected, never *whether* the evidence is recorded. If you'd rather reject at *verify* time than at run time, drop the flag and use this Rego rule instead:
+The finding lands in the attestation either way — `--attestor-cred-leak-fail-on-detection` only decides *when* the build is rejected, never *whether* the evidence is recorded. If you'd rather reject at *verify* time than at run time, drop the flag and attach this Rego rule to the step's `https://aflock.ai/attestations/cred-leak/v0.2` attestation instead:
 
 ```rego
-# policy-secretscan.rego (verbatim from 43-trivy-attack-detection)
+# policy-cred-leak.rego (adapted from policy-secretscan.rego in 43-trivy-attack-detection)
 package cilock.verify
 
 import rego.v1
 
-# Deny any step where secretscan found credentials
+# Deny any step where cred-leak found credentials
 deny contains msg if {
-    some step in input.predicate.attestations
-    step.type == "https://aflock.ai/attestations/secretscan/v0.1"
-    some finding in step.attestation.findings
+    pred := object.get(input, "attestation", input)
+    some finding in pred.findings
     msg := sprintf("Secret detected: %s (%s)", [finding.ruleId, finding.location])
 }
 ```
 
-Useful when you want secretscan findings recorded as evidence on every build but only blocked at the release gate.
+Useful when you want cred-leak findings recorded as evidence on every build but only blocked at the release gate.
 
 ## Cryptographic verification: not just logging
 
-Every CI/lock attestation is signed with a Fulcio short-lived certificate (tied to GitHub Actions OIDC identity), timestamped by Sigstore TSA (RFC 3161), and verified against a signed Rego policy. `cilock verify` validates the signature chain, checks the timestamp, and evaluates the policy. If anything fails, the release is blocked.
+By default every CI/lock attestation is signed with a short-lived certificate from the TestifySec Platform Fulcio (tied to the job's GitHub Actions OIDC identity), timestamped by the platform TSA (RFC 3161), and verified against a signed Rego policy. `cilock verify` validates the signature chain, checks the timestamp, and evaluates the policy. If anything fails, the release is blocked.
 
 This is **not audit logging**. It's cryptographic proof of what ran, when it ran, what it produced, and whether it met policy, with a tamper-evident chain from the runner to the policy decision.
 
@@ -242,7 +241,7 @@ CI/lock is detection-and-policy, not real-time prevention. Read the [trust model
 
 - **Detection is post-execution.** Exfiltration during a step has already happened by the time policy runs. CI/lock blocks the *release* of the affected artifact and produces forensic evidence, Layer 1 is what reduces the chance of the malicious step running at all.
 - **Network egress is observed, not blocked.** `--trace` records every connection (destination IP, port, TLS SNI) as evidence and policy can fail the build on a bad destination, but CI/lock doesn't block traffic in flight — an inline egress proxy like [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner) does.
-- **`--trace` is Linux-only.**
+- **`--trace` runs only on Linux and macOS, and macOS coverage is partial.** On macOS it records execs and the working-directory reads the sandbox permitted, not every file a process opens.
 - **CI/lock operates in CI/CD only:** not on developer laptops or production servers.
 
 ## Further reading
