@@ -159,6 +159,9 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapPIDReuse:               {dimsAll, "a reused pid may have mixed two processes' events"},
 	GapReportsCoalesced:       {dimsAll, "folded reports lose processes of any activity"},
 	GapForkReportsUnmatched:   {dimsAll, "children that left no other trace"},
+
+	// The cache patterns removed every traced write: nothing is signed (#15864).
+	GapProductsExcludedByCachePattern: {dimsProducts, "the cache patterns removed every traced write: the run signs no product"},
 }
 
 // gapKindDimensions returns the dimensions kind makes incomplete: every one

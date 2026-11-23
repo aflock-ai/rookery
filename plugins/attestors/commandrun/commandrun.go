@@ -1929,6 +1929,9 @@ type TraceDiagnostics struct {
 	// attestor in Finalize.
 	ProductsExcludedAsCache   uint64            `json:"productsExcludedAsCache,omitempty"`
 	ProductsExcludedByPattern map[string]uint64 `json:"productsExcludedByPattern,omitempty"`
+	// ProductsAllExcludedAsCache is set when the cache patterns removed every
+	// candidate and no product survived (GapProductsExcludedByCachePattern).
+	ProductsAllExcludedAsCache bool `json:"productsAllExcludedAsCache,omitempty"`
 
 	// ProductsUnproven counts the products admitted on their times alone
 	// (mtime and ctime at or after the start) that no write the trace saw
@@ -3512,7 +3515,7 @@ func (rc *CommandRun) recordProductsUnprovenFrom(products map[string]attestation
 		}
 		d.ProductsGenerationSource[rc.productsGenSource[p]]++
 	}
-	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound+d.ProductsIdentityOnly+d.ProductsDropped > 0 {
+	if rc.Summary.Coverage != nil && (n+d.ProductsBirthBound+d.ProductsIdentityOnly+d.ProductsDropped > 0 || d.ProductsAllExcludedAsCache) {
 		rc.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{
 			Backend:     rc.resolvedTraceBackend,
 			Diagnostics: rc.Summary.Diagnostics,
@@ -3538,6 +3541,9 @@ func (rc *CommandRun) recordProductCacheExclusions(ctx *attestation.AttestationC
 			return
 		}
 		rc.Summary.Diagnostics.ProductsExcludedAsCache = uint64(n)
+		if all, ok := completed.Attestor.(interface{ CacheRemovedEveryProduct() bool }); ok {
+			rc.Summary.Diagnostics.ProductsAllExcludedAsCache = all.CacheRemovedEveryProduct()
+		}
 		rc.Summary.Diagnostics.ProductsExcludedByPattern = make(map[string]uint64, len(byPattern))
 		for pattern, count := range byPattern {
 			rc.Summary.Diagnostics.ProductsExcludedByPattern[pattern] = uint64(count)

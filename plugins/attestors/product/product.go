@@ -1059,6 +1059,18 @@ func (a *Attestor) CacheExcludedProducts() (int, map[string]int) {
 	return a.cacheExcluded, a.cacheExcludedByPattern
 }
 
+// CacheRemovedEveryProduct reports that the cache patterns removed at
+// least one traced write, no product survived, and nothing else removed a
+// candidate: every write the classifier dropped was a cache write, so the
+// cache patterns alone account for the empty set. A user glob that removed
+// the rest makes it false (that is the operator's own choice, not a cache
+// misclassification). commandrun.Finalize reads it (through an interface)
+// into the products-excluded-by-cache-pattern coverage gap. A ratio
+// threshold is rejected for the reason given below.
+func (a *Attestor) CacheRemovedEveryProduct() bool {
+	return a.cacheExcluded > 0 && len(a.products) == 0 && a.droppedByClassification == a.cacheExcluded
+}
+
 // warnIfCacheRemovedEveryProduct fires only when the cache patterns
 // removed EVERY candidate and nothing survived. A ratio threshold was
 // considered and rejected: on a healthy CMake build CMakeFiles/**

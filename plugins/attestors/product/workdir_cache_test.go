@@ -186,6 +186,44 @@ func TestTraceAttest_WarnsWhenCacheRemovesEveryProduct(t *testing.T) {
 	assert.Contains(t, warns, "--cache-allow-pattern")
 }
 
+// TestTraceAttest_CacheRemovedEveryProductSignal: the coverage gap (#15864)
+// reads the same condition the warning does: cache removed candidates and
+// none survived. Survivors, an empty write set, and a user glob removing
+// everything with no cache exclusion are all false.
+func TestTraceAttest_CacheRemovedEveryProductSignal(t *testing.T) {
+	recordWarnings(t)
+	workdir := t.TempDir()
+	pyc := filepath.Join(workdir, "a", ".mypy_cache", "m.json")
+	app := filepath.Join(workdir, "out", "app")
+
+	all := runTraceAttest(t, workdir, map[string]attestation.CaptureEntry{pyc: writeTraced(t, pyc, "1")})
+	assert.True(t, all.CacheRemovedEveryProduct())
+
+	some := runTraceAttest(t, workdir, map[string]attestation.CaptureEntry{
+		pyc: writeTraced(t, pyc, "1"), app: writeTraced(t, app, "ELF"),
+	})
+	require.NotEmpty(t, some.Products())
+	assert.False(t, some.CacheRemovedEveryProduct())
+
+	// A user glob removed the non-cache write: the cache did not empty the set.
+	globbed := New(WithExcludeGlob("**/out/**"))
+	probe := &inventoryProductProbe{Attestor: New(), outputs: map[string]attestation.CaptureEntry{
+		pyc: writeTraced(t, pyc, "1"), app: writeTraced(t, app, "ELF"),
+	}}
+	gctx, err := attestation.NewContext("trace", []attestation.Attestor{probe},
+		attestation.WithWorkingDir(workdir), attestation.WithCaptureMode(attestation.CaptureTrace))
+	require.NoError(t, err)
+	require.NoError(t, gctx.RunAttestors())
+	require.NoError(t, globbed.Attest(gctx))
+	require.Empty(t, globbed.Products())
+	excluded, _ := globbed.CacheExcludedProducts()
+	require.Equal(t, 1, excluded)
+	assert.False(t, globbed.CacheRemovedEveryProduct())
+
+	none := runTraceAttest(t, t.TempDir(), map[string]attestation.CaptureEntry{})
+	assert.False(t, none.CacheRemovedEveryProduct())
+}
+
 // TestTraceAttest_NoWarningWhenNothingWritten: an empty write set is
 // "the command built nothing", not a classification failure.
 func TestTraceAttest_NoWarningWhenNothingWritten(t *testing.T) {

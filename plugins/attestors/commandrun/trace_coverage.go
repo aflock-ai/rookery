@@ -220,6 +220,13 @@ const (
 	// change after the start (diagnostics.productsDropped,
 	// productsDroppedPaths).
 	GapProductsDropped = "products-dropped"
+	// GapProductsExcludedByCachePattern: the product attestor's cache
+	// patterns removed every traced write and no product survived, so the
+	// run wrote files and signs none (diagnostics.productsExcludedAsCache,
+	// productsExcludedByPattern, productsAllExcludedAsCache). Exclusions
+	// that leave a product are the normal shape of a build and are not a
+	// gap (#15864).
+	GapProductsExcludedByCachePattern = "products-excluded-by-cache-pattern"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -814,6 +821,13 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"left out of the products: no write the trace saw reached them (FICLONE into an existing file, a lost event) "+
 			"and their times do not place the change after the fine start, so they may be the build's output or a file "+
 			"it only opened. diagnostics.productsDroppedPaths names them; a product the next step expects may be missing")
+	if d.ProductsAllExcludedAsCache {
+		add(GapProductsExcludedByCachePattern, d.ProductsExcludedAsCache,
+			"the product attestor's cache patterns removed every traced write and no product survived: the run wrote "+
+				"files and signs none. diagnostics.productsExcludedByPattern names the patterns that fired; keep the "+
+				"outputs with --cache-allow-pattern, or drop the built-ins with --cache-disable-defaults. A build that "+
+				"writes only to caches reads the same, so a policy that expects a product refuses it")
+	}
 	addCount(GapProductsUnproven, d.ProductsUnproven,
 		"products admitted on their times alone (mtime and ctime at or after the start) that no write the trace saw "+
 			"accounts for: a process outside the trace wrote them, a write event was lost, or only their metadata changed "+

@@ -196,3 +196,44 @@ func TestCoverageDimensions_ProductGapsAreProductsOnly(t *testing.T) {
 		t.Fatalf("products = %+v, want incomplete with both product gaps", d.Products)
 	}
 }
+
+// Cache patterns that removed every traced write leave a run that signs no
+// product though it wrote files (#15864). That is a products gap and nothing
+// else: the trace saw every open and exec.
+func TestCoverageDimensions_CacheRemovedEveryProductIsProductsOnly(t *testing.T) {
+	base := traceCoverageInput{
+		Backend:  TraceBackendEBPF,
+		Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{
+			EBPFSendHookAttached: true, OpenWitnessAttached: true, Capture: observedReceipts(),
+			ProductsExcludedAsCache: 302,
+		},
+	}
+	// Excluded writes with products left over are the normal shape of a good
+	// build (CMakeFiles outnumbers the binaries 100:1): no gap.
+	if c := deriveTraceCoverage(base); slices.ContainsFunc(c.Gaps, func(g TraceGap) bool { return g.Kind == GapProductsExcludedByCachePattern }) {
+		t.Fatalf("gaps %+v: an exclusion that left products must not be a gap", c.Gaps)
+	}
+
+	base.Diagnostics.ProductsAllExcludedAsCache = true
+	c := deriveTraceCoverage(base)
+	var got *TraceGap
+	for i := range c.Gaps {
+		if c.Gaps[i].Kind == GapProductsExcludedByCachePattern {
+			got = &c.Gaps[i]
+		}
+	}
+	if got == nil || got.Count != 302 {
+		t.Fatalf("gaps %+v, want %s with count 302", c.Gaps, GapProductsExcludedByCachePattern)
+	}
+	if c.Complete {
+		t.Fatal("a trace whose cache patterns removed every product must not read complete")
+	}
+	d := c.Dimensions
+	if !d.Files.Complete || !d.Exec.Complete {
+		t.Fatalf("files %+v exec %+v: a product gap must leave both complete", d.Files, d.Exec)
+	}
+	if d.Products.Complete || !slices.Contains(d.Products.Gaps, GapProductsExcludedByCachePattern) {
+		t.Fatalf("products = %+v, want incomplete with %s", d.Products, GapProductsExcludedByCachePattern)
+	}
+}
