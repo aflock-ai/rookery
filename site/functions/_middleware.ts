@@ -26,7 +26,7 @@
 import { redirectDocumentation } from './_lib/docs-redirects';
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from './_lib/signals';
 import { withCountryHtml } from './_lib/consent.mjs';
-import { UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
+import { INTERNAL_PATH_SQL, UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
 import { maybePrune } from './_lib/store';
 
 interface Env {
@@ -116,7 +116,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       );
       // Retention (#12624): Pages has no cron trigger, so page loads start the job;
       // it runs at most once an hour across isolates.
-      const prune = maybePrune(context.env.DB, visit.ts);
+      const prune = maybePrune(context.env.DB, visit.ts, INTERNAL_PATH_SQL);
       if (prune) context.waitUntil(prune);
     }
 

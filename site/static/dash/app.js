@@ -233,7 +233,9 @@
     // KPIs
     html += '<div class="kpis">' +
       kpi(fmt(s.loads), 'page loads') +
-      kpi(fmt(s.visitors), 'unique visitors') +
+      // Past 30 days visitors are counted per day (#13036): a reader seen on
+      // several of those days counts once a day.
+      kpi(fmt(s.visitors), s.visitorsApprox ? 'visitors (per-day count past 30d)' : 'unique visitors') +
       kpi(fmt(s.newVisitors), 'new') +
       kpi(fmt(s.returning), 'returning') +
       '<div class="kpi ghost"><div class="v">' + fmt(s.internalExcluded) + '</div><div class="k">TestifySec (excluded)</div></div>' +

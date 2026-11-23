@@ -9,12 +9,20 @@
  * cl_vid that has ever hit a /dash* route (behind Access => @testifysec.com only).
  *
  * Raw cl_vid UUIDs never leave the edge — visitors are returned only as pseudonyms.
+ *
+ * Raw rows are kept 30 days, then whole UTC days live on as aggregates (#13036,
+ * _lib/store.ts). Every block reads one source per table that unions the raw rows
+ * after the split with the aggregate rows before it, so a 90d range ranks over both
+ * and counts nothing twice. Blocks that list individual visitors read raw rows only.
  */
 
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
 import { INTERNAL_PATH_SQL } from '../_lib/beacon';
-import { rememberReaders } from '../_lib/store';
+import {
+  DAY_MS, RAW_RETENTION_MS, SEGMENT_SQL, SPLIT_DAY_SQL, aggregateSplit, aggregateVisitorsSource, internalVisitorsSql,
+  rangeSources, rememberReaders,
+} from '../_lib/store';
 
 interface Env { DB?: D1Database }
 
@@ -31,7 +39,8 @@ const NETWORKS = new Set(['residential', 'datacenter', 'apple_relay', 'cgnat', '
 
 // cl_vids that have ever reached a /dash* route => TestifySec internal (all-time, not
 // range-scoped, so the tag is stable). Used as a subquery in the segment filter.
-const INTERNAL_SET = `(SELECT visitor_id FROM visits WHERE ${INTERNAL_PATH_SQL} AND visitor_id<>'')`;
+// staff_visitors keeps the tag after the raw rows that set it are deleted (#13036).
+const INTERNAL_SET = internalVisitorsSql(INTERNAL_PATH_SQL);
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -51,24 +60,11 @@ function filt(
   let sql = '';
   const params: unknown[] = [];
   if (!skip.segment) {
-    switch (segment) {
-      case 'internal': sql += ` AND visitor_id IN ${INTERNAL_SET}`; break;
-      case 'humans': sql += ` AND bot_class='human'`; break;
-      case 'bots': sql += ` AND bot_class<>'human'`; break;
-      case 'all': break;
-      case 'external':
-      default: sql += ` AND bot_class='human' AND NOT ${INTERNAL_PATH_SQL} AND visitor_id NOT IN ${INTERNAL_SET}`; break;
-    }
+    sql += ` AND ${SEGMENT_SQL[segment] ?? SEGMENT_SQL.external}`;
   }
   if (!skip.network && network) { sql += ` AND network_class=?`; params.push(network); }
   if (!skip.country && country) { sql += ` AND country=?`; params.push(country); }
   return { sql, params };
-}
-
-function host(referer: unknown): string {
-  const r = String(referer ?? '');
-  if (!r) return '(direct)';
-  try { return new URL(r).hostname.replace(/^www\./, ''); } catch { return '(other)'; }
 }
 
 function section(path: string): string {
@@ -114,8 +110,28 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const ctryRaw = (url.searchParams.get('country') || '').toUpperCase();
   const country = /^[A-Z]{2}$/.test(ctryRaw) ? ctryRaw : '';
 
-  const since = Date.now() - RANGES[range];
+  // A day-bucketed range of N days is the last N UTC dates, today included, so
+  // raw rows and whole-day aggregates cover the same instants and retention never
+  // moves a total.
+  const now = Date.now();
+  const since = range === '24h' ? now - RANGES[range] : (Math.floor(now / DAY_MS) + 1) * DAY_MS - RANGES[range];
+  // Lists of individual readers never reach past the raw retention window, even
+  // while the first runs after deploy are still aggregating older days.
+  const rawSince = Math.max(since, now - RAW_RETENTION_MS);
   const bucket = range === '24h' ? 3600e3 : 86400e3;
+  // Creates the aggregate tables on a database from before them. Every query reads
+  // the split itself (store.ts SPLIT_DAY_SQL), so all of them see one watermark.
+  try {
+    await aggregateSplit(db);
+  } catch (e) {
+    return json({ error: `analytics store unavailable: ${String(e)}` }, 503);
+  }
+  const src = rangeSources(since, INTERNAL_PATH_SQL);
+  const aggV = aggregateVisitorsSource(since, segment, network, country);
+  const V = src.visits.sql;
+  const E = src.events.sql;
+  const vp = src.visits.params;
+  const ep = src.events.params;
 
   const all = (sql: string, params: unknown[] = []) =>
     db.prepare(sql).bind(...params).all().then((r) => r.results as Row[]).catch(() => [] as Row[]);
@@ -133,79 +149,89 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     summary, internalCount, series, topPages, searches, engaged, clicks, copies,
     networks, bots, countries, referrers, returners, recent, smapRows, smapPaths,
   ] = await Promise.all([
+    // Raw counts, visitor-days for the aggregated part (a day aggregate holds no
+    // visitor id) and the split, in one statement so they share one watermark.
     one(
-      `SELECT COUNT(*) loads, COUNT(DISTINCT visitor_id) visitors,
-              COUNT(DISTINCT CASE WHEN is_returning=1 THEN visitor_id END) returning_v
-         FROM visits WHERE ts>?${det.sql}`,
-      [since, ...det.params],
+      `SELECT r.loads, r.visitors, r.returning_v, a.visitors agg_visitors, a.returning_v agg_returning_v,
+              ${SPLIT_DAY_SQL} split_day
+         FROM (SELECT SUM(n) loads, COUNT(DISTINCT NULLIF(visitor_id,'')) visitors,
+                      COUNT(DISTINCT CASE WHEN is_returning=1 THEN NULLIF(visitor_id,'') END) returning_v
+                 FROM ${V} WHERE 1=1${det.sql}) r,
+              (${aggV.sql}) a`,
+      [...vp, ...det.params, ...aggV.params],
     ),
-    one(`SELECT COUNT(DISTINCT visitor_id) n FROM visits WHERE ts>? AND visitor_id IN ${INTERNAL_SET}`, [since]),
-    all(
-      `SELECT CAST(ts/? AS INTEGER) b, COUNT(*) loads, SUM(CASE WHEN is_returning=1 THEN 1 ELSE 0 END) returning_v
-         FROM visits WHERE ts>?${det.sql} GROUP BY b ORDER BY b`,
-      [bucket, since, ...det.params],
+    one(
+      `SELECT COUNT(*) n FROM (SELECT visitor_id FROM visits WHERE ts>=? AND visitor_id IN ${INTERNAL_SET}
+                               UNION SELECT visitor_id FROM staff_visitors WHERE seen_at>=?)`,
+      [since, since],
     ),
     all(
-      `SELECT path, COUNT(*) views FROM visits WHERE ts>?${det.sql} AND instr(path,'.')=0
+      `SELECT CAST(ts/? AS INTEGER) b, SUM(n) loads, SUM(rn) returning_v
+         FROM ${V} WHERE 1=1${det.sql} GROUP BY b ORDER BY b`,
+      [bucket, ...vp, ...det.params],
+    ),
+    all(
+      `SELECT path, SUM(n) views FROM ${V} WHERE 1=1${det.sql} AND instr(path,'.')=0
          GROUP BY path ORDER BY views DESC LIMIT 15`,
-      [since, ...det.params],
+      [...vp, ...det.params],
     ),
     all(
-      `SELECT query, COUNT(*) n FROM events WHERE type='search' AND query<>'' AND ts>?${det.sql}
+      `SELECT query, SUM(n) n FROM ${E} WHERE type='search' AND query<>''${det.sql}
          GROUP BY query ORDER BY n DESC LIMIT 20`,
-      [since, ...det.params],
+      [...ep, ...det.params],
     ),
     all(
-      `SELECT path, COUNT(*) n, CAST(AVG(dwell_ms)/1000 AS INT) avg_s, CAST(AVG(scroll) AS INT) scroll
-         FROM events WHERE type='eng' AND ts>?${det.sql} GROUP BY path ORDER BY n DESC LIMIT 15`,
-      [since, ...det.params],
+      `SELECT path, SUM(n) n, CAST(SUM(dwell_sum)*1.0/SUM(dwell_n)/1000 AS INT) avg_s,
+              CAST(SUM(scroll_sum)*1.0/SUM(scroll_n) AS INT) scroll
+         FROM ${E} WHERE type='eng'${det.sql} GROUP BY path ORDER BY n DESC LIMIT 15`,
+      [...ep, ...det.params],
     ),
     all(
-      `SELECT query k, COUNT(*) n FROM events WHERE type='click' AND query<>'' AND ts>?${det.sql}
+      `SELECT query k, SUM(n) n FROM ${E} WHERE type='click' AND query<>''${det.sql}
          GROUP BY query ORDER BY n DESC LIMIT 15`,
-      [since, ...det.params],
+      [...ep, ...det.params],
     ),
     all(
-      `SELECT query k, COUNT(*) n FROM events WHERE type='copy' AND query<>'' AND ts>?${det.sql}
+      `SELECT query k, SUM(n) n FROM ${E} WHERE type='copy' AND query<>''${det.sql}
          GROUP BY query ORDER BY n DESC LIMIT 15`,
-      [since, ...det.params],
+      [...ep, ...det.params],
     ),
     all(
-      `SELECT network_class k, COUNT(*) n FROM visits WHERE ts>?${netF.sql} GROUP BY k ORDER BY n DESC`,
-      [since, ...netF.params],
+      `SELECT network_class k, SUM(n) n FROM ${V} WHERE 1=1${netF.sql} GROUP BY k ORDER BY n DESC`,
+      [...vp, ...netF.params],
     ),
     all(
-      `SELECT bot_class k, COUNT(*) n FROM visits WHERE ts>?${botF.sql} GROUP BY k ORDER BY n DESC`,
-      [since, ...botF.params],
+      `SELECT bot_class k, SUM(n) n FROM ${V} WHERE 1=1${botF.sql} GROUP BY k ORDER BY n DESC`,
+      [...vp, ...botF.params],
     ),
     all(
-      `SELECT country k, COUNT(*) n FROM visits WHERE ts>?${ctryF.sql} AND country<>'' GROUP BY k ORDER BY n DESC LIMIT 12`,
-      [since, ...ctryF.params],
+      `SELECT country k, SUM(n) n FROM ${V} WHERE 1=1${ctryF.sql} AND country<>'' GROUP BY k ORDER BY n DESC LIMIT 12`,
+      [...vp, ...ctryF.params],
     ),
     all(
-      `SELECT referer, COUNT(*) n FROM visits WHERE ts>?${det.sql} GROUP BY referer ORDER BY n DESC LIMIT 30`,
-      [since, ...det.params],
+      `SELECT referer_host k, SUM(n) n FROM ${V} WHERE 1=1${det.sql} GROUP BY k ORDER BY n DESC LIMIT 12`,
+      [...vp, ...det.params],
     ),
     all(
       `SELECT visitor_id, COUNT(*) loads, COUNT(DISTINCT session_id) sessions,
               MIN(ts) first_seen, MAX(ts) last_seen,
               MAX(visitor_id IN ${INTERNAL_SET}) internal,
               MAX(bot_class<>'human') is_bot,
-              (SELECT path FROM visits v2 WHERE v2.visitor_id=v.visitor_id
+              (SELECT path FROM visits v2 WHERE v2.visitor_id=v.visitor_id AND v2.ts>=?
                  GROUP BY path ORDER BY COUNT(*) DESC LIMIT 1) fav
-         FROM visits v WHERE ts>?${det.sql} AND visitor_id<>''
+         FROM ${V} v WHERE raw=1 AND ts>=?${det.sql} AND visitor_id<>''
          GROUP BY visitor_id HAVING loads>1 ORDER BY loads DESC, last_seen DESC LIMIT 25`,
-      [since, ...det.params],
+      [rawSince, ...vp, rawSince, ...det.params],
     ),
     all(
       `SELECT ts, path, country, network_class, bot_class, visitor_id,
               (visitor_id IN ${INTERNAL_SET}) internal
-         FROM visits WHERE ts>?${det.sql} ORDER BY ts DESC LIMIT 30`,
-      [since, ...det.params],
+         FROM ${V} WHERE raw=1 AND ts>=?${det.sql} ORDER BY ts DESC LIMIT 30`,
+      [...vp, rawSince, ...det.params],
     ),
     all(
-      `SELECT path, COUNT(*) views FROM visits WHERE ts>?${det.sql} GROUP BY path`,
-      [since, ...det.params],
+      `SELECT path, SUM(n) views FROM ${V} WHERE 1=1${det.sql} GROUP BY path`,
+      [...vp, ...det.params],
     ),
     sitemapPaths(context.request.url),
   ]);
@@ -225,13 +251,12 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     .sort((a, b) => b.views - a.views || a.path.localeCompare(b.path))
     .slice(0, 80);
 
-  // Aggregate referrers down to hostnames.
-  const refMap = new Map<string, number>();
-  for (const r of referrers) refMap.set(host(r.referer), (refMap.get(host(r.referer)) || 0) + (Number(r.n) || 0));
-  const referrerRows = [...refMap.entries()].map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n).slice(0, 12);
+  const referrerRows = referrers.map((r) => ({ k: String(r.k), n: Number(r.n) }));
 
-  const visitors = Number(summary?.visitors || 0);
-  const returningV = Number(summary?.returning_v || 0);
+  const visitors = Number(summary?.visitors || 0) + Number(summary?.agg_visitors || 0);
+  const returningV = Number(summary?.returning_v || 0) + Number(summary?.agg_returning_v || 0);
+  const split = Number(summary?.split_day || 0) * DAY_MS;
+  const aggregated = since < split;
 
   // Record rid -> cl_vid for every reader linked below, so /dash/journey resolves a
   // rid by key. A failure here only leaves those links unresolved.
@@ -253,7 +278,12 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       returning: returningV,
       newVisitors: Math.max(0, visitors - returningV),
       internalExcluded: Number(internalCount?.n || 0),
+      // True when part of the range is read from day aggregates: visitors there are
+      // summed per day, so a visitor seen on several of those days counts once a day.
+      visitorsApprox: aggregated,
     },
+    // Days before this (ms) come from aggregates; 0 when none are read.
+    aggregatedBefore: aggregated ? split : 0,
     bucket: range === '24h' ? 'hour' : 'day',
     bucketMs: bucket,
     series: series.map((r) => ({ t: Number(r.b) * bucket, loads: Number(r.loads), returning: Number(r.returning_v) })),

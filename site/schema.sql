@@ -1,7 +1,8 @@
 -- D1 schema for the edge capture sidecar (functions/_middleware.ts) and the
 -- behavioral beacon (functions/cl/e.ts). D1 is OPTIONAL — both functions also
 -- write to Workers Analytics Engine (binding ANALYTICS) and always log; D1 is the
--- exact store, kept 90 days (see the retention note at the end of this file).
+-- exact store: raw rows 30 days, then daily aggregates 13 months (see the
+-- retention note at the end of this file).
 -- Apply:  wrangler d1 execute cilock-analytics --remote --file=schema.sql
 
 -- Full page loads (entry points), captured server-side by the middleware.
@@ -58,8 +59,11 @@ CREATE INDEX IF NOT EXISTS idx_events_path    ON events(path);
 
 -- Bounds on the store (functions/_lib/store.ts, judge#12624). store.ts also
 -- creates these on first use; store.test.mjs holds the two spellings equal.
--- Retention: rows in visits, events and readers older than 90 days (the
--- dashboard's longest range) are deleted in batches, at most once an hour.
+-- Retention (#13036, docs/design/planned/cilock-analytics-retention.md): each
+-- UTC day of visits and events is aggregated into the *_daily tables below once
+-- it is older than 30 days, and only then are its raw rows deleted. readers rows
+-- go at 30 days, aggregate rows at 13 months. Deletes run in batches, at most
+-- once an hour unless a run left a backlog.
 -- Per-address /cl/e write counts, one row per hashed CF-Connecting-IP per minute.
 CREATE TABLE IF NOT EXISTS beacon_rate (k TEXT NOT NULL, win INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (k, win));
 CREATE INDEX IF NOT EXISTS idx_beacon_rate_win ON beacon_rate(win);
@@ -67,5 +71,19 @@ CREATE INDEX IF NOT EXISTS idx_beacon_rate_win ON beacon_rate(win);
 -- resolves a rid by key instead of hashing every visitor.
 CREATE TABLE IF NOT EXISTS readers (rid TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, seen_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_readers_seen ON readers(seen_at);
--- The retention job's slot: a run starts only by moving next_at forward.
+-- The retention job's slot: a run starts only by moving next_at forward. The
+-- row job='aggregated' holds the last UTC day aggregated (the watermark).
 CREATE TABLE IF NOT EXISTS maintenance (job TEXT PRIMARY KEY, next_at INTEGER NOT NULL);
+-- Daily aggregates (day = ts / 86400000). No IP, visitor or session id, region,
+-- city, ASN, organization or user agent. internal is the dashboard's staff flag,
+-- frozen when the day is aggregated; referer_host is the referer's host only.
+CREATE TABLE IF NOT EXISTS visits_daily (day INTEGER NOT NULL, path TEXT NOT NULL, country TEXT NOT NULL, network_class TEXT NOT NULL, bot_class TEXT NOT NULL, internal INTEGER NOT NULL, referer_host TEXT NOT NULL, loads INTEGER NOT NULL, returning_loads INTEGER NOT NULL, PRIMARY KEY (day, path, country, network_class, bot_class, internal, referer_host));
+-- Distinct visitors per day for every dashboard filter: segment (all, humans,
+-- bots, internal, external) x network_class or '*' x country or '*'.
+CREATE TABLE IF NOT EXISTS visitors_daily (day INTEGER NOT NULL, segment TEXT NOT NULL, network_class TEXT NOT NULL, country TEXT NOT NULL, visitors INTEGER NOT NULL, returning_visitors INTEGER NOT NULL, PRIMARY KEY (day, segment, network_class, country));
+CREATE TABLE IF NOT EXISTS events_daily (day INTEGER NOT NULL, type TEXT NOT NULL, path TEXT NOT NULL, query TEXT NOT NULL, country TEXT NOT NULL, network_class TEXT NOT NULL, bot_class TEXT NOT NULL, internal INTEGER NOT NULL, n INTEGER NOT NULL, dwell_sum INTEGER NOT NULL, dwell_n INTEGER NOT NULL, scroll_sum INTEGER NOT NULL, scroll_n INTEGER NOT NULL, PRIMARY KEY (day, type, path, query, country, network_class, bot_class, internal));
+-- Staff visitor ids (opened /dash, which is behind Cloudflare Access), never
+-- expired, so the staff flag outlives the raw rows that set it. seen_at is the
+-- last aggregated day's visit, for the dashboard's staff count only.
+CREATE TABLE IF NOT EXISTS staff_visitors (visitor_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_staff_visitors_seen ON staff_visitors(seen_at);
