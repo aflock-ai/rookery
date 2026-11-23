@@ -159,7 +159,7 @@ func TestFirstAttestationPageRunsAsWritten(t *testing.T) {
 
 	var verifyOut, typesOut, denialOut string
 	var sampleTypes, sampleSuccess string
-	denials, skipped := 0, 0
+	denials := 0
 	for i, b := range blocks {
 		switch {
 		case b.title == "policy.json":
@@ -171,11 +171,6 @@ func TestFirstAttestationPageRunsAsWritten(t *testing.T) {
 			sampleSuccess = b.body
 			continue
 		case b.lang != "bash":
-			continue
-		case strings.Contains(b.body, "--directory-path"):
-			// A variant for builds that write a directory; this walkthrough's
-			// build writes one file.
-			skipped++
 			continue
 		}
 		out, code := run(b.body)
@@ -198,8 +193,8 @@ func TestFirstAttestationPageRunsAsWritten(t *testing.T) {
 			sampleTypes = b.body
 		}
 	}
-	if skipped != 1 || denials != 1 {
-		t.Fatalf("the walkthrough's shape changed: %d variant block(s) skipped (want 1), %d denial block(s) (want 1)", skipped, denials)
+	if denials != 1 {
+		t.Fatalf("the walkthrough's shape changed: %d denial block(s) (want 1)", denials)
 	}
 
 	// Step 5 put a real key ID and the public key into the policy, and it is

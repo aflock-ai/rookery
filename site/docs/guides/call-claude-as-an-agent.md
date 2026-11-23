@@ -90,7 +90,10 @@ token_file="$HOME/.cache/anthropic-wif/token"
 mkdir -p "$(dirname "$token_file")" && chmod 700 "$(dirname "$token_file")"
 umask 077
 tmp=$(mktemp "$token_file.XXXXXX")
-if jq '.agents["https://platform.testifysec.com"]
+if jq '.agents
+       | (if type == "array"
+          then map(select(.platform_url == "https://platform.testifysec.com" and (.refresh_credential // "") != ""))[0]
+          else .["https://platform.testifysec.com"] end)
        | {tenant_id, agent_id, refresh_credential, audience: "https://api.anthropic.com"}' "$store" \
    | curl -sS --fail-with-body -X POST https://platform.testifysec.com/api/agent/federation-token \
        -H 'content-type: application/json' --data @- \
@@ -100,6 +103,11 @@ else
   rm -f "$tmp"; echo "mint failed; kept the previous token" >&2
 fi
 ```
+
+The first `jq` reads both store formats: version 1 keys `agents` by platform URL, and version 2 and later (written by
+`cilock agent migrate`, or once a device-bound or workload agent is enrolled) holds a list. A device-bound agent has no
+refresh credential, so this recipe cannot mint for it; it signs a single-use proof with
+`cilock agent federation-proof --audience https://api.anthropic.com` instead (see its `--help`).
 
 The last `jq -e` decides the `if`: it exits non-zero on an empty answer, an error body, an empty token or anything
 that isn't JSON, so the live file is only replaced by a real token, with or without `pipefail`. The token is good for

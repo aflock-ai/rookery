@@ -35,7 +35,7 @@ CI/lock catches supply-chain attacks at three independent layers. An attacker ha
 | Layer | Mechanism | Catches |
 |---|---|---|
 | **1. Prevention** | Approved-source allowlist + SHA pinning enforced via Rego on `refpinned` and `actionref` | Tag rewrites (Trivy, tj-actions), unapproved third-party actions |
-| **2. Content detection** | `secretscan` attestor with recursive base64/hex/URL decoding (default depth 3) + Gitleaks patterns | Encoded credential exfiltration in stdout/stderr/products (LiteLLM `.pth` payload, base64 stealer scripts) |
+| **2. Content detection** | `cred-leak` attestor (formerly `secretscan`) with recursive base64/hex/URL decoding (default depth 3) + Gitleaks patterns | Encoded credential exfiltration in stdout/stderr/products (LiteLLM `.pth` payload, base64 stealer scripts) |
 | **3. Behavioral detection** | `--trace` (Linux: eBPF where supported, else ptrace+seccomp, recording `openedFiles` per process in `command-run/v0.2`; macOS: Seatbelt sandbox report, recording execs and working-directory reads); OPA Rego on filesystem patterns | Covert credential harvesting that writes only to files (real TeamPCP stealer pattern) |
 
 For a full walkthrough of how each layer stops specific real-world attacks, see [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md).
@@ -46,8 +46,8 @@ For a full walkthrough of how each layer stops specific real-world attacks, see 
 |---|---|---|
 | Tampered logs / forged screenshots | Signed evidence resists post-hoc edits. | All |
 | "Did this scan actually run?" | Required-attestor policies fail closed when scan evidence is missing. | All |
-| Tag-hijack attacks (e.g. Trivy March 2026, tj-actions March 2025) | SHA-pinning enforcement; mutated tags are rejected by policy before execution. | 1 |
-| Credential exfiltration via stdout (e.g. base64 stealer scripts) | `secretscan` recursive decoder unpacks encoded payloads and matches Gitleaks patterns. | 2 |
+| Tag-hijack attacks (e.g. Trivy March 2026, tj-actions March 2025) | SHA-pinned actions are not affected by a tag move. A Rego rule on `refpinned` flags a step that ran a mutable tag and blocks its release; it does not stop the step from running. | 1 |
+| Credential exfiltration via stdout (e.g. base64 stealer scripts) | `cred-leak` recursive decoder unpacks encoded payloads and matches Gitleaks patterns. | 2 |
 | Covert file-based credential harvesting (TeamPCP-style) | `--trace` + behavioral OPA rules catch the filesystem access fingerprint. | 3 |
 | Cross-CI provenance gaps | Standardized envelopes (DSSE + in-toto) work across systems. | Cross-cutting |
 | Long-term audit reconstruction | Timestamped evidence remains verifiable years later. | Cross-cutting |
@@ -86,7 +86,7 @@ The `cilock` binary is built with `fips140=on` (Go's FIPS 140 verified cryptogra
 
 ```mermaid
 flowchart LR
-    A["Pipeline Layer<br/>GitHub Actions, GitLab CI,<br/>Jenkins, etc."] --> B["Evidence Layer<br/>cilock + attestors<br/>(incl. secretscan, trace)"]
+    A["Pipeline Layer<br/>GitHub Actions, GitLab CI,<br/>Jenkins, etc."] --> B["Evidence Layer<br/>cilock + attestors<br/>(incl. cred-leak, trace)"]
     B --> C["Trust Layer<br/>Sign + timestamp<br/>store in Archivista"]
     C --> D["Verification Layer<br/>Policies + Rego<br/>release gate / admission"]
 ```

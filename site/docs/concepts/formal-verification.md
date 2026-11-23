@@ -46,7 +46,7 @@ unsandboxed. The receipt therefore carries the agent's process id separately,
 and the model proves a credited receipt's sandbox reading always names the
 agent and never the observer.
 
-**How it reaches the code.** The model writes 1,893 test cases. Each changes
+**How it reaches the code.** The model writes 2,969 test cases. Each changes
 one or two fields of a valid receipt (every value of every field, and every
 pair of fields), signs it, and runs the real verifier, checking exactly which
 rows refuse it. Every requirement is the sole cause of a refusal in at least
@@ -99,8 +99,8 @@ own file opens are answered without touching any file, so cilock never waits on
 itself; and that cilock never reads a file it must not, such as another
 program's or a pipe, which would steal the pipe's data or hang.
 
-**How it reaches the code.** The model lists every combination of the nine facts
-the code decides on, 3,072 of them, and proves the list is complete. It writes
+**How it reaches the code.** The model lists every combination of the eight facts
+the code decides on, 2,688 of them, and proves the list is complete. It writes
 one test case per combination. Each case builds a real event and runs the real
 handler, then checks how many answers it wrote, whether it read the file, and
 how long it took.
@@ -115,9 +115,10 @@ touching the file, and never reads a pipe.
 - **Facts taken as given.** How the kernel and Go's runtime behave, and that
   looking up a file's metadata returns promptly. That last one is false on a
   stalled network filesystem.
-- **Getting the question to cilock.** If the part of cilock that collects the
-  questions stops, nothing answers them. That is the next part of the model, and
-  it found a bug the code is being fixed for.
+- **Getting the question to cilock.** The part of cilock that collects the
+  questions is modelled too, with 12 generated cases against a fake kernel. The
+  model found that a failed collector left the build hung on its next open, and
+  the code was fixed for it (#15605).
 - **Whether every read ends up in the attestation with the right digest.** That
   is a separate model, still to come, as are the other two Linux tracers.
 

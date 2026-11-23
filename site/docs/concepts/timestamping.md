@@ -27,8 +27,8 @@ CI/lock supports [RFC 3161](https://datatracker.ietf.org/doc/html/rfc3161) times
 
 You can use:
 
-- A public Sigstore-operated TSA (default for keyless workflows when the cilock-action defaults are accepted)
-- The TestifySec platform TSA (derived from `--platform-url`)
+- The TestifySec platform TSA (derived from `--platform-url`; the cilock-action default when `timestamp-servers` is not set)
+- A public Sigstore-operated TSA
 - Your own internal TSA, for environments that can't reach the public one
 - A commercial TSA such as DigiCert's
 

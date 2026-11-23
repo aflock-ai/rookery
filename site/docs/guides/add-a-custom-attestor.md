@@ -9,7 +9,7 @@ When the [30+ attestors in the default `cilock` binary](../reference/attestor-ca
 
 ## The interface
 
-Every attestor implements **five** methods (verified from `rookery/attestation/factory.go:31`):
+Every attestor implements **five** methods (verified from `rookery/attestation/factory.go:35`):
 
 ```go
 type Attestor interface {
@@ -78,7 +78,7 @@ The version suffix matters. When the predicate schema changes incompatibly, bump
 
 ## Picking a lifecycle phase
 
-Attestors run in five phases (verified from `witness/docs/concepts/attestor.md`):
+Attestors in a `cilock run` use five phases (`RunType` constants in `rookery/attestation/context.go`). A sixth, `VerifyRunType`, is for attestors that run during verification (such as `policyverify`) and cannot run alongside the others:
 
 | Phase | Constant | Use it for |
 |---|---|---|

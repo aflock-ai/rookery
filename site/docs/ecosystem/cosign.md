@@ -101,13 +101,13 @@ This produces a cilock collection envelope. The pipeline keeps both the cosign e
 {
   "expires": "2030-01-01T00:00:00Z",
   "publickeys": {
-    "<cilock-keyid>": { "key": "..." },
-    "<cosign-keyid>": { "key": "..." }
+    "<cilock-keyid>": { "keyid": "<cilock-keyid>", "key": "..." },
+    "<cosign-keyid>": { "keyid": "<cosign-keyid>", "key": "..." }
   },
   "steps": {
     "build": {
       "name": "build",
-      "functionaries": [{ "publickeyid": "<cilock-keyid>" }],
+      "functionaries": [{ "type": "publickey", "publickeyid": "<cilock-keyid>" }],
       "attestations": [
         { "type": "https://aflock.ai/attestations/material/v0.3" },
         { "type": "https://aflock.ai/attestations/product/v0.3" },
@@ -120,7 +120,7 @@ This produces a cilock collection envelope. The pipeline keeps both the cosign e
       "name": "slsa-provenance-from-cosign",
       "predicateType": "https://slsa.dev/provenance/v0.2",
       "required": true,
-      "functionaries": [{ "publickeyid": "<cosign-keyid>" }]
+      "functionaries": [{ "type": "publickey", "publickeyid": "<cosign-keyid>" }]
     }
   }
 }

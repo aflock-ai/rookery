@@ -61,7 +61,7 @@ Set `threshold` on the step to the number of functionaries that must sign:
         },
         { "type": "publickey", "publickeyid": "<keyid of the KMS public key>" }
       ],
-      "attestations": [{ "type": "https://aflock.ai/attestations/command-run/v0.1" }]
+      "attestations": [{ "type": "https://aflock.ai/attestations/command-run/v0.2" }]
     }
   }
 }

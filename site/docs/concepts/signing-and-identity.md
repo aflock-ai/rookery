@@ -29,7 +29,9 @@ Ten signer providers exist as Go modules in rookery. The default prebuilt `ciloc
 | **`vault`** | HashiCorp Vault | builder opt-in | Vault-issued signing keys. |
 | **`vault-transit`** | HashiCorp Vault Transit engine | builder opt-in | Centralized signing-as-a-service via Vault Transit. |
 
-The slim default keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller. To enable a builder-opt-in signer, run `rookery-builder --preset cicd --with github.com/aflock-ai/rookery/plugins/signers/<name>` — see [Build a custom CI/lock](../guides/build-a-custom-cilock.md).
+The slim default keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller. To enable a builder-opt-in signer, add `--with github.com/aflock-ai/rookery/plugins/signers/<name>` to a `rookery-builder` build, or use `--preset all`.
+
+The `minimal` and `cicd` presets carry only the file signer and a handful of attestors, so a `--preset cicd` build also needs `--with .../plugins/signers/fulcio` for keyless signing and `--with` for each attestor you use (`cilock attestors list` shows what a build has). See [Build a custom CI/lock](../guides/build-a-custom-cilock.md).
 
 For the full decision tree, see [Choose a signer](../guides/choose-a-signer.md).
 

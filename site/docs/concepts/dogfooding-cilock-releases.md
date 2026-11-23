@@ -5,6 +5,21 @@ sidebar_position: 16
 
 # Dogfooding: how CI/lock secures its own release
 
+:::caution This page describes a retired pipeline
+The chain below (a `vendor-cilock-deps` step linked to `release-build` by
+`artifactsFrom`, six Rego layers, a public cosign signature as the final
+gate) was the design of the old `aflock-ai/rookery` `release.yml`, which now
+only fails and points elsewhere. cilock releases are built, signed and
+published from the testifysec/judge monorepo by
+`.github/workflows/release-fanout.yml`. Each platform gets a `source-git`
+and a `build` attestation, signed keyless by the TestifySec platform Fulcio
+and timestamped by its TSA, and the pipeline verifies each binary against the
+platform-signed release policy before it uploads it. The commands that check a
+current release are in [Verify the CI/lock
+binary](../getting-started/verify-the-cilock-binary.md). The rest of this page
+is kept as design history.
+:::
+
 If our policy or our attestor logic were unsound, our own release would
 have shipped with that flaw. So we use CI/lock to verify CI/lock.
 
@@ -173,42 +188,26 @@ can verify. The same envelope satisfies all three.
 
 ## How a user verifies the dogfood
 
-Three paths of increasing rigor, all leveraging the same evidence
-chain. The exact commands live in
+Two paths of increasing rigor, for a current release. The exact commands
+live in
 [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
 
-1. **30 seconds (Path 1):** `curl … install.sh && cosign verify-blob …
-   && bash install.sh`. The signed install script does the rest.
-2. **3 minutes (Path 2):** Download the offline evidence bundle + signed
-   policy + pubkey, run `cilock verify --bundle … --artifactfile …`.
-   Walks both steps of the chain, evaluates all six Rego layers,
-   checks subject digests.
-3. **Full audit (Path 3):** Download the release-evidence-kit tar.gz
-   (cosign-signed, contains the bundle + policy + pubkey + per-platform
-   VSAs + raw SBOM + `VERIFY.md`). Untar, run the included commands.
-   No live network required after the initial download.
-
-Each path produces output the user can attach to a compliance report:
-
-```
-level=info msg="Verification succeeded"
-level=info msg="Step: vendor-cilock-deps"
-level=info msg="Step: release-build"
-```
+1. **30 seconds (Path 1):** check the archive's SHA-256 against its
+   published `.sha256` sidecar. This proves integrity, not who built it.
+   (There is no signed `install.sh`: `install.sh.sig` and `install.sh.cert`
+   do not exist.)
+2. **Full provenance (Path 2):** download the binary's `build` and
+   `source-git` envelopes and the platform-signed release policy, then run
+   `cilock verify` with a cilock you already trust, fully offline.
 
 ## Apply the pattern to your own releases
 
-The same pattern works for any Go (or non-Go) project. The CI/lock
-release workflow is intentionally readable as a template:
-
-- [`.github/workflows/release.yml`](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml)
-  — full workflow including the witness build leg, vendor step, and
-  evidence-kit assembly
-- [`deploy/cilock/release.policy.json`](https://github.com/aflock-ai/rookery/blob/main/deploy/cilock/release.policy.json)
-  — the multi-step policy with `artifactsFrom` link
-- [`deploy/cilock/release-rego-*.txt`](https://github.com/aflock-ai/rookery/tree/main/deploy/cilock)
-  — plain-text Rego sources (the same modules base64-embedded in the
-  policy)
+The same pattern works for any Go (or non-Go) project. The retired
+rookery files this page described are no template any more:
+`.github/workflows/release.yml` only fails, `deploy/cilock/release.policy.json`
+has a single `release-build` step with no `artifactsFrom`, and the
+`release-rego-*.txt` files do not exist. The steps below still describe the
+shape of a chained release.
 
 The minimum viable port is:
 
@@ -223,9 +222,6 @@ The minimum viable port is:
 5. Run `cilock verify` against your build's binary at the end of the
    workflow, before publishing anything.
 
-The release pipeline we ship is two years of refinements compressed
-into one YAML file. Steal it.
-
 ## Related reading
 
 - [Trust model](./trust-model.md) — what CI/lock attests to and what's out
@@ -234,7 +230,7 @@ into one YAML file. Steal it.
   — the same three-layer defense applied to tj-actions, Trivy, and
   LiteLLM compromises.
 - [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md)
-  — operator-side commands for the three verification paths.
+  — operator-side commands for the two verification paths.
 - [Policy verification](./policy-verification.md) — how CI/lock evaluates
   Rego against signed envelopes.
 - [The spine of the graph](./the-spine-of-the-graph.md) — how subject

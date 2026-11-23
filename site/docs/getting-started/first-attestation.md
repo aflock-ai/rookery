@@ -20,7 +20,7 @@ A 30-second sample project to follow along:
 
 ```bash
 mkdir demo-cilock && cd demo-cilock
-git init -q          # enables the git attestor (it silently skips outside a repo)
+git init -q          # the default git attestor needs a repository; outside one the run fails
 cat > main.go <<'EOF'
 package main
 
@@ -61,7 +61,7 @@ cilock run \
 
 | Flag | Short | What it does |
 |---|---|---|
-| `--step` | `-s` | Names the step in the supply-chain lifecycle. Required, the policy verifier matches collections by step name. |
+| `--step` | `-s` | Names the step in the supply-chain lifecycle; the policy verifier matches collections by step name. Optional when CI/lock can infer it from the command (it infers `build` for `go build`); required when it cannot. |
 | `--signer-file-key-path` | `-k` | Path to a local PEM private key, for this offline tutorial. Outside it, drop the key and `--offline`: with no signer flags, `cilock run` signs keyless through the TestifySec Platform (see [Choose a signer](../guides/choose-a-signer.md#fulcio-specifics)). |
 | `--outfile` | `-o` | Where to write the signed envelope. Omit to write to stdout. |
 | `--offline` | | Opts out of the hosted platform for this local tutorial. This keeps the command fully offline even if you previously ran `cilock login`. |
@@ -82,6 +82,8 @@ Three more are recorded **by default** when `-a` is omitted:
 - **`environment`:** os, hostname, username, env vars (sensitive ones filtered).
 - **`git`:** commit SHA, tree hash, branch, and a snapshot of `git status`.
 - **`platform`:** binds the attestation to your hosted-platform tenant/product. Recorded only when a platform session exists (after `cilock login`); it silently skips when there is none — which is why it does not appear in the output below, since this tutorial passes `--offline`.
+
+Run under a coding agent (Claude Code or Codex sets an environment marker such as `CLAUDECODE` or `CODEX_SANDBOX`), the output also carries **`alps-evidence`**: which coding-agent process appears in cilock's process ancestry. It is an observation, not enforcement, and it is recorded even when `-a` is passed. The sample output below is from a plain shell.
 
 Run `cilock attestors list` to see the full set with `(always run)` and `(default)` markers.
 
@@ -159,7 +161,7 @@ The policy lists which attestations each step must produce and which keys are tr
 }
 ```
 
-For the full policy schema (multi-step pipelines, Rego rules per attestor, certificate functionaries, timestamp roots) see the [policy schema reference](../reference/policy-schema.md). CI/lock attestation type URIs use the `https://aflock.ai/attestations/<name>/v0.1` form, the same shape witness uses but on the `aflock.ai` namespace. Both ecosystems can verify the other's collections through the [witness compat shim](../ecosystem/witness.md#migration-notes).
+For the full policy schema (multi-step pipelines, Rego rules per attestor, certificate functionaries, timestamp roots) see the [policy schema reference](../reference/policy-schema.md). CI/lock attestation type URIs use the `https://aflock.ai/attestations/<name>/<version>` form (for example `material/v0.3`, `command-run/v0.2`, `environment/v0.1`; `cilock attestors list` shows each one), the same shape witness uses but on the `aflock.ai` namespace. Both ecosystems can verify the other's collections through the [witness compat shim](../ecosystem/witness.md#migration-notes).
 
 ## 5. Fill in the key ID and public key
 
@@ -230,11 +232,7 @@ verified: sha256:<64 hex digits> bound to step "build" subject "go-build/v0.1/bi
 
 A `standards:` report follows it. It lists the most a verifier could grant this evidence (here: no SLSA level, and ALPS-0 because a key file, not a platform identity, signed it) and what would raise each level. Those are ceilings, not verified levels. Any other exit code is a failure (an untrusted key, a missing required attestation, a denied Rego rule).
 
-To verify a directory as a subject instead of a file:
-
-```bash
-cilock verify --directory-path build/output -p policy-signed.json -a build.attestation.json -k testpub.pem
-```
+`cilock verify` also takes `--directory-path <dir>` for a directory subject. It looks for the directory's `dirHash` digest, and the v0.3 `product` attestor this tutorial records commits files in a Merkle tree with no `dirHash` subject, so it denies here. Verify each file with `-f` instead.
 
 ## 8. See a denial
 
@@ -250,8 +248,11 @@ cilock verify -p policy-signed.json -a untrusted.attestation.json -f myapp -k te
 `cilock verify` exits `1`, and the reason names the key it was looking for:
 
 ```
-collection rejected: "build", Reason: "no verifiers present to validate against collection verifiers
-failed to verify envelope: no valid signatures for the provided verifiers found for keyids: <your testpub.pem key ID>
+denied: 1 step
+  step build:
+    - no verifiers present to validate against collection verifiers
+      | failed to verify envelope: no valid signatures for the provided verifiers found for keyids:
+      |   <your testpub.pem key ID>: verification failed
 ```
 
 The build, the policy and the binary are the same as in step 7. Only the signer changed, and that is the reason it was refused.

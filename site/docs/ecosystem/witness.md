@@ -35,7 +35,7 @@ From the witness project itself:
 
 ## How CI/lock relates
 
-CI/lock is built on the same attestation core that powers witness, both live in the [rookery](./rookery.md) monorepo and share the `attestation/` library plus the full set of attestor and signer plugins.
+CI/lock is built on the [rookery](./rookery.md) monorepo, an in-tree continuation of the witness attestation core. Witness itself lives upstream in [in-toto/witness](https://github.com/in-toto/witness); rookery carries its own `attestation/` library and attestor and signer plugins, plus `compat/go-witness` shims so go-witness consumers can build against rookery.
 
 What CI/lock adds:
 
@@ -59,7 +59,7 @@ If you're coming from witness:
 - The CLI surface (`run`, `sign`, `verify`) maps directly.
 - Attestation envelopes you produced with witness will verify under CI/lock without modification.
 - Policies signed under witness, the DSSE payload type is `https://witness.testifysec.com/policy/v0.1`, work with CI/lock.
-- The full attestor set is the same; CI/lock's binary registers a CI-focused subset by default. If you depended on an attestor not in CI/lock's default list (`sinkhole-flows` or `vsa`), build a custom binary using the [rookery builder](./rookery.md).
+- CI/lock's default binary registers every rookery attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`). If you depended on one of those, build a custom binary using the [rookery builder](./rookery.md).
 
 ## Upstream
 

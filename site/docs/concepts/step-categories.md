@@ -1,18 +1,18 @@
 ---
 title: Step categories and --step inference
-description: CI/lock names each pipeline step with a category from a closed lexicon (19 core + 26 specialized + namespaced extensions). When you don't pass --step, CI/lock infers it from the wrapped command. This page explains the lexicon and the inference rules.
+description: CI/lock infers each pipeline step's category from a closed lexicon (19 core + 26 specialized + namespaced extensions). When you don't pass --step, CI/lock infers it from the wrapped command. This page explains the lexicon and the inference rules.
 sidebar_position: 8
 ---
 
 # Step categories and `--step` inference
 
-Every `cilock` run records a **step** — the kind of supply-chain activity the wrapped command represents (`build`, `vulnerability-scan`, `deploy`, …). Steps come from a **closed lexicon** so attestor authors and policy authors share one vocabulary: a policy that gates on `step == "build"` matches regardless of which tool produced the evidence.
+Every `cilock` run records a **step** — the kind of supply-chain activity the wrapped command represents (`build`, `vulnerability-scan`, `deploy`, …). Inferred steps and detector categories come from a **closed lexicon** so attestor authors and policy authors share one vocabulary: a policy that gates on `step == "build"` matches regardless of which tool produced the evidence. An explicit `--step` is recorded as given and is not checked against the lexicon (`--step Build` is accepted without a warning), so pick a lexicon value when you set it by hand.
 
 ## You usually don't pass `--step`
 
 When you omit `--step`, CI/lock **infers it** from the wrapped command via the same catalog detectors that drive [auto-detection](./auto-detection-and-defaults.md). `cilock run -- go build ./...` infers `--step=build`; `cilock run -- trivy fs .` infers `vulnerability-scan`. Inference uses **command-intent matches only** (argv predicates) — it ignores ambient signals like a `.git/` directory, so the step reflects what you *ran*, not what happens to be on disk.
 
-Two failure modes are reported with stable, machine-readable codes (human text + JSON via `--diagnose`):
+Two failure modes are reported with stable, machine-readable codes. Each prints human text followed by a JSON block (`---BEGIN cilock-stepdiag---`, schema `cilock.stepdiag/v1`) on stderr; no flag is needed:
 
 - **`E_STEP_INFERENCE_NO_MATCH`** — no detector matched the command. Pass `--step` explicitly.
 - **`E_STEP_INFERENCE_AMBIGUOUS`** — more than one category matched. Pass `--step` to disambiguate.
@@ -33,7 +33,7 @@ Standardized but optional, for when the domain calls for it — e.g. `lint`, `im
 
 ### Tier 3 — Extension
 
-Open-ended, declared in a repo-local `.cilock/commands.yaml` and **namespaced** so they never collide with the standard set:
+Open-ended and **namespaced** so they never collide with the standard set. Nothing reads or validates them today (a planned repo-local `.cilock/commands.yaml` is not implemented); you use one by passing it as `--step`:
 
 - `x-<name>` for one-off local categories (e.g. `x-game-day`, `x-data-migration`)
 - `<org>.<name>` for organization conventions (e.g. `acme.dba-review`)

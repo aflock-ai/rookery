@@ -34,7 +34,7 @@ You don't migrate **to** CI/lock, you add it **alongside** what you already run.
 
 ## How does CI/lock relate to Witness?
 
-[Witness](https://witness.dev) originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`) (the `semgrep` package is linked in but registers no attestor yet, so `semgrep` reports are recorded by the `sarif` attestor), and three signers (`file`, `fulcio`, `piv`); the other seven signers (`debug-signer`, `kms/{aws,gcp,azure}`, `spiffe`, `vault`, `vault-transit`) are opt-in via the builder. CI/lock registers legacy `witness.dev` type aliases on startup, so:
+[Witness](https://witness.dev) originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`), and three signers (`file`, `fulcio`, `piv`); the other seven signers (`debug-signer`, `kms/{aws,gcp,azure}`, `spiffe`, `vault`, `vault-transit`) are opt-in via the builder. CI/lock registers legacy `witness.dev` type aliases on startup, so:
 
 - CI/lock can verify attestations produced by witness.
 - Witness can verify attestations produced by CI/lock that use only the attestors the two share. It cannot verify the CI/lock-only predicates: Merkle `product`/`material` v0.3, inclusion proofs, and `command-run` v0.2 trace data.
@@ -51,7 +51,7 @@ Yes. The simplest setup writes attestations to a file and surfaces them as a CI 
 
 ## Self-hosted vs. hosted Fulcio/TSA: which should I pick?
 
-For most teams: start with the **public Sigstore** Fulcio + TSA. They're free and operationally simple. Move to self-hosted only if you need:
+For most teams: start with the TestifySec platform's Fulcio + TSA, which `cilock` uses by default (derived from `--platform-url`). Public Sigstore is a [labelled alternative](./guides/choose-a-signer.md#public-sigstore-alternative). Move to self-hosted only if you need:
 
 - Air-gapped operation
 - Custom CA / identity provider
@@ -104,7 +104,7 @@ Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS
       "name": "How does CI/lock relate to Witness?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Witness originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`) (the `semgrep` package registers no attestor yet, so `semgrep` reports are recorded by the `sarif` attestor), and three signers (file, fulcio, piv); the other seven signers (debug-signer, kms/{aws,gcp,azure}, spiffe, vault, vault-transit) are opt-in via the builder. CI/lock registers legacy witness.dev type aliases on startup, so: CI/lock can verify attestations produced by witness. Witness can verify attestations produced by CI/lock that use only the attestors the two share; it cannot verify the CI/lock-only predicates (Merkle product/material v0.3, inclusion proofs, command-run v0.2 trace data). If you're coming from witness, the mental model, attestors, collections, functionaries, signed-DSSE policies, embedded Rego, carries over directly."
+        "text": "Witness originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`), and three signers (file, fulcio, piv); the other seven signers (debug-signer, kms/{aws,gcp,azure}, spiffe, vault, vault-transit) are opt-in via the builder. CI/lock registers legacy witness.dev type aliases on startup, so: CI/lock can verify attestations produced by witness. Witness can verify attestations produced by CI/lock that use only the attestors the two share; it cannot verify the CI/lock-only predicates (Merkle product/material v0.3, inclusion proofs, command-run v0.2 trace data). If you're coming from witness, the mental model, attestors, collections, functionaries, signed-DSSE policies, embedded Rego, carries over directly."
       }
     },
     {
@@ -128,7 +128,7 @@ Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS
       "name": "Self-hosted vs. hosted Fulcio/TSA: which should I pick?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "For most teams: start with the public Sigstore Fulcio + TSA. They're free and operationally simple. Move to self-hosted only if you need: Air-gapped operation. Custom CA / identity provider. Stricter audit logging on the CA itself."
+        "text": "For most teams: start with the TestifySec platform's Fulcio + TSA, which cilock uses by default (derived from --platform-url). Public Sigstore is a labelled alternative. Move to self-hosted only if you need: Air-gapped operation. Custom CA / identity provider. Stricter audit logging on the CA itself."
       }
     },
     {

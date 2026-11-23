@@ -102,6 +102,12 @@ emitting the attestation if any of the following counters in
 | `fanotifyQueueOverflows` | Kernel emitted FAN_Q_OVERFLOW |
 | `fanotifyDigestsCapHit` | Per-trace 200K digest cap reached |
 | `fsVeritySealFailures` | Kernel ioctl returned error |
+| `fanotifyIgnoreMarkRemoveErrors` | Kernel refused to remove an ignore mark; that file's later reads were not delivered |
+| `fanotifyCloseWritesNoFd` | Close-writes delivered with no fd, so the trace cannot name the file |
+| `probeEventsMissed` | eBPF probe events the kernel reported missed |
+| `openWitnessUnrecorded` | Opens the kernel completed outside every hooked open syscall |
+| `fanotifyOnlyOpens` | Files only fanotify saw, gated when no tracer recorded any open |
+| `capture.open.x32Opens` / `countersUnread` | x32-ABI opens (counted as unrecorded), or an x32 open count that could not be read |
 
 `unhashedOpensTotal` and `fallbackHashFailures` are recorded but not
 gated: each unhashed open is listed with its path and reason, so a

@@ -134,11 +134,20 @@ cilock exchanges it for a certificate when it signs, after the wrapped command e
 
 ```groovy
 withCredentials([string(credentialsId: 'jenkins-oidc', variable: 'FT')]) {
-    sh 'cilock run --step build --platform-url "$PLATFORM_URL" --signer-fulcio-token "$FT" -o build.json -- ./build.sh'
+    sh '''
+umask 077
+tf=$(mktemp)
+trap 'rm -f "$tf"' EXIT
+printf %s "$FT" > "$tf"
+unset FT
+cilock run --step build --platform-url "$PLATFORM_URL" --signer-fulcio-token-path "$tf" -o build.json -- ./build.sh
+'''
 }
 ```
 
-`PLATFORM_URL` is your platform's URL. Keep the `sh` string in single quotes so Groovy does not interpolate the token. A build of a job no registration
+`PLATFORM_URL` is your platform's URL. Keep the `sh` string in single quotes so Groovy does not interpolate the token.
+The token goes to cilock through a `0600` file that is removed when the step ends: `--signer-fulcio-token "$FT"`
+would put it on the command line, where `ps` and shell history can read it, and cilock deprecates that flag. A build of a job no registration
 covers gets no certificate.
 
 ## When the key changes
