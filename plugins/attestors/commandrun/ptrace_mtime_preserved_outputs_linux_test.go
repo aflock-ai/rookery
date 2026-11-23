@@ -80,15 +80,6 @@ func mtimeKeepTracee(mode string, args []string) int {
 			return rc
 		}
 		return 0
-	case "create-excl":
-		// args: dst. Create the file with O_EXCL and write nothing: the
-		// kernel succeeds only if this open made the file.
-		fd, err := unix.Open(args[0], unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o644)
-		if err != nil {
-			return 2
-		}
-		_ = unix.Close(fd)
-		return 0
 	case "replace-then-chmod":
 		// args: out, input, how ("excl" or "write"). Make out (create it
 		// O_EXCL, or write bytes to it), then rename input over it and chmod
@@ -326,7 +317,7 @@ func checkWrittenStanding(t *testing.T, rc *CommandRun, p string) {
 	unproven := slices.Contains(rc.productsUnproven, p)
 	if _, err := inodeGeneration(p); err == nil {
 		if unproven {
-			t.Errorf("%s, which the trace saw written on a filesystem with generations, is named unproven", p)
+			t.Errorf("%s, which the trace saw written on a filesystem with generations, is named unproven (%s)", p, rc.productsUnprovenReason[p])
 		}
 		return
 	}
@@ -398,11 +389,20 @@ func TestPtraceWrittenFileWithBackdatedMtimeIsAProduct(t *testing.T) {
 			t.Setenv(mtimeKeepArgs, dst)
 			return []string{self}, []string{dst}
 		}},
+		// The creator is /bin/sh, not this Go test binary. The binary is
+		// linked with cgo, and each thread the runtime starts makes glibc
+		// open and close /sys/devices/system/cpu/online (get_nprocs). If
+		// that close is in flight when the O_EXCL open is handed the number
+		// it freed, the tracer cannot tell whose file the number names and
+		// rightly names the product unproven; with no write to name it
+		// again, the case failed on loaded rings (#18820). A held lingering
+		// close on a sibling thread reproduces it every time. A
+		// single-threaded shell shares its descriptor table with no one.
+		// noclobber (set -C) makes > an O_WRONLY|O_CREAT|O_EXCL open in dash
+		// and bash, and it fails if the file is already there.
 		{"an empty file created with O_EXCL and never written", func(t *testing.T, _, work string) ([]string, []string) {
 			dst := filepath.Join(work, "app.csproj.Up2Date")
-			t.Setenv(mtimeKeepEnv, "create-excl")
-			t.Setenv(mtimeKeepArgs, dst)
-			return []string{self}, []string{dst}
+			return []string{"/bin/sh", "-c", `set -C && : > "$1"`, "sh", dst}, []string{dst}
 		}},
 		{"cp -p", func(t *testing.T, pkgs, work string) ([]string, []string) {
 			cp, err := exec.LookPath("cp")
