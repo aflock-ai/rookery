@@ -570,6 +570,40 @@ func collectTracedFileSet(ctx *attestation.AttestationContext) (bool, map[string
 	return traced, set
 }
 
+// workdirRelativeTraceSet rekeys a trace's path set the way the walk names
+// files: relative to the working directory (file.go shouldRecord looks up the
+// walk's filepath.Rel key). An absolute trace path is matched against the
+// working directory as given and as symlink-resolved, since the trace records
+// the kernel's view; one outside it is dropped, as the walk never visits it.
+// A relative trace path (a rename target relative to whatever directory the
+// tracee was in) cannot be placed, and neither can anything when the working
+// directory cannot be made absolute: anchored is then false and the caller
+// refuses the filtered walk (judge#17125).
+func workdirRelativeTraceSet(set map[string]bool, workdir string) (out map[string]bool, anchored bool) {
+	root, err := filepath.Abs(workdir)
+	if err != nil {
+		return nil, false
+	}
+	roots := []string{root}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
+		roots = append(roots, resolved)
+	}
+	out = make(map[string]bool, len(set))
+	for p := range set {
+		if !filepath.IsAbs(p) {
+			return nil, false
+		}
+		for _, r := range roots {
+			rel, err := filepath.Rel(r, filepath.Clean(p))
+			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				out[rel] = true
+				break
+			}
+		}
+	}
+	return out, true
+}
+
 // commandStartTime returns the wall-clock instant the wrapped command began,
 // read from a completed CommandRun attestor. The walk path passes it to
 // file.RecordArtifacts so a same-digest file the build rewrote during its run
@@ -762,6 +796,17 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// (judge#16910). The trace stays in command-run either way.
 	if ctx.CaptureMode() == attestation.CaptureWalk {
 		processWasTraced, openedFileSet = false, nil
+	}
+	if processWasTraced {
+		var anchored bool
+		openedFileSet, anchored = workdirRelativeTraceSet(openedFileSet, ctx.WorkingDir())
+		if !anchored {
+			// A relative trace path names a file under a directory the trace
+			// did not record. Guessing that directory could drop a real
+			// product or keep a file the build never touched, so the
+			// trace-filtered walk refuses instead (judge#17125).
+			return fmt.Errorf("product attestor: the trace names a path relative to a directory it did not record, so the trace-filtered walk cannot tell which files this step produced; run with --capture-mode trace or walk")
+		}
 	}
 
 	digestMap, err := file.RecordArtifacts(
