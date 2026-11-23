@@ -15,13 +15,13 @@ The predicate carries the data a verifier needs to recompute the Merkle root fro
 |---|---|---|
 | `treeRoot` | string (hex) | The Merkle root the proof terminates at. Must equal the product/material attestation's `tree:products` (or `tree:materials`) subject digest. |
 | `leafIndex` | integer | Zero-based index of the file in the sorted leaf list. |
-| `leafPath` | string | The file's portable (forward-slash) path within the working directory. The leaf hash is reconstructed from this plus `fileDigest` at verify time. |
+| `leafPath` | string | The file's portable (forward-slash) path within the working directory. It is not part of the leaf hash; only the DSSE signature over the predicate authenticates it. |
 | `fileDigest` | string (hex) | Lowercase hex SHA-256 of the file content. |
 | `auditPath` | array of hex strings | Ordered list of sibling hashes from the leaf up to the root. Length is `⌈log₂(treeSize)⌉`. |
 | `hashAlgorithm` | string | Hash algorithm used to build the tree (always `sha256` for v0.1). |
 | `construction` | string | Always `RFC6962` for v0.1. |
 
-The verifier reconstructs the leaf hash by calling the canonical encoder `inclusionproof.LeafHash(leafPath, fileDigest)` (which produces `sha256(leafPath-bytes || 0x00 || fileDigest-bytes-raw32)`); the RFC 6962 audit-path verifier applies the `0x00` leaf-domain prefix on top of that pre-hash. Carrying the path and digest in the predicate (instead of a pre-computed leaf hash) lets the verifier refuse a proof whose `fileDigest` does not match the subject the user asked to verify — closing off the CVE-2026-22703 class.
+The verifier reconstructs the leaf hash by calling the canonical encoder `inclusionproof.LeafHash(leafPath, fileDigest)` (which produces `sha256(fileDigest-bytes-raw32)`; the path argument is ignored, so the root never binds the path); the RFC 6962 audit-path verifier applies the `0x00` leaf-domain prefix on top of that pre-hash. Carrying the path and digest in the predicate (instead of a pre-computed leaf hash) lets the verifier refuse a proof whose `fileDigest` does not match the subject the user asked to verify — closing off the CVE-2026-22703 class.
 
 The DSSE statement's subject is the file digest itself (the file content's hash, not the leaf hash):
 
@@ -49,9 +49,9 @@ The `inclusion-proof` attestor does not register CLI flags via the standard atte
 A verifier consuming an inclusion-proof attestation must, in order:
 
 1. **Verify the DSSE signature.** Reject if the signer is not a trusted functionary per the active policy.
-2. **Reconstruct the leaf and recompute the root.** Compute `leafPreHash = sha256(leafPath || 0x00 || fileDigest-raw32)` via the canonical `inclusionproof.LeafHash` encoder, then fold the pre-hash through `auditPath` using RFC 6962's audit-path verifier (which applies the `0x00` leaf-domain prefix on top). The reconstructed value must equal the claimed `treeRoot`.
+2. **Reconstruct the leaf and recompute the root.** Compute `leafPreHash = sha256(fileDigest-raw32)` via the canonical `inclusionproof.LeafHash` encoder (the path is not hashed), then fold the pre-hash through `auditPath` using RFC 6962's audit-path verifier (which applies the `0x00` leaf-domain prefix on top). The reconstructed value must equal the claimed `treeRoot`.
 3. **Cross-check against the seed.** The predicate's `fileDigest` must equal the subject digest the verifier was asked to verify. Skipping this is the [CVE-2026-22703](https://nvd.nist.gov/vuln/detail/CVE-2026-22703) class of bug — a valid proof for the wrong artifact silently passes.
-4. **Find the product/material attestation.** The `treeRoot` digest is a BackRef of the inclusion-proof attestation's Collection. The verifier's BFS expands to it; the matching product/material attestation's subject must equal it.
+4. **Find the product/material attestation.** `treeRoot` is not a subject or back-ref of the inclusion-proof attestation: its only subject and back-ref is the file digest (`file:<leafPath>`), so a BFS from the proof does not reach the tree. Search for the product/material attestation whose `tree:products` or `tree:materials` subject digest equals `treeRoot`.
 5. **Verify the product/material attestation's signature.** Same trust check as step 1.
 
 All five checks are mandatory. See [verify a specific file](../guides/verify-a-specific-file) for the consumer-side flow with worked failure modes.
@@ -92,7 +92,7 @@ A full DSSE statement for an inclusion-proof attestation:
 
 - **One attestation per file.** v0.1 does not cluster proofs. Five files needing per-file claims = five inclusion-proof attestations. Storage cost is bounded by `O(log(treeSize))` per proof — small enough that one-per-file is fine for typical release sets.
 - **Algorithm pinning.** The verifier must reject any proof whose `hashAlgorithm` does not match the product attestation's `hashAlgorithm`. A proof tagged `sha-1` against a tree built with `sha256` is invalid even if the audit path happens to compute. Hash-algorithm confusion is a known CVE class.
-- **The leaf hash includes the path.** Two files with identical content at different paths have different leaf hashes. The predicate carries both `leafPath` and `fileDigest`, so a verifier can refuse a proof whose path or digest does not match the file the consumer is asking about.
+- **The leaf hash does not include the path.** Two files with identical content at different paths have the same leaf hash, and the Merkle proof says nothing about where the file sat. `leafPath` is authenticated only by the DSSE signature over the predicate. The predicate carries both `leafPath` and `fileDigest`, so a verifier can still refuse a proof whose signed path or digest does not match the file the consumer is asking about.
 - **The proof is meaningless without a signed root.** Always verify the product/material attestation's signature before trusting its claimed root as the proof's terminator. ([GHSA-jp26-88mw-89qr](https://github.com/sigstore/sigstore-java/security/advisories/GHSA-jp26-88mw-89qr) is the canonical example of skipping this step.)
 - **The sidecar tree is not evidence.** `` `<outfile>.product.tree.json` `` / `` `<outfile>.material.tree.json` `` are unsigned and producer-only. A consumer who somehow obtained one has no signed claim to verify against — only the producer's signature on the inclusion-proof attestation makes the proof trustworthy.
 

@@ -47,9 +47,10 @@ with no agent record, and every push it gates reads `agent=NULL`.
 
 `--attestor-base-ancestry-base-ref` names the base branch. Omit it and the
 attestor falls back to `GITHUB_BASE_REF` (set by GitHub Actions on
-`pull_request` events), then to the remote's recorded default branch
-(`refs/remotes/origin/HEAD`, written by `git clone`). With none of the three
-the predicate records `relationship: unknown` and a warning saying so.
+`pull_request` events), then in a GitLab CI job to
+`CI_MERGE_REQUEST_TARGET_BRANCH_NAME` (set on merge request pipelines), then
+to the remote's recorded default branch (`refs/remotes/origin/HEAD`, written
+by `git clone`). With none of these the predicate records `relationship: unknown` and a warning saying so.
 `--attestor-base-ancestry-remote` changes the remote whose tracking refs
 supply the base (default `origin`).
 
@@ -57,7 +58,8 @@ supply the base (default `origin`).
 
 - `head`: the commit under test (HEAD of the working directory).
 - `base_ref` and `base_ref_source`: the base branch by short name, and who
-  chose it — `flag`, `env:GITHUB_BASE_REF`, or `remote-head`.
+  chose it — `flag`, `env:GITHUB_BASE_REF`,
+  `env:CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, or `remote-head`.
 - `base_resolved_from`: the full local ref the base commit was read from,
   normally `refs/remotes/origin/<base>`. A local branch of the same name is the
   fallback and is named as such, because it may never have been fetched.
@@ -109,7 +111,9 @@ cd /path/to/a/clone && git fetch origin main
 
 Decode the collection and read the `base-ancestry` entry. Advance `origin/main`
 past the head (`git fetch` after a merge upstream) and rerun to see `diverged`;
-`git clone --depth 1` a repository to see `shallow: true` with `unknown`.
+`git clone --depth 1` a repository and commit once on top of it to see
+`shallow: true` with `unknown` (a fresh shallow clone whose HEAD is still the
+base reports `current`, because a commit trivially includes itself).
 
 ## How a verifier consumes this
 

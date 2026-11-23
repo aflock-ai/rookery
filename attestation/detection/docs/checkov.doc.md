@@ -1,11 +1,11 @@
 ---
 title: Checkov
-description: Scan Terraform, CloudFormation, Kubernetes, Helm, and other IaC with Checkov under cilock — every misconfig becomes a signed v0.3 SARIF attestation.
+description: Scan Terraform, CloudFormation, Kubernetes, Helm, and other IaC with Checkov under cilock — every misconfig lands in a signed SARIF attestation (`sarif/v0.1`).
 sidebar_position: 7
 examples_repo: tool-checkov-sarif
 ---
 
-[Checkov](https://github.com/bridgecrewio/checkov) is Bridgecrew / Prisma Cloud's IaC misconfiguration scanner. It speaks Terraform, CloudFormation, Kubernetes manifests, Helm charts, ARM, Bicep, Dockerfiles, GitHub Actions workflows, and a long tail of other IaC formats. Under cilock, every Checkov run becomes a **signed v0.3 SARIF attestation** chained to the IaC inputs that produced the findings.
+[Checkov](https://github.com/bridgecrewio/checkov) is Bridgecrew / Prisma Cloud's IaC misconfiguration scanner. It speaks Terraform, CloudFormation, Kubernetes manifests, Helm charts, ARM, Bicep, Dockerfiles, GitHub Actions workflows, and a long tail of other IaC formats. Under cilock, every Checkov run becomes a **signed SARIF attestation** (`sarif/v0.1`) chained to the IaC inputs that produced the findings.
 
 ## Validated invocation
 
@@ -44,9 +44,9 @@ The `sarif/v0.1` predicate's `reportDigestSet.sha256` exactly matches the digest
 | `cilock run ... -- bash -c "cp output.sarif x.sarif"`  | `cilock run ... -- checkov ... --output-file-path .` |
 | `command-run` records `bash -c "cp ..."` — useless     | `command-run` records the real Checkov argv       |
 | Product attestor digests the `cp` destination          | Product attestor digests Checkov's actual output  |
-| Tool execution happens outside the attestation         | Tool runs inside cilock; spy can trace its syscalls |
+| Tool execution happens outside the attestation         | Tool runs inside cilock; `--trace` can trace its syscalls |
 
-cilock invokes Checkov **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` and lets the spy attestors (`product`, `material`) observe the file Checkov actually wrote.
+cilock invokes Checkov **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` and lets the `product` attestor digest the file Checkov actually wrote.
 
 ## Validate it locally
 

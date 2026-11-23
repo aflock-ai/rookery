@@ -20,7 +20,7 @@ The verified [`jwt`](./jwt) attestor's predicate (`claims`, and `verifiedBy` wit
 - `instance_confidentiality`
 - `licence_id` — list of GCE license IDs
 
-When the token has no `google` claim (Workload Identity on GKE), the attestor instead reads the GCE metadata server directly and fills in `cluster_name`, `cluster_uid`, `cluster_location`, plus instance/project fields parsed from the JWT `email` claim.
+When the token has no `google` claim (Workload Identity on GKE), the attestor instead reads the GCE metadata server directly and fills in `cluster_name`, `cluster_uid`, `cluster_location` and the instance fields (`instance_hostname`, `instance_id`, `zone`) from it; only the project ID and number are parsed from the JWT `email` claim.
 
 Subjects emitted: `instanceid:`, `instancename:`, `projectid:`, `projectnumber:`, `clusteruid:`.
 

@@ -11,7 +11,7 @@ import meta from '@catalog/inspec.json';
 
 # `inspec` attestor
 
-[Chef InSpec](https://github.com/inspec/inspec) (originally Chef Software, now maintained by [Progress Software](https://www.chef.io/products/chef-inspec) after the 2020 acquisition) is a compliance-as-code framework. You write profiles as Ruby DSL files — `describe` blocks asserting facts about the target — and `inspec exec` runs them against any host reachable over SSH, WinRM, Docker, Kubernetes, or the local filesystem. Under cilock, every `inspec exec` becomes a **signed v0.1 InSpec attestation** carrying the profile name, target platform, and per-control pass/fail/skip counts alongside the raw JSON report.
+[Chef InSpec](https://github.com/inspec/inspec) (originally Chef Software, now maintained by [Progress Software](https://www.chef.io/products/chef-inspec) after the 2020 acquisition) is a compliance-as-code framework. You write profiles as Ruby DSL files — `describe` blocks asserting facts about the target — and `inspec exec` runs them against any host reachable over SSH, WinRM, Docker, Kubernetes, or the local filesystem. Under cilock, every `inspec exec` becomes a **signed v0.1 InSpec attestation** carrying the profile name, target platform, per-control pass/fail/skip counts and the failing controls, plus the report file's path and digest. The raw JSON report itself is not embedded.
 
 <AttestorMeta data={meta} />
 
@@ -57,9 +57,9 @@ The `inspec/v0.1` predicate's `reportDigestSet.sha256` exactly matches the diges
 | `cilock run ... -- bash -c "cp inspec-out.json product.json"`    | `cilock run ... -- inspec exec <profile> --reporter json:...`    |
 | `command-run` records `bash -c "cp ..."` — useless               | `command-run` records the real `inspec exec` argv                |
 | Product attestor digests the `cp` destination                    | Product attestor digests InSpec's actual output file             |
-| Tool execution happens outside the attestation                   | InSpec runs inside cilock; spy traces its syscalls and target connections |
+| Tool execution happens outside the attestation                   | InSpec runs inside cilock; with `--trace`, the tracer sees its syscalls and target connections |
 
-cilock invokes `inspec exec` **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` (including the profile reference and target backend), and lets the spy attestors observe every file InSpec read and every report it wrote. The `inspec` attestor then picks the JSON file out of the products map, re-hashes it, and parses it.
+cilock invokes `inspec exec` **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` (including the profile reference and target backend), and, with `--trace`, lets the tracer observe every file InSpec opened. The `product` attestor digests every report it wrote. The `inspec` attestor then picks the JSON file out of the products map, re-hashes it, and parses it.
 
 ## Validate it locally
 
@@ -180,14 +180,14 @@ Pair this attestor with [`policyverify`](./policyverify.mdx) to gate promotion o
 
 - **Profile selection.** InSpec accepts a profile as a local path (`./my-profile`), a git URL (`https://github.com/dev-sec/linux-baseline`), a [Chef Supermarket](https://supermarket.chef.io) shortname (`dev-sec/linux-baseline`, `dev-sec/ssh-baseline`), an Automate-hosted reference, or a `.tar.gz` archive. The community CIS profiles maintained by the [dev-sec.io](https://dev-sec.io) project are the most common starting point — they cover Linux baseline, SSH, NGINX, Apache, MySQL, PostgreSQL, and Windows. The same cilock invocation works for any of them; only the profile argument changes.
 - **Target backends.** InSpec scans whatever target `-t` points at: `-t ssh://user@host` (SSH, key-auth recommended), `-t winrm://user@host` (Windows), `-t docker://<container-id>` (running container), `-t podman://<container-id>`, `-t k8s://<context>`, `-t aws://<region>` / `-t azure://` / `-t gcp://` (cloud-resource scanning), or omitted (local target). cilock is target-agnostic — it captures whatever the InSpec backend produces. The `--no-distinct-exit` and `--reporter json:...` flags apply uniformly.
-- **Reporter formats.** InSpec supports `cli` (human), `json`, `json-min`, `junit`, `html`, `progress`, `documentation`, `yaml`, and `automate` reporters; multiples can stack (`--reporter cli json:results.json junit:results.xml`). Only the `json` reporter (or `json-min`) is parsed by the `inspec` attestor — the others ride along in the product Merkle tree as opaque files for human review.
+- **Reporter formats.** InSpec supports `cli` (human), `json`, `json-min`, `junit`, `html`, `progress`, `documentation`, `yaml`, and `automate` reporters; multiples can stack (`--reporter cli json:results.json junit:results.xml`). Only the `json` reporter is parsed by the `inspec` attestor (`json-min` output has no top-level `profiles` array, so it is rejected as not an InSpec report) — the others ride along in the product Merkle tree as opaque files for human review.
 - **Custom Ruby profiles.** Profile sources are inputs, so anything in your local profile directory (Ruby `controls/*.rb` files, custom resources, libraries, attribute files) gets digested into `material/v0.3`. Findings produced by custom controls flow into the same `inspec/v0.1` predicate as findings from upstream rules — your in-house compliance rules are attested alongside the dev-sec.io / CIS ones.
 - **License model.** The InSpec engine itself is Apache-2.0, but newer releases ship under Progress's commercial agreement; the `--chef-license=accept-silent` flag covers the community use case. If you're running under a Progress commercial license, the same flag still works — the license is consumed locally and does not appear in the captured attestation.
 - **Chef → Progress rename.** The tool is still binary-named `inspec` and the GitHub org is still `inspec/inspec`; only the corporate ownership changed. Documentation and marketing copy increasingly say "Progress Chef InSpec," but the CLI surface this page documents is stable.
 
 ## Gotchas
 
-- **Does not shell out to `inspec`.** The attestor reads a pre-existing JSON report from products; you must run `inspec exec --reporter json:<path>` (or equivalent) in a prior step and surface the file as a product.
+- **Does not shell out to `inspec`.** The attestor reads the JSON report from the products of the same step; run `inspec exec --reporter json:<path>` as the command cilock wraps (as in the validated invocation above) so the report is a product of that step. With no products, or no product that is an accepted InSpec report, the attestor fails (`no products to attest` / `no InSpec JSON report found in products`) rather than being skipped.
 - **MIME filter.** Only products with MIME type `text/plain` or `application/json` are considered; reports written with other types are skipped.
 - **Shape detection.** A candidate must parse as JSON and contain a non-empty `profiles` array, otherwise it is rejected as "not an InSpec report".
 - **Digest integrity.** The file is re-hashed and compared against the product digest before parsing; a mismatch causes that candidate to be skipped.
@@ -225,7 +225,7 @@ Both are compliance scanners; the differences are the rule language, the ecosyst
 - [dev-sec.io community profiles](https://dev-sec.io) — Linux, SSH, NGINX, Apache, MySQL, PostgreSQL, Windows hardening baselines
 - [`kube-bench`](./kube-bench.mdx), [`oscap`](./oscap.mdx), [`prowler`](./prowler.mdx)
 - Upstream: [witness/inspec.md](https://github.com/in-toto/witness/blob/main/docs/attestors/inspec.md)
-- [Tools index](./index.md)
+- [Tools index](../tools/index.md)
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: "{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Chef InSpec — cilock attestor\",\"description\":\"Run Chef InSpec (Progress) compliance profiles under cilock — every CIS, custom Ruby, or dev-sec.io scan becomes a signed v0.1 InSpec attestation linked to the profile and target it scanned.\",\"url\":\"https://cilock.dev/attestors/inspec\"}"}} />
 

@@ -26,7 +26,7 @@ Fields (the `json` tags on `Attestor`):
 - `fetched_at`: wall-clock time of the read, RFC 3339 UTC.
 - `api_base_url`: the REST base that was read.
 - `token_source`: which source supplied the token: `flag`, `gh-token-env`, `github-token-env`, `gh-auth-token` or `anonymous`. The token itself is never recorded.
-- `prs[]`: `number`, `state` (`open`, `closed`, or `merged` when GitHub reports it merged), `head_sha`, `base_sha`, `url`, and `reviews[]`.
+- `prs[]`: `number`, `state` (`open`, `closed`, or `merged` when the response carries `merged: true`; the single-PR read used with `--attestor-github-review-pr` carries it, but the commit-to-PR lookup's list response has no `merged` field, so a merged PR found that way is recorded `closed`), `head_sha`, `base_sha`, `url`, and `reviews[]`.
 - `reviews[]`: `state` (GitHub's value, for example `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`), `user_login`, `submitted_at`, `commit_id`.
 
 The attestor records reviews as GitHub returns them. It does not decide whether a PR is approved; write that rule in policy.
@@ -42,7 +42,7 @@ To make code review part of the evidence for a release: run it with `cilock atte
 | `--attestor-github-review-repo` | parsed from `git remote get-url origin` | `owner/name`. Required for a non-`github.com` remote. |
 | `--attestor-github-review-sha` | `git rev-parse HEAD` | Commit to look up. |
 | `--attestor-github-review-pr` | (none) | Attest this PR number directly, skipping the commit-to-PR lookup. |
-| `--attestor-github-review-token` | (none) | Token with the highest precedence. |
+| `--attestor-github-review-token` | (none) | Deprecated and hidden: a literal token is visible to `ps` and shell history, and cilock warns when it is used. Set `GH_TOKEN` or `GITHUB_TOKEN`, or sign in with `gh auth login`, instead. Still takes the highest precedence. |
 | `--attestor-github-review-api-url` | `https://api.github.com` | REST base; for GitHub Enterprise Server use e.g. `https://ghe.example.com/api/v3`. |
 
 Token precedence: the flag, then `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token` (3-second limit), then anonymous.
@@ -59,7 +59,7 @@ Token precedence: the flag, then `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth 
   "prs": [
     {
       "number": 42,
-      "state": "merged",
+      "state": "open",
       "head_sha": "3f2a9c1...",
       "base_sha": "a81d0e7...",
       "url": "https://github.com/acme/payments/pull/42",

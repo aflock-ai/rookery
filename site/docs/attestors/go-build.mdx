@@ -33,7 +33,7 @@ Fields (the `json` tags on `Attestor` and `BinaryInfo`):
 
 ## When to use
 
-On any step that runs `go build` or `go install`. Release pipelines often `strip` binaries later, which removes the build information for good; this attestor captures it while the binary still has it. Auto-detection attaches it when the command starts with `go build` or `go install`, or when the working directory has a `go.mod`.
+On any step that runs `go build` or `go install`. Release pipelines often `strip` binaries later, which removes the build information for good; this attestor captures it while the binary still has it. Auto-detection attaches it when the command starts with `go build` or `go install` (including `go -C <dir> build|install`). A `go.mod` alone does not attach it; a build wrapped by make or a script needs `-a go-build`.
 
 ## Flags
 

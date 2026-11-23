@@ -20,13 +20,14 @@ Verifies a GitHub webhook payload's HMAC-SHA256 signature against a configured s
 The attestor struct has two JSON-tagged fields written into the predicate:
 
 - `payload` (`map[string]interface{}`) — the full webhook body parsed as JSON.
-- `event` (`string`) — the GitHub event name (`push`, `pull_request`, `pull_request_review`, or any other delivered event).
+- `event` (`string`) — the GitHub event name (`push`, `pull_request`, `pull_request_review`, `workflow_job`, or any other delivered event).
 
 For known events, the attestor also derives subjects and back-references from the parsed payload:
 
 - Always: `event:<name>`, plus `reponame:` / `repourl:` (from `repository.name` / `repository.html_url`) and `sender:` (from `sender.login`) when present.
 - `push`: one `commit:<sha>` subject per entry in `commits[]`, plus author username/email hashes.
 - `pull_request` / `pull_request_review`: `pullrequest:<html_url>`, `pullrequestheadref:`, `pullrequestheadsha:<sha>`, and (when set) `mergecommitsha:<sha>`. Head SHA and merge SHA are also emitted as back-refs so the webhook attestation can be chained to downstream git/build attestations.
+- `workflow_job`: `workflowjob:<id>`, `workflowrun:<run_id>` (hashed) and `workflowjobheadsha:<sha>`. No back-refs.
 
 Neither the raw body bytes nor the received HMAC signature are written into the predicate — they are consumed only to validate the delivery.
 
@@ -60,7 +61,7 @@ None. The attestor has no CLI surface in cilock today; it is configured in-proce
 - **HMAC verification is mandatory and fail-closed.** `Attest()` returns an error if any of `body`, `secret`, or `receivedSig` is empty, and computes `HMAC-SHA256(body, secret)` and compares it (constant-time) against the hex value after stripping the `sha256=` prefix from the `X-Hub-Signature-256` header. A mismatch aborts attestation; no partial record is emitted.
 - **Secret comes from the embedder, not a flag.** Because there is no CLI wiring, the shared secret must be supplied by whatever component invokes the attestor in-process. Do not pass it on the command line.
 - **Payload bytes must be the exact bytes GitHub signed.** Any re-serialization (pretty-printing, key reordering) before passing to `WithBody` will fail HMAC verification.
-- **Unknown event types still attest.** If `event` is not `push`, `pull_request`, or `pull_request_review`, the payload and event are still recorded, but no event-specific subjects or back-refs are derived (a debug log is emitted).
+- **Unknown event types still attest.** If `event` is not `push`, `pull_request`, `pull_request_review` or `workflow_job`, the payload and event are still recorded, but no event-specific subjects or back-refs are derived (a debug log is emitted).
 - **cilock-native.** This attestor exists only in rookery/cilock; there is no upstream witness equivalent.
 
 ## CLI example

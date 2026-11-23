@@ -1,6 +1,6 @@
 ---
 title: CodeQL
-description: Run GitHub CodeQL under cilock — the SARIF report from `codeql database analyze` becomes a signed v0.3 attestation parsed by the rookery sarif attestor, with the literal codeql argv captured in command-run/v0.2.
+description: Run GitHub CodeQL under cilock — the SARIF report from `codeql database analyze` becomes a signed `sarif/v0.1` attestation parsed by the rookery sarif attestor, with the literal codeql argv captured in command-run/v0.2.
 sidebar_position: 11
 examples_repo: tool-codeql-sarif
 ---
@@ -39,7 +39,7 @@ This is the exact command exercised in [`tool-codeql-sarif`](https://github.com/
 | `https://aflock.ai/attestations/environment/v0.1` | host OS, kernel, env vars (sensitive ones obfuscated) |
 | `https://aflock.ai/attestations/git/v0.1` | commit hash, branch, tags, dirty status, parents |
 | `https://aflock.ai/attestations/material/v0.3` | Merkle root over the source tree + CodeQL database before analyze runs |
-| `https://aflock.ai/attestations/command-run/v0.2` | literal `codeql database analyze …` argv + exit code + ptrace |
+| `https://aflock.ai/attestations/command-run/v0.2` | literal `codeql database analyze …` argv + exit code (+ process trace with `--trace`) |
 | `https://aflock.ai/attestations/product/v0.3` | Merkle root over `codeql.sarif` as a real product file |
 | `https://aflock.ai/attestations/sarif/v0.1` | parsed SARIF (rules + results from CodeQL's query pack) |
 
@@ -49,7 +49,7 @@ This is the exact command exercised in [`tool-codeql-sarif`](https://github.com/
 |---|---|
 | `cilock run ... -- bash -c "codeql database analyze ... && cp codeql.sarif codeql-product.sarif"` | `cilock run ... -- codeql database analyze ... --output=codeql.sarif` |
 | `command-run.cmd` records `["bash","-c","codeql ... && cp ..."]` | `command-run.cmd` records the literal codeql argv |
-| The ptrace spy traces `bash` and `cp`, not codeql | The spy traces codeql's syscalls because cilock is its parent |
+| The ptrace spy traces `bash` and `cp`, not codeql | With `--trace`, the tracer sees codeql's syscalls because cilock is its parent |
 | The product is a copy of a file codeql wrote outside cilock | The product is the SARIF codeql wrote inside the wrapped step |
 
 `codeql database analyze` accepts `--output=<file>` natively, so no shell wrapper is needed. The analyze step also exits 0 even when findings are present, so no soft-fail flag is needed (unlike gosec/hadolint/checkov which need `-no-fail`/`-s`).
@@ -103,7 +103,7 @@ jq '.runs[0].results | length' codeql.sarif
 
 ### Does cilock support CodeQL?
 
-Yes. Wrap `codeql database analyze ... --output=codeql.sarif` with `cilock run --attestations sarif,environment,git`. The SARIF becomes a signed v0.3 attestation under `https://aflock.ai/attestations/sarif/v0.1`, the literal codeql argv is captured in `command-run/v0.2`, and the SARIF file is hashed into the v0.3 Merkle tree as a real product.
+Yes. Wrap `codeql database analyze ... --output=codeql.sarif` with `cilock run --attestations sarif,environment,git`. The SARIF becomes a signed attestation under `https://aflock.ai/attestations/sarif/v0.1`, the literal codeql argv is captured in `command-run/v0.2`, and the SARIF file is hashed into the v0.3 Merkle tree as a real product.
 
 ### Do I need to wrap `codeql database create` too?
 

@@ -1,6 +1,6 @@
 ---
 title: gosec
-description: Run gosec Go SAST under cilock — flags insecure patterns (weak crypto, math/rand, command injection) and emits a signed v0.3 SARIF attestation linked to the commit that produced the code.
+description: Run gosec Go SAST under cilock — flags insecure patterns (weak crypto, math/rand, command injection) and emits a signed SARIF attestation (`sarif/v0.1`) linked to the commit that produced the code.
 sidebar_position: 5
 examples_repo: tool-gosec-sarif
 ---
@@ -20,10 +20,10 @@ cilock run --step gosec-scan \
   -- gosec -no-fail -fmt=sarif -out=gosec.sarif ./...
 ```
 
-`-no-fail` is **mandatory** here. gosec's default behaviour is to exit non-zero whenever it finds *anything* — even a single low-severity issue. Cilock's `command-run` attestor treats a non-zero child exit as a failed step and aborts the run **before signing**, so without `-no-fail` you get no envelope at all when gosec actually does its job. With `-no-fail`, gosec writes the SARIF and exits 0; the findings are still in the file, still signed, still enforceable in policy. See [Why `-no-fail`?](#why--no-fail-and-not-just-let-gosec-fail-the-build) below.
+`-no-fail` is **recommended** here. gosec's default behaviour is to exit non-zero whenever it finds *anything*, even a single low-severity issue. Cilock still writes and signs the envelope with every attestor's output, and records the exit code in `command-run`, but `cilock run` itself then exits non-zero, so the CI step fails whenever gosec does its job. `-no-fail` (or cilock's `--ignore-command-exit-code`) keeps the run green. With `-no-fail`, gosec writes the SARIF and exits 0; the findings are still in the file, still signed, still enforceable in policy. See [Why `-no-fail`?](#why--no-fail-and-not-just-let-gosec-fail-the-build) below.
 
 ## What gets captured
-The DSSE envelope contains an `https://aflock.ai/attestations/collection/v0.1` predicate whose `attestations` array carries:
+The DSSE envelope contains an `https://aflock.ai/attestation-collection/v0.1` predicate (`attestation-collection/v0.2` when a failed attestor is recorded) whose `attestations` array carries:
 
 | Predicate type                                          | Purpose |
 |---------------------------------------------------------|---------|
@@ -80,7 +80,7 @@ To see the actual rule IDs gosec flagged:
 jq -r '.payload' attestation.json | base64 -d \
   | jq '.predicate.attestations[]
         | select(.type=="https://aflock.ai/attestations/sarif/v0.1")
-        | .attestation.runs[0].results
+        | .attestation.report.runs[0].results
         | map({ruleId, level})'
 ```
 
@@ -88,7 +88,7 @@ The [example fixture](https://github.com/aflock-ai/attestor-compliance-examples/
 
 ## Enforcing findings in policy (not on the tool exit code)
 
-Because `-no-fail` zeros out gosec's exit code, the build's pass/fail decision moves into Rego inside the cilock policy — which is where it belonged anyway. A minimal "no high-severity findings" rule reading the captured SARIF:
+Because `-no-fail` zeros out gosec's exit code, the build's pass/fail decision moves into Rego inside the cilock policy — which is where it belonged anyway. A minimal "no high-severity findings" rule reading the captured SARIF, attached to the `sarif` attestor in the policy step (the predicate wraps the SARIF document in `.report`):
 
 ```rego
 package gosec
@@ -96,7 +96,7 @@ package gosec
 import rego.v1
 
 deny contains msg if {
-  some run in input.attestations[_].attestation.runs
+  some run in input.report.runs
   some result in run.results
   result.level == "error"
   msg := sprintf("gosec rule %v at %v",
@@ -110,7 +110,7 @@ This is strictly stronger than relying on the exit code — the rule reads the *
 
 `gosec` is one of a class of CLI tools that conflate "scanner ran successfully" with "scanner found nothing". Under cilock, you almost always want those two split:
 
-- **Scanner ran successfully** → exit code 0 → cilock signs the envelope.
+- **Scanner ran successfully** → exit code 0 → cilock signs the envelope and exits 0.
 - **Scanner found something bad** → recorded in the SARIF predicate → policy decides whether the build moves forward.
 
 The same `--no-fail` / `--exit-code 0` / `|| true` pattern applies to other SARIF-producing tools whose default is to exit non-zero on findings. The rule of thumb: if the tool has a flag that means "still write the report but exit 0", set it, and put the enforcement in Rego.
@@ -123,7 +123,7 @@ Yes. gosec emits SARIF natively, and cilock ingests SARIF via its built-in `sari
 
 ### Why `-no-fail` and not just let gosec fail the build?
 
-Because cilock's `command-run` attestor treats a non-zero child exit as a failed step and aborts the run before signing. Without `-no-fail`, gosec finds an issue, exits 1, cilock bails, and you get **no signed envelope at all** — so you've lost the evidence of *both* the scan happening and what it found. With `-no-fail`, the SARIF still contains every finding (and is cryptographically signed); enforcement moves into the cilock policy's Rego rule, which is more expressive than a binary exit code anyway.
+Because a non-zero gosec exit makes `cilock run` exit non-zero too. The envelope is still written and signed, with the SARIF and the exit code in it, but the CI step fails on every finding, at any severity. With `-no-fail`, the SARIF still contains every finding (and is cryptographically signed); enforcement moves into the cilock policy's Rego rule, which is more expressive than a binary exit code anyway.
 
 ### How do I enforce zero findings if gosec is exiting 0?
 

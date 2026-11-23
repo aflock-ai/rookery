@@ -75,7 +75,7 @@ None. The attestor is configured by the in-process action runner via functional 
 
 ## Gotchas
 
-- The predicate type is `https://aflock.ai/attestations/github-action/v0.2` when `actionyamldigest` or `steps` is populated, and `https://aflock.ai/attestations/github-action/v0.1` otherwise, so `cilock run --attestations github-action` (which records neither) still emits v0.1. Both are cilock-native types, not upstream in-toto or witness predicates.
+- The predicate type is `https://aflock.ai/attestations/github-action/v0.2` when `actionyamldigest`, `steps` or `childEnv` is populated, and `https://aflock.ai/attestations/github-action/v0.1` otherwise, so `cilock run --attestations github-action` (which records none of them) still emits v0.1. cilock-action records `childEnv` on every action it wraps, so a wrapped `docker://` action with no `action.yml` is v0.2. Both are cilock-native types, not upstream in-toto or witness predicates.
 - `Attest()` runs the `ExecuteFunc` (if set) between material and product attestors, so file-system side effects of the action are visible to `product`. If execution fails, `exitcode` is still recorded and the error is returned.
 - Only `actionref` becomes a subject; if it's empty, the attestation has no subjects.
 - The three `GITHUB_*` env vars are only read at `Attest()` time. Outside Actions they will simply be empty strings.

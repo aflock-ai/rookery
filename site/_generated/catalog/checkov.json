@@ -1,7 +1,7 @@
 {
   "name": "checkov",
   "source": "catalog-only",
-  "description": "Scan Terraform, CloudFormation, Kubernetes, Helm, and other IaC with Checkov under cilock — every misconfig becomes a signed v0.3 SARIF attestation.",
+  "description": "Scan Terraform, CloudFormation, Kubernetes, Helm, and other IaC with Checkov under cilock — every misconfig lands in a signed SARIF attestation (`sarif/v0.1`).",
   "title": "Checkov",
   "sidebarPosition": 7,
   "examplesRepo": "tool-checkov-sarif",
@@ -45,7 +45,7 @@
     {
       "slug": "overview",
       "title": "Overview",
-      "markdown": "[Checkov](https://github.com/bridgecrewio/checkov) is Bridgecrew / Prisma Cloud's IaC misconfiguration scanner. It speaks Terraform, CloudFormation, Kubernetes manifests, Helm charts, ARM, Bicep, Dockerfiles, GitHub Actions workflows, and a long tail of other IaC formats. Under cilock, every Checkov run becomes a **signed v0.3 SARIF attestation** chained to the IaC inputs that produced the findings."
+      "markdown": "[Checkov](https://github.com/bridgecrewio/checkov) is Bridgecrew / Prisma Cloud's IaC misconfiguration scanner. It speaks Terraform, CloudFormation, Kubernetes manifests, Helm charts, ARM, Bicep, Dockerfiles, GitHub Actions workflows, and a long tail of other IaC formats. Under cilock, every Checkov run becomes a **signed SARIF attestation** (`sarif/v0.1`) chained to the IaC inputs that produced the findings."
     },
     {
       "slug": "validated-invocation",
@@ -60,7 +60,7 @@
     {
       "slug": "why-this-shape",
       "title": "Why this shape",
-      "markdown": "## Why this shape\n\n| Antipattern                                            | This page                                          |\n| ------------------------------------------------------ | -------------------------------------------------- |\n| `cilock run ... -- bash -c \"cp output.sarif x.sarif\"`  | `cilock run ... -- checkov ... --output-file-path .` |\n| `command-run` records `bash -c \"cp ...\"` — useless     | `command-run` records the real Checkov argv       |\n| Product attestor digests the `cp` destination          | Product attestor digests Checkov's actual output  |\n| Tool execution happens outside the attestation         | Tool runs inside cilock; spy can trace its syscalls |\n\ncilock invokes Checkov **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` and lets the spy attestors (`product`, `material`) observe the file Checkov actually wrote."
+      "markdown": "## Why this shape\n\n| Antipattern                                            | This page                                          |\n| ------------------------------------------------------ | -------------------------------------------------- |\n| `cilock run ... -- bash -c \"cp output.sarif x.sarif\"`  | `cilock run ... -- checkov ... --output-file-path .` |\n| `command-run` records `bash -c \"cp ...\"` — useless     | `command-run` records the real Checkov argv       |\n| Product attestor digests the `cp` destination          | Product attestor digests Checkov's actual output  |\n| Tool execution happens outside the attestation         | Tool runs inside cilock; `--trace` can trace its syscalls |\n\ncilock invokes Checkov **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` and lets the `product` attestor digest the file Checkov actually wrote."
     },
     {
       "slug": "validate-it-locally",

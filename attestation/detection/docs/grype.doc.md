@@ -1,6 +1,6 @@
 ---
 title: Grype
-description: Scan images or directories for vulnerabilities with Grype under cilock — the SARIF report becomes a signed v0.3 attestation parsed by the rookery sarif attestor, byte-identical to what Grype produced.
+description: Scan images or directories for vulnerabilities with Grype under cilock — the SARIF report becomes a signed `sarif/v0.1` attestation parsed by the rookery sarif attestor, bound by digest to the file Grype produced.
 sidebar_position: 3
 examples_repo: tool-grype-sarif
 ---
@@ -11,7 +11,7 @@ Grype accepts container images, directories, archives, and pre-existing Syft SBO
 
 [Grype](https://github.com/anchore/grype) is Anchore's vulnerability scanner. Point it at a container image, a directory tree, an archive, or an existing Syft SBOM and it returns the CVEs that match the packages it found. On its own, Grype writes a report file — a loose artifact that's easy to lose, easy to edit silently, and impossible to bind to "the image we actually shipped."
 
-Cilock wraps the same `grype` command you already run and turns the SARIF report into a **signed, linked attestation**. The wrapper records the literal `grype` argv into a `command-run/v0.2` predicate, the file Grype emits is captured as a `product/v0.3` Merkle root, and the `sarif` attestor parses the report directly out of that product. Nothing is re-encoded; nothing is copied; the bytes the policy verifies are the bytes Grype produced.
+Cilock wraps the same `grype` command you already run and turns the SARIF report into a **signed, linked attestation**. The wrapper records the literal `grype` argv into a `command-run/v0.2` predicate, the file Grype emits is captured as a `product/v0.3` Merkle root, and the `sarif` attestor parses the report directly out of that product. Nothing is copied; the report digest the policy verifies is the digest of the file Grype produced.
 
 ## Validated invocation
 
@@ -53,9 +53,9 @@ Six attestations end up in the envelope's predicate:
 | `material/v0.3` | `https://aflock.ai/attestations/material/v0.3` | Merkle root of pre-execution files |
 | `command-run/v0.2` | `https://aflock.ai/attestations/command-run/v0.2` | literal grype argv + exit code + stdio digests |
 | `product/v0.3` | `https://aflock.ai/attestations/product/v0.3` | Merkle root of files Grype created (the SARIF) |
-| `sarif/v0.1` | `https://aflock.ai/attestations/sarif/v0.1` | the SARIF document, byte-identical, under `.report` |
+| `sarif/v0.1` | `https://aflock.ai/attestations/sarif/v0.1` | the SARIF document, as compacted JSON, under `.report` |
 
-The `sarif` attestor stores the report as `json.RawMessage`, so the bytes inside the envelope are the same bytes Grype wrote to disk — no re-encoding, no field reordering.
+The `sarif` attestor stores the report as `json.RawMessage`, so field order and values are kept, but the JSON is compacted and HTML-escaped when the predicate is marshaled. `reportDigestSet` is the digest of the file on disk, not of the embedded copy.
 
 ## Why this shape
 
@@ -63,7 +63,7 @@ The `sarif` attestor stores the report as `json.RawMessage`, so the bytes inside
 |---|---|
 | `cilock run … -- bash -c 'cp grype-output.sarif grype-product.sarif'` | `cilock run … -- grype dir:. -o sarif=grype.sarif` |
 | `command-run.cmd` records `["bash","-c","cp …"]` — cilock is "running" `cp` | `command-run.cmd` records the literal grype argv |
-| Product is a copy-of-a-copy; spy / ptrace can't trace Grype's syscalls because cilock isn't its parent | Product is Grype's real output; spy traces Grype directly |
+| Product is a copy-of-a-copy; spy / ptrace can't trace Grype's syscalls because cilock isn't its parent | Product is Grype's real output; with `--trace`, the tracer sees Grype directly |
 | sarif attestor parses a file that's a copy of one Grype produced elsewhere | sarif attestor parses the file Grype just produced inside the wrapped step |
 
 If you find an older tool page in this site still showing the `bash -c "cp …"` shape, treat it as out of date and follow the Grype shape instead.

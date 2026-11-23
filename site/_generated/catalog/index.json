@@ -439,7 +439,7 @@
         "compliance-scan"
       ],
       "primaryCategory": "compliance-scan",
-      "description": "Scan Terraform, CloudFormation, Kubernetes, Helm, and other IaC with Checkov under cilock — every misconfig becomes a signed v0.3 SARIF attestation.",
+      "description": "Scan Terraform, CloudFormation, Kubernetes, Helm, and other IaC with Checkov under cilock — every misconfig lands in a signed SARIF attestation (`sarif/v0.1`).",
       "emitsFormats": [
         "sarif"
       ],
@@ -545,7 +545,7 @@
         "vulnerability-scan"
       ],
       "primaryCategory": "vulnerability-scan",
-      "description": "Run GitHub CodeQL under cilock — the SARIF report from `codeql database analyze` becomes a signed v0.3 attestation parsed by the rookery sarif attestor, with the literal codeql argv captured in command-run/v0.2.",
+      "description": "Run GitHub CodeQL under cilock — the SARIF report from `codeql database analyze` becomes a signed `sarif/v0.1` attestation parsed by the rookery sarif attestor, with the literal codeql argv captured in command-run/v0.2.",
       "emitsFormats": [
         "sarif"
       ],
@@ -671,7 +671,7 @@
       "source": "attestor-backed",
       "categories": [],
       "primaryCategory": null,
-      "description": "The cilock secretscan attestor runs a Gitleaks pattern scan over every product and prior attestor's JSON, with recursive decoding, recording redacted findings into signed in-toto evidence.",
+      "description": "The cilock cred-leak attestor runs a Gitleaks pattern scan over every product and prior attestor's JSON, with recursive decoding, recording redacted findings into signed in-toto evidence.",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/cred-leak/v0.2",
       "runType": "postproduct",
@@ -1031,7 +1031,7 @@
         "vulnerability-scan"
       ],
       "primaryCategory": "vulnerability-scan",
-      "description": "Run gosec Go SAST under cilock — flags insecure patterns (weak crypto, math/rand, command injection) and emits a signed v0.3 SARIF attestation linked to the commit that produced the code.",
+      "description": "Run gosec Go SAST under cilock — flags insecure patterns (weak crypto, math/rand, command injection) and emits a signed SARIF attestation (`sarif/v0.1`) linked to the commit that produced the code.",
       "emitsFormats": [
         "sarif"
       ],
@@ -1061,7 +1061,7 @@
         "vulnerability-scan"
       ],
       "primaryCategory": "vulnerability-scan",
-      "description": "Scan Go modules for vulnerabilities with reachability via govulncheck under cilock — the SARIF report becomes a signed v0.3 attestation parsed by the rookery sarif attestor.",
+      "description": "Scan Go modules for vulnerabilities with reachability via govulncheck under cilock — the SARIF report becomes a signed `sarif/v0.1` attestation parsed by the rookery sarif attestor.",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/govulncheck/v0.1",
       "runType": "postproduct",
@@ -1100,7 +1100,7 @@
         "vulnerability-scan"
       ],
       "primaryCategory": "vulnerability-scan",
-      "description": "Scan images or directories for vulnerabilities with Grype under cilock — the SARIF report becomes a signed v0.3 attestation parsed by the rookery sarif attestor, byte-identical to what Grype produced.",
+      "description": "Scan images or directories for vulnerabilities with Grype under cilock — the SARIF report becomes a signed `sarif/v0.1` attestation parsed by the rookery sarif attestor, bound by digest to the file Grype produced.",
       "emitsFormats": [
         "sarif"
       ],
@@ -1115,7 +1115,7 @@
         "lint"
       ],
       "primaryCategory": "lint",
-      "description": "Lint Dockerfiles with Hadolint under cilock — pinned base images, package install hygiene, USER root checks, and 100+ other rules become a signed v0.3 SARIF attestation.",
+      "description": "Lint Dockerfiles with Hadolint under cilock — pinned base images, package install hygiene, USER root checks, and 100+ other rules become a signed SARIF attestation (`sarif/v0.1`).",
       "emitsFormats": [
         "sarif"
       ],

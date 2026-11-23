@@ -1,6 +1,6 @@
 ---
 title: "Hadolint"
-description: "Lint Dockerfiles with Hadolint under cilock — pinned base images, package install hygiene, USER root checks, and 100+ other rules become a signed v0.3 SARIF attestation."
+description: "Lint Dockerfiles with Hadolint under cilock — pinned base images, package install hygiene, USER root checks, and 100+ other rules become a signed SARIF attestation (`sarif/v0.1`)."
 sidebar_position: 6
 ---
 
@@ -41,7 +41,7 @@ That's a different shape from the `bash -c "cp scan.sarif scan-product.sarif"` a
 | Genuine parent of `hadolint` | `cilock` | something earlier in CI — `cilock` has no causal link |
 | Provable claim | "cilock ran hadolint and got these findings" | "cilock copied a file someone else produced" |
 
-Here `cilock` is the **genuine parent** of `hadolint`. The `command-run` attestor records the literal shell argv, the spy/tracer sees the real `hadolint` process, and the `product` attestor digests the resulting `hadolint.sarif`. Hadolint's stdout-only output is a tool limitation we work around; it isn't an excuse to launder a pre-existing report.
+Here `cilock` is the **genuine parent** of `hadolint`. The `command-run` attestor records the literal shell argv, with `--trace` the tracer sees the real `hadolint` process, and the `product` attestor digests the resulting `hadolint.sarif`. Hadolint's stdout-only output is a tool limitation we work around; it isn't an excuse to launder a pre-existing report.
 
 ## What gets captured
 The signed envelope's payload (`.payload`, base64-decoded) carries one in-toto Statement whose predicate contains these attestations:
@@ -80,7 +80,7 @@ jq -r '.payload' attestation.json | base64 -d \
 
 ## Notes on `--no-fail`
 
-Hadolint, like `gosec`, exits non-zero whenever any rule fires. Without `--no-fail`, `command-run` records `exitcode != 0` and the run terminates **before** the post-product `sarif` attestor runs — you get half an attestation. `--no-fail` keeps the exit code at 0 so the full pipeline (material → command-run → product → sarif) completes; the findings themselves are still recorded in the SARIF predicate either way. Gate severity in policy at verify time, not via the scanner's exit code.
+Hadolint, like `gosec`, exits non-zero whenever any rule fires. Without `--no-fail`, `command-run` records `exitcode != 0`; the `product` and `sarif` attestors still run and the envelope is still signed, but `cilock run` exits non-zero and fails the CI step. `--no-fail` (or cilock's `--ignore-command-exit-code`) keeps the run green; the findings themselves are recorded in the SARIF predicate either way. Gate severity in policy at verify time, not via the scanner's exit code.
 
 ## FAQ
 
@@ -91,7 +91,7 @@ Yes, via the `sarif` attestor. Hadolint emits SARIF 2.1.0 on stdout; cilock wrap
 Hadolint 2.14.0 has no file-output flag — SARIF goes to stdout only. The `sh -c '... > hadolint.sarif'` wrapper is a minimal redirect so the `product` attestor has a file to digest. Crucially, `cilock` is still the genuine parent of the `hadolint` process; the `command-run` attestor records the literal shell argv. Once [hadolint/hadolint#1118](https://github.com/hadolint/hadolint/issues/1118) lands, the wrapper goes away.
 
 **Why `--no-fail`?**
-Hadolint exits non-zero on findings, which terminates the cilock run before product/sarif attestors fire. `--no-fail` keeps the exit code at 0 while still recording every finding in the SARIF predicate; enforce severity gating in policy at verify time.
+Hadolint exits non-zero on findings, which makes `cilock run` exit non-zero even though the product and sarif attestors still run and the envelope is signed. `--no-fail` keeps the exit code at 0 while still recording every finding in the SARIF predicate; enforce severity gating in policy at verify time.
 
 **Which Dockerfile rules does it cover?**
 All 100+ Hadolint rules — the same rule set you'd get from `hadolint Dockerfile` outside cilock. The reference example exercises `DL3007` (unpinned tag), `DL3018` (unpinned apk package), `DL3019` (`apk add` without `--no-cache`), and `DL3002` (final `USER root`). The full rule catalog is at [hadolint/hadolint#rules](https://github.com/hadolint/hadolint#rules).
@@ -104,6 +104,6 @@ All 100+ Hadolint rules — the same rule set you'd get from `hadolint Dockerfil
 - [Validated example: `tool-hadolint-sarif`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-hadolint-sarif)
 - [Tools index](./index.md)
 
-<script type="application/ld+json" dangerouslySetInnerHTML={{__html: "{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Hadolint — cilock tool integration\",\"description\":\"Lint Dockerfiles with Hadolint under cilock — pinned base images, package install hygiene, USER root checks, and 100+ other rules become a signed v0.3 SARIF attestation.\",\"url\":\"https://cilock.dev/tools/hadolint\"}"}} />
+<script type="application/ld+json" dangerouslySetInnerHTML={{__html: "{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Hadolint — cilock tool integration\",\"description\":\"Lint Dockerfiles with Hadolint under cilock — pinned base images, package install hygiene, USER root checks, and 100+ other rules become a signed SARIF attestation (`sarif/v0.1`).\",\"url\":\"https://cilock.dev/tools/hadolint\"}"}} />
 
 <GeneratedFooter name="hadolint" />

@@ -17,6 +17,9 @@ The predicate is the runner's result field for field. A field the attestor does 
 - `reviewer` (`account`, `session`) and `requester` (`agent`, `session`).
 - `transcriptDigest`, `findingsDigest`, `codexExit`, `reason`, `diffBytes`, `worker`, `startedAt`, `finishedAt`, `phases`.
 - `timeVerified`: `finishedAt` as RFC 3339, the signed time a policy orders reviews of one head by.
+- With `--attestor-code-review-v02`: `authors` (`id`, `kind` `agent` or `human`, `source`, `commit`) and `needsHuman` (`required`, `reason`). A result carrying either is signed as `https://aflock.ai/attestations/code-review/v0.2`; one carrying neither stays v0.1.
+
+A person's approval is the second form the result can take. It has an `approval` block (`kind`: `review` or `bypass`, plus a non-blank `reason`) and only `head`, `base`, `verdict` (`APPROVED` or `CHANGES_REQUESTED`), `severity`, `scope`, `startedAt`, `finishedAt` and, under v0.2, `authors`. It has no `config`, `execution`, `reviewer` or `requester`; the signer's certificate says who the person is.
 
 One subject: `https://aflock.ai/attestations/code-review/v0.1/commithash:<head>` with digest `sha1=<head>`. Base and main are not subjects, so a digest search never finds the review as evidence about another commit.
 
@@ -33,6 +36,7 @@ cilock attest --step code-review -a code-review --attestor-code-review-result re
 ## Flags
 
 - `--attestor-code-review-result <path>`: the runner's result JSON. Default: `$CODE_REVIEW_RESULT`.
+- `--attestor-code-review-v02`: accept a result carrying `authors` or `needsHuman` and sign it as v0.2. Default: `false`.
 
 ## How a verifier consumes this
 

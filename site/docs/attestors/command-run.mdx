@@ -39,11 +39,17 @@ Top-level `CommandRun` fields (json tags from the struct):
 - `processes` — populated only when `--trace` is on; one `ProcessInfo` entry per traced PID.
 - `program`: the program `argv[0]` started, recorded on **every** run, traced or not, on every platform. There is no flag to turn it off. See [The program record](#the-program-record).
 
-Each `ProcessInfo` carries: `program`, `processid`, `parentpid`, `programdigest`, `comm`, `cmdline`, `exedigest`, `exedigestSource` (what `exedigest` measures: `mapped-image` is SHA-256 of `/proc/<pid>/exe` read through a single descriptor, claimed only when the backend can PROVE both that the measured file is the image this exec mapped and that the image stayed write-protected across the whole measurement - today only the ptrace backend, which holds the tracee stopped at the execve return; `path-hash` means the value is a copy of `programdigest`, the bytes at the caller-named path when the tracer opened it, which is not proof of what executed; empty means unlabelled, never "mapped image"; a policy comparing `exedigest` against an image allowlist must require `mapped-image`), `exedigestDowngradeReason` (why a backend that would otherwise report the mapped image reported a path hash: `not-kernel-bound` - the exec event carries no kernel identity to bind the measurement to, which is the case for the eBPF backend because its execve event comes from a syscall-entry kprobe fired before the kernel resolves or maps anything, so that backend always downgrades; `unprotected-measurement` - write protection could not be GUARANTEED for the whole measurement, so the bytes hashed need never have executed. This covers the process no longer mapping the image (ETXTBSY lapses once the last executing reference goes away), running on Linux 6.11 or 6.12 where an in-place write to a mapped image is not ETXTBSY-denied, and being unable to determine the kernel version at all - an unknown answer downgrades exactly as a negative one does, because a producer that cannot tell whether writes were possible is in the position of one that knows they were. Empty means no downgrade. It exists so a verifier can tell "the producer declined to claim what it could not prove" from "this producer never populated the field"), `environ`, `specbypassisvuln`, `exitcode` (per-process exit status; for signal-terminated processes uses the shell convention `128 + signal_number`; absent/zero means "still running when trace ended"), `openedfiles` (a `map[path]DigestSet` populated from `openat` syscalls and re-resolved at trace end), plus three nested structures:
+In memory, each `ProcessInfo` carries the fields below; the signed body names most of them by index instead (see [The signed body](#the-signed-body)). `program`, `processid`, `parentpid`, `programdigest`, `comm`, `cmdline`, `exedigest`, `exedigestSource` (what `exedigest` measures: `mapped-image` is SHA-256 of `/proc/<pid>/exe` read through a single descriptor, claimed only when the backend can PROVE both that the measured file is the image this exec mapped and that the image stayed write-protected across the whole measurement - today only the ptrace backend, which holds the tracee stopped at the execve return; `path-hash` means the value is a copy of `programdigest`, the bytes at the caller-named path when the tracer opened it, which is not proof of what executed; empty means unlabelled, never "mapped image"; a policy comparing `exedigest` against an image allowlist must require `mapped-image`), `exedigestDowngradeReason` (why a backend that would otherwise report the mapped image reported a path hash: `not-kernel-bound` - the exec event carries no kernel identity to bind the measurement to, which is the case for the eBPF backend because its execve event comes from a syscall-entry kprobe fired before the kernel resolves or maps anything, so that backend always downgrades; `unprotected-measurement` - write protection could not be GUARANTEED for the whole measurement, so the bytes hashed need never have executed. This covers the process no longer mapping the image (ETXTBSY lapses once the last executing reference goes away), running on Linux 6.11 or 6.12 where an in-place write to a mapped image is not ETXTBSY-denied, and being unable to determine the kernel version at all - an unknown answer downgrades exactly as a negative one does, because a producer that cannot tell whether writes were possible is in the position of one that knows they were. Empty means no downgrade. It exists so a verifier can tell "the producer declined to claim what it could not prove" from "this producer never populated the field"), `environ`, `specbypassisvuln`, `exitcode` (per-process exit status; for signal-terminated processes uses the shell convention `128 + signal_number`; absent/zero means "still running when trace ended"), `openedfiles` (a `map[path]DigestSet` populated from `openat` syscalls and re-resolved at trace end), plus three nested structures:
 
 - `network` (`NetworkActivity`): `sockets[]`, `connections[]` (each with `syscall`, `family`, `address`, `port`, `fd`, `timestamp`, and `hostname` for TLS SNI from ClientHello on port 443), `dnsLookups[]`.
 - `fileOps` (`FileActivity`): `writes[]`, `renames[]`, `deletes[]`, `permChanges[]` (mode bits + `setExec`). A write is named by the file behind the descriptor, not by the descriptor number's last open: the eBPF backend reads the file's identity when the write starts, and the ptrace backend pins the descriptor at entry and checks it at exit. `/proc/<pid>/fd/N` is used only when it still names that same file. A write to a socket, pipe or device is not a file write; a write to a regular file through stdout or stderr (a shell's `> out`) is. When a large trace moves to its companion, writes are stored one record per process and file; see [Large builds](../guides/large-builds.md#the-trace-companion-format-command-run-tracev02).
 - `syscallEvents[]` — notable syscalls: `memfd_create`, `ptrace`, `mount`, `clone` (with namespace flags), `dup2` (socket→stdio = reverse-shell pattern), `mprotect` (PROT_EXEC), `prctl` (PR_SET_NAME / PR_SET_DUMPABLE / PR_SET_NO_NEW_PRIVS), `setsid`, `setns`, `init_module`/`finit_module`.
+
+### The signed body
+
+The `command-run/v0.2` predicate is an interned form of the record above, not the `ProcessInfo` JSON. It carries `_meta` (version, capture mode, trace backend) and `summary`, then the tables `digests[]` (each `{digests, src}`), `paths[]`, `comms[]` and `cmdlines[]`. Each `processes[]` entry keeps `processid`, `parentpid`, `exitcode`, `network` and `fileOps` inline and names everything else by index into those tables: `commId`, `execPathId`, `cmdlineId`, `programDigestId`, `exeDigestId` (`-1` when absent), and `openedFiles` / `writtenFiles` as lists of `{pathId, digestId}`. `exedigestSource` is signed as `exeDigestSource`, `exedigestDowngradeReason` as `exeDigestDowngrade`, and `syscallEvents` as `syscalls`. `environ` and `specbypassisvuln` are dropped and never signed. A Rego rule reads an opened file's path as `input.paths[f.pathId]`. `cmd`, `exitcode`, `stdout`, `stderr` and `program` stay top-level and inline.
+
+A trace whose v0.2 body would exceed `--attestor-command-run-trace-split-threshold` (default 4 MiB) is signed as a `command-run/v0.3` skeleton instead, with the process trace moved to a `command-run-trace` companion bound by digest; see [Large builds](../guides/large-builds.md). A policy keyed on `command-run/v0.2`, or on `processes[*].openedFiles`, does not see that trace in the skeleton.
 
 ## The program record
 
@@ -79,6 +85,8 @@ Always — it's the spine of every `cilock run`. `--trace` turns the attestor fr
 
 | `--trace-file-content` | — | `false` | With tracing on macOS, records bounded workspace text snapshots from file-access reports. Requires explicit opt-in. |
 
+| `--attestor-command-run-trace-split-threshold` | — | `4194304` | The v0.2 body size in bytes above which the process trace moves to a `command-run-trace` companion and the statement is signed as `command-run/v0.3`. `0` never splits. |
+
 | `--attestor-command-run-keep-arg` | — | none | Repeatable. An exact argv element the URL-userinfo scrub leaves as it is in the signed `cmd`, for an argument shaped like `user:password@host` that is not a credential, such as the Maven goal `codex:getLatestBuild@secret.store`, whose dotted execution id reads as a proxy host. Each value is one whole element, matched byte for byte; commas are part of the value. |
 
 **Keeping an argv element.** The argv scrub redacts an element shaped like a proxy credential, because shape cannot tell which program reads it. A positional argument of `mvn`, `mvnw` or `mvnd` that is a Maven goal with a plain execution id (`codex:getLatestBuild@secretStoreBuild`, `docker:tag@tag`) is kept in `cmd` with no declaration. The same bytes given to any other program, as the value of a Maven option, in a traced `cmdline` or in output are still redacted, and so is a goal whose execution id has a dot, a port or token-like bytes: `mvn clean codex:getLatestBuild@secret.store` is signed as `mvn clean ******@secret.store`. An element `KEY=value` whose key names a secret (`-Dpassword=`, `--client-secret=`, `NPM_TOKEN=`) keeps its key and loses its value, and so does the element after a flag that names one (`--password <value>`). Declare the element to keep it:
@@ -112,19 +120,22 @@ Only an element equal to a declared string skips the scrub. A longer element tha
     "executionBinding": "unverified",
     "bindingReason": "this CI/lock build does not bind the program to the exec: the digest is of the file the lookup named, read before the command started"
   },
+  "_meta": {"version": "v0.2"},
+  "digests": [{"digests": {"sha256": "..."}}, {"digests": {"sha256": "..."}}],
+  "paths": ["/usr/local/go/bin/go", "/path/to/go.mod"],
+  "comms": ["go"],
+  "cmdlines": ["go build ./..."],
   "processes": [
     {
-      "program": "/usr/local/go/bin/go",
       "processid": 12345,
       "parentpid": 12344,
-      "programdigest": {"sha256": "..."},
-      "comm": "go",
-      "cmdline": "go build ./...",
-      "exedigest": {"sha256": "..."},
-      "exedigestSource": "mapped-image",
-      "openedfiles": {"/path/to/go.mod": {"sha256": "..."}},
-      "environ": "GOFLAGS=... GOPATH=...",
-      "specbypassisvuln": false,
+      "commId": 0,
+      "execPathId": 0,
+      "cmdlineId": 0,
+      "programDigestId": 0,
+      "exeDigestId": 0,
+      "exeDigestSource": "mapped-image",
+      "openedFiles": [{"pathId": 1, "digestId": 1}],
       "network": {
         "sockets": [{"family": "AF_INET", "type": "SOCK_STREAM", "protocol": 0, "fd": -1}],
         "connections": [{"syscall": "connect", "family": "AF_INET", "address": "140.82.112.3", "port": 443, "fd": 7, "timestamp": "2026-05-21T12:00:00Z", "hostname": "proxy.golang.org"}],
@@ -133,7 +144,7 @@ Only an element equal to a declared string skips the scrub. A longer element tha
       "fileOps": {
         "writes": [{"path": "/tmp/go-build/main", "bytes": 4096, "timestamp": "..."}]
       },
-      "syscallEvents": [{"syscall": "memfd_create", "detail": "...", "timestamp": "..."}]
+      "syscalls": [{"syscall": "memfd_create", "detail": "...", "timestamp": "..."}]
     }
   ]
 }
