@@ -47,6 +47,7 @@ use (
 	./plugins/attestors/githubaction
 	./plugins/attestors/githubwebhook
 	./plugins/attestors/gitlab
+	./plugins/attestors/content-facts
 	./plugins/attestors/go-build
 	./plugins/attestors/haskell-build
 	./plugins/attestors/govulncheck

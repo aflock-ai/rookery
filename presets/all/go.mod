@@ -31,6 +31,7 @@ replace github.com/aflock-ai/rookery/plugins/attestors/commandrun => ../../plugi
 replace github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf => ../../plugins/attestors/commandrun/ebpf
 
 replace github.com/aflock-ai/rookery/plugins/attestors/configuration => ../../plugins/attestors/configuration
+
 replace github.com/aflock-ai/rookery/plugins/attestors/data-inventory => ../../plugins/attestors/data-inventory
 
 replace github.com/aflock-ai/rookery/plugins/attestors/credential-use => ../../plugins/attestors/credential-use
@@ -163,6 +164,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/code-review v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/commandrun v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/configuration v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/content-facts v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/credential-use v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/dagger v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/data-inventory v0.0.0-00010101000000-000000000000
@@ -492,6 +494,8 @@ require (
 	k8s.io/klog/v2 v2.140.0 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+replace github.com/aflock-ai/rookery/plugins/attestors/content-facts => ../../plugins/attestors/content-facts
 
 replace github.com/aflock-ai/rookery/plugins/attestors/go-build => ../../plugins/attestors/go-build
 

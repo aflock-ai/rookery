@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 166,
+  "attestor_count": 167,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -1103,6 +1103,24 @@
               ]
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "content-facts",
+      "predicate_type": "https://aflock.ai/attestations/content-facts/v0.1",
+      "run_type": "postproduct",
+      "category": [
+        "build"
+      ],
+      "registered": true,
+      "has_contract": false,
+      "applies_when": {
+        "pre": "env_set:CILOCK_CONTENT_FACTS"
+      },
+      "detection": {
+        "pre": {
+          "env_set": "CILOCK_CONTENT_FACTS"
         }
       }
     },

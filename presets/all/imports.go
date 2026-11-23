@@ -27,6 +27,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/code-review"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/configuration"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/content-facts"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/credential-use"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/dagger"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/data-inventory"

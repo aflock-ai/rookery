@@ -61,6 +61,7 @@ var (
 		"github.com/aflock-ai/rookery/plugins/attestors/aws-config",
 		"github.com/aflock-ai/rookery/plugins/attestors/aws-iid",
 		"github.com/aflock-ai/rookery/plugins/attestors/configuration",
+		"github.com/aflock-ai/rookery/plugins/attestors/content-facts",
 		"github.com/aflock-ai/rookery/plugins/attestors/docker",
 		"github.com/aflock-ai/rookery/plugins/attestors/docker-bench",
 		"github.com/aflock-ai/rookery/plugins/attestors/editor-extensions",

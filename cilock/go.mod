@@ -27,6 +27,7 @@ replace github.com/aflock-ai/rookery/plugins/attestors/commandrun => ../plugins/
 replace github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf => ../plugins/attestors/commandrun/ebpf
 
 replace github.com/aflock-ai/rookery/plugins/attestors/configuration => ../plugins/attestors/configuration
+
 replace github.com/aflock-ai/rookery/plugins/attestors/data-inventory => ../plugins/attestors/data-inventory
 
 replace github.com/aflock-ai/rookery/plugins/attestors/credential-use => ../plugins/attestors/credential-use
@@ -69,6 +70,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/githubwebhook => ../plugi
 
 replace github.com/aflock-ai/rookery/plugins/attestors/gitlab => ../plugins/attestors/gitlab
 
+replace github.com/aflock-ai/rookery/plugins/attestors/content-facts => ../plugins/attestors/content-facts
+
 replace github.com/aflock-ai/rookery/plugins/attestors/go-build => ../plugins/attestors/go-build
 
 replace github.com/aflock-ai/rookery/plugins/attestors/haskell-build => ../plugins/attestors/haskell-build
@@ -98,6 +101,7 @@ replace github.com/aflock-ai/rookery/plugins/attestors/lockfiles => ../plugins/a
 replace github.com/aflock-ai/rookery/plugins/attestors/material => ../plugins/attestors/material
 
 replace github.com/aflock-ai/rookery/plugins/attestors/maven => ../plugins/attestors/maven
+
 replace github.com/aflock-ai/rookery/plugins/attestors/network-flows => ../plugins/attestors/network-flows
 
 replace github.com/aflock-ai/rookery/plugins/attestors/oci => ../plugins/attestors/oci
@@ -192,6 +196,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/commandrun v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/compliance-evidence v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/configuration v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/content-facts v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/credential-use v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/dagger v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/data-inventory v0.0.0-00010101000000-000000000000

@@ -11,6 +11,7 @@
   "/attestors/command-run": "/docs/cilock/attestors/command-run",
   "/attestors/compliance-evidence": "/docs/cilock/attestors/compliance-evidence",
   "/attestors/configuration": "/docs/cilock/attestors/configuration",
+  "/attestors/content-facts": "/docs/cilock/attestors/content-facts",
   "/attestors/cred-leak": "/docs/cilock/attestors/cred-leak",
   "/attestors/dagger": "/docs/cilock/attestors/dagger",
   "/attestors/data-inventory": "/docs/cilock/attestors/data-inventory",

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools list, tools show <name> and tools test-plan (--format json)",
-  "count": 169,
-  "withDoc": 72,
+  "count": 170,
+  "withDoc": 73,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -623,6 +623,19 @@
       "predicateType": null,
       "runType": null,
       "hasDoc": false
+    },
+    {
+      "name": "content-facts",
+      "source": "attestor-backed",
+      "categories": [
+        "build"
+      ],
+      "primaryCategory": "build",
+      "description": "The cilock content-facts attestor records, for every file a traced build read, what kind of bytes it holds and whether those bytes occur verbatim in a signed product, fail-closed.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/content-facts/v0.1",
+      "runType": "postproduct",
+      "hasDoc": true
     },
     {
       "name": "cosign-sign",

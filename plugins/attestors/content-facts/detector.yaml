@@ -1,0 +1,20 @@
+apiVersion: cilock.detection/v0.1
+name: content-facts
+description: "Records, for every file a traced build read, what its bytes are (zoneinfo, locale table, INI config, code, unknown) and whether those bytes occur verbatim in a signed product, so a verifier can tell build-environment start-up reads from product contents."
+
+# Build evidence: what a product is made of relative to the files its build
+# read (the same family as go-build and haskell-build).
+category: [build]
+
+# Opt-in: -a content-facts, or detection when CILOCK_CONTENT_FACTS is set, so
+# the attestor never fires on its own (it reads every product into memory).
+# It needs a traced command-run and the product attestor; without either it
+# records complete=false.
+pre:
+  match:
+    env_set: CILOCK_CONTENT_FACTS
+recommended_trace: full
+
+llm_hints:
+  on_match: "Content facts recorded: per read-file content class and verbatim-in-product bits, fail-closed (complete=false) when any product could not be fully searched."
+
