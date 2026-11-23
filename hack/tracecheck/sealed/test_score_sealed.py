@@ -197,6 +197,37 @@ class Wrapper(unittest.TestCase):
         self.assertIn('> "$X/harness.b64"', cmd)
         self.assertIn(self.SCORER_RUN + ' "$X/harness.b64"', cmd)
 
+    def test_scorer_command_fits_one_linux_argument(self):
+        """The scorer command carries the harness archive inline, and on hz-01 sshd hands it to sh -c as ONE argument.
+        Linux refuses any single argument over MAX_ARG_STRLEN (128 KiB) with E2BIG, which sh reports as exit 126.
+        The whole tracecheck directory, tests included, outgrew that on 2026-11-12; only what the scorer runs ships."""
+        cmd = next(c for c in self.remote_commands("n") if "score_sealed_hz01.sh" in c)
+        self.assertLess(len(cmd.encode()), 96 * 1024, "the scorer command leaves no headroom under Linux's 128 KiB argument cap")
+
+    def test_harness_archive_holds_only_what_the_scorer_runs(self):
+        with tempfile.TemporaryDirectory() as td:
+            names = set(self.shipped_names(pathlib.Path(td)))
+        for need in ("./tracecheck.py", "./manifest.py", "./oracle.py", "./dims.json", "./scenarios/scen.c",
+                     "./scenarios/manifest.h", "./scenarios/py/scen.py", "./splits/dev.json",
+                     "./sealed/score_sealed_hz01.sh"):
+            self.assertIn(need, names)
+        self.assertFalse([n for n in names if os.path.basename(n).startswith("test_")], names)
+
+    def shipped_names(self, t):
+        """Runs the wrapper with a jade stub that decodes the scorer command's archive and lists its members."""
+        b = t / "bin"
+        b.mkdir()
+        stub(b, "scp", 'echo fake-cilock > "$3"\n')
+        stub(b, "python3", "cat >/dev/null\n")
+        stub(b, "shasum", "echo " + "ab" * 32 + "  x\n")
+        stub(b, "jade", f'case "$7" in *TRANSFER_OK*) echo TRANSFER_OK;; *score_sealed_hz01.sh*) printf "%s" "$7" > "{t}/cmd";; esac\n')
+        r = subprocess.run(["sh", str(WRAPPER), "host:/cilock", "n"], env=dict(os.environ, PATH=f"{b}:{os.environ['PATH']}"),
+                           capture_output=True, text=True, cwd=t)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        hb64 = (t / "cmd").read_text().split("printf '%s' '", 1)[1].split("'", 1)[0]
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(hb64)), mode="r:gz") as tf:
+            return [m.name for m in tf.getmembers() if m.isfile()]
+
     def test_scorer_writes_no_fixed_path_in_a_shared_directory(self):
         """The same holds inside the scorer: its prerequisite probe compiles into a private mktemp -d."""
         body = HZ01.read_text()

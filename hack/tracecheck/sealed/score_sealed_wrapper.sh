@@ -29,7 +29,10 @@ else
 fi
 CLSHA=$(shasum -a 256 "$T/cilock" | cut -c1-64)
 UNIT="tbharn-recv-$CLSHA"
-tar czf "$T/h.tgz" -C "$HERE" --exclude='__pycache__' --exclude='.pytest_cache' --exclude='scenarios/bin' .
+# Only what the scorer runs ships, never the tests or docs: the archive travels inline in one sh -c argument, and Linux
+# refuses any single argument over 128 KiB (E2BIG, exit 126 on hz-01). The whole directory outgrew that on 2026-11-12.
+COPYFILE_DISABLE=1 tar czf "$T/h.tgz" -C "$HERE" --exclude='__pycache__' ./tracecheck.py ./manifest.py ./oracle.py ./dims.json \
+    ./scenarios/scen.c ./scenarios/manifest.h ./scenarios/py ./splits ./sealed/score_sealed_hz01.sh
 base64 < "$T/h.tgz" | tr -d '\n' > "$T/h.b64"
 # listener: one connection, the whole stream into a .part file, renamed only when the sender closed cleanly
 jade fleet exec mint-hz-01 -- sh -c "mkdir -p $DST/bin && systemd-run --unit=$UNIT --collect sh -c 'nc -l -d -p $PORT > $DST/bin/cilock-$CLSHA.part && mv $DST/bin/cilock-$CLSHA.part $DST/bin/cilock-$CLSHA && chmod 700 $DST/bin/cilock-$CLSHA' >/dev/null 2>&1; echo listener" >/dev/null
