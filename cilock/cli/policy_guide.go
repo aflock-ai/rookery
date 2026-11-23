@@ -408,7 +408,7 @@ To require that the program each collection of a step ran was built by a trusted
 collection-type external with subjectFrom {step, attestation, path, collection, product} (e.g. command-run,
 program.digest.sha256, the build's step name, its product path): it is judged after the steps, per collection,
 and a collection whose digest no signed build records as that product, from a commit the verifier answers
-reachable from main, is rejected. cilock verify has no reachability answer, so it refuses such a policy.
+reachable from main, is rejected. The external's rego reads that collection as input.collection. cilock verify has no reachability answer, so it refuses such a policy.
 Add a chained step: cilock policy template -p <draft> --add-step test-built --goal tests --artifacts-from app-build
 Record producers first: a step's artifactsFrom and attestationsFrom read evidence its upstream already recorded.`
 

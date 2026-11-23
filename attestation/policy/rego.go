@@ -347,7 +347,13 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	if signers, ok := stepContext[0][signersContextKey]; ok {
 		// An external's own input: the predicate and the verified signers,
 		// nothing else. Engine-owned, so a predicate key cannot stand in.
-		return map[string]interface{}{regoAttestationKey: attestorData, "signers": signers}
+		in := map[string]interface{}{regoAttestationKey: attestorData, "signers": signers}
+		// A subjectFrom external's rego also reads the collection it is
+		// asked about (external_subject_from.go).
+		if collectionData != nil {
+			in["collection"] = collectionData
+		}
+		return in
 	}
 	wrapped := map[string]interface{}{
 		"attestation": attestorData,

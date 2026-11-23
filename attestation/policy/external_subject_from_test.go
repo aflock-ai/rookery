@@ -28,6 +28,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/assert"
@@ -126,6 +127,8 @@ type sfRun struct {
 	extra []*invFixture
 	// buildRego replaces the external's rego
 	buildRego []RegoPolicy
+	// edit changes the policy before the verify
+	edit func(*Policy)
 }
 
 func sfVerify(t *testing.T, scanner, builder *invFixture, r sfRun) (bool, map[string]StepResult, map[string]ExternalResult, error) {
@@ -156,6 +159,9 @@ func sfVerify(t *testing.T, scanner, builder *invFixture, r sfRun) (bool, map[st
 		e := pol.ExternalAttestations["main-build"]
 		e.RegoPolicies = r.buildRego
 		pol.ExternalAttestations["main-build"] = e
+	}
+	if r.edit != nil {
+		r.edit(&pol)
 	}
 	return pol.VerifyWithExternals(context.Background(), opts...)
 }
@@ -323,4 +329,131 @@ func TestSubjectFromDisablesLazySatisfaction(t *testing.T) {
 	plain.ExternalAttestations = nil
 	require.True(t, plain.lazyWitnessEligible(vo), "the same policy without subjectFrom must be lazy-eligible")
 	assert.False(t, sfPolicy(scanner, builder).lazyWitnessEligible(vo))
+}
+
+// sfScanBase is sfScan whose run attestation also records base, the field a
+// rego over input.collection reads.
+func sfScanBase(t *testing.T, f *invFixture, ref, prog, base string) source.CollectionEnvelope {
+	t.Helper()
+	body := fmt.Sprintf(`{"exitcode":0,"base":%q,"program":{"digest":{"sha256":%q}}}`, base, prog)
+	return invCollection(t, f, ref, "scan", []string{sfCommit}, map[string]string{sfRunType: body}, nil)
+}
+
+// sfBaseRego admits a build only for a collection whose run recorded base
+// "bound": rule 2's shape, a check on the collection the build vouches for.
+var sfBaseRego = []RegoPolicy{{Name: "base", Module: []byte(`package sfbase
+deny[msg] {
+	not input.collection.attestations["` + sfRunType + `"].base == "bound"
+	msg := "the collection's base is not bound"
+}
+`)}}
+
+// The external's rego sees the collection it is asked about, so a check on
+// the scan cannot be met by one collection and the build by another: a
+// trusted scan with an unbound base beside a bound scan with no build fails,
+// and the trusted scan with a bound base passes.
+func TestSubjectFromRegoReadsTheCollectionItVouchesFor(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	build := sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted})
+	pass, steps, _, err := sfVerify(t, scanner, builder, sfRun{buildRego: sfBaseRego, reachable: map[string]bool{sfMain: true},
+		corpus: []source.CollectionEnvelope{sfScanBase(t, scanner, "scan-trusted", sfTrusted, "unbound"), sfScanBase(t, scanner, "scan-bound", sfCandidate, "bound"), build}})
+	require.NoError(t, err)
+	assert.False(t, pass)
+	assert.Empty(t, steps["scan"].Passed)
+
+	// Two scans by the same trusted program, one bound and one not: the rego
+	// is asked about each, so its answer is not shared through the digest.
+	pass, steps, _, err = sfVerify(t, scanner, builder, sfRun{buildRego: sfBaseRego, reachable: map[string]bool{sfMain: true},
+		corpus: []source.CollectionEnvelope{sfScanBase(t, scanner, "scan-a-unbound", sfTrusted, "unbound"), sfScanBase(t, scanner, "scan-b-bound", sfTrusted, "bound"), build}})
+	require.NoError(t, err)
+	assert.True(t, pass)
+	assert.Equal(t, []string{"scan-b-bound"}, refs(steps["scan"].Passed))
+
+	pass, steps, exts, err := sfVerify(t, scanner, builder, sfRun{buildRego: sfBaseRego, reachable: map[string]bool{sfMain: true},
+		corpus: []source.CollectionEnvelope{sfScanBase(t, scanner, "scan-trusted", sfTrusted, "bound"), build}})
+	require.NoError(t, err)
+	assert.True(t, pass, "steps %+v", steps)
+	assert.Equal(t, []string{"scan-trusted"}, refs(steps["scan"].Passed))
+	assert.Len(t, exts["main-build"].Admitted, 1)
+}
+
+// Two externals on one step judge the same collections, whatever their
+// names: a collection one of them refuses is rejected, and the other's
+// Admitted does not list it, in either name order.
+func TestSubjectFromExternalsAreIndependentOfNameOrder(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	corpus := []source.CollectionEnvelope{sfScanBase(t, scanner, "scan-1", sfTrusted, "unbound"),
+		sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted})}
+	for _, strictName := range []string{"a-strict", "z-strict"} {
+		t.Run(strictName, func(t *testing.T) {
+			lenient := "m-lenient"
+			pass, steps, exts, err := sfVerify(t, scanner, builder, sfRun{corpus: corpus, reachable: map[string]bool{sfMain: true},
+				edit: func(p *Policy) {
+					base := p.ExternalAttestations["main-build"]
+					delete(p.ExternalAttestations, "main-build")
+					strict := base
+					sf := *base.SubjectFrom
+					strict.SubjectFrom, strict.Name, strict.RegoPolicies = &sf, strictName, sfBaseRego
+					lax := base
+					sf2 := *base.SubjectFrom
+					lax.SubjectFrom, lax.Name = &sf2, lenient
+					p.ExternalAttestations[strictName], p.ExternalAttestations[lenient] = strict, lax
+				}})
+			require.NoError(t, err)
+			assert.False(t, pass)
+			assert.Empty(t, steps["scan"].Passed)
+			assert.Empty(t, exts[lenient].Admitted, "the lenient external must not record a collection the strict one rejected")
+			assert.Empty(t, exts[lenient].Passed)
+			require.Len(t, steps["scan"].Rejected, 1)
+			var unmatched ErrSubjectFromUnmatched
+			require.True(t, errors.As(steps["scan"].Rejected[0].Reason, &unmatched))
+			assert.Equal(t, strictName, unmatched.External)
+		})
+	}
+}
+
+// A build that publishes its product list detached, where the lookup cannot
+// return it, is unread evidence: a refusal, never a verdict.
+func TestSubjectFromRefusesAnUnreadableDetachedInventory(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	ref, _, err := fileinventory.Encode("product", "walk", []fileinventory.Entry{{Path: "jade", FileDigest: sfTrusted}})
+	require.NoError(t, err)
+	pred, err := json.Marshal(map[string]any{"merkleRoot": sfRoot, "treeSize": 1, "hashAlgorithm": "sha256", "construction": "RFC6962", "inventory": ref})
+	require.NoError(t, err)
+	build := invCollection(t, builder, "build-detached", sfBuildName, []string{sfRoot}, map[string]string{
+		"https://aflock.ai/attestations/product/v0.3": string(pred),
+		sfGitType: fmt.Sprintf(`{"commithash":%q}`, sfMain),
+	}, nil)
+	pass, _, _, err := sfVerify(t, scanner, builder, sfRun{corpus: []source.CollectionEnvelope{sfScan(t, scanner, "scan-1", sfTrusted, 0), build},
+		reachable: map[string]bool{sfMain: true}, lie: &lyingFinder{seeds: []string{"sha256:" + sfRoot}}})
+	assert.False(t, pass)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrEvidenceUnavailable), "%v", err)
+	assert.True(t, errors.Is(err, attestation.ErrInventoryNotResolved), "%v", err)
+	assert.True(t, NoVerdict(err))
+}
+
+// Every build that admits a surviving collection is named in the external's
+// result, and a build the rego refused for a collection is recorded as refused.
+func TestSubjectFromNamesEveryAdmittingBuild(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	pass, _, exts, err := sfVerify(t, scanner, builder, sfRun{reachable: map[string]bool{sfMain: true},
+		corpus: []source.CollectionEnvelope{sfScan(t, scanner, "scan-1", sfTrusted, 0),
+			sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted}),
+			sfBuild(t, builder, "build-2", sfBuildName, sfRoot2, sfMain, map[string]string{"jade": sfTrusted})}})
+	require.NoError(t, err)
+	require.True(t, pass)
+	got := make([]string, 0, len(exts["main-build"].Passed))
+	for _, p := range exts["main-build"].Passed {
+		got = append(got, p.Envelope.Reference)
+	}
+	assert.Equal(t, []string{"build-1", "build-2"}, got)
+
+	pass, _, exts, err = sfVerify(t, scanner, builder, sfRun{buildRego: sfBaseRego, reachable: map[string]bool{sfMain: true},
+		corpus: []source.CollectionEnvelope{sfScanBase(t, scanner, "scan-1", sfTrusted, "unbound"),
+			sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted})}})
+	require.NoError(t, err)
+	assert.False(t, pass)
+	require.Len(t, exts["main-build"].Rejected, 1)
+	assert.Equal(t, "build-1", exts["main-build"].Rejected[0].Envelope.Reference)
 }

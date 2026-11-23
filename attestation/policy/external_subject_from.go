@@ -27,6 +27,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
 )
@@ -181,19 +182,44 @@ func (p Policy) validateSubjectFrom() error { //nolint:gocognit,gocyclo // one r
 	return nil
 }
 
-// subjectFromCandidates is the answer for one key: the candidates that
-// admitted it and every refusal, in reference order.
-type subjectFromCandidates struct {
-	passed   []PassedExternal
-	commits  []string
+// sfBuildCandidate is a build that passed every check that does not depend on the
+// collection it is asked about: verified, named, typed, signed by a
+// functionary, recording the key as its product, with one commit.
+type sfBuildCandidate struct {
+	env       source.StatementEnvelope
+	commit    string
+	predicate json.RawMessage
+	signers   []cryptoutil.Verifier
+}
+
+// sfStatic is the answer for one key: the candidates that passed the checks
+// sfBuildCandidate names, and every refusal, in reference order.
+type sfStatic struct {
+	cands    []sfBuildCandidate
+	rejected []RejectedExternal
+}
+
+// sfOutcome is one external's decision over its step's collections, by
+// collection reference.
+type sfOutcome struct {
+	step     string
+	admitted map[string]SubjectFromAdmission
+	builds   map[string][]PassedExternal
+	reasons  map[string]error
 	rejected []RejectedExternal
 }
 
 // applySubjectFrom holds every passed collection of each SubjectFrom
 // external's step to that external, after the steps were verified, and
-// records the external's result. A source or reachability error is returned
-// wrapped in ErrEvidenceUnavailable: a refusal to answer, never a rejection.
+// records the external's result. Every external judges the collections as the
+// steps left them and a collection stays passed only if every external on its
+// step admitted it, so the result does not depend on the order externals are
+// named in. A source, reachability or rego-deadline error is returned: a
+// refusal to answer, never a rejection.
 func (p Policy) applySubjectFrom(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, steps map[string]StepResult, externals map[string]ExternalResult) error {
+	original := map[string][]PassedCollection{}
+	outcomes := map[string]sfOutcome{}
+	reach := map[string]bool{}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		ext := p.ExternalAttestations[name]
 		if ext.SubjectFrom == nil {
@@ -208,55 +234,166 @@ func (p Policy) applySubjectFrom(ctx context.Context, vo *verifyOptions, trustBu
 		if vo.reachableFromMain == nil {
 			return fmt.Errorf("%w: external attestation %q: this verify has no answer for whether a build's commit is reachable from main, so its subjectFrom cannot be decided", ErrEvidenceUnavailable, name)
 		}
-		er, err := p.holdToSubjectFrom(ctx, vo, trustBundles, name, ext, &sr)
+		if _, seen := original[ext.SubjectFrom.Step]; !seen {
+			original[ext.SubjectFrom.Step] = sr.Passed
+		}
+		out, err := p.judgeSubjectFrom(ctx, vo, trustBundles, name, ext, original[ext.SubjectFrom.Step], reach)
 		if err != nil {
 			return err
 		}
-		steps[ext.SubjectFrom.Step] = sr
+		outcomes[name] = out
+	}
+	for step, passed := range original {
+		steps[step] = keepAdmittedByAll(steps[step], step, passed, outcomes)
+	}
+	for name, out := range outcomes {
+		er := ExternalResult{Name: name, Rejected: out.rejected}
+		seen := map[string]struct{}{}
+		for _, pc := range steps[out.step].Passed {
+			ref := pc.Collection.Reference
+			er.Admitted = append(er.Admitted, out.admitted[ref])
+			er.Passed = appendNewExternals(er.Passed, out.builds[ref], seen, func(e PassedExternal) string { return e.Envelope.Reference })
+		}
 		externals[name] = er
 	}
 	return nil
 }
 
-// holdToSubjectFrom keeps in sr.Passed only the collections whose own key has
-// an admitted candidate, moving the rest to sr.Rejected, and returns the
-// external's result. Candidates are searched once per distinct key.
-func (p Policy) holdToSubjectFrom(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, name string, ext ExternalAttestation, sr *StepResult) (ExternalResult, error) {
-	sf := ext.SubjectFrom
-	er := ExternalResult{Name: name}
-	answers := map[string]subjectFromCandidates{}
-	seen := map[string]struct{}{}
-	unmatched := func(pc PassedCollection, key string, reasons []string) {
-		sr.Rejected = append(sr.Rejected, RejectedCollection{Collection: compactRejected(pc.Collection),
-			Reason: ErrSubjectFromUnmatched{External: name, Step: sf.Step, Subject: key, Reasons: reasons}})
-	}
-	kept := make([]PassedCollection, 0, len(sr.Passed))
-	for _, pc := range sr.Passed {
-		key, err := subjectFromKey(pc, *sf)
-		if err != nil {
-			unmatched(pc, key, []string{err.Error()})
-			continue
-		}
-		ans, ok := answers[key]
-		if !ok {
-			if ans, err = p.subjectFromSearch(ctx, vo, trustBundles, name, ext, key); err != nil {
-				return er, err
+// keepAdmittedByAll keeps in sr.Passed the collections of passed that every
+// outcome on step admitted, and rejects the rest with each refusing
+// external's reason, in external-name order.
+func keepAdmittedByAll(sr StepResult, step string, passed []PassedCollection, outcomes map[string]sfOutcome) StepResult {
+	kept := make([]PassedCollection, 0, len(passed))
+	for _, pc := range passed {
+		var reasons []error
+		for _, name := range sortedNames(outcomes) {
+			out := outcomes[name]
+			if _, ok := out.admitted[pc.Collection.Reference]; out.step == step && !ok {
+				reasons = append(reasons, out.reasons[pc.Collection.Reference])
 			}
-			answers[key] = ans
-			er.Passed = appendNewExternals(er.Passed, ans.passed, seen, func(e PassedExternal) string { return "p:" + e.Envelope.Reference })
-			er.Rejected = appendNewExternals(er.Rejected, ans.rejected, seen, func(e RejectedExternal) string { return "r:" + e.Envelope.Reference })
 		}
-		if len(ans.passed) == 0 {
-			unmatched(pc, key, subjectFromReasons(ans.rejected))
-			continue
+		switch len(reasons) {
+		case 0:
+			kept = append(kept, pc)
+		case 1:
+			sr.Rejected = append(sr.Rejected, RejectedCollection{Collection: compactRejected(pc.Collection), Reason: reasons[0]})
+		default:
+			sr.Rejected = append(sr.Rejected, RejectedCollection{Collection: compactRejected(pc.Collection), Reason: errors.Join(reasons...)})
 		}
-		kept = append(kept, pc)
-		er.Admitted = append(er.Admitted, SubjectFromAdmission{Collection: pc.Collection.Reference, Subject: key,
-			Candidate: ans.passed[0].Envelope.Reference, Commit: ans.commits[0]})
 	}
 	sr.Passed = kept
-	return er, nil
+	return sr
 }
+
+// judgeSubjectFrom decides each of passed against one external. Candidates
+// are searched once per distinct key; the external's rego runs once per
+// (collection, candidate) pair, with the collection as input.collection, and
+// reachability is asked once per commit (reach).
+func (p Policy) judgeSubjectFrom(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, name string, ext ExternalAttestation, passed []PassedCollection, reach map[string]bool) (sfOutcome, error) {
+	sf := ext.SubjectFrom
+	out := sfOutcome{step: sf.Step, admitted: map[string]SubjectFromAdmission{}, builds: map[string][]PassedExternal{}, reasons: map[string]error{}}
+	statics := map[string]sfStatic{}
+	seen := map[string]struct{}{}
+	unmatched := func(key string, reasons []string) error {
+		return ErrSubjectFromUnmatched{External: name, Step: sf.Step, Subject: key, Reasons: reasons}
+	}
+	for _, pc := range passed {
+		ref := pc.Collection.Reference
+		key, err := subjectFromKey(pc, *sf)
+		if err != nil {
+			out.reasons[ref] = unmatched(key, []string{err.Error()})
+			continue
+		}
+		st, ok := statics[key]
+		if !ok {
+			if st, err = p.subjectFromSearch(ctx, vo, trustBundles, name, ext, key); err != nil {
+				return out, err
+			}
+			statics[key] = st
+		}
+		entry, _, ambiguous, skip := passedCollectionContext(pc, map[string]interface{}{}, sf.Step, nil)
+		if skip || ambiguous != nil {
+			out.reasons[ref] = unmatched(key, []string{fmt.Sprintf("the collection cannot be given to the external's rego: %v", ambiguous)})
+			continue
+		}
+		admitting, refused, err := p.admittingCandidates(ctx, vo, ext, st, entry, reach)
+		if err != nil {
+			return out, fmt.Errorf("external attestation %q: %w", name, err)
+		}
+		// Every refusal is kept, the per-collection ones keyed by what they
+		// refused, so the result names each build and why it did not count.
+		out.rejected = appendNewExternals(out.rejected, refused, seen, func(e RejectedExternal) string {
+			return e.Envelope.Reference + "\x00" + fmt.Sprint(e.Reason)
+		})
+		if len(admitting) == 0 {
+			out.reasons[ref] = unmatched(key, subjectFromReasons(refused))
+			continue
+		}
+		first := admitting[0]
+		out.admitted[ref] = SubjectFromAdmission{Collection: ref, Subject: key, Candidate: first.env.Reference, Commit: first.commit}
+		for _, c := range admitting {
+			out.builds[ref] = append(out.builds[ref], PassedExternal{Envelope: c.env})
+		}
+	}
+	return out, nil
+}
+
+// admittingCandidates asks every candidate of st about one collection (every
+// one, so a refusal is never hidden behind an earlier admission) and returns
+// those that admit it, in reference order, with every refusal including st's
+// own.
+func (p Policy) admittingCandidates(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, st sfStatic, entry map[string]interface{}, reach map[string]bool) ([]sfBuildCandidate, []RejectedExternal, error) {
+	refused := append([]RejectedExternal(nil), st.rejected...)
+	var admitting []sfBuildCandidate
+	for _, c := range st.cands {
+		rejection, err := p.subjectFromAdmits(ctx, vo, ext, c, entry, reach)
+		if err != nil {
+			return nil, nil, err
+		}
+		if rejection != nil {
+			refused = append(refused, RejectedExternal{Envelope: c.env, Reason: rejection})
+			continue
+		}
+		admitting = append(admitting, c)
+	}
+	return admitting, refused, nil
+}
+
+// subjectFromAdmits runs the checks that depend on the collection: the
+// external's rego with the collection as input.collection, then reachability
+// of the build's commit. It returns the candidate's rejection, or an error
+// for a question it could not answer (a rego deadline, a reachability error).
+func (p Policy) subjectFromAdmits(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, c sfBuildCandidate, entry map[string]interface{}, reach map[string]bool) (rejection, refusal error) {
+	input := externalSignerContext(ext, c.signers)
+	if input == nil {
+		input = map[string]interface{}{}
+	}
+	input[subjectFromCollectionKey] = entry
+	typ := c.env.Statement.PredicateType
+	if err := EvaluateRegoPolicyForPredicateType(attestation.NewRawAttestation(typ, c.predicate), typ, ext.RegoPolicies, input); err != nil {
+		if evaluationRefusal(err) != nil {
+			return nil, err
+		}
+		return err, nil
+	}
+	ok, known := reach[c.commit]
+	if !known {
+		var err error
+		if ok, err = vo.reachableFromMain(ctx, c.commit); err != nil {
+			return nil, fmt.Errorf("%w: is %s reachable from main: %w", ErrEvidenceUnavailable, c.commit, err)
+		}
+		reach[c.commit] = ok
+	}
+	if !ok {
+		return fmt.Errorf("the build's commit %s is not reachable from main", c.commit), nil
+	}
+	return nil, nil
+}
+
+// subjectFromCollectionKey is where a SubjectFrom external's rego reads the
+// collection it is asked about: one input.steps.<step>.collections entry,
+// {attestations, name, reference, tsaTime}.
+const subjectFromCollectionKey = currentCollectionContextKey
 
 // appendNewExternals appends the entries of add whose key is not in seen.
 func appendNewExternals[T any](dst, add []T, seen map[string]struct{}, key func(T) string) []T {
@@ -333,14 +470,13 @@ func jsonPath(body []byte, keys []string) (string, bool) {
 	return s, true
 }
 
-// subjectFromSearch finds the builds that produced key as sf.Product and
-// judges each: signed, named sf.Collection, of the external's type, signed by
-// a functionary, carrying key as the digest of sf.Product, passing the
-// external's rego, and built from a commit the caller answers reachable from
-// main.
-func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, name string, ext ExternalAttestation, key string) (subjectFromCandidates, error) { //nolint:gocognit,gocyclo,funlen // one rejection per check, in order
+// subjectFromSearch finds the builds that produced key as sf.Product and runs
+// the checks that do not depend on the collection: signed, named
+// sf.Collection, of the external's type, signed by a functionary, carrying
+// key as the digest of sf.Product, with one commit.
+func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, name string, ext ExternalAttestation, key string) (sfStatic, error) { //nolint:gocognit,gocyclo,funlen // one rejection per check, in order
 	sf := ext.SubjectFrom
-	var out subjectFromCandidates
+	var out sfStatic
 	finder, ok := vo.verifiedSource.(source.ProducerSubjectFinder)
 	if !ok {
 		return out, fmt.Errorf("%w: external attestation %q: the evidence source cannot look up which build produced a file", ErrEvidenceUnavailable, name)
@@ -410,20 +546,7 @@ func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustB
 			reject(err)
 			continue
 		}
-		if err := EvaluateRegoPolicyForPredicateType(attestation.NewRawAttestation(c.Statement.PredicateType, predicate), c.Statement.PredicateType, ext.RegoPolicies, externalSignerContext(ext, valid)); err != nil {
-			reject(err)
-			continue
-		}
-		reachable, err := vo.reachableFromMain(ctx, commit)
-		if err != nil {
-			return out, fmt.Errorf("%w: external attestation %q: is %s reachable from main: %w", ErrEvidenceUnavailable, name, commit, err)
-		}
-		if !reachable {
-			reject(fmt.Errorf("the build's commit %s is not reachable from main", commit))
-			continue
-		}
-		out.passed = append(out.passed, PassedExternal{Envelope: env})
-		out.commits = append(out.commits, commit)
+		out.cands = append(out.cands, sfBuildCandidate{env: env, commit: commit, predicate: predicate, signers: valid})
 	}
 	return out, nil
 }
@@ -435,6 +558,16 @@ func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustB
 func subjectFromProduct(coll *attestation.Collection, vo *verifyOptions, product, key string) error {
 	if err := coll.VerifyInlineLeaves(); err != nil {
 		return fmt.Errorf("the build's product leaves do not rebuild to its signed root: %w", err)
+	}
+	for _, a := range coll.Attestations {
+		// A build that chose not to publish its product list never will:
+		// that is a rejection, where a list it published but the lookup
+		// could not return is a refusal (the caller's ErrInventoryNotResolved).
+		if r, ok := a.Attestation.(attestation.InventoryReporter); ok {
+			if ref := r.InventoryReference(); ref != nil && ref.Kind == string(attestation.ProductRunType) && ref.State == fileinventory.StateOmitted {
+				return fmt.Errorf("the build omitted its product list")
+			}
+		}
 	}
 	if err := coll.ResolveInventories(inventoryLookup(vo), "product"); err != nil {
 		return fmt.Errorf("the build's product inventory does not resolve: %w", err)

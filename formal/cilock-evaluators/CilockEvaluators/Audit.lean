@@ -186,3 +186,6 @@ open CilockEvaluators
 #print axioms SubjectFrom.mix_refused
 #print axioms SubjectFrom.trusted_scan_passes
 #print axioms SubjectFrom.untrusted_builds_refused
+#print axioms SubjectFrom.rule2_mix_refused
+#print axioms SubjectFrom.verifyAll_order
+#print axioms SubjectFrom.strict_beside_lenient

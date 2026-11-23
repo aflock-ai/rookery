@@ -29,10 +29,13 @@ namespace CilockEvaluators.SubjectFrom
 
 /-- A passed or rejected collection of the external's step: `gate` is the
 step gate's verdict, `key` the 64-hex sha256 at the external's path (none:
-absent, malformed, or the attestor appears other than once). -/
+absent, malformed, or the attestor appears other than once). `ctx` names what
+the external's rego reads of it as input.collection: two collections with the
+same `ctx` look the same to the rego. -/
 structure Coll where
   gate : Bool
   key : Option String
+  ctx : Nat
   deriving DecidableEq, Repr
 
 /-- A candidate build found for a key. `verified`: the signature verified and
@@ -40,7 +43,8 @@ the signed subject is the producer root searched. `product`: the digest the
 signed products record under the external's product (none: none, or more
 than one). `inventoryRead`: a detached product list the build names could be
 read (an inline one always can). `reachable`: the caller's answer for its
-commit (none: an error). -/
+commit (none: an error). `regoDenies`: the collection contents (`Coll.ctx`)
+for which the external's rego, given the build and that collection, denies. -/
 structure Build where
   verified : Bool
   named : Bool
@@ -49,7 +53,7 @@ structure Build where
   inventoryRead : Bool
   product : Option String
   commitOk : Bool
-  rego : Bool
+  regoDenies : List Nat
   reachable : Option Bool
   deriving DecidableEq, Repr
 
@@ -59,13 +63,17 @@ inductive Cand where
   | refused
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/external_subject_from.go:341-429 sha256:d41d5756c1b11bc4d193322970c24abd0c22bc49141310da2a13a5ca0d5387f5
-/-- subjectFromSearch, one candidate, in the order the engine checks. -/
-def judge (k : String) (b : Build) : Cand :=
+-- cite: attestation/policy/external_subject_from.go:477-552 sha256:f8fb3c2a6acb803c6f4de3a2d747820f914bcc395850978a6efb7919d26b5373
+-- cite: attestation/policy/external_subject_from.go:366-391 sha256:acca9cf110a4806eecacff373fa0d29a46ccb08f57712940d4a2e582e38cb316
+/-- One candidate for one collection, in the order the engine checks: the
+checks that do not read the collection (subjectFromSearch), then the
+external's rego with the collection as input.collection and reachability
+(subjectFromAdmits). -/
+def judge (k : String) (ctx : Nat) (b : Build) : Cand :=
   if !b.verified || !b.named || !b.typed || !b.signerAllowed then .rejected
   else if !b.inventoryRead then .refused
   else if b.product != some k then .rejected
-  else if !b.commitOk || !b.rego then .rejected
+  else if !b.commitOk || b.regoDenies.contains ctx then .rejected
   else match b.reachable with
     | none => .refused
     | some true => .admitted
@@ -77,7 +85,8 @@ inductive Out where
   | refused
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/external_subject_from.go:196-259 sha256:9ca8e74ca4a29a63face402749a48ae56a2edd3ed10c663f6f34709cd1502715
+-- cite: attestation/policy/external_subject_from.go:292-339 sha256:680061dbcafc24edbda7978ae60d3ae7896f497f045cfb7341c30daccf29fe79
+-- cite: attestation/policy/external_subject_from.go:345-360 sha256:553282cc10e90bec50a99c6db46fe600df18fc12252ce71e4e35e520cc5935c1
 /-- applySubjectFrom for one passed collection. `search k` is the candidates
 the producer index and search return for `k` (none: a source error). -/
 def collOut (search : String → Option (List Build)) (c : Coll) : Out :=
@@ -87,8 +96,8 @@ def collOut (search : String → Option (List Build)) (c : Coll) : Out :=
     match search k with
     | none => .refused
     | some bs =>
-      if bs.any (fun b => judge k b == .refused) then .refused
-      else if bs.any (fun b => judge k b == .admitted) then .passed
+      if bs.any (fun b => judge k c.ctx b == .refused) then .refused
+      else if bs.any (fun b => judge k c.ctx b == .admitted) then .passed
       else .rejected
 
 inductive Result where
@@ -113,16 +122,17 @@ def naive (search : String → Option (List Build)) (cs : List Coll) : Bool :=
       | none => false
       | some k => match search k with
         | none => false
-        | some bs => bs.any fun b => judge k b == .admitted
+        | some bs => bs.any fun b => judge k c.ctx b == .admitted
 
 /-! ## Soundness -/
 
 /-- An admitted candidate is a verified, named, typed build by an allowed
 signer, recording exactly the key under the product, passing rego, from a
 commit answered reachable from main. -/
-theorem judge_admitted {k : String} {b : Build} (h : judge k b = .admitted) :
+theorem judge_admitted {k : String} {ctx : Nat} {b : Build} (h : judge k ctx b = .admitted) :
     b.verified = true ∧ b.named = true ∧ b.typed = true ∧ b.signerAllowed = true ∧
-      b.inventoryRead = true ∧ b.product = some k ∧ b.commitOk = true ∧ b.rego = true ∧ b.reachable = some true := by
+      b.inventoryRead = true ∧ b.product = some k ∧ b.commitOk = true ∧ b.regoDenies.contains ctx = false ∧
+      b.reachable = some true := by
   unfold judge at h
   split at h
   · cases h
@@ -137,16 +147,18 @@ theorem judge_admitted {k : String} {b : Build} (h : judge k b = .admitted) :
         · cases h
         · rename_i h3
           simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1 h3
+          obtain ⟨h3a, h3b⟩ := h3
+          simp only [Bool.not_eq_true] at h3b
           simp only [Bool.not_eq_true', Bool.not_eq_false] at h0
           simp only [bne_iff_ne, ne_eq, Decidable.not_not] at h2
           split at h <;> simp_all
 
 /-- **sound.** A passing step has a collection the gate passed whose OWN key
-has an admitted build. -/
+has a build admitted with the external's rego reading THAT collection. -/
 theorem sound (hasReach : Bool) (search : String → Option (List Build)) (cs : List Coll)
     (h : verify hasReach search cs = .result true) :
     ∃ c ∈ cs, c.gate = true ∧ ∃ k, c.key = some k ∧ ∃ bs, search k = some bs ∧
-      ∃ b ∈ bs, judge k b = .admitted := by
+      ∃ b ∈ bs, judge k c.ctx b = .admitted := by
   unfold verify at h
   split at h
   · cases h
@@ -194,14 +206,14 @@ theorem source_error_refuses (search : String → Option (List Build)) (cs : Lis
 def trusted : String := "7a"
 def cand : String := "8b"
 
-def goodBuild : Build := ⟨true, true, true, true, true, some trusted, true, true, some true⟩
+def goodBuild : Build := ⟨true, true, true, true, true, some trusted, true, [], some true⟩
 
 /-- The index finds `goodBuild` for the trusted digest and nothing else. -/
 def idx (bs : List Build) : String → Option (List Build) :=
   fun k => if k = trusted then some bs else some []
 
-def clean : Coll := ⟨true, some cand⟩
-def dirty : Coll := ⟨false, some trusted⟩
+def clean : Coll := ⟨true, some cand, 0⟩
+def dirty : Coll := ⟨false, some trusted, 0⟩
 
 /-- **The mix.** A clean scan by the candidate's program beside a failing scan
 by the trusted one: the once-per-release reading passes it; per collection it
@@ -211,25 +223,92 @@ theorem naive_admits_mix : naive (idx [goodBuild]) [clean, dirty] = true := by d
 theorem mix_refused : verify true (idx [goodBuild]) [clean, dirty] = .result false := by decide
 
 /-- One good scan passes. -/
-theorem trusted_scan_passes : verify true (idx [goodBuild]) [⟨true, some trusted⟩] = .result true := by
+theorem trusted_scan_passes : verify true (idx [goodBuild]) [⟨true, some trusted, 0⟩] = .result true := by
   decide
 
 /-- Each untrusted build, alone, leaves a trusted-looking scan rejected. -/
 theorem untrusted_builds_refused :
     -- signed by another key
-    verify true (idx [{ goodBuild with signerAllowed := false }]) [⟨true, some trusted⟩] = .result false ∧
+    verify true (idx [{ goodBuild with signerAllowed := false }]) [⟨true, some trusted, 0⟩] = .result false ∧
     -- another workflow's collection
-    verify true (idx [{ goodBuild with named := false }]) [⟨true, some trusted⟩] = .result false ∧
+    verify true (idx [{ goodBuild with named := false }]) [⟨true, some trusted, 0⟩] = .result false ∧
     -- the digest is an auxiliary product: `jade` records another digest
-    verify true (idx [{ goodBuild with product := some cand }]) [⟨true, some trusted⟩] = .result false ∧
+    verify true (idx [{ goodBuild with product := some cand }]) [⟨true, some trusted, 0⟩] = .result false ∧
     -- the build's signed subject is another root
-    verify true (idx [{ goodBuild with verified := false }]) [⟨true, some trusted⟩] = .result false ∧
+    verify true (idx [{ goodBuild with verified := false }]) [⟨true, some trusted, 0⟩] = .result false ∧
     -- a commit not reachable from main
-    verify true (idx [{ goodBuild with reachable := some false }]) [⟨true, some trusted⟩] = .result false ∧
+    verify true (idx [{ goodBuild with reachable := some false }]) [⟨true, some trusted, 0⟩] = .result false ∧
     -- the reachability question erred: refused, not failed
-    verify true (idx [{ goodBuild with reachable := none }]) [⟨true, some trusted⟩] = .refused ∧
+    verify true (idx [{ goodBuild with reachable := none }]) [⟨true, some trusted, 0⟩] = .refused ∧
     -- the build's detached product list could not be read: refused, not failed
-    verify true (idx [{ goodBuild with inventoryRead := false }]) [⟨true, some trusted⟩] = .refused := by
+    verify true (idx [{ goodBuild with inventoryRead := false }]) [⟨true, some trusted, 0⟩] = .refused := by
+  decide
+
+/-- **Rule 2 per collection.** The release's rego requires the collection it is
+asked about to have a bound base (ctx 2: bound, ctx 1: not). A trusted scan
+with an unbound base beside a bound scan with no build fails: the rego reads
+the trusted scan, not the bound one. -/
+def needsBound : Build := { goodBuild with regoDenies := [1] }
+def trustedUnbound : Coll := ⟨true, some trusted, 1⟩
+def boundUntrusted : Coll := ⟨true, some cand, 2⟩
+
+theorem rule2_mix_refused :
+    verify true (idx [needsBound]) [trustedUnbound, boundUntrusted] = .result false ∧
+    verify true (idx [needsBound]) [⟨true, some trusted, 2⟩] = .result true := by
+  decide
+
+/-! ## Several externals on one step -/
+
+-- cite: attestation/policy/external_subject_from.go:219-260 sha256:25fc4fa5ae7e5edede3c118008b326abbdec0696287a33c732e178d46f2f2f6a
+-- cite: attestation/policy/external_subject_from.go:265-286 sha256:93377ac37030b35bfb0dd97a080b57020428abf57fa7e4aa6405120bb30bd6ba
+/-- Every subjectFrom external on a step judges the collections the steps
+left; a collection stays only if each admits it (applySubjectFrom). -/
+def collOutAll (es : List (String → Option (List Build))) (c : Coll) : Out :=
+  let outs := es.map fun s => collOut s c
+  if outs.any (· == .refused) then .refused
+  else if outs.all (· == .passed) then .passed
+  else .rejected
+
+def verifyAll (hasReach : Bool) (es : List (String → Option (List Build))) (cs : List Coll) : Result :=
+  if !hasReach then .refused
+  else
+    let outs := (cs.filter (·.gate)).map (collOutAll es)
+    if outs.any (· == .refused) then .refused
+    else .result (outs.any (· == .passed))
+
+theorem collOutAll_congr {es₁ es₂ : List (String → Option (List Build))}
+    (h : ∀ e, e ∈ es₁ ↔ e ∈ es₂) (c : Coll) : collOutAll es₁ c = collOutAll es₂ c := by
+  have hany : ∀ p : Out → Bool,
+      (es₁.map fun s => collOut s c).any p = (es₂.map fun s => collOut s c).any p := by
+    intro p
+    apply Bool.eq_iff_iff.mpr
+    simp only [List.any_eq_true, List.mem_map]
+    constructor
+    · rintro ⟨o, ⟨s, hs, rfl⟩, ho⟩; exact ⟨_, ⟨s, (h s).1 hs, rfl⟩, ho⟩
+    · rintro ⟨o, ⟨s, hs, rfl⟩, ho⟩; exact ⟨_, ⟨s, (h s).2 hs, rfl⟩, ho⟩
+  have hall : ∀ p : Out → Bool,
+      (es₁.map fun s => collOut s c).all p = (es₂.map fun s => collOut s c).all p := by
+    intro p
+    apply Bool.eq_iff_iff.mpr
+    simp only [List.all_eq_true, List.mem_map]
+    constructor
+    · rintro hx o ⟨s, hs, rfl⟩; exact hx _ ⟨s, (h s).2 hs, rfl⟩
+    · rintro hx o ⟨s, hs, rfl⟩; exact hx _ ⟨s, (h s).1 hs, rfl⟩
+  simp only [collOutAll, hany, hall]
+
+/-- **Name-order independence.** The verdict depends on which externals hold
+the step, never on the order they are named in. -/
+theorem verifyAll_order (hasReach : Bool) {es₁ es₂ : List (String → Option (List Build))}
+    (h : ∀ e, e ∈ es₁ ↔ e ∈ es₂) (cs : List Coll) :
+    verifyAll hasReach es₁ cs = verifyAll hasReach es₂ cs := by
+  have : collOutAll es₁ = collOutAll es₂ := funext (collOutAll_congr h)
+  simp only [verifyAll, this]
+
+/-- A collection one external rejects is rejected, whichever external comes
+first: the strict one denies unbound bases, the lenient one does not. -/
+theorem strict_beside_lenient :
+    verifyAll true [idx [needsBound], idx [goodBuild]] [trustedUnbound] = .result false ∧
+    verifyAll true [idx [goodBuild], idx [needsBound]] [trustedUnbound] = .result false := by
   decide
 
 end CilockEvaluators.SubjectFrom
