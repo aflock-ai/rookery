@@ -18,11 +18,12 @@ Top-level fields on the predicate:
   - `name` — package name
   - `version` — package version string
 - `digest` — `cryptoutil.DigestSet` SHA-256 over the marshalled predicate (excluding the `digest` field itself).
+- `database` — optional `path` and `digest` (SHA-256) of the package database the list was read from (`/var/lib/dpkg/status` on Debian). Present only when parsing that file yields the same list as the package manager; never set by the RPM backend.
 
 Supported backends:
 
 - **RPM** — selected when `ID` is `fedora`, `rhel`, `centos`, `rocky`, `almalinux`, `ol`, `amzn`, `amazon`, `sles`, `sles_sap`, `suse`, `opensuse`, `opensuse-leap` or `opensuse-tumbleweed`, or when any family named in `ID_LIKE` is one of them (a RHEL rebuild declares `ID_LIKE="rhel centos fedora"`). Shells out to `/usr/bin/rpm -qa --qf '%{NAME}\t%{VERSION}\n'`.
-- **Debian / Ubuntu** — selected for everything else: `debian`, `ubuntu`, any unrecognized `ID`, or a missing `/etc/os-release`. Shells out to `/usr/bin/dpkg-query -W -f '${Package}\t${Version}\n'`.
+- **Debian / Ubuntu** — selected for everything else: `debian`, `ubuntu`, or any unrecognized `ID`. Shells out to `/usr/bin/dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\n'` (with `--admindir` when `/var/lib/dpkg/status` exists) and keeps only installed packages (status `?i`), dropping removed-but-configured (`rc`) and half-installed entries.
 
 No `apk`, no Arch `pacman`, no Homebrew, no per-package architecture or source fields — only `name` and `version` are emitted.
 
@@ -47,13 +48,17 @@ None. Backend selection is automatic based on `/etc/os-release`.
   ],
   "digest": {
     "sha256": "..."
+  },
+  "database": {
+    "path": "/var/lib/dpkg/status",
+    "digest": { "sha256": "..." }
   }
 }
 ```
 
 ## Gotchas
 
-- **Backend detection reads `/etc/os-release` only.** It does not probe for the presence of `dpkg`, `rpm`, or `apk` binaries. If `/etc/os-release` is missing or unreadable, the attestor falls back to the Debian backend.
+- **Backend detection reads `/etc/os-release` only.** It does not probe for the presence of `dpkg`, `rpm`, or `apk` binaries. If `/etc/os-release` is missing or unreadable, the Debian backend is selected, but `Attest` then fails with the file's open error, so no inventory is produced.
 - **Unknown distributions fall through to the Debian backend.** Running on Alpine, Arch, or any distro whose `ID` and `ID_LIKE` name no RPM family will attempt `/usr/bin/dpkg-query` and fail at `Attest` time with the underlying exec error.
 - **Hard-coded absolute paths** (`/usr/bin/dpkg-query`, `/usr/bin/rpm`) are used to defeat PATH manipulation. Distros that ship these binaries elsewhere will not work without symlinks.
 - **Package metadata is minimal.** Only `name` and `version` are captured — no architecture, epoch, release, source package, or signing key info.

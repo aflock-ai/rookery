@@ -4,9 +4,13 @@ Working log of what we've learned building cilock's eBPF read-tap +
 capture-mode V2 + 4-way file classification. Updated as we test
 against more languages, build systems, and edge cases.
 
-## TL;DR — current state
+## TL;DR — state when this log was written
 
-What's working:
+Since then read-tap has been turned off permanently: fanotify is the
+authoritative materials source and `EnableReadTap` is never called
+(see the comment in `tracing_linux.go`).
+
+What was working:
 - eBPF read-tap captures file content race-free against the calling
   thread on Linux 5.13+
 - Zero ringbuf drops on a 28s parallel Go build with 256 MB ringbuf
@@ -14,7 +18,7 @@ What's working:
 - 1.47× overhead vs raw `go build`; 2.17× faster than ptrace
 - 4-way classification (materials / intermediates / products /
   cacheArtifacts) populated from a single trace
-- 66 default cache patterns covering Go, Python, Node, Rust,
+- 80 default cache patterns covering Go, Python, Node, Rust,
   Java/Gradle, C/C++, Docker, Bazel, OS temp
 - Env-var-driven cache discovery (XDG_CACHE_HOME, GOCACHE,
   CARGO_HOME, NPM_CONFIG_CACHE, ...)

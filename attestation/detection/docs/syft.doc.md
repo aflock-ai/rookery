@@ -9,7 +9,7 @@ examples_repo: tool-syft-sbom
 
 ## Validated invocation
 
-The exact command below is the one CI runs against `aflock-ai/attestor-compliance-examples/tool-syft-sbom`. Don't wrap syft in `bash -c cp …` — cilock invokes syft directly so the captured argv, ptrace trace, and product Merkle root all refer to the real scanner process.
+The exact command below is the one CI runs against `aflock-ai/attestor-compliance-examples/tool-syft-sbom`. Don't wrap syft in `bash -c cp …` — cilock invokes syft directly so the captured argv, product Merkle root, and (with `--trace`) the ptrace trace all refer to the real scanner process.
 
 ```bash
 # Prereqs: syft on PATH and an ed25519 key at ../_validation/key.pem
@@ -42,13 +42,13 @@ Key insight: the SBOM predicate URI in the envelope is `https://cyclonedx.org/bo
 
 ## Why this shape
 
-Direct invocation matters. If you wrap syft in `bash -c 'cp …'` the `command-run/v0.2` attestor records `["bash","-c","cp …"]` — cilock is "running" cp, not syft, so the recorded argv lies about what produced the SBOM. The ptrace-based command trace also can't follow syft's syscalls because cilock isn't its parent process. Invoking syft as the wrapped command (`-- syft dir:. -o cyclonedx-json=syft.cdx.json`) fixes all three properties at once: the recorded argv is the real syft argv, ptrace traces syft directly, and the `product/v0.3` Merkle leaf binds the actual file syft wrote inside the wrapped step.
+Direct invocation matters. If you wrap syft in `bash -c 'cp …'` the `command-run/v0.2` attestor records `["bash","-c","cp …"]` — cilock is "running" cp, not syft, so the recorded argv lies about what produced the SBOM. The ptrace-based command trace (off unless you pass `--trace`) also can't follow syft's syscalls because cilock isn't its parent process. Invoking syft as the wrapped command (`-- syft dir:. -o cyclonedx-json=syft.cdx.json`) fixes all three properties at once: the recorded argv is the real syft argv, ptrace traces syft directly when `--trace` is set, and the `product/v0.3` Merkle leaf binds the actual file syft wrote inside the wrapped step.
 
 | Antipattern (old) | Correct shape (this example) |
 |---|---|
 | `cilock run ... -- bash -c "cp …syft-output… syft-product.json"` | `cilock run ... -- syft dir:. -o cyclonedx-json=syft.cdx.json` |
 | `command-run.cmd` records `["bash","-c","cp …"]` | `command-run.cmd` records the literal syft argv |
-| Product is a copy of a copy; ptrace can't trace syft | Product is syft's real output; ptrace traces syft directly |
+| Product is a copy of a copy; ptrace can't trace syft | Product is syft's real output; with `--trace`, ptrace traces syft directly |
 | sbom attestor parses a file that's a copy of one syft produced elsewhere | sbom attestor parses the file syft just produced inside the wrapped step |
 
 ## Validate it locally
@@ -86,10 +86,10 @@ jq -r '.payload' attestation.json | base64 -d \
 Yes. Syft runs unmodified under `cilock run` and the resulting SBOM is captured as a real `product/v0.3` Merkle leaf, then parsed and re-emitted by the `sbom` attestor under its native CycloneDX or SPDX predicate URI.
 
 **What SBOM formats does cilock capture?**
-CycloneDX JSON (`https://cyclonedx.org/bom`) and SPDX JSON (`https://spdx.dev/Document`). The `sbom` attestor sniffs the file on disk and switches its emitted predicate type to whichever format Syft wrote — byte-equal to syft's output, no re-encoding.
+CycloneDX JSON (`https://cyclonedx.org/bom`), SPDX JSON (`https://spdx.dev/Document`) and syft JSON (`https://aflock.ai/attestations/sbom/syft-json/v0.1`, from `syft -o syft-json`). The `sbom` attestor sniffs the file on disk and switches its emitted predicate type to whichever format Syft wrote. The predicate is the parsed document re-encoded as JSON with a cilock-added `_sbomFormat` field, so it is not byte-equal to the file; the `product/v0.3` digest covers the original bytes.
 
 **How is a cilock-signed SBOM different from a plain syft SBOM?**
-A plain `syft -o cyclonedx-json` writes an unsigned report file. `cilock run -- syft …` wraps the same execution and produces a DSSE-signed in-toto Statement whose subjects link the SBOM to the artifact that was scanned, the git commit it came from, and the CI identity that ran it. Downstream policy can verify provenance before deploy.
+A plain `syft -o cyclonedx-json` writes an unsigned report file. `cilock run -- syft …` wraps the same execution and produces a DSSE-signed in-toto Statement whose subjects link the SBOM to the scanned materials and products and the git commit it came from. Add a CI attestor (for example `github` or `gitlab`) to also record the CI identity that ran it. Downstream policy can verify provenance before deploy.
 
 **Can I use the resulting attestation in Sigstore Rekor / Archivista?**
 Yes. The `attestation.json` produced above is a standard DSSE envelope wrapping an in-toto Statement; it uploads to Archivista via cilock's `--enable-archivista` flag and can be mirrored to Rekor as an in-toto attestation. The CycloneDX-native predicate URI is what makes it portable across SBOM-aware consumers.

@@ -20,6 +20,8 @@ This script demonstrates the multi-layer encoding detection capabilities of the 
 
 3. Extracts and displays the findings from each attestation
 
+**Known stale:** the script predates the rename of the attestor to `cred-leak`. It runs a binary named `aflock` by default (there is no such binary; run it with `AFLOCK_BIN=cilock`), passes the deprecated `-a secretscan` spelling, and its `jq` filter selects `https://aflock.ai/attestations/secretscan/v0.1` while cilock now emits `https://aflock.ai/attestations/cred-leak/v0.2`, so step 3 prints nothing. It also writes `testkey.pem` and `testpub.pem` into `plugins/` (the directory it changes to).
+
 ### Running the Demo
 
 ```sh

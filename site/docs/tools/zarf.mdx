@@ -19,7 +19,7 @@ This is a **detection-only** catalog entry: cilock recognizes zarf by argv (`zar
 
 ## Validated invocation
 
-The command below is validated end-to-end against a file-only package (no container images, no cluster, no network) so it runs anywhere. `--offline` runs fully offline (local key, no hosted Fulcio/TSA); drop it and pass `cilock login` credentials to sign keyless against the platform. Don't wrap zarf in `bash -c` — cilock invokes zarf directly so the captured argv, the product Merkle root, and the ptrace trace all refer to the real zarf process.
+The command below is validated end-to-end against a file-only package (no container images, no cluster, no network) so it runs anywhere. `--offline` runs fully offline (local key, no hosted Fulcio/TSA); drop it and pass `cilock login` credentials to sign keyless against the platform. Don't wrap zarf in `bash -c` — cilock invokes zarf directly so the captured argv, the product Merkle root, and (with `--trace`) the ptrace trace all refer to the real zarf process.
 
 ```bash
 # zarf.yaml declares one file-only component:
@@ -67,7 +67,7 @@ jq -r '.payload' attestation.json | base64 -d \
 
 ## SBOMs
 
-Zarf **does** generate SBOMs during `package create` (`--sbom-out sboms` extracts them next to the package), but it writes them in native **Syft JSON** (`descriptor.name: "zarf"`, Syft schema) — one `zarf-component-<name>.json` per component plus an HTML viewer. cilock's `sbom` attestor only ingests **CycloneDX** (`*.cdx.json`) or **SPDX** (`*.spdx.json`) documents; handed Syft JSON it reports *"no SBOM file found in product set"* and skips. So the SBOM files are captured only as opaque bytes inside `product/v0.3`, not parsed into an SBOM predicate — which is why the catalog entry sets `emits_formats: []` rather than claiming `sbom`. To get a cilock-parsed SBOM of a zarf package, run Syft (or another CycloneDX/SPDX generator) over the built tarball as a separate `cilock run -- syft …` step (see the [`syft`](./syft.mdx) page).
+Zarf **does** generate SBOMs during `package create` (`--sbom-out sboms` extracts them next to the package), but it writes them in native **Syft JSON** (`descriptor.name: "zarf"`, Syft schema) — one `zarf-component-<name>.json` per component plus an HTML viewer. cilock's `sbom` attestor detects the format by content (zarf keeps syft's schema URL) and emits it as `https://aflock.ai/attestations/sbom/syft-json/v0.1`. The validated invocation above does not enable `sbom`, so there the SBOM files are captured only as opaque bytes inside `product/v0.3`. Add `sbom` to `--attestations` to parse one: the attestor records a single SBOM per run, the first matching product, so set `--attestor-sbom-file sboms/<package>/zarf-component-<name>.json` to choose which component. For a CycloneDX or SPDX SBOM of the built tarball, run Syft as a separate `cilock run -- syft …` step (see the [`syft`](./syft.mdx) page).
 
 ## Upstream & governance
 

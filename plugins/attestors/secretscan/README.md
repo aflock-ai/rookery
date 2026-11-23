@@ -1,6 +1,6 @@
 # Secret Scan Attestor
 
-The secretscan attestor is a post-product attestor that scans attestations and products for secrets and other sensitive information. It helps prevent accidental secret leakage by detecting secrets and securely storing their cryptographic digests instead of the actual values.
+The secretscan attestor (registered as `cred-leak` since #11397; `-a secretscan` is a deprecated alias removed in cilock 6.0) is a post-product attestor that scans attestations and products for secrets and other sensitive information. It helps prevent accidental secret leakage by detecting secrets and securely storing their cryptographic digests instead of the actual values.
 
 ## How It Works
 
@@ -73,7 +73,7 @@ sequenceDiagram
     SecretScan->>SecretScan: Process all findings
     Note over SecretScan: Create DigestSet for each secret
     
-    alt Fail on Detection (--secretscan-fail-on-detection=true)
+    alt Fail on Detection (--attestor-cred-leak-fail-on-detection=true)
         SecretScan->>Aflock: Return error with secret count
         Aflock->>User: Exit with non-zero code
     else Continue (default behavior)
@@ -141,10 +141,10 @@ By default the attestor scans every recorded product and every prior attestation
 Example, gating a push on the changed files only:
 
 ```sh
-cilock run -a git -a secretscan \
-  --attestor-secretscan-scope=diff:origin/main \
-  --attestor-secretscan-scan-attestations=false \
-  --attestor-secretscan-fail-on-detection \
+cilock run -a git -a cred-leak \
+  --attestor-cred-leak-scope=diff:origin/main \
+  --attestor-cred-leak-scan-attestations=false \
+  --attestor-cred-leak-fail-on-detection \
   -k key.pem -s secrets -- true
 ```
 
@@ -204,7 +204,7 @@ The attestor provides enhanced environment variable protection:
    - Attestation data from earlier attestors (e.g., command run outputs, git info)
    - Decoded content from encoded data
 2. **Encoded Environment Variable Detection**: Detects environment variable values hidden through encoding
-3. **Partial Value Matching**: Can detect partial matches of sensitive values (useful for truncated secrets). A partial match must carry at least half of the value and at least 8 characters of it; see [Partial Match Support](#partial-match-support) below
+3. **Partial Value Matching**: Can detect partial matches of sensitive values (useful for truncated secrets). A partial match must carry at least half of the value and at least 8 characters of it; see **Partial Match Support** under [Environment Variable Protection](#environment-variable-protection) below
 4. **Custom Match Redaction**: Securely redacts sensitive values in match context displays
 5. **Pattern Matching**: Supports both exact matches and pattern-based matching for variable names
 6. **Value-based Detection**: Focuses on the actual values of variables rather than just their names
@@ -255,7 +255,7 @@ The attestor has a powerful capability to detect sensitive environment variable 
 ### Basic Usage
 
 ```sh
-aflock run -a secretscan -k key.pem -s step-name
+cilock run -a cred-leak -k key.pem -s step-name
 ```
 
 ### Fail on Secret Detection
@@ -263,34 +263,34 @@ aflock run -a secretscan -k key.pem -s step-name
 To make CI/CD pipelines fail when secrets are detected:
 
 ```sh
-aflock run -a secretscan --secretscan-fail-on-detection=true -k key.pem -s step-name
+cilock run -a cred-leak --attestor-cred-leak-fail-on-detection=true -k key.pem -s step-name
 ```
 
-When `--secretscan-fail-on-detection=true` is specified, the command will exit with a non-zero exit code if any secrets are found. This is useful in CI/CD pipelines to prevent accidental deployment of code containing sensitive information.
+When `--attestor-cred-leak-fail-on-detection=true` is specified, the command will exit with a non-zero exit code if any secrets are found. This is useful in CI/CD pipelines to prevent accidental deployment of code containing sensitive information.
 
 ### Using Built-in Allowlist
 
 ```sh
-aflock run -a secretscan \
-  --secretscan-fail-on-detection=true \
-  --secretscan-allowlist-regex="TEST_[A-Z0-9]+" \
-  --secretscan-allowlist-stopword="EXAMPLE_API_KEY" \
+cilock run -a cred-leak \
+  --attestor-cred-leak-fail-on-detection=true \
+  --attestor-cred-leak-allowlist-regex="TEST_[A-Z0-9]+" \
+  --attestor-cred-leak-allowlist-stopword="EXAMPLE_API_KEY" \
   -k key.pem -s step-name
 ```
 
 ### Using Custom Gitleaks Configuration
 
 ```sh
-aflock run -a secretscan \
-  --secretscan-config-path="/path/to/custom-gitleaks.toml" \
+cilock run -a cred-leak \
+  --attestor-cred-leak-config-path="/path/to/custom-gitleaks.toml" \
   -k key.pem -s step-name
 ```
 
 ### Configuring Encoding Detection
 
 ```sh
-aflock run -a secretscan \
-  --secretscan-max-decode-layers=5 \
+cilock run -a cred-leak \
+  --attestor-cred-leak-max-decode-layers=5 \
   -k key.pem -s step-name
 ```
 

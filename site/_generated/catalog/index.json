@@ -2053,7 +2053,7 @@
         "vulnerability-scan"
       ],
       "primaryCategory": "vulnerability-scan",
-      "description": "Run testssl.sh TLS connection scans under cilock — the testssl JSON output becomes a signed v0.3 attestation parsed by the rookery sarif attestor, capturing protocol negotiation, cipher matrix, named TLS vulnerabilities, and FIPS 140-2/140-3 compliance findings.",
+      "description": "Run testssl.sh TLS connection scans under cilock — the testssl JSON report, covering protocol negotiation, cipher matrix, named TLS vulnerabilities, and FIPS 140-2/140-3 findings, is hashed into a signed v0.3 product attestation.",
       "emitsFormats": [
         "sarif"
       ],

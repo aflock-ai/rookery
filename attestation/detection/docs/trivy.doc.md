@@ -9,7 +9,7 @@ Trivy is Aqua Security's all-in-one scanner — containers, filesystems, IaC, se
 
 ## Validated invocation
 
-Cilock invokes `trivy` **directly** as the wrapped command — no `bash -c "cp ..."` shim. The real tool is what cilock executes, traces, and records.
+Cilock invokes `trivy` **directly** as the wrapped command — no `bash -c "cp ..."` shim. The real tool is what cilock executes and records (and, with `--trace`, traces).
 
 ```bash
 cilock run --step trivy-scan \
@@ -22,13 +22,13 @@ cilock run --step trivy-scan \
 
 This is the exact line validated end-to-end in [`tool-trivy-sarif`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-trivy-sarif) — don't paraphrase it.
 
-Trivy exits non-zero when it finds vulnerabilities at or above its severity threshold. The validated example uses Trivy's default exit-code behavior; cilock surfaces that exit code in the `command-run/v0.2` predicate, so policies can reason about scan results without re-parsing.
+Trivy exits 0 even when it finds vulnerabilities unless you pass `--exit-code <n>` (optionally with `--severity`). The validated example uses the default, so the exit code recorded in `command-run/v0.2` says the scan ran, not whether it found anything; read the findings from `sarif/v0.1`. If you add `--exit-code 1`, also pass cilock's `--ignore-command-exit-code` so CI reads the policy verdict instead of Trivy's exit status.
 
 ## What gets captured
 
 A single run with `--attestations sarif,environment,git` produces these predicate types in the signed envelope:
 
-- `https://aflock.ai/attestations/command-run/v0.2` — the actual `argv`, exit code, and traced syscalls of `trivy`.
+- `https://aflock.ai/attestations/command-run/v0.2` — the actual `argv` and exit code of `trivy`, plus its traced syscalls when you pass `--trace`.
 - `https://aflock.ai/attestations/material/v0.3` — Merkle hashes of every input file Trivy read.
 - `https://aflock.ai/attestations/product/v0.3` — Merkle hash of `trivy.sarif` as written by the run.
 - `https://aflock.ai/attestations/sarif/v0.1` — structured parse of the SARIF report, ready for policy.
@@ -39,10 +39,10 @@ A single run with `--attestations sarif,environment,git` produces these predicat
 
 | Pattern | What cilock sees | Verdict |
 |---|---|---|
-| `-- trivy fs --scanners vuln --format sarif --output trivy.sarif .` | Real `trivy` argv, real exit code, real syscalls. SARIF written into the workdir is picked up by `product/v0.3` and parsed by `sarif/v0.1`. | **Use this.** |
+| `-- trivy fs --scanners vuln --format sarif --output trivy.sarif .` | Real `trivy` argv, real exit code, real syscalls (with `--trace`). SARIF written into the workdir is picked up by `product/v0.3` and parsed by `sarif/v0.1`. | **Use this.** |
 | `-- bash -c "trivy fs ... && cp trivy.sarif out/"` | `bash` argv, `bash` exit code, `bash` + `cp` syscalls. Trivy's real exit code is hidden behind the shell. | Antipattern. |
 
-The direct invocation matters because the `command-run` attestor records what cilock actually executes. Wrapping the scanner in `bash -c` means a vuln-induced non-zero exit gets either silently swallowed or attributed to `bash`, and the syscall trace is the shell's, not Trivy's.
+The direct invocation matters because the `command-run` attestor records what cilock actually executes. Wrapping the scanner in `bash -c` means a vuln-induced non-zero exit gets either silently swallowed or attributed to `bash`, and the syscall trace (with `--trace`) is the shell's, not Trivy's.
 
 ## Validate it locally
 
@@ -81,7 +81,7 @@ https://aflock.ai/attestations/git/v0.1
 
 ### Does cilock support Trivy?
 
-Yes — through the generic [`sarif` attestor](../attestors/sarif) (documented on this page). Run Trivy with `--format sarif` and cilock captures the report as a signed `sarif/v0.1` attestation, the same uniform predicate it produces for every SARIF-emitting scanner (Grype, Semgrep, gosec, …).
+Yes, two ways. The native `trivy` attestor (`-a trivy`, predicate `https://aflock.ai/attestations/trivy/v0.1`) parses Trivy's `--format json` report into per-class counts, severity rollups and the failed findings. This page shows the other path, the generic [`sarif` attestor](../attestors/sarif): run Trivy with `--format sarif` and cilock captures the report as a signed `sarif/v0.1` attestation, the same uniform predicate it produces for every SARIF-emitting scanner (Grype, Semgrep, gosec, …).
 
 ### What does Trivy scan when called from cilock?
 

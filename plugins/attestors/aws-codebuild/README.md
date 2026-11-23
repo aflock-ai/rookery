@@ -4,15 +4,15 @@ This attestor captures AWS CodeBuild metadata and provenance when running within
 
 ## Usage
 
-To use the AWS CodeBuild attestor, include it in your attestation invocation:
+The default cilock build leaves out the AWS attestors; build cilock with `-tags aws_attestors` (see `cilock/cmd/cilock/aws_attestors.go`), or `-a aws-codebuild` fails with "attestor not found". Then include it in your `cilock run` invocation (`material` and `product` always run):
 
 ```bash
-aflock run \
-  --attestor aws-codebuild \
-  --attestor git \
-  --attestor material \
-  --signer <your-signer> \
-  --out attestation.json \
+cilock run \
+  --step build \
+  -a aws-codebuild \
+  -a git \
+  --signer-file-key-path <key.pem> \
+  --outfile attestation.json \
   -- <your-build-command>
 ```
 

@@ -10,9 +10,13 @@ the command actually did — not what the caller claims it did.
 |---|---|---|
 | **v0.2** | producer (current) | `https://aflock.ai/attestations/command-run/v0.2` |
 | v0.1 | verify-only (legacy) | `https://aflock.ai/attestations/command-run/v0.1` |
+| v0.3 | skeleton (large traces only) | `https://aflock.ai/attestations/command-run/v0.3` |
 
 `cilock run --attestations command-run` always selects the v0.2
-producer. Verifiers handed a v0.1 envelope route through `LegacyDecoder`
+producer. When the trace exceeds `DefaultTraceSplitThreshold` (4 MiB) the
+collection carries a small v0.3 skeleton instead, with the full v0.2
+document in a companion envelope bound by its sha256 (see
+`trace_sidecar.go`). Verifiers handed a v0.1 envelope route through `LegacyDecoder`
 (registry name `command-run-v0.1`) automatically — see `legacy.go`.
 
 ## v0.2 — what changed from v0.1
@@ -89,10 +93,10 @@ rest:
 
 ### 3. Future-compatible shape
 
-v0.3 (deferred to a future iteration) will drop the inlined `digests[]`
-table entirely — digest references will resolve against material/product
-attestations' merkle trees. The v0.2 schema is shaped for that without
-reshape: digests are already their own top-level section, and no digest
+A future version could drop the inlined `digests[]` table entirely, with
+digest references resolving against material/product attestations' merkle
+trees (this is not what v0.3 is; v0.3 is the large-trace skeleton above).
+The v0.2 schema is shaped for that without reshape: digests are already their own top-level section, and no digest
 *data* appears in per-process records (only ids).
 
 ### 4. Locked design decision — no consolidation (2026-05-24)
@@ -192,17 +196,17 @@ additive and omitted at zero, so a trace without them reads as before.
   `/proc/<pid>/fd/<fd>` and hashes the bytes. On fast-exiting
   toolchain processes the tracee can close the fd before the
   hasher gets there — those failures land in `UnhashedOpens` with
-  a reason rather than as nil-digest holes. Two improvements are
-  staged to close that race without breaking ringbuf throughput:
-  a parallel fd-capture pool between dispatcher and hasher (so
-  capture happens before the tracee exits), and separate ringbufs
-  for openat and read-tap events (so the streaming SHA can come
-  back as the default).
+  a reason rather than as nil-digest holes. A parallel fd-capture pool between dispatcher and hasher (so
+  capture happens before the tracee exits) narrows that race.
+  Read-tap is permanently off: fanotify (synchronous, zero-drop) is
+  the authoritative materials source, and the openat-time path-hash
+  is the fallback when fanotify is unavailable (see
+  `tracing_linux.go`).
 - **4-way file classification**: materials (read), intermediates
   (read + written), products (written, not read), cacheArtifacts
   (written to a known cache path) — populated from a single trace,
   no separate walk needed.
-- **66 default cache patterns** covering Go, Python, Node, Rust,
+- **80 default cache patterns** covering Go, Python, Node, Rust,
   Java/Gradle, C/C++, Docker, Bazel, OS temp dirs. User-extensible
   via `--cache-add-pattern` / `--cache-allow-pattern`.
 - **Process-tree visibility**: `tp_btf/sched_process_fork` and
@@ -283,9 +287,7 @@ that don't hit the deep dispatcher race documented in
 - **JVM classpath scanning** floods the ringbuf. Sharded consumer
   pool is the planned mitigation.
 
-See `memory/ebpf-canonical-patterns.md` (in the Claude project memory)
-and the V2 plan's Phase 8 section for the full canonical-patterns
-migration ladder. Tests pinning each weakness live in
+Tests pinning each weakness live in
 `tracing_phase8_blockers_test.go`, gated by `CILOCK_KNOWN_FAILING=1`.
 
 ## Files in this package

@@ -59,7 +59,7 @@ For active scans, add an `activeScan` job to `zap-plan.yaml` between `passiveSca
 | `https://aflock.ai/attestations/environment/v0.1` | host OS, kernel, env vars (sensitive ones obfuscated) |
 | `https://aflock.ai/attestations/git/v0.1` | commit hash, branch, tags, dirty status, parents |
 | `https://aflock.ai/attestations/material/v0.3` | Merkle root over the source tree (including `zap-plan.yaml`) before ZAP runs |
-| `https://aflock.ai/attestations/command-run/v0.2` | literal `docker run … zaproxy/zap-stable …` argv + exit code + ptrace |
+| `https://aflock.ai/attestations/command-run/v0.2` | literal `docker run … zaproxy/zap-stable …` argv + exit code (plus a ptrace of the docker CLI with `--trace`) |
 | `https://aflock.ai/attestations/product/v0.3` | Merkle root over `zap.sarif.json` as written by ZAP into the bind-mounted workdir |
 | `https://aflock.ai/attestations/sarif/v0.1` | parsed SARIF document (ZAP's findings, rule metadata, scan locations) |
 
@@ -69,10 +69,10 @@ For active scans, add an `activeScan` job to `zap-plan.yaml` between `passiveSca
 |---|---|
 | `cilock run ... -- bash -c "docker run ... && cp zap.sarif.json out/"` | `cilock run ... -- docker run --rm --network host -v $(pwd):/zap/wrk/:rw zaproxy/zap-stable zap.sh -cmd -autorun /zap/wrk/zap-plan.yaml` |
 | `command-run.cmd` records `["bash","-c","docker run ... && cp ..."]` | `command-run.cmd` records the literal docker argv |
-| The ptrace spy traces `bash` and `cp`, not docker | The spy traces docker's syscalls because cilock is its parent |
+| The ptrace spy traces `bash` and `cp`, not docker | With `--trace`, the spy traces the docker CLI's syscalls because cilock is its parent |
 | The product is a copy of a file written outside cilock's view | The product is the file ZAP wrote into the bind-mounted workdir during the wrapped step |
 
-Three properties matter: (1) `command-run/v0.2.cmd` records the real tool argv (`docker run …`), not the shell. (2) The ptrace spy traces the wrapped binary's syscalls — cilock is `docker`'s direct parent, so the syscall log is the docker daemon-client RPC + the container's process tree as docker reports it, not a shell's. (3) `product/v0.3` captures the file ZAP actually wrote into the bind-mounted workdir, not a copy of one written outside cilock's view.
+Three properties matter: (1) `command-run/v0.2.cmd` records the real tool argv (`docker run …`), not the shell. (2) With `--trace` (off by default), the ptrace spy traces the wrapped binary's syscalls — cilock is `docker`'s direct parent, so the syscall log is the docker CLI's, not a shell's. It does not include the container's processes: those run under the Docker daemon, not under cilock. (3) `product/v0.3` captures the file ZAP actually wrote into the bind-mounted workdir, not a copy of one written outside cilock's view.
 
 Because ZAP runs in a container, the wrapped argv is `docker run ... zaproxy/zap-stable zap.sh -cmd -autorun …` rather than `zap.sh` directly. That's not a shim — `docker` is the binary the user invokes, and it's the binary cilock should record. Wrapping `docker run ...` in a `bash -c` would hide that argv behind the shell.
 
@@ -134,11 +134,11 @@ Any HTTP/HTTPS endpoint the container can reach. The validated example points at
 
 ### Why is the wrapped command `docker run`, not `zap.sh` directly?
 
-Because ZAP doesn't have a stable, batteries-included binary distribution outside the Docker image — the Homebrew cask was deprecated 2026, the desktop installer bundles a JVM, and CI runs almost always use the container. `docker` is the binary the user actually executes; recording it under `command-run/v0.2` matches what the user would type in their terminal. The container's process tree (java + zap.sh) is reported by the ptrace spy via docker's syscall log.
+Because ZAP doesn't have a stable, batteries-included binary distribution outside the Docker image — the Homebrew cask was deprecated 2026, the desktop installer bundles a JVM, and CI runs almost always use the container. `docker` is the binary the user actually executes; recording it under `command-run/v0.2` matches what the user would type in their terminal. The container's process tree (java + zap.sh) runs under the Docker daemon, so it does not appear in cilock's trace even with `--trace`.
 
 ### Can I use the same SARIF in GitHub's code-scanning UI?
 
-Yes. The SARIF cilock captures is byte-identical to what ZAP's `report` job writes; it's just additionally signed. Upload `zap.sarif.json` to GitHub's `code-scanning/sarifs` API and you get the same UI as a non-cilock ZAP run, plus the signed attestation as a separate piece of evidence.
+Yes. The SARIF cilock embeds in `sarif/v0.1` has the same content as the file ZAP's `report` job writes, but it is re-serialized (compacted, with `<`, `>` and `&` escaped), so it is not byte-identical; `reportDigestSet` and `product/v0.3` hold the digest of the original file. Upload `zap.sarif.json` to GitHub's `code-scanning/sarifs` API and you get the same UI as a non-cilock ZAP run, plus the signed attestation as a separate piece of evidence.
 
 ### How does this differ from running ZAP standalone?
 
