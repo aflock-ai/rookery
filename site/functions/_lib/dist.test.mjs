@@ -373,6 +373,9 @@ test('logPageView marks internal views and leaves external bodies unchanged', as
     logPageView(ctx, 'pv_home', false);
     logPageView(ctx, 'pv_install_docs', true);
     await Promise.all(pending);
+    // Each relay signs (async HMAC) before it fetches, so the two fetches land
+    // in either order; the test is about the bodies, not their arrival order.
+    calls.sort((a, b) => a.type.localeCompare(b.type));
     assert.deepEqual(calls, [
       { source: 'cilock.dev', kind: 'event', type: 'pv_home', path: '/' },
       { source: 'cilock.dev', kind: 'event', type: 'pv_install_docs', path: '/getting-started/installation', audience: 'internal' },
