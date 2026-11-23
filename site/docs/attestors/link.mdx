@@ -65,7 +65,7 @@ Enable `link` when a downstream consumer expects raw in-toto Link statements rat
 
 ## CLI example
 
-Real in-toto Link statement v0.3 derived from material + product + command-run, with stable byte-identical canonical encoding.
+Real in-toto Link statement v0.3 derived from material + product + command-run. The `materials` array is built by ranging over a Go map, so its order can change between identical runs and two runs over the same tree are not byte-identical.
 
 ```bash
 cilock run --step link-emit \

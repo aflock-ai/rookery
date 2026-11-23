@@ -41,7 +41,7 @@
     {
       "slug": "output-shape",
       "title": "Output shape",
-      "markdown": "## Output shape\n\n`Attestor.MarshalJSON` emits the materials map directly — there is **no wrapping object**, so the predicate body is a flat map of path → digest set:\n\n```json\n{\n  \"cmd/main.go\": {\n    \"sha256\": \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n  },\n  \"go.mod\": {\n    \"sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n  },\n  \"vendor/\": {\n    \"sha256:dirhash\": \"h1:abc123...\"\n  }\n}\n```\n\nThe `Schema()` method reflects `map[string]cryptoutil.DigestSet{}` for exactly this reason — a struct wrapper would misrepresent the wire format."
+      "markdown": "## Output shape\n\n`Attestor.MarshalJSON` emits the materials map directly — there is **no wrapping object**, so the predicate body is a flat map of path → digest set:\n\n```json\n{\n  \"cmd/main.go\": {\n    \"sha256\": \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n  },\n  \"go.mod\": {\n    \"sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n  },\n  \"vendor/\": {\n    \"dirHash\": \"h1:abc123...\"\n  }\n}\n```\n\nThe `Schema()` method reflects `map[string]cryptoutil.DigestSet{}` for exactly this reason — a struct wrapper would misrepresent the wire format."
     },
     {
       "slug": "gotchas",

@@ -22,17 +22,18 @@ cilock run --step oscap-scan \
   --signer-file-key-path key.pem \
   --outfile attestation.json \
   --attestations oscap,environment,git \
+  --ignore-command-exit-code \
   -- oscap xccdf eval \
        --profile xccdf_org.ssgproject.content_profile_standard \
        --results oscap-results.xml \
        /usr/share/xml/scap/ssg/content/ssg-amzn2023-ds.xml
 ```
 
-This is the [`29-oscap`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/29-oscap) example verbatim, validated end-to-end against a fresh Amazon Linux 2023 EC2 host using the SCAP Security Guide (SSG) `standard` profile from `ssg-amzn2023-ds.xml`. The scan produced **11 pass, 3 fail, 64 N/A** — real findings, not synthetic fixtures. The three failed rules (`rpm_verify_permissions`, `file_permissions_library_dirs`, `grub2_nousb_argument`) reflect actual gaps on the host.
+This is the [`29-oscap`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/29-oscap) example with `--ignore-command-exit-code` added, validated end-to-end against a fresh Amazon Linux 2023 EC2 host using the SCAP Security Guide (SSG) `standard` profile from `ssg-amzn2023-ds.xml`. The scan produced **11 pass, 3 fail, 64 N/A** — real findings, not synthetic fixtures. The three failed rules (`rpm_verify_permissions`, `file_permissions_library_dirs`, `grub2_nousb_argument`) reflect actual gaps on the host.
 
 A few things to know about this invocation:
 
-- **No soft-fail flag needed.** `oscap xccdf eval` exits 0 when the scan completes, regardless of how many rules failed — the rule outcomes live inside the XCCDF results XML. `command-run/v0.2` records exit 0 even when `failCount > 0`. The gate belongs at `cilock verify` time over the parsed `oscap/v0.1` predicate, not at scan time.
+- **`--ignore-command-exit-code` is needed.** `oscap xccdf eval` exits 2 when any rule fails (the repo's own fixture recorder, `plugins/attestors/oscap/testdata/fixtures/almalinux9-standard/record.sh`, notes this), so without the flag `cilock run` exits non-zero on a scan with findings. The envelope and the `oscap/v0.1` predicate are written either way, and `command-run/v0.2` records the real exit code. The gate belongs at `cilock verify` time over the parsed `oscap/v0.1` predicate, not at scan time.
 - **`--results <file>` is required.** Without it `oscap` only prints to stdout and there is no XML file for cilock's `product/v0.3` and `oscap` attestors to ingest.
 - **Datastream path is distribution-specific.** AL2023 ships SSG content at `/usr/share/xml/scap/ssg/content/ssg-amzn2023-ds.xml`; RHEL 9 uses `ssg-rhel9-ds.xml`, Ubuntu 22.04 uses `ssg-ubuntu2204-ds.xml`, etc. The `scap-security-guide` package (RHEL/Fedora) or `ssg-base` (Debian/Ubuntu) installs them.
 
@@ -42,11 +43,11 @@ Each cilock run emits an in-toto envelope whose predicate carries the following 
 
 | Attestor type                                          | Captures                                                                  |
 | ------------------------------------------------------ | ------------------------------------------------------------------------- |
-| `https://aflock.ai/attestations/command-run/v0.2`      | Real `oscap xccdf eval ...` argv, env, exit code, stdout/stderr           |
-| `https://aflock.ai/attestations/material/v0.3`         | Merkle tree of inputs (the SSG datastream XML is read, not in cwd)        |
+| `https://aflock.ai/attestations/command-run/v0.2`      | Real `oscap xccdf eval ...` argv, exit code, stdout/stderr                |
+| `https://aflock.ai/attestations/material/v0.3`         | Merkle tree of the files under `--workingdir` before the scan (the SSG datastream XML is outside it and not recorded) |
 | `https://aflock.ai/attestations/product/v0.3`          | Merkle tree of outputs, including `oscap-results.xml`                     |
 | `https://aflock.ai/attestations/oscap/v0.1`            | Parsed XCCDF: profile, benchmark, target host, per-result counts, failed-rule list, `reportDigestSet.sha256` |
-| `https://aflock.ai/attestations/environment/v0.1`      | OS, arch, user, env vars (PII-filtered)                                   |
+| `https://aflock.ai/attestations/environment/v0.1`      | OS, hostname, user, env vars (PII-filtered)                               |
 | `https://aflock.ai/attestations/git/v0.1`              | Commit SHA, branch, remotes                                               |
 
 The `oscap/v0.1` predicate's `reportDigestSet.sha256` exactly matches the digest of the `oscap-results.xml` leaf in the `product/v0.3` tree. That is the chain that makes the findings verifiable — you can't swap in a different XCCDF report without invalidating the product tree. The `oscap` attestor also publishes three SHA-256 subjects on the envelope: `profile:<profile-id>`, `host:<target-hostname>`, and `benchmark:<benchmark-id>`, so a policy can pin "this attestation is the STIG scan for *this* host."
@@ -58,10 +59,10 @@ The `oscap/v0.1` predicate's `reportDigestSet.sha256` exactly matches the digest
 | `cilock run ... -- bash -c "cp scan.xml results.xml"`           | `cilock run ... -- oscap xccdf eval --results oscap-results.xml ...`   |
 | `command-run` records `bash -c "cp ..."` — useless              | `command-run` records the real `oscap xccdf eval` argv                 |
 | Product attestor digests a copy of a file written outside cilock | Product attestor digests the XCCDF XML `oscap` actually wrote          |
-| Tool execution happens outside cilock's syscall view             | `oscap` runs as cilock's direct child; the spy traces its syscalls     |
+| Tool execution happens outside cilock's syscall view             | `oscap` runs as cilock's direct child; with `--trace`, the spy traces its syscalls |
 | `oscap` predicate parses a file of unknown provenance            | `oscap` predicate parses the same file cilock just hashed into product |
 
-cilock invokes `oscap` **directly** — no `bash -c` wrapper, no `cp` of a pre-existing report, no `echo scan-done` placeholder. This page was promoted from the `29-oscap` validated example precisely because earlier internal docs used those antipatterns; the [antipattern sweep](https://github.com/aflock-ai/cilock-docs/pull/27) cleaned the attestor reference page, and this user-facing page inherits the corrected shape. The three guarantees — real argv in `command-run`, ptrace coverage of the scan, product digest matching the parsed report — only hold when cilock is the tool's direct parent.
+cilock invokes `oscap` **directly** — no `bash -c` wrapper, no `cp` of a pre-existing report, no `echo scan-done` placeholder. This page was promoted from the `29-oscap` validated example precisely because earlier internal docs used those antipatterns; the [antipattern sweep](https://github.com/aflock-ai/cilock-docs/pull/27) cleaned the attestor reference page, and this user-facing page inherits the corrected shape. The guarantees (real argv in `command-run`, product digest matching the parsed report, and ptrace coverage of the scan when `--trace` is on) only hold when cilock is the tool's direct parent.
 
 ## Validate it locally
 
@@ -74,6 +75,7 @@ cilock run --step oscap-scan \
   --signer-file-key-path key.pem \
   --outfile attestation.json \
   --attestations oscap,environment,git \
+  --ignore-command-exit-code \
   -- oscap xccdf eval \
        --profile xccdf_org.ssgproject.content_profile_standard \
        --results oscap-results.xml \
@@ -191,7 +193,7 @@ Pair this attestor with [`policyverify`](./policyverify.mdx) to gate promotion o
 
 ## Gotchas
 
-- **Does not shell out to `oscap`.** The attestor reads a pre-existing XCCDF/ARF XML report from products; you must run `oscap xccdf eval --results <path>` (or equivalent) in a prior step and surface the file as a product.
+- **Does not shell out to `oscap`.** The attestor reads a pre-existing XCCDF/ARF XML report from products; the wrapped command of the same `cilock run` step must write it (`oscap xccdf eval --results <path>` or equivalent) so it is a product of that step. A report written by an earlier step is not a product here and is not read.
 - **File-suffix filter.** Only products whose path ends in `.xml` are considered; reports written with other extensions are skipped.
 - **XCCDF namespace check.** A candidate file must contain the literal string `http://checklists.nist.gov/xccdf/1.2` as a fast pre-filter before structural parse; non-XCCDF XML is rejected.
 - **Digest integrity.** The file is re-hashed and compared against the product digest before parsing; a mismatch causes that candidate to be skipped.
@@ -217,7 +219,7 @@ Yes. The raw XCCDF results XML lands in `product/v0.3` as a Merkle leaf, so it's
 
 ### Does `oscap` exit non-zero on findings?
 
-No — unlike SARIF tools like Checkov or gosec, `oscap xccdf eval` exits 0 whenever the scan completes successfully, even if many rules failed. The rule outcomes are inside the XCCDF XML, not in the process exit code. That means cilock's `command-run/v0.2` records exit 0 and no soft-fail flag is needed. Enforce thresholds in policy (e.g., `failCount == 0` in Rego against the `oscap/v0.1` predicate at `cilock verify` time).
+Yes. `oscap xccdf eval` exits 2 when any rule fails, like Checkov or gosec on findings. cilock's `command-run/v0.2` records that exit code and the `oscap/v0.1` predicate is still written; pass `--ignore-command-exit-code` so `cilock run` itself exits 0 and CI gates on policy instead. Enforce thresholds in policy (e.g., `failCount == 0` in Rego against the `oscap/v0.1` predicate at `cilock verify` time).
 
 ## See also
 

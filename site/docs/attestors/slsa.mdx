@@ -22,7 +22,7 @@ The predicate is the `prov.Provenance` struct from `attestation/intoto/provenanc
 - `buildDefinition.buildType` — set to the constant `https://aflock.ai/slsa-build@v0.1`.
 - `buildDefinition.externalParameters` — `{ "command": "<joined command-run argv>" }` (populated from the `command-run` sibling).
 - `buildDefinition.internalParameters` — `{ "env": { ... } }` (populated from the `environment` sibling).
-- `buildDefinition.resolvedDependencies`: the source as `{uri, digest.gitCommit}`, where `uri` is `git+https://<host>/<owner>/<repo>` plus `@<ref>` when the GitHub/GitLab token names the ref. There is one source entry per repository and commit. It comes only from the CI platform's signed token: GitHub's `repository`/`ref`/`sha` when GitHub's own key set verified it, or GitLab's `project_path`/`ref_path`/`sha` on the token's `iss` host when that issuer's key set verified it. The token names what triggered the job, so the entry is recorded only when the `git` attestor observed that same commit checked out, by a hash it re-computed (`commithashverified`). Otherwise the claim goes to `internalParameters.ciTrigger` as context and there is no source entry. `git` remotes are local, mutable config and never become a source entry; the `git` attestation still records them. The uri keeps a non-default port and IPv6 brackets. Every `material` attestor entry follows as `{name, digest}`.
+- `buildDefinition.resolvedDependencies`: the source as `{uri, digest.gitCommit}`, where `uri` is `git+https://<host>/<owner>/<repo>` plus `@<ref>` when the GitHub/GitLab token names the ref. There is one source entry per repository and commit. It comes only from the CI platform's signed token: GitHub's `repository`/`ref`/`sha` when GitHub's own key set verified it, or GitLab's `project_path`/`ref_path`/`sha` on the token's `iss` host when that issuer's key set verified it. The token names what triggered the job, so the entry is recorded only when the `git` attestor observed that same commit checked out, by a hash it re-computed (`commithashverified`). Otherwise the claim goes to `internalParameters.ciTrigger` as context and there is no source entry. `git` remotes are local, mutable config and never become a source entry; the `git` attestation still records them. The uri keeps a non-default port and IPv6 brackets. Every `material` attestor entry is listed as `{name, digest}` before the source entry, which is appended last.
 - `runDetails.builder.id` — see "Builder identity" below.
 - `runDetails.builder.version`, `runDetails.builder.builderDependencies` — present in the schema but not populated.
 - `runDetails.metadata.invocationId` — pipeline URL (GitHub/GitLab/Jenkins) or AWS CodeBuild build ARN.
@@ -39,7 +39,7 @@ Use whenever your verification chain expects upstream SLSA Provenance v1 consume
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--attestor-slsa-export` | bool | `false` | Emit the SLSA predicate as its own standalone DSSE envelope (in addition to being embedded in the collection). |
+| `--attestor-slsa-export` | bool | `false` | Emit the SLSA predicate as its own standalone DSSE envelope instead of embedding it in the collection; the collection then has no `slsa` entry. |
 
 ## Output shape
 
@@ -50,8 +50,8 @@ Use whenever your verification chain expects upstream SLSA Provenance v1 consume
     "externalParameters": { "command": "go build ./..." },
     "internalParameters": { "env": { "PATH": "...", "HOME": "..." } },
     "resolvedDependencies": [
-      { "uri": "git+https://github.com/owner/repo@refs/heads/main", "digest": { "gitCommit": "abc123..." } },
-      { "name": "go.mod", "digest": { "sha256": "def456..." } }
+      { "name": "go.mod", "digest": { "sha256": "def456..." } },
+      { "uri": "git+https://github.com/owner/repo@refs/heads/main", "digest": { "gitCommit": "abc123..." } }
     ]
   },
   "runDetails": {

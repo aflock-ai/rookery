@@ -64,7 +64,7 @@
     {
       "slug": "what-gets-captured",
       "title": "What gets captured",
-      "markdown": "## What gets captured\n\nA single run with `--attestations scubagoggles,environment` produces these predicate types in the signed envelope:\n\n- `https://aflock.ai/attestations/command-run/v0.2` — the actual `argv` and exit code of `scubagoggles`.\n- `https://aflock.ai/attestations/material/v0.3` — Merkle hashes of every input file the run read.\n- `https://aflock.ai/attestations/product/v0.3` — Merkle hash of the `ScubaResults*.json` the run wrote.\n- `https://aflock.ai/attestations/scubagoggles/v0.1` — the **raw Google Workspace provider configuration** (policies, super-admins, OU layout, DNS records, group settings), ready for policy. **Not** a verdict.\n- `https://aflock.ai/attestations/environment/v0.1` — host OS, kernel, env vars (with redaction)."
+      "markdown": "## What gets captured\n\nA single run with `--attestations scubagoggles,environment` produces these predicate types in the signed envelope:\n\n- `https://aflock.ai/attestations/command-run/v0.2` — the actual `argv` and exit code of `scubagoggles`.\n- `https://aflock.ai/attestations/material/v0.3` — Merkle hashes of the files under `--workingdir` before the run (a directory walk; per-file reads are recorded only with `--trace`).\n- `https://aflock.ai/attestations/product/v0.3` — Merkle hash of the `ScubaResults*.json` the run wrote.\n- `https://aflock.ai/attestations/scubagoggles/v0.1` — the **raw Google Workspace provider configuration** (policies, super-admins, OU layout, DNS records, group settings), ready for policy. **Not** a verdict.\n- `https://aflock.ai/attestations/environment/v0.1` — host OS, hostname, user, env vars (with redaction)."
     },
     {
       "slug": "why-this-shape",
@@ -89,7 +89,7 @@
     {
       "slug": "notes",
       "title": "Notes",
-      "markdown": "## Notes\n\n- ScubaGoggles ships only as a pip package; there is no release binary. The attestor execs whatever `scubagoggles` is on `PATH`, exactly like the (also-Python) [`prowler`](./prowler) attestor.\n- cilock does not authenticate to Google for you, and it ignores ScubaGoggles' OPA verdict. It records the configuration the run collected; nothing about the tenant is mutated (all scopes are read-only).\n- A bare `ProviderSettingsExport.json` is accepted as the product too, for pipelines that collect config without the full baseline run."
+      "markdown": "## Notes\n\n- ScubaGoggles ships only as a pip package; there is no release binary. cilock runs whatever `scubagoggles` is on `PATH` as the wrapped command, the same as for the (also-Python) [`prowler`](./prowler). The attestor itself executes nothing; it reads the `ScubaResults*.json` product.\n- cilock does not authenticate to Google for you, and it ignores ScubaGoggles' OPA verdict. It records the configuration the run collected; nothing about the tenant is mutated (all scopes are read-only).\n- A bare `ProviderSettingsExport.json` is accepted as the product too, for pipelines that collect config without the full baseline run."
     },
     {
       "slug": "faq",

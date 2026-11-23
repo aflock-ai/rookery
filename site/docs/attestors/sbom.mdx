@@ -17,14 +17,16 @@ Picks up SPDX-JSON or CycloneDX-JSON files from the product set, stores the docu
 
 ## What it captures
 
-The `SBOMAttestor` struct has four fields:
+The `SBOMAttestor` struct has six fields:
 
 | Field | JSON tag | Notes |
 |---|---|---|
 | `SBOMDocument` | (the entire predicate body) | Read from disk as `json.RawMessage`, then re-encoded on output (see below) |
 | `predicateType` | unexported | Set to the SPDX or CycloneDX predicate type after format detection |
 | `export` | unexported | Toggled by `WithExport` / the `export` config option |
+| `sbomFile` | unexported | Set by `WithSBOMFile` / `--attestor-sbom-file`; when set, that file is read instead of scanning products |
 | `subjects` | unexported | Built during `Attest`; exposed via `Subjects()` |
+| `backRefs` | unexported | Built during `Attest`; exposed via `BackRefs()` |
 
 `MarshalJSON` decodes the document into a map, adds `_sbomFormat`, and encodes it again. The predicate body is the SBOM's content with no wrapping object, but it is not byte-identical to the file: keys come out sorted, whitespace is dropped, and every number passes through a float64, so an integer above 2^53 loses precision. The `product` attestor's digest of the file is the byte-exact record.
 
@@ -85,7 +87,7 @@ The `name:` and `version:` subject digests are SHA-256 of the string value, so p
 ## Gotchas
 
 - **Format detection is content-based, not filename-based.** The `product` attestor's MIME detector (`IsSPDXJson` / `IsCycloneDXJson`) scans the first 500 bytes for `"spdxVersion":"SPDX-"` or `"bomFormat":"CycloneDX"`. Generators that omit these markers won't be detected even with `.spdx.json` / `.cdx.json` extensions.
-- **JSON only.** CycloneDX XML is detected by `product` (`application/vnd.cyclonedx+xml`) but the `sbom` attestor's switch in `getCandidate` only matches the two JSON MIME types — XML SBOMs are skipped.
+- **JSON only.** CycloneDX XML is detected by `product` (`application/vnd.cyclonedx+xml`) but the `sbom` attestor's switch in `getCandidate` only matches the SPDX and CycloneDX JSON MIME types, plus `application/json` (sniffed for syft-json). XML SBOMs are skipped.
 - **One SBOM per run: the first valid one in path order.** The attestor walks products in sorted path order and keeps the first valid SBOM it meets. If a step produces several SBOMs, pass `--attestor-sbom-file` to say which one.
 - **Subjects come from inside the SBOM.** If the SPDX `name` or CycloneDX `metadata.component.name` is missing, no name subject is recorded — only the file-digest subject. The extraction parse is best-effort; missing fields are silently skipped.
 - **Export moves the SBOM out of the collection.** With `--attestor-sbom-export=true` the SBOM is signed as its own envelope and left out of the step's collection, so a policy that reads it from the collection no longer finds it there. The exported predicate is encoded the same way, `_sbomFormat` included.
@@ -104,7 +106,7 @@ cilock run --step sbom-capture \
   -- syft dir:. -o cyclonedx-json=app.cdx.json
 ```
 
-The emitted predicate type in the resulting Collection is `https://cyclonedx.org/bom`, **not** `https://aflock.ai/attestations/sbom/v0.1` — policies should match on `cyclonedx.org/bom` (`https://spdx.dev/Document` for SPDX, `https://aflock.ai/attestations/sbom/syft-json/v0.1` for a syft-json file, which carries `_sbomFormat: "syft"`). Nothing is ever signed under `sbom/v0.1`: that URI is only the registration alias that makes `--attestations sbom` resolve to this attestor at runtime, which is why `cilock tools show sbom` prints `https://spdx.dev/Document` as the predicate type and lists `https://cyclonedx.org/bom` and `https://aflock.ai/attestations/sbom/syft-json/v0.1` under *also emits*. A policy step naming `sbom/v0.1` matches no attestation.
+The emitted predicate type in the resulting Collection is `https://cyclonedx.org/bom`, **not** `https://aflock.ai/attestations/sbom/v0.1` — policies should match on `cyclonedx.org/bom` (`https://spdx.dev/Document` for SPDX, `https://aflock.ai/attestations/sbom/syft-json/v0.1` for a syft-json file, which carries `_sbomFormat: "syft"`). Nothing is ever signed under `sbom/v0.1`: that URI is only the registration alias that makes `--attestations sbom` resolve to this attestor at runtime, which is why `cilock tools show sbom` prints `https://spdx.dev/Document` as the predicate type and prints all three (`https://spdx.dev/Document`, `https://cyclonedx.org/bom`, `https://aflock.ai/attestations/sbom/syft-json/v0.1`) under *emits one of*. A policy step naming `sbom/v0.1` matches no attestation.
 
 Validated with a real CycloneDX SBOM from syft. See the full real-data example at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/09-sbom](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/09-sbom).
 

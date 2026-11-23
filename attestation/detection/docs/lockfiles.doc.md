@@ -34,7 +34,7 @@ The following lockfile filenames are matched exactly (no globbing of the basenam
 - `pnpm-lock.yaml` — Node.js (pnpm)
 - `cabal.project.freeze` — Haskell (cabal-install)
 - `stack.yaml.lock` — Haskell (Stack)
-- `dist-newstyle/cache/plan.json` — Haskell (cabal-install's solver plan: every unit with the sdist sha256 Hackage's signed index pins). Matched at this relative path only, in both search modes; a `plan.json` anywhere else is not captured. It exists before the build only when `dist-newstyle/` is restored or kept between builds.
+- `dist-newstyle/cache/plan.json` — Haskell (cabal-install's solver plan: every unit with the sdist sha256 Hackage's signed index pins). The default and path-list modes match it at this relative path under each searched directory; `recursive` mode matches it as a path suffix, so a nested `<dir>/dist-newstyle/cache/plan.json` is captured too. A `plan.json` anywhere else is not captured. It exists before the build only when `dist-newstyle/` is restored or kept between builds.
 
 Search behavior is controlled by the `WITNESS_LOCKFILES_SEARCH_PATHS` environment variable, read at attestor construction:
 

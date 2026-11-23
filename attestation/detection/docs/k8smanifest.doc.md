@@ -30,7 +30,7 @@ With `server-side-dry-run` enabled, each document is marshalled back to YAML and
 | `--attestor-k8smanifest-server-side-dry-run` | `false` | Normalize each doc via `kubectl apply --dry-run=server` before hashing. |
 | `--attestor-k8smanifest-kubeconfig` | `$HOME/.kube/config` | Kubeconfig path. Used both for dry-run and cluster-info recording. |
 | `--attestor-k8smanifest-context` | (kubeconfig's `current-context`) | Override the active kubeconfig context. |
-| `--attestor-k8smanifest-record-cluster-information` | `true` | Resolve the active context's cluster server URL into `clusterinfo.server`. |
+| `--attestor-k8smanifest-record-cluster-information` | `true` | Resolve the active context's cluster server URL into `clusterinfo.server`. Fails the attestor (and the run) when the kubeconfig is missing or has no usable context; pass `=false` on a runner without one. |
 | `--attestor-k8smanifest-ignore-fields` | (none) | Extra dot-paths to strip in addition to the defaults below. |
 | `--attestor-k8smanifest-ignore-annotations` | (none) | Extra `metadata.annotations` keys to strip beyond the defaults. |
 
@@ -77,15 +77,17 @@ Subject keys collide-resolve by appending `#2`, `#3`, ... when the same `file:ki
 
 ## CLI example
 
-Real Kubernetes manifest. Captures `apiVersion`, `kind`, `metadata.name`, and `metadata.namespace`; subjects are derived from these.
+Real Kubernetes manifest. Records `kind`, `metadata.name`, and the cleaned document; each subject is `k8smanifest:<filepath>:<kind>:<name>`, so `apiVersion` and `metadata.namespace` do not enter it.
 
 ```bash
 # Static manifest: cilock invokes kubectl directly so the manifest is
 # rendered by kubectl (which materializes any kustomization), captured
-# as a real product, then parsed by the k8smanifest attestor.
+# as a real product, then parsed by the k8smanifest attestor. No cluster
+# is needed, so cluster-info recording is turned off.
 cilock run --step k8s-deploy-manifest \
   --signer-file-key-path key.pem --outfile attestation.json \
   --attestations k8smanifest,environment,git \
+  --attestor-k8smanifest-record-cluster-information=false \
   -- sh -c 'kubectl kustomize ./manifests > deploy.yaml'
 
 # Live cluster: pull the running deployment manifest from the API server.

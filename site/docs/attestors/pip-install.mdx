@@ -81,7 +81,7 @@ None. The package exposes a `WithTargetPackage` `Option` internally, but it is n
 - `setupPyAnalysis` and `pyprojectAnalysis` only look under the working directory and three hard-coded `/tmp/pip-*` paths; if pip's build cache lives elsewhere (e.g. inside a container with `TMPDIR` override) nothing is found.
 - The pickle scanner shells out to `python3 -c '...pickletools...'` per file and is capped at 50 pickles per attestation. `IsSafe` is a heuristic — absence of `REDUCE`/`GLOBAL`/`INST` does not prove safety.
 - PEP 740 lookup hits `pypi.org/pypi/<pkg>/<ver>/json` and `pypi.org/integrity/.../provenance` over a 5 s HTTP client per package, serially. For an environment with hundreds of packages this dominates wall time, and offline runs silently return `hasAttestation: false` for every package.
-- Bundled but not default: even though `pip-install` registers correctly and appears in `cilock attestors list`, it is absent from `options.DefaultAttestors`, so you must pass `-a pip-install` explicitly or it will never run.
+- Not always-on: `pip-install` is absent from `options.DefaultAttestors`. Workload auto-detection attaches it when `-a` is not passed and the wrapped command is `pip install` or `pip3 install` (`cilock plan -- pip install requests` lists it). If you pass `-a`, include `pip-install` in the list or it will not run.
 
 ## CLI example
 

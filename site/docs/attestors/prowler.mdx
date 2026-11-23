@@ -17,7 +17,7 @@ Prowler is the most popular open-source multi-cloud security posture (CSPM) scan
 
 ## Validated invocation
 
-cilock invokes `prowler` **directly** as the wrapped command — no `bash -c "cp …"` shim. The real tool is what cilock executes, traces, and records. The validated invocation against AWS:
+cilock invokes `prowler` **directly** as the wrapped command — no `bash -c "cp …"` shim. The real tool is what cilock executes and records (and traces, when `--trace` is on). The validated invocation against AWS:
 
 ```bash
 cilock run --step prowler-scan \
@@ -30,7 +30,7 @@ cilock run --step prowler-scan \
 
 This is the exact line validated end-to-end in [`tool-prowler-ocsf`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-prowler-ocsf) — don't paraphrase it.
 
-Prowler exits with code `3` when failures are found. The `-z` / `--ignore-exit-code-3` flag keeps `command-run/v0.2.exitcode == 0` so the postproduct stage runs cleanly even when the scan finds problems — the findings themselves are still recorded inside the `prowler/v0.1` predicate, so downstream policy still sees them. Drop `-z` if you want the runner to abort on any non-zero from the scanner.
+Prowler exits with code `3` when failures are found. The `-z` / `--ignore-exit-code-3` flag keeps `command-run/v0.2.exitcode == 0` so `cilock run` exits 0 even when the scan finds problems. The postproduct stage, and so the `prowler/v0.1` predicate, runs whatever the exit code; the findings are recorded inside that predicate, so downstream policy sees them either way. Drop `-z` if you want the runner to abort on any non-zero from the scanner.
 
 AWS authentication is read from the surrounding shell. For SSO-backed profiles run `aws sso login --profile <profile>` first; for keys export `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; for instance roles nothing extra is needed.
 
@@ -40,10 +40,10 @@ A single run with `--attestations prowler,environment,git` produces these predic
 
 | Predicate type | Source |
 |---|---|
-| `https://aflock.ai/attestations/environment/v0.1` | host OS, kernel, env vars (sensitive ones obfuscated) |
+| `https://aflock.ai/attestations/environment/v0.1` | host OS, hostname, user, env vars (sensitive ones obfuscated) |
 | `https://aflock.ai/attestations/git/v0.1` | commit hash, branch, tags, dirty status, parents |
 | `https://aflock.ai/attestations/material/v0.3` | Merkle root over the working directory before prowler runs |
-| `https://aflock.ai/attestations/command-run/v0.2` | literal `["prowler","aws",…]` argv, exit code, ptrace |
+| `https://aflock.ai/attestations/command-run/v0.2` | literal `["prowler","aws",…]` argv, exit code (traced process data only with `--trace`) |
 | `https://aflock.ai/attestations/product/v0.3` | Merkle root over `output/prowler-iam.json` as a real product file |
 | `https://aflock.ai/attestations/prowler/v0.1` | the parsed Prowler report — account, provider, totalChecks/passCount/failCount, severity rollup, failedChecks list (checkId, severity, resourceArn, statusExtended), report digest |
 
@@ -55,10 +55,10 @@ The `prowler/v0.1` predicate is what distinguishes this flow from a generic `sar
 |---|---|
 | `cilock run ... -- bash -c "cp prowler.json prowler-out.json"` after running prowler outside cilock | `cilock run ... -- prowler aws --services iam -M json -o output -F prowler-iam -z` |
 | `command-run.cmd` records `["bash","-c","cp …"]` — cilock "ran" cp | `command-run.cmd` records `["prowler","aws",…]` — the literal scanner argv is in the envelope |
-| The ptrace spy traces `cp`, not prowler | The ptrace spy traces prowler's syscalls because cilock is its direct parent |
+| With `--trace`, the ptrace spy traces `cp`, not prowler | With `--trace`, the ptrace spy traces prowler's syscalls because cilock is its direct parent |
 | Product is a copy of a file prowler wrote elsewhere | Product is the file prowler wrote inside the wrapped step |
 
-The older `28-prowler/` example needed the `cp` because earlier rookery versions couldn't trace a long-running scanner under ptrace reliably; the v0.3 ptrace spy doesn't have that limitation, so direct invocation is the right shape going forward.
+The older `28-prowler/` example needed the `cp` because earlier rookery versions couldn't trace a long-running scanner under ptrace reliably; the v0.3 ptrace spy doesn't have that limitation, so direct invocation is the right shape going forward. Tracing is still opt-in: the invocation above records no ptrace data unless you add `--trace` (`-r`).
 
 ## Validate it locally
 
@@ -203,7 +203,7 @@ Write a Rego policy over the captured `prowler/v0.1` predicate. The `attestation
 
 ### Why pass `-z` / `--ignore-exit-code-3`?
 
-Prowler exits `3` whenever any check fails — that's its default "I found something" signal. Without `-z`, a real-world scan returns non-zero from `command-run`, cilock treats the wrapped command as failed, and the postproduct stage (which is where the `prowler/v0.1` attestor parses the report) doesn't run. `-z` keeps the exit code at `0` so the report is captured and parsed; the findings themselves are recorded inside the predicate, so downstream policy still sees every failure.
+Prowler exits `3` whenever any check fails — that's its default "I found something" signal. Without `-z`, a real-world scan returns non-zero, `command-run` records that code, and `cilock run` exits non-zero, which fails a CI step. The postproduct stage still runs, so the report is captured and the `prowler/v0.1` predicate is written either way. `-z` (or cilock's `--ignore-command-exit-code`) keeps `cilock run` at exit 0 so CI gates on the policy verdict; the findings are recorded inside the predicate, so downstream policy still sees every failure.
 
 ## See also
 

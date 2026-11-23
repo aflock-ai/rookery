@@ -1,11 +1,11 @@
 ---
 title: OSV-Scanner
-description: Scan lockfiles or containers against the OpenSSF OSV vulnerability database with OSV-Scanner under cilock — each match becomes a signed v0.3 SARIF attestation.
+description: Scan lockfiles or containers against the OpenSSF OSV vulnerability database with OSV-Scanner under cilock — the report becomes a signed `sarif/v0.1` attestation.
 sidebar_position: 9
 examples_repo: tool-osv-scanner-sarif
 ---
 
-[OSV-Scanner](https://github.com/google/osv-scanner) is Google / OpenSSF's reference scanner against the [OSV.dev](https://osv.dev) database. It walks lockfiles (`go.sum`, `package-lock.json`, `Pipfile.lock`, `requirements.txt`, `Cargo.lock`, `pom.xml`, `build.gradle.lockfile`, `composer.lock`, `Gemfile.lock`, and more), OCI images, and container filesystems and reports any package version that matches an OSV advisory. Under cilock, that report becomes a signed in-toto SARIF v0.3 attestation that links every CVE back to the exact lockfile line that pulled the vulnerable version in.
+[OSV-Scanner](https://github.com/google/osv-scanner) is Google / OpenSSF's reference scanner against the [OSV.dev](https://osv.dev) database. It walks lockfiles (`go.sum`, `package-lock.json`, `Pipfile.lock`, `requirements.txt`, `Cargo.lock`, `pom.xml`, `build.gradle.lockfile`, `composer.lock`, `Gemfile.lock`, and more), OCI images, and container filesystems and reports any package version that matches an OSV advisory. Under cilock, that report becomes a signed in-toto `sarif/v0.1` attestation that links every CVE back to the exact lockfile line that pulled the vulnerable version in.
 
 ## Validated invocation
 
@@ -16,10 +16,11 @@ cilock run --step tool-osv-scanner \
   --outfile attestation.json \
   --attestations sarif,environment,git \
   --enable-archivista=false \
+  --ignore-command-exit-code \
   -- osv-scanner --format sarif --output-file osv.sarif fixtures/
 ```
 
-`cilock` invokes `osv-scanner` directly. No `bash -c` wrapper, no post-hoc `cp` — the scanner writes its SARIF straight to disk, and `command-run`, `material`, `product`, and `sarif` all observe the real process tree and the real output file.
+`cilock` invokes `osv-scanner` directly. No `bash -c` wrapper, no post-hoc `cp` — the scanner writes its SARIF straight to disk, `command-run` records the real scanner argv, and `product` and `sarif` see the real output file. `osv-scanner` exits non-zero when it finds vulnerabilities, so `--ignore-command-exit-code` keeps `cilock run` at exit 0 while `command-run` still records the real code.
 
 Point `osv-scanner` at any directory that contains a supported lockfile and the same shape works. For OCI images, swap the trailing `fixtures/` for `--docker <image>` or `--image <ref>`.
 
@@ -30,10 +31,10 @@ The DSSE envelope wraps six predicates from the cilock run:
 | Predicate type | Source attestor | What it carries |
 |---|---|---|
 | `https://aflock.ai/attestations/command-run/v0.2` | `command-run` | The real `osv-scanner` argv, exit code, working dir, env subset |
-| `https://aflock.ai/attestations/material/v0.3` | `material` | Merkle digests of every input file the scanner read |
+| `https://aflock.ai/attestations/material/v0.3` | `material` | Merkle digests of the files under `--workingdir` before the scan ran (a directory walk; per-file reads are recorded only with `--trace`) |
 | `https://aflock.ai/attestations/product/v0.3` | `product` | Merkle digest of `osv.sarif` as the scanner wrote it |
 | `https://aflock.ai/attestations/sarif/v0.1` | `sarif` | Parsed report — rules, results, locations, severities |
-| `https://aflock.ai/attestations/environment/v0.1` | `environment` | OS, arch, hostname, env subset |
+| `https://aflock.ai/attestations/environment/v0.1` | `environment` | OS, hostname, user, env subset |
 | `https://aflock.ai/attestations/git/v0.1` | `git` | Commit, branch, remote, dirty state |
 
 The `sarif` attestor is what makes the OSV findings queryable. The other five bind those findings to a specific commit, machine, scanner argv, input set, and output digest.

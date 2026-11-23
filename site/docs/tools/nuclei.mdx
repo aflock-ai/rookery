@@ -11,7 +11,7 @@ import meta from '@catalog/nuclei.json';
 
 # `nuclei` integration
 
-Nuclei is the fastest-growing template-based scanner — ~13,000 community-maintained YAML templates covering CVEs, default credentials, exposed dashboards, security-header misconfigurations, tech fingerprints, and DAST checks for URLs, IPs, and CIDRs. Cilock doesn't replace Nuclei. It runs the same `nuclei -sarif-export <file>` command you already use and turns the SARIF report into a **signed v0.3 in-toto attestation** that records the exact argv, the templates Nuclei read, the SARIF file Nuclei produced, and the structured findings — all in one envelope policy can evaluate later.
+Nuclei is the fastest-growing template-based scanner — ~13,000 community-maintained YAML templates covering CVEs, default credentials, exposed dashboards, security-header misconfigurations, tech fingerprints, and DAST checks for URLs, IPs, and CIDRs. Cilock doesn't replace Nuclei. It runs the same `nuclei -sarif-export <file>` command you already use and turns the SARIF report into a **signed v0.3 in-toto attestation** that records the exact argv, the working-directory files (vendored templates included), the SARIF file Nuclei produced, and the structured findings — all in one envelope policy can evaluate later.
 
 <ToolMeta data={meta} />
 
@@ -41,7 +41,7 @@ A successful run emits a DSSE envelope with six predicate entries:
 |---|---|
 | `https://aflock.ai/attestations/environment/v0.1` | OS, arch, env vars (filtered), CI hints |
 | `https://aflock.ai/attestations/git/v0.1` | repo state — head SHA, branch, dirty bit |
-| `https://aflock.ai/attestations/material/v0.3` | Merkle tree of files Nuclei read (templates, helpers, config) |
+| `https://aflock.ai/attestations/material/v0.3` | Merkle tree of the files under `--workingdir` before the scan ran (a directory walk; per-file reads are recorded only with `--trace`) |
 | `https://aflock.ai/attestations/command-run/v0.2` | the literal nuclei argv + exit code + stdout/stderr digests |
 | `https://aflock.ai/attestations/product/v0.3` | Merkle tree of files Nuclei produced (the SARIF report) |
 | `https://aflock.ai/attestations/sarif/v0.1` | parsed SARIF — driver name (`Nuclei`), ruleset, structured findings |
@@ -53,13 +53,13 @@ The `sarif` predicate is what your verify-time rego gate reads. The `command-run
 `cilock run -- nuclei -u <target> -sarif-export <file>` invokes nuclei directly. The antipattern would be wrapping in `bash -c "cp ..."`, which breaks three properties at once:
 
 - `command-run` would record `bash` plus a `-c` string, not the nuclei argv — so consumers couldn't see which templates / rate limits / target the scan ran against.
-- The ptrace spy would trace `cp`, not `nuclei` — so material→product causality is wrong; the spy never observes nuclei reading its templates or writing the SARIF.
+- With `--trace`, the ptrace spy would trace `cp`, not `nuclei` — so material→product causality is wrong; the spy never observes nuclei reading its templates or writing the SARIF.
 - `sarif` would still parse a file `cilock` never observed being produced inside the traced process tree.
 
 With the direct invocation:
 
 - `command-run` records `["nuclei","-u","https://...","-t","http/exposures/",...,"-sarif-export","nuclei.sarif",...]` verbatim.
-- `product` captures `nuclei.sarif` as a real output of the traced process.
+- `product` captures `nuclei.sarif` as a file written during the wrapped step.
 - `sarif` parses that same file — and the digest matches what `product` recorded.
 
 ## Validate it locally
@@ -123,7 +123,7 @@ Validated against cilock v0.3 + Nuclei v3.8.0 + 2,521 templates loaded from the 
 ## Notes
 
 - **Template selection.** `-t <path>` selects template directories; `-tags <tag1,tag2>` filters by tag (e.g. `-tags cve,exposure,misconfig`). Scoping to a subset is what makes the run deterministic — the full template library is community-maintained and grows over time, so an unscoped scan can change findings week-over-week without any change in target. For policy work, pin the template subset (or vendor a specific template directory) and record it in the cilock argv.
-- **`-update-templates` cadence.** Nuclei caches its template library at `~/nuclei-templates/` and refreshes on `nuclei -update-templates`. Run the update step out-of-band (CI bootstrap, container build, scheduled job) — NOT inside the cilock-wrapped scan — so the `material` predicate captures a stable template tree.
+- **`-update-templates` cadence.** Nuclei caches its template library at `~/nuclei-templates/` and refreshes on `nuclei -update-templates`. Run the update step out-of-band (CI bootstrap, container build, scheduled job) — NOT inside the cilock-wrapped scan — so the template tree does not change mid-scan. Templates under `~/nuclei-templates/` sit outside `--workingdir` and are not in `material`; vendor them into the working directory if you want their digests recorded.
 - **Rate-limit etiquette.** Public testbeds (`public-firing-range.appspot.com`, `testphp.vulnweb.com`) tolerate scans because they're built for it, but they're shared infrastructure. Use `-rl 20` (requests/sec global) and `-c 25` (concurrent templates per host) as a polite default. Production targets you own can run at the defaults; targets you don't own should not be scanned at all.
 - **Severity flag selection.** Add `-severity critical,high` to scope the run to high-impact templates. The `command-run` predicate records the filter, so the policy gate at verify time sees which severities the scan covered.
 
@@ -136,13 +136,13 @@ Yes. Nuclei emits SARIF natively via `-sarif-export <file>` and the `sarif` atte
 With no `-t` or `-tags` flag, Nuclei runs its entire installed template library (~13,000 community templates from `~/nuclei-templates/`). For attestation purposes that's usually too broad — pin a subset like `-t http/exposures/ -t http/cves/ -t http/misconfiguration/` (or `-tags cve,exposure`) so the `command-run` predicate is reproducible across runs and the scan duration is bounded.
 
 **How is this different from running Nuclei standalone?**
-Standalone Nuclei writes a SARIF file to disk. Cilock wraps the same invocation and produces a DSSE-signed envelope containing six predicates: the literal nuclei argv (`command-run`), digests of every template/config file Nuclei read (`material`), the digest of the SARIF file Nuclei wrote (`product`), the parsed SARIF findings (`sarif`), plus environment and git context. Your policy gate at deploy time evaluates the signed envelope, not the unsigned SARIF.
+Standalone Nuclei writes a SARIF file to disk. Cilock wraps the same invocation and produces a DSSE-signed envelope containing six predicates: the literal nuclei argv (`command-run`), digests of the working-directory files present before the scan (`material`), the digest of the SARIF file Nuclei wrote (`product`), the parsed SARIF findings (`sarif`), plus environment and git context. Your policy gate at deploy time evaluates the signed envelope, not the unsigned SARIF.
 
 **Can I gate on finding severity in policy?**
 Yes. The `sarif` attestor exposes each result's `level` (`error`, `warning`, `note`, `none`) and the underlying SARIF rule's `properties` (which Nuclei populates with `severity`: `critical`/`high`/`medium`/`low`/`info`). A rego gate can count findings by severity and block deploys above a threshold — e.g. fail if any `critical` or `high` finding is present.
 
 **Does cilock pin the template library version?**
-Cilock records the exact `nuclei` argv and digests of every file Nuclei reads in the `material` predicate, so if you scope to a vendored template directory (`-t ./vendored-templates/`) the attestation is byte-reproducible. If you reference the system template library (`~/nuclei-templates/`), Nuclei's own update cadence governs reproducibility — pin Nuclei's version and run `-update-templates` deterministically in CI bootstrap.
+Cilock records the exact `nuclei` argv, and `material` holds digests of the working directory before the scan, so a vendored template directory inside it (`-t ./vendored-templates/`) has every template digest recorded. If you reference the system template library (`~/nuclei-templates/`), Nuclei's own update cadence governs reproducibility — pin Nuclei's version and run `-update-templates` deterministically in CI bootstrap.
 
 ## See also
 

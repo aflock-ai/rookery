@@ -209,7 +209,7 @@ Both modules are extracted from this page and evaluated against real attestor ou
 There is no ratified in-toto predicate for prompts, instructions or agent inputs — the spec's predicates directory holds provenance, VSA, SCAI, runtime-trace, test-result, release, reference, link, SPDX, CycloneDX, vuln and SVR, and nothing covering this. No standard is being ignored. Adopting nono's vendor type would have meant inheriting an axis (`keyed`/`keyless`) that cannot express the distinction this predicate exists for. The Statement envelope stays in-toto v1 either way.
 
 **Can cilock verify nono's own attestations?**
-The code path exists and needs no change, though this has not been demonstrated end-to-end against a real `.nono-trust.bundle`. An envelope whose `predicateType` has no registered attestor factory is wrapped as a `RawAttestation` holding the exact decoded predicate bytes (`attestation/source/memory.go:245-253`, `attestation/source/archivista.go:298-303`), and rego `input` is built by marshalling that attestor directly (`attestation/policy/rego.go:66,86`) — so a third-party predicate's JSON reaches a policy verbatim. Policies also carry an `ExternalAttestations` map for evidence produced outside the run. Emitting our predicate and consuming theirs are separable, and only the emitting half is implemented here.
+The code path exists and needs no change, though this has not been demonstrated end-to-end against a real `.nono-trust.bundle`. An envelope whose `predicateType` has no registered attestor factory is wrapped as a `RawAttestation` holding the exact decoded predicate bytes (`attestation/source/memory.go:256-261`, `attestation/source/archivista.go:457-462`), and rego `input` is built by marshalling that attestor directly (`attestation/policy/rego.go:97`) — so a third-party predicate's JSON reaches a policy verbatim. Policies also carry an `ExternalAttestations` map for evidence produced outside the run. Emitting our predicate and consuming theirs are separable, and only the emitting half is implemented here.
 
 **Is nono's instruction-file attestation multi-subject?**
 No. `new_instruction_statement` builds a statement with exactly one subject (`dsse.rs:388-419`). Multi-subject signing is a *separate* predicate type, `https://nono.sh/attestation/multi-file/v1` (`dsse.rs:34`, `new_multi_subject_statement`). Our predicate is multi-subject in a single statement, one subject per discovered file.
@@ -219,9 +219,9 @@ No. It records facts; policy renders the verdict. That separation is why the raw
 
 ## See also
 
-- `alps-evidence` — observes which coding agent invoked cilock, as forgeable attribution data.
-- `lockfiles` — the same capture shape for dependency lockfiles.
-- `policyverify` — renders the verdict over this evidence.
+- [`alps-evidence`](./alps-evidence.mdx) — observes which coding agent invoked cilock, as forgeable attribution data.
+- [`lockfiles`](./lockfiles.mdx) — the same capture shape for dependency lockfiles.
+- [`policyverify`](./policyverify.mdx) — renders the verdict over this evidence.
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: "{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"instruction-file — cilock attestor\",\"description\":\"The cilock instruction-file attestor signs the digests of agent instruction files (CLAUDE.md, AGENTS.md, SKILLS.md, .cursorrules) and records whether the signing credential belongs to a workload or to a human's interactive session.\",\"url\":\"https://cilock.dev/attestors/instruction-file\"}"}} />
 

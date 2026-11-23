@@ -50,7 +50,7 @@ Subjects: `testifysec-product:<product_id>` and `testifysec-tenant:<tenant_id>`,
 
 - **Dropped from the default set when it cannot run.** With `--offline`, with no session and no workflow identity, or a binary that does not register the attestor, `cilock run` removes `platform` from the auto defaults. Only the auto defaults are trimmed.
 - **An explicit `-a platform` is honoured as given.** If the binary does not register it, the run fails with "attestor not found". With no binding, the attestor returns a soft error: a warning, exit code 0, and no platform predicate.
-- **An empty binding is a skip, not an empty record.** A session or resolver that yields no URL, tenant, product or workflow identity is treated as no binding, so you never get a platform predicate without subjects.
+- **An empty binding is a skip, not an empty record.** A session or resolver that yields none of URL, tenant, product or workflow identity is treated as no binding. Any one of them is enough to keep the binding, so a URL-only or workflow-identity-only binding produces a platform predicate with no subjects.
 - **Workflow identity may carry no ids.** When the run-entry gate did not resolve a product, the predicate has `platform_url` and `workflow_identity: true` but no tenant or product subjects.
 - **Preset binaries.** The public `plugins/attestors/platform` package has no `init()`; the `cilock` binary registers it through its internal adapter. A binary built only from the public plugins (for example `cilock-all`) drops it from the defaults, with a warning when the run has a platform identity, so that run records no tenant binding.
 

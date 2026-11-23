@@ -14,6 +14,7 @@ cilock run --step steampipe-query \
   --signer-file-key-path key.pem \
   --outfile attestation.json \
   --attestations steampipe,environment,git \
+  --attestor-steampipe-plugin aws \
   --enable-archivista=false \
   -- sh -c 'steampipe query --output json "select arn, name from aws_iam_user limit 5" > steampipe.json'
 ```
@@ -22,6 +23,8 @@ Two Steampipe-specific quirks are baked into that command — both matter for cl
 
 - **`--output json` is required.** The `steampipe` rookery attestor consumes the query's JSON product in `PostProductRunType`. The default `--output table` writes ANSI-formatted text that the attestor will skip (it filters on `application/json` MIME type or `.json` suffix). Pass `--output json` (or `--output csv` and reformat; `json` is the supported shape).
 - **`sh -c '... > out.json'` is a single-shell-redirect.** Steampipe writes query output to stdout, not to a file. Wrapping the run in `sh -c` routes that stdout into `steampipe.json` so the `product/v0.3` attestor can hash it. `command-run/v0.2` records the full `sh -c` argv — that's a tool-output limitation (stdout-only), NOT the `cp` antipattern.
+
+`--attestor-steampipe-plugin aws` sets `frontmatter.plugin`, which selects the subject convention. Without it the predicate has an empty `plugin` and no per-row subjects.
 
 ## What gets captured
 
@@ -45,7 +48,7 @@ The `steampipe/v0.1` predicate's `results[].resultHash` matches the SHA-256 of t
 | `cilock run ... -- bash -c "cp /tmp/steampipe.json out.json"`     | `cilock run ... -- sh -c 'steampipe query ... > steampipe.json'`   |
 | `command-run` records `bash -c "cp ..."` — useless                | `command-run` records the real `steampipe query` argv inside `sh -c` |
 | Product attestor digests the `cp` destination                     | Product attestor digests Steampipe's actual stdout-redirect target |
-| Tool execution happens outside the attestation                    | Steampipe runs as cilock's grandchild via `sh -c`; spy still traces |
+| Tool execution happens outside the attestation                    | Steampipe runs as cilock's grandchild via `sh -c`; with `--trace`, the spy still traces it |
 
 Steampipe writes its query results to **stdout**, not to a file the binary owns. That's an upstream limitation — `--output json` controls the format but there's no `--output-file` option. A single `sh -c '... > out.json'` is the minimum-glue redirect that gets the bytes into a file the `product/v0.3` Merkle tree can hash. `command-run/v0.2` records the full `["sh", "-c", "steampipe query --output json ... > steampipe.json"]` argv, so the recipe is auditable end-to-end — no shell logic, no string concatenation, no `cp` laundering.
 
@@ -64,6 +67,7 @@ cilock run --step steampipe-query \
   --signer-file-key-path key.pem \
   --outfile attestation.json \
   --attestations steampipe,environment,git \
+  --attestor-steampipe-plugin aws \
   --enable-archivista=false \
   -- sh -c 'steampipe query --output json "select arn, name from aws_iam_user limit 5" > steampipe.json'
 
@@ -149,14 +153,16 @@ Subjects emitted for graph linking (SHA-256 of the identifier string) are driven
 
 The source JSON file is recorded as a Material so verifiers can re-derive the captured bytes. Pair with `policyverify` to gate a deployment on rego rules evaluating the captured rows — for example, KSI / NIST mappings carried via the SQL frontmatter route the resulting envelope at the matching FedRAMP 20x indicator.
 
-The attestor itself exposes no command-line flags. Configuration is via Go option functions called by the recipe driver:
+The attestor has four command-line flags, each backed by a Go option for library callers:
 
-| Option | Purpose |
-|---|---|
-| `WithQueryPackPath(path)` | Directory of `.sql` files (recipe driver use). |
-| `WithMaxRowsPerQuery(n)` | Truncate row capture per query (default 500). |
-| `WithFrontmatter(fm)` | Inject parsed YAML frontmatter from the `.sql` comment block. |
-| `WithSQL(sql)` | Record the literal SQL on the result entry. |
+| Flag | Option | Purpose |
+|---|---|---|
+| `--attestor-steampipe-plugin` | `WithPlugin(name)` | Set `frontmatter.plugin`, which drives the subject convention. Without it no subjects are emitted. |
+| `--attestor-steampipe-id` | `WithID(id)` | Set `frontmatter.id` for routing. |
+| `--attestor-steampipe-sql` | `WithSQL(sql)` | Record the literal SQL on the result entry. |
+| `--attestor-steampipe-export` | `WithExport(bool)` | Export the predicate as its own attestation instead of embedding it in the collection. |
+
+`WithFrontmatter(fm)` injects a whole parsed frontmatter block (`task`, `ksis`, `nist`, `severity` included). It has no flag.
 
 ### Output shape
 
@@ -191,7 +197,7 @@ The attestor itself exposes no command-line flags. Configuration is via Go optio
 - **Plugins drive subjects.** The `steampipe/v0.1` attestor only emits subjects for plugins in its convention table — `aws`, `github`, `okta`, `kubernetes`, `googledirectory`, `googleworkspace`, and `slack` today. Queries against other plugins (`gcp`, `azure`, `datadog`, …) still produce a signed attestation with rows and `resultHash`, but the per-row subject fan-out won't include identity axes the table doesn't know about. Extend `conventions.go` in rookery if you need new ones (and update this doc — the convention list lives in several places here).
 - **Output formats.** Steampipe supports `--output json`, `--output csv`, `--output table`, `--output line`. Only `json` flows into the `steampipe` attestor — the others are filtered out (MIME type / `.json` suffix check). Stick to JSON for signed evidence; use CSV / table for human-readable runs.
 - **Plugin + credentials prerequisite.** `steampipe plugin install aws` (or `gcp`, `azure`, `kubernetes`, `github`, `slack`, `okta`, …) must run before the query, and the plugin needs cloud credentials configured — `AWS_PROFILE` / `AWS_ACCESS_KEY_ID` in env for AWS, `GOOGLE_APPLICATION_CREDENTIALS` for GCP, `KUBECONFIG` for Kubernetes, `GITHUB_TOKEN` for GitHub. The `environment` attestor will record the env vars present at run time (PII-filtered), but credentials themselves are not leaked into the envelope.
-- **Frontmatter routing.** Real-world recipes drive Steampipe from `.sql` files with a YAML frontmatter block (`id`, `task`, `ksis`, `nist`, `plugin`, `severity`). The recipe driver parses the frontmatter and stamps it onto the attestor via `WithFrontmatter` / `WithSQL`; the resulting `steampipe/v0.1` predicate carries those fields, and a Rego gate can route on `frontmatter.ksis` (e.g. `KSI-IAM-MFA`) to match envelopes to FedRAMP 20x indicators. Ad-hoc `steampipe query` (no `.sql` file) gets `frontmatter.id = "anonymous"`.
+- **Frontmatter routing.** Real-world recipes drive Steampipe from `.sql` files with a YAML frontmatter block (`id`, `task`, `ksis`, `nist`, `plugin`, `severity`). A library caller that parses the frontmatter can stamp it onto the attestor via `WithFrontmatter` / `WithSQL`; no driver in this repo does that yet. From the cilock CLI only `id`, `plugin` and `sql` can be set (the flags above), so `task`, `ksis`, `nist` and `severity` never appear in a CLI-produced predicate. When the fields are present, a Rego gate can route on `frontmatter.ksis` (e.g. `KSI-IAM-MFA`) to match envelopes to FedRAMP 20x indicators. Ad-hoc `steampipe query` (no `.sql` file) gets `frontmatter.id = "anonymous"`.
 - **In the collection by default (not a sidecar).** The `steampipe/v0.1` attestation rides INSIDE the run's collection, so a witness policy step can require `steampipe/v0.1` and gate its rows directly (e.g. `cilock verify -a attestation.json -s sha256:<product-leaf-digest>` — the product/v0.3 inline leaves bridge the file digest to the `tree:products` root, find the collection, and run the Rego over the in-collection rows). Emitting the attestation as its own standalone sidecar envelope is the **exception**, opt-in with `--attestor-steampipe-export` (or `WithExport(true)`) — use it only when a downstream consumer needs the query result as an independently-addressable attestation. When evaluating rows in Rego, the policyverify `input` is the marshaled attestor, so the rows are at `input.predicate.results[_].rows.rows[_]`.
 
 ## Gotchas
@@ -219,7 +225,7 @@ Prowler is a fixed CLI that runs a baked-in catalog of AWS / Azure / GCP / Kuber
 
 ### Can I use custom SQL queries as compliance gates?
 
-Yes — that's the primary cilock + Steampipe pattern. Author a `.sql` file with a YAML frontmatter block (`id: my-control`, `ksis: [KSI-IAM-MFA]`, `nist: [IA-2(1)]`, `plugin: aws`, `severity: high`), run it under cilock, and the `steampipe/v0.1` predicate carries both the rows and the frontmatter. A Rego policy on the verify side reads `attestation.frontmatter.ksis` to route the envelope and `attestation.results[].rows` to gate on row contents (e.g. "no row where `mfa_enabled = false`").
+Yes — that's the primary cilock + Steampipe pattern. Author a `.sql` file with a YAML frontmatter block (`id: my-control`, `ksis: [KSI-IAM-MFA]`, `nist: [IA-2(1)]`, `plugin: aws`, `severity: high`), and stamp it onto the attestor with `WithFrontmatter` from Go; the `steampipe/v0.1` predicate then carries both the rows and the frontmatter. A plain `cilock run` does not parse the `.sql` file and records only `id`, `plugin` and `sql` from the `--attestor-steampipe-*` flags. A Rego policy on the verify side reads `attestation.frontmatter.ksis` to route the envelope and `attestation.results[].rows` to gate on row contents (e.g. "no row where `mfa_enabled = false`").
 
 ### What if the query returns no rows?
 

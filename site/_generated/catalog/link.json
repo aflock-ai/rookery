@@ -56,7 +56,7 @@
     {
       "slug": "cli-example",
       "title": "CLI example",
-      "markdown": "## CLI example\n\nReal in-toto Link statement v0.3 derived from material + product + command-run, with stable byte-identical canonical encoding.\n\n```bash\ncilock run --step link-emit \\\n  --signer-file-key-path key.pem --outfile attestation.json --workingdir . \\\n  --attestations link \\\n  -- make build \n```\n\nValidated against a real build producing an in-toto Link statement. See the full real-data example at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/08-link](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/08-link)."
+      "markdown": "## CLI example\n\nReal in-toto Link statement v0.3 derived from material + product + command-run. The `materials` array is built by ranging over a Go map, so its order can change between identical runs and two runs over the same tree are not byte-identical.\n\n```bash\ncilock run --step link-emit \\\n  --signer-file-key-path key.pem --outfile attestation.json --workingdir . \\\n  --attestations link \\\n  -- make build \n```\n\nValidated against a real build producing an in-toto Link statement. See the full real-data example at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/08-link](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/08-link)."
     },
     {
       "slug": "see-also",

@@ -38,6 +38,8 @@ Subjects emitted by the attestor (via the `Subjecter` interface):
 - One `artifact:<digest>` entry per subject digest supplied to verify.
 - One `policy:<uri>` entry pointing at the verified policy.
 
+The statement that `cilock verify --vsa-outfile` writes does not use these. Its subjects are the verified artifacts named as given: the `--artifactfile` or `--directory-path` value, or the `--subjects` value itself (`sha1:<sha>` stays `sha1:<sha>`).
+
 ## When to use
 
 Run as part of `cilock verify` at a release or deploy gate. The resulting VSA is a portable, signed statement that "this policy passed against these subjects at this time." Downstream consumers (admission controllers, deploy pipelines, auditors) can trust the VSA without re-fetching the full evidence chain or re-running the policy engine.
@@ -78,7 +80,16 @@ None. The attestor is configured programmatically by `cilock verify` via setter 
 
 ## CLI example
 
-See the constraint summary + reproduction recipe at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/41-policyverify](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/41-policyverify). This attestor is currently blocked or doc-only — the linked example explains why and shows the recipe to validate once the constraint is removed.
+`cilock verify` runs this attestor; `--vsa-outfile` writes the VSA, signed when signer flags are given:
+
+```bash
+cilock verify -p policy.signed.json -k policy-pub.pem \
+  -f app.tar --attestations attestation.json \
+  --signer-file-key-path key.pem \
+  --vsa-outfile app.vsa.json
+```
+
+The example-repo entry is at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/41-policyverify](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/41-policyverify).
 
 ## See also
 
