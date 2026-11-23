@@ -86,6 +86,9 @@ func platformModeConflicts(vo *options.VerifyOptions, flagChanged func(string) b
 	if len(vo.BundlePaths) > 0 {
 		conflicts = append(conflicts, "--bundle")
 	}
+	if vo.OCIRef != "" {
+		conflicts = append(conflicts, "--oci")
+	}
 	if vo.OutputBundlePath != "" {
 		conflicts = append(conflicts, "--output-bundle")
 	}

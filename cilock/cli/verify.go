@@ -50,6 +50,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/policy"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/spf13/cobra"
 )
 
@@ -114,6 +115,9 @@ func VerifyCmd() *cobra.Command {
 			// ENVELOPE MODE is decided first. The History chip's command
 			// carries --platform-url and no -p, which is exactly the shape
 			// platform mode would otherwise claim.
+			if err := refuseOCIConflicts(cmd, vo); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("envelope") {
 				return verifyEnvelopeMode(cmd, vo, args)
 			}
@@ -240,7 +244,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		return fmt.Errorf("must supply a public key, CA certificates, a verifier, or a cilock built with embedded policy trust")
 	}
 
-	if !vo.ArchivistaOptions.Enable && len(vo.AttestationFilePaths) == 0 && len(vo.BundlePaths) == 0 {
+	if !vo.ArchivistaOptions.Enable && len(vo.AttestationFilePaths) == 0 && len(vo.BundlePaths) == 0 && vo.OCIRef == "" {
 		// Name the subject we already computed for the operator's artifact, so
 		// the flagless journey's dead-end tells the WHOLE story: the digest is
 		// ready — only the evidence source is missing.
@@ -382,6 +386,21 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		}
 	}
 
+	var ociDigest name.Digest
+	var ociBinding string
+	if vo.OCIRef != "" {
+		d, ds, err := ociSubject(vo.OCIRef)
+		if err != nil {
+			return err
+		}
+		ociDigest = d
+		ociBinding = "sha256:" + suppliedSHA256(ds)
+		log.Infof("subject: %s (the image %s)", ociBinding, d)
+		subjects = append(subjects, ds)
+		addVSASubject(d.String(), ds, "oci://"+d.String())
+		suppliedDigests = append(suppliedDigests, ociBinding)
+	}
+
 	if len(subjects) == 0 {
 		return buildNoSubjectError(vo)
 	}
@@ -434,6 +453,13 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		envs, err := loadEnvelopesFromBundle(path, memSource)
 		if err != nil {
 			return fmt.Errorf("failed to load bundle %q: %w", path, err)
+		}
+		loadedEnvelopes = append(loadedEnvelopes, envs...)
+	}
+	if vo.OCIRef != "" {
+		envs, err := loadOCIEvidence(ctx, ociDigest, memSource)
+		if err != nil {
+			return err
 		}
 		loadedEnvelopes = append(loadedEnvelopes, envs...)
 	}
@@ -502,14 +528,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		// Every artifact the operator pointed at (file or directory) must be
 		// bound by a passed step. --subjects digests are search seeds and keep
 		// their informational "did NOT match" note, unless a VSA is signed.
-		var artifacts []string
-		if artifactFileDigestHex != "" {
-			artifacts = append(artifacts, "sha256:"+artifactFileDigestHex)
-		}
-		if artifactDirDigest != "" {
-			artifacts = append(artifacts, artifactDirDigest)
-		}
-		for _, qualified := range artifacts {
+		for _, qualified := range namedArtifacts(artifactFileDigestHex, artifactDirDigest, ociBinding) {
 			if err := requireArtifactBinding(qualified, verifiedEvidence.StepResults, materialManifests, inventoryLookup); err != nil {
 				artifactBindingErr = err
 				break

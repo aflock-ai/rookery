@@ -15,6 +15,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -38,8 +39,13 @@ import (
 // (~/.docker/config.json, its credential helpers, podman's auth.json), as
 // for `docker pull` (docs/design/cilock-oci-attach.md §6).
 func ociRegistry(cmd *cobra.Command) ociattach.Registry {
+	return ociRegistryCtx(cmd.Context())
+}
+
+// ociRegistryCtx is ociRegistry for a caller that holds only a context.
+func ociRegistryCtx(ctx context.Context) ociattach.Registry {
 	return ociattach.Registry{Options: []remote.Option{
-		remote.WithContext(cmd.Context()),
+		remote.WithContext(ctx),
 		remote.WithAuthFromKeychain(authn.DefaultKeychain),
 		remote.WithUserAgent("cilock"),
 	}}

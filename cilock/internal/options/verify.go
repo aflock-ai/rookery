@@ -39,15 +39,19 @@ type VerifyOptions struct {
 	// same endpoint defaults the run-side wrote to. Pass `--platform-url ""`
 	// to opt out (fully offline verification — no archivista lookup,
 	// no platform-derived TSA verifier).
-	PlatformURL                string
-	KeyPath                    string
-	AttestationFilePaths       []string
-	BundlePaths                []string
-	OutputBundlePath           string
-	PolicyFilePath             string
-	ArtifactFilePath           string
-	ArtifactDirectoryPath      string
-	AdditionalSubjects         []string
+	PlatformURL           string
+	KeyPath               string
+	AttestationFilePaths  []string
+	BundlePaths           []string
+	OutputBundlePath      string
+	PolicyFilePath        string
+	ArtifactFilePath      string
+	ArtifactDirectoryPath string
+	AdditionalSubjects    []string
+	// OCIRef is --oci <registry>/<repo>@sha256:<hex>: the image is a subject a
+	// passed step must bind, and its attached attestations are evidence
+	// (docs/design/cilock-oci-attach.md section 5).
+	OCIRef                     string
 	VSAOutFilePath             string
 	VSATimestampServers        []string
 	VSATimestampAllowHTTP      bool // --vsa-timestamp-allow-http, see RunOptions.TimestampAllowHTTP
@@ -540,6 +544,8 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&vo.ArtifactFilePath, "artifactfile", "f", "", "Path to the artifact subject to verify")
 	cmd.Flags().StringVarP(&vo.ArtifactDirectoryPath, "directory-path", "", "", "Path to the directory subject to verify")
 	cmd.Flags().StringSliceVarP(&vo.AdditionalSubjects, "subjects", "s", []string{}, "Additional subjects to lookup attestations")
+	cmd.Flags().StringVar(&vo.OCIRef, "oci", "",
+		"Verify an OCI image by digest, <registry>/<repo>@sha256:<hex>: read the attestations attached to it (cilock attach: bundle referrers and the cosign .att tag) as evidence, and fail unless a passed step binds the image digest")
 	cmd.Flags().BoolVar(&vo.ClientSide, "client", false, "Verify locally under the platform-bound policy instead of asking the platform's verify door (which answers with a VSA)")
 	cmd.Flags().StringVar(&vo.CommitHash, "commit", "", "Commit anchor for a platform verify: the commit whose evidence the bound policy is evaluated against. A local verify (-p, --client, or --offline) does not read it; name the commit there with --subjects sha1:<sha>")
 	cmd.Flags().StringSliceVarP(&vo.PolicyCARootPaths, "policy-ca-roots", "", []string{}, "Paths to CA root certificates to use for verifying a policy signed with x.509")
