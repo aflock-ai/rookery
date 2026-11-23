@@ -19,6 +19,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"sync"
 
 	"github.com/aflock-ai/rookery/attestation/source"
@@ -107,6 +109,24 @@ func (g *stepGate) key(collection source.CollectionVerificationResult) string {
 	// (#10528), so two collections that differ only in it must not share a verdict.
 	ts, _ := regoTSATime(collection)
 	writeFramed(&buf, []byte(ts))
+	// input.collection.signers (#13453) carries certificate facts beyond the
+	// key id passedCollectionKey binds: two certificates on one key share a
+	// key id, so the facts themselves go into the key.
+	// Framed field by field: no encoder, so no error path to key on.
+	facts := signerFacts(collection.ValidFunctionaries)
+	writeFramed(&buf, []byte(strconv.Itoa(len(facts))))
+	for _, f := range facts {
+		for _, field := range []string{"keyid", "x509", "assurance"} {
+			writeFramed(&buf, []byte(fmt.Sprint(f[field])))
+		}
+		for _, list := range []string{"emails", "uris"} {
+			vals, _ := f[list].([]interface{})
+			writeFramed(&buf, []byte(strconv.Itoa(len(vals))))
+			for _, v := range vals {
+				writeFramed(&buf, []byte(fmt.Sprint(v)))
+			}
+		}
+	}
 	for _, err := range collection.Errors {
 		writeFramed(&buf, []byte(err.Error()))
 	}

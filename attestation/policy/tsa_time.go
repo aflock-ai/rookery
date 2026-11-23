@@ -70,7 +70,7 @@ func regoTSATime(c source.CollectionVerificationResult) (json.Number, bool) {
 }
 
 // withCurrentCollection returns stepContext plus the collection's own
-// verified fields for input.collection. stepContext is shared by every
+// verified fields (tsaTime, signers) for input.collection. stepContext is shared by every
 // collection of the step, so it is copied, never written. A nil context
 // (the plain, unwrapped input shape) stays nil: there the whole input is the
 // signer's attestor JSON and has no engine-owned key to put the time under.
@@ -78,14 +78,41 @@ func withCurrentCollection(stepContext map[string]interface{}, c source.Collecti
 	if stepContext == nil {
 		return nil
 	}
-	ts, ok := regoTSATime(c)
-	if !ok {
+	current := map[string]interface{}{}
+	if ts, ok := regoTSATime(c); ok {
+		current[regoTSATimeKey] = ts
+	}
+	if signers, ok := regoSigners(c); ok {
+		current[regoSignersKey] = signers
+	}
+	if len(current) == 0 {
 		return stepContext
 	}
 	out := make(map[string]interface{}, len(stepContext)+1)
 	for k, v := range stepContext {
 		out[k] = v
 	}
-	out[currentCollectionContextKey] = map[string]interface{}{regoTSATimeKey: ts}
+	out[currentCollectionContextKey] = current
 	return out
+}
+
+// regoSignersKey names the verified signers in the rego input, both as
+// input.collection.signers and as input.steps.<step>.collections[].signers
+// (#13453): one entry per signature whose verifier matched a step
+// functionary, in the shape externals get as input.signers (signerFacts).
+const regoSignersKey = "signers"
+
+// regoSigners is the collection's functionary-matched signers. ok is false
+// when there are none; callers then omit the field so a rule reading it is
+// refused, never handed an empty list it could read as "nobody signed".
+func regoSigners(c source.CollectionVerificationResult) ([]interface{}, bool) {
+	facts := signerFacts(c.ValidFunctionaries)
+	if len(facts) == 0 {
+		return nil, false
+	}
+	out := make([]interface{}, 0, len(facts))
+	for _, f := range facts {
+		out = append(out, f)
+	}
+	return out, true
 }

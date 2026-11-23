@@ -489,7 +489,7 @@ func subjectFromRegoContext(ctx context.Context, vo *verifyOptions, ext External
 
 // subjectFromCollectionKey is where a SubjectFrom external's rego reads the
 // collection it is asked about: one input.steps.<step>.collections entry,
-// {attestations, name, reference, tsaTime}.
+// {attestations, name, reference, tsaTime, signers}.
 const subjectFromCollectionKey = currentCollectionContextKey
 
 // appendNewExternals appends the entries of add whose key is not in seen.

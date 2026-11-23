@@ -1015,6 +1015,13 @@ func collectionEntry(pc PassedCollection, coll attestation.Collection, attestors
 			entry[regoTSATimeKey] = ts
 		}
 	}
+	// The verified signers, read off the functionary-matched verifiers, never
+	// the payload: a signer cannot write this key either (#13453).
+	if need.wantsEntryField(depStep, regoSignersKey) {
+		if signers, ok := regoSigners(pc.Collection); ok {
+			entry[regoSignersKey] = signers
+		}
+	}
 	return entry
 }
 
