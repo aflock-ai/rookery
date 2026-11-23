@@ -50,6 +50,7 @@ func newestFieldsRun(t *testing.T, next bool) *CommandRun {
 	rc.Summary.Diagnostics.ES = &ESTraceDiagnostics{}
 	rc.Summary.Diagnostics.Capture = &CaptureDiagnostics{Writers: &WritersDiagnostics{
 		FilesReceived: 1, ReceiptsObserved: true, MemoryCrossProcess: 1, MemoryAccessObserved: true,
+		RaceEventsObserved: true, RaceBuild: 1, RaceEvents: []WriterRaceEvent{{Dev: 1, Ino: 2, Gen: 3, Racers: "build"}},
 	}}
 	rc.closeWrites = []closeWriteRecord{{path: "/tmp/build/out", dev: 1, ino: 2, gen: 3, startNs: 4, endNs: 5, hasDigest: true}}
 	rc.traceSplitThreshold = 1024
@@ -64,7 +65,8 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	sk := string(rc.traceOut.skeleton)
 	for _, absent := range []string{`"closeWrites"`, `"writeSpanColumns"`, `"productsDeletedBeforeEnd"`, `"productsDeletedObserved"`, `"productsDeletedPaths"`, `"fanotifyOnly":`,
 		`"ptraceFilesReceived"`, `"ptraceMemoryCrossProcess"`, `"ptraceSetIdBrokered"`, `"endpointSecurity"`,
-		`"filesReceived"`, `"receiptsObserved"`, `"memoryCrossProcess"`, `"memoryAccessObserved"`} {
+		`"filesReceived"`, `"receiptsObserved"`, `"memoryCrossProcess"`, `"memoryAccessObserved"`,
+		`"raceEvents"`, `"raceEventsObserved"`, `"raceBuild"`} {
 		require.NotContains(t, sk, absent, "the default skeleton is the shape the released verifier reads")
 	}
 	require.Contains(t, sk, `"fanotifyOnlyDigests"`, "the map stays in the skeleton, where the released verifier looks for it")
@@ -73,6 +75,7 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	require.Contains(t, body, `"closeWrites"`)
 	require.Contains(t, body, `"productsDeletedBeforeEnd"`)
 	require.Contains(t, body, `"fanotifyOnlyDigests"`)
+	require.Contains(t, body, `"raceEvents"`, "the race events stay in the companion a policy reads")
 
 	hydrated, err := decodeSkeleton(t, rc.traceOut.skeleton).HydrateTrace(rc.traceOut.body)
 	require.NoError(t, err)
@@ -82,6 +85,7 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	require.Equal(t, uint64(1), got.Summary.Diagnostics.PtraceFilesReceived, "a gap counter left out of the skeleton still reaches the policy")
 	require.NotNil(t, got.Summary.Diagnostics.ES)
 	require.True(t, got.Summary.Diagnostics.Capture.Writers.ReceiptsObserved)
+	require.Equal(t, rc.Summary.Diagnostics.Capture.Writers.RaceEvents, got.Summary.Diagnostics.Capture.Writers.RaceEvents, "the companion's race events reach the policy")
 	require.True(t, rc.Summary.Diagnostics.Capture.Writers.ReceiptsObserved, "building the skeleton must not edit the run's own summary")
 }
 

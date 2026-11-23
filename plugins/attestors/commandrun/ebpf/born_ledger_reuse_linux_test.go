@@ -521,8 +521,19 @@ type bornVerdict struct {
 // off on this kernel.
 func startBornReuse(t *testing.T) (dir string, c *Consumer, opens *openLog, build, outsider *bornReuseHelper) {
 	t.Helper()
+	return startBornReuseWith(t, nil)
+}
+
+// startBornReuseWith is startBornReuse with a step between the mount and the
+// trace: before runs on the new filesystem with the outsider helper, with no
+// filter enabled, so what it does leaves no note.
+func startBornReuseWith(t *testing.T, before func(dir string, outsider *bornReuseHelper)) (dir string, c *Consumer, opens *openLog, build, outsider *bornReuseHelper) {
+	t.Helper()
 	dir = mountExt2(t)
 	outsider = startBornReuseHelper(t, "outsider")
+	if before != nil {
+		before(dir, outsider)
+	}
 
 	hasCaps, capEff := requireBPF(t)
 	c, err := Open()
@@ -541,6 +552,10 @@ func startBornReuse(t *testing.T) (dir string, c *Consumer, opens *openLog, buil
 		t.Fatal(err)
 	}
 	if w := c.WritersCapture(); w.Mode != WritersModeBornLedger {
+		if kernelMustObserveTouchHooks(t) {
+			// A verifier or attach regression must not skip every live check.
+			t.Fatalf("the born ledger is off on this kernel, where it and the touch hooks are known to run (touchHookKernels): %s", w.Reason)
+		}
 		t.Skipf("the born ledger is off on this kernel: %s", w.Reason)
 	}
 	opens = collectOpens(t, c)
@@ -1047,6 +1062,9 @@ func bornReuseStep(f []string) string {
 			return "ok " + p
 		}
 		return "noreuse after 4096 creates"
+	}
+	if reply, ok := bornRaceStep(f); ok {
+		return reply
 	}
 	return "err unknown command " + f[0]
 }

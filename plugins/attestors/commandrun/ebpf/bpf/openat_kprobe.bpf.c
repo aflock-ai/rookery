@@ -5267,6 +5267,8 @@ int BPF_KPROBE(kprobe___fput, struct file *file)
 #define CILOCK_FMODE_CREATED 0x100000
 // __O_TMPFILE: the generic and x86 values agree (arm64 uses the generic).
 #define CILOCK_O_TMPFILE 020000000
+// O_TRUNC: 01000 on x86 and the generic table alike (arm64 uses the generic).
+#define CILOCK_O_TRUNC 01000
 
 // s_magic allowlist: filesystems whose bytes change only through a local
 // struct file or truncate, and whose (s_dev, i_ino, i_generation) names one
@@ -5310,7 +5312,60 @@ struct born_val {
     __u32 taint;
     __u16 dead;
     __u16 pending;
+    // Who held write access when this key's birth raced (the birth test found
+    // another write descriptor or a non-empty file). Each is a byte only ever
+    // stored 0 -> 1, so a plain store needs no atomic and two racers cannot
+    // lose each other's bit. A toucher is noted BEFORE it takes write access
+    // (born_on_touch, from do_dentry_open and vfs_truncate), so every holder
+    // counted in i_writecount has a note. pre_*: touched BEFORE the birth
+    // inserted its entry, noted in pre_open; post_*: after, noted here. *_lin: a
+    // task of the build's fork lineage; *_out: any other. other: the taint has a
+    // cause that is not a race (a reused generation-keyed key). raced: the birth
+    // test failed (a count: how many births of this key raced, saturating at
+    // 255, which userspace reads as unaccounted). Userspace says "build" only for raced, a lineage toucher and
+    // none of *_out, died, other, a lost note or an unobserved hook (raceVerdictOf in
+    // born_ledger_linux.go).
+    __u8 raced, pre_lin, pre_out, post_lin, post_out, other;
+    // died: the inode number this key names has died during the trace (the last
+    // name went, or the birth was nameless, or a birth found the key already
+    // taken), so what these bytes say may be an earlier inode's. Only ever
+    // stored 0 -> 1 and never cleared: a revived entry keeps it. Every race on
+    // a died key is unknown, an outside note included (raceVerdictOf).
+    __u8 died;
+    __u8 pad;
 };
+
+// pre_open: for an inode with NO ledger entry, who is about to hold write access
+// to it. A raced birth is a write open that ran between the new name becoming
+// visible and the creator's security_file_open inserting the entry, and
+// do_dentry_open takes the write count (get_write_access) BEFORE that hook, so
+// a holder preempted in between is already counted in i_writecount while no
+// security_file_open note names it. The note is made earlier: born_on_touch
+// runs at do_dentry_open's entry (and vfs_truncate's, the other path to
+// get_write_access), before the count is taken, and notes the toucher here
+// when no entry exists yet. The note is stored, fenced, and the entry looked up
+// AGAIN (born_note_racer); the birth inserts its entry, fences, reads the
+// count, then reads this map. Either the birth's read sees the note or the
+// toucher's second lookup sees the entry, and a holder the count shows was
+// noted before it counted. A refused insert is counted
+// (born_stats.pre_overflow) and makes every verdict unknown.
+//
+// dead: the inode died (born_on_death) or was found dead by a toucher
+// (born_note_racer), so the bits may be an earlier inode's and the next birth on
+// the key is unknown whatever they say. A note is never deleted by a death:
+// the mark goes on it, the birth spends it and carries the mark to its entry.
+struct pre_val {
+    __u8 lin, out, dead;
+    __u8 pad;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, 131072);
+    __type(key, struct born_key);
+    __type(value, struct pre_val);
+} pre_open SEC(".maps");
+
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(map_flags, BPF_F_NO_PREALLOC);
@@ -5337,6 +5392,8 @@ struct born_stats {
     __u64 fence, fenced;
     __u64 lineage_recv; // regular files a build task received (SCM_RIGHTS, pidfd_getfd, seccomp addfd)
     __u64 vm_cross;     // process_vm_readv/writev by a build task on a task outside the build
+    __u64 pre_overflow; // pre_open inserts the map refused; any voids the race verdicts
+    __u64 stacked_touch; // write opens of an overlayfs file on a kernel whose backing-file open the touch hook cannot name (born_cfg.stacked_abi); any voids the race verdicts
 };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -5354,9 +5411,16 @@ struct {
 // ring submits, the ring being passable to any task: so it counts as outside
 // the lineage, which can only withhold a credit. 0 (unset) treats no task as
 // a worker.
+//
+// stacked_abi: do_dentry_open takes the inode as an argument (before 6.8) or
+// the loader could not tell. A stacked filesystem's backing-file open then
+// reaches it with the overlay's dentry and the real filesystem's inode, which
+// the touch hook, reading the dentry's, does not note. A write open of an
+// overlayfs file on such a kernel is counted instead (born_stats.stacked_touch)
+// and userspace calls every race unknown.
 struct born_cfg {
     __u32 pf_io_worker;
-    __u32 _pad;
+    __u32 stacked_abi;
 };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -5374,7 +5438,7 @@ struct {
 // when the birth test has read what it checks and before the entry may vouch,
 // for the test to check its opens against. The production objects are built without it.
 #ifdef CILOCK_BORN_TEST_HOLD
-#define CILOCK_BORN_TEST_SPINS 16384
+#define CILOCK_BORN_TEST_SPINS 8192 // the verifier walks the spin once per path into it: 16384 no longer fits its 1M-instruction budget
 struct born_test_window {
     __u64 t0, t1, holds;
 };
@@ -5407,9 +5471,40 @@ born_test_release(void)
     if (w)
         w->t1 = bpf_ktime_get_ns();
 }
+
+// born_test_stall_map: the test-only stand-in for a task preempted between
+// get_write_access and security_file_open, which a test cannot stop there on
+// one CPU (a hook runs with preemption off or the task is not stopped at all).
+// tgid names the task; mode bit 1 makes born_on_open return at once for it, as
+// if its security_file_open had not run yet (it never does), bit 2 makes
+// born_on_touch return for it, which is the ledger before the touch hooks:
+// the control that shows the stall hides the task when nothing notes it
+// earlier.
+#define BORN_STALL_OPEN  1
+#define BORN_STALL_TOUCH 2
+struct born_test_stall {
+    __u32 tgid, mode;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct born_test_stall);
+} born_test_stall_map SEC(".maps");
+
+static __always_inline int
+born_test_stalled(__u32 bit)
+{
+    __u32 zero = 0;
+    struct born_test_stall *s = bpf_map_lookup_elem(&born_test_stall_map, &zero);
+    return s && s->tgid && s->tgid == (__u32)(bpf_get_current_pid_tgid() >> 32) && (s->mode & bit);
+}
 #else
 static __always_inline void born_test_hold(void) {}
 static __always_inline void born_test_release(void) {}
+#define BORN_STALL_OPEN  1
+#define BORN_STALL_TOUCH 2
+static __always_inline int born_test_stalled(__u32 bit) { (void)bit; return 0; }
 #endif
 
 // born_fence orders the birth insert's stores before the re-read of
@@ -5417,7 +5512,9 @@ static __always_inline void born_test_release(void) {}
 // and then loads what the other stored, needs a full barrier on both sides.
 // The outsider's is already there: its get_write_access is
 // atomic_inc_unless_negative, a fully ordered RMW when it succeeds, and it
-// comes before its security_file_open looks the key up. The creator's insert
+// comes before its security_file_open looks the key up. The toucher notes
+// (born_on_touch) are ordered before that increment by born_note_racer's own
+// born_fence. The creator's insert
 // is published under the bucket lock, and a lock release orders nothing
 // against a later load, so this adds one. x86: the JIT emits BPF_XADD (a
 // non-fetching add, any kernel) with a LOCK prefix, a full barrier. arm64: a
@@ -5492,13 +5589,119 @@ born_lineage(struct born_stats *st, int count)
     return 0;
 }
 
+// born_fs_watched: the ledger watches the inode's filesystem (the s_magic
+// allowlist). A racer note on any other filesystem would only fill pre_open.
+static __always_inline int
+born_fs_watched(struct inode *inode)
+{
+    struct super_block___born *sb = (void *)BPF_CORE_READ(inode, i_sb);
+    unsigned long magic = sb ? BPF_CORE_READ(sb, s_magic) : 0;
+    return magic == CILOCK_EXT4_MAGIC || magic == CILOCK_XFS_MAGIC || magic == CILOCK_TMPFS_MAGIC;
+}
+
+// born_key_reusable: the key names the inode by (dev, ino) alone (ext2/3/4,
+// born_key_of), so the number a death frees comes back as another inode on the
+// same key. xfs and tmpfs keys carry the generation, which tells the next inode
+// on the number apart.
+static __always_inline int
+born_key_reusable(struct inode *inode)
+{
+    struct super_block___born *sb = (void *)BPF_CORE_READ(inode, i_sb);
+    return sb && BPF_CORE_READ(sb, s_magic) == CILOCK_EXT4_MAGIC;
+}
+
+// born_note_racer records that a task (outside: not of the build's lineage)
+// holds or held write access to the inode k names, so that a birth of k that
+// raced can say who raced it. With an entry present the bit goes on the entry
+// (post_*), whether or not the key has died: a died entry says unknown by
+// itself and an entry is never deleted, so a toucher that finds one never
+// touches pre_open. With none it goes in pre_open, then the entry is looked up
+// AGAIN behind a full barrier: a birth that inserted its entry after the first
+// lookup either sees this note when it reads pre_open (it fences first) or
+// this second lookup sees its entry. born_fence is the same barrier the birth
+// test uses. A refused insert is counted, never ignored.
+//
+// The inode may be dead already (born_on_death ran, and found no entry and no
+// note to mark, or this note would have been marked by it): an open file
+// description outlives the last name, so a write by a task holding one reaches
+// here after the death. After the same barrier the link count is read; a dead
+// inode marks the note dead (the next birth on the number is unknown) and the
+// entry, if one has appeared, died. The death stores the count and fences
+// before it looks for a note, this stores the note and fences before it reads
+// the count: one of them sees the other.
 static __always_inline void
-born_taint(struct born_key *k, struct born_stats *st, int how)
+born_note_racer(struct inode *inode, struct born_key *k, struct born_stats *st, int outside)
 {
     struct born_val *v = bpf_map_lookup_elem(&born, k);
-    if (!v)
+    if (v) {
+        if (outside) v->post_out = 1; else v->post_lin = 1;
         return;
+    }
+    struct pre_val *p = bpf_map_lookup_elem(&pre_open, k);
+    if (!p) {
+        struct pre_val p0 = {};
+        bpf_map_update_elem(&pre_open, k, &p0, BPF_NOEXIST);
+        p = bpf_map_lookup_elem(&pre_open, k);
+        if (!p) {
+            // Gone again: a birth spent the note between the insert and this
+            // lookup, so its entry exists now and takes the bit. Only a note
+            // that is neither stored nor answered by an entry is lost.
+            born_fence(st);
+            v = bpf_map_lookup_elem(&born, k);
+            if (v) {
+                if (outside) v->post_out = 1; else v->post_lin = 1;
+            } else {
+                BORN_COUNT(st, pre_overflow);
+            }
+            return;
+        }
+    }
+    if (outside) p->out = 1; else p->lin = 1;
+    born_fence(st);
+    v = bpf_map_lookup_elem(&born, k);
+    if (v) {
+        if (outside) v->post_out = 1; else v->post_lin = 1;
+    }
+    // Only a key without a generation can come back as another inode; a
+    // generation-keyed key is never borne twice, so a note on it is never
+    // inherited.
+    if (!born_key_reusable(inode))
+        return;
+    struct inode___born *ib = (void *)inode;
+    if (BPF_CORE_READ(ib, i_nlink) != 0)
+        return;
+    // Dead: mark the note, fence, and the entry if it is there by now (a birth
+    // that spent the note before this store reads the mark's absence, but then
+    // its entry is there for the lookup below).
+    p->dead = 1;
+    born_fence(st);
+    v = bpf_map_lookup_elem(&born, k);
+    if (v)
+        v->died = 1;
+}
+
+static __always_inline void
+born_taint(struct inode *inode, struct born_key *k, struct born_stats *st, int how)
+{
+    struct born_val *v = bpf_map_lookup_elem(&born, k);
+    if (!v) {
+        // No entry yet. A write open is noted by born_on_touch before it counts.
+        // A task outside the build that holds write access without opening the
+        // file (the open file description is shared, the count is the opener's:
+        // a descriptor RECEIVED, a write through an io_uring ring a build task
+        // registered the file with, a truncate or a generation change) is the
+        // same hazard, and a lineage opener's own note must not make the race the
+        // build's: note the task. A write is checked on every call, so it notes
+        // once per inode: a note that already says out is left alone.
+        if (how != BORN_TAINT_OPEN && born_fs_watched(inode)) {
+            struct pre_val *p = how == BORN_TAINT_PERM ? bpf_map_lookup_elem(&pre_open, k) : 0;
+            if (!p || !p->out)
+                born_note_racer(inode, k, st, 1);
+        }
+        return;
+    }
     v->taint = 1;
+    v->post_out = 1;
     switch (how) {
     case BORN_TAINT_RECV:  BORN_COUNT(st, taint_recv); break;
     case BORN_TAINT_TRUNC: BORN_COUNT(st, taint_trunc); break;
@@ -5544,6 +5747,18 @@ born_key_of(struct born_key *k, struct inode *inode)
 // (6.2 on; before it ftruncate(2) runs security_path_truncate) is the
 // truncate by descriptor, io_uring's included. The open and receive hooks
 // stay: a store through a shared mapping runs neither of these.
+//
+// Documented limit (vhclimb ruling 2026-11-22 20:20Z): a ring the build shares
+// with an outside process. An outsider queues a write on a ring a build thread
+// submits (or on a file the build registered), so the permission check runs as
+// a build task and is not an outside touch. That is a build task acting on
+// outsider-chosen input (as with a pipe or a shared buffer), the same property
+// every ledger credit has, raced or not; it needs the build to share its ring
+// outward and is not a question of who the writer is. A ring-sharing detector
+// that downgrades every race in the trace to unknown is queued for the GA cut.
+// An SQPOLL thread and an io-wq worker are PF_IO_WORKER tasks, which
+// born_lineage counts as outside, so what they submit is noted as an outside
+// touch; only a build task that submits an SQE itself is a build touch.
 static __always_inline void
 born_on_write(struct file *file, int how)
 {
@@ -5558,9 +5773,168 @@ born_on_write(struct file *file, int how)
     if (born_lineage(st, 1)) return;
     struct born_key k = {};
     born_key_of(&k, inode);
-    born_taint(&k, st, how);
+    born_taint(inode, &k, st, how);
 }
 
+
+// born_on_touch notes who is about to take write access to a regular file,
+// BEFORE the write count goes up. A raced birth is a creator whose test found
+// i_writecount above its own open's, or a size above 0, and the question is
+// whose that was. do_dentry_open takes get_write_access first and calls
+// security_file_open second, and a task can be preempted between the two (the
+// kernels the build runs on are CONFIG_PREEMPT), holding the count and having
+// run no hook that names it. A note made in security_file_open would miss it,
+// and a verdict read meanwhile would call the race the build's. This runs at
+// the entry of do_dentry_open (fentry, or its kprobe twin on a kernel that can
+// preempt a trampoline program) and of vfs_truncate, the other caller of
+// get_write_access that opens no file, so every task counted in i_writecount
+// noted itself before it was counted: born_note_racer stores the note and then
+// fences, and the count increment is a fully ordered RMW, so a creator that
+// reads the count high and then reads pre_open (after its own fence) finds
+// the note, or the entry it looks up again has the bit.
+//
+// A lineage task creating the file (FMODE_CREATED or O_TMPFILE) is the birth
+// itself: its open is the one the birth test expects, and it is not noted. A
+// lineage task that opens an existing file is a toucher like any other, and
+// "build" needs one. Over-reporting is safe: a note for an open that then
+// fails, or one left in pre_open (it dies with the inode, born_on_death),
+// can only turn a later verdict from build toward outside. Notes are made for
+// every task, on every watched filesystem, so the map can fill: that is
+// counted, and every verdict is unknown then.
+static __always_inline void
+born_on_touch(struct inode *inode, int creating)
+{
+    if (!inode) return;
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0) return;
+    if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return;
+    if (!born_fs_watched(inode)) return;
+    if (born_test_stalled(BORN_STALL_TOUCH)) return;
+    struct born_stats *st = bpf_map_lookup_elem(&born_stats, &zero);
+    int lineage = born_lineage(st, 1);
+    if (lineage && creating) return;
+    struct born_key k = {};
+    born_key_of(&k, inode);
+    born_note_racer(inode, &k, st, !lineage);
+}
+
+// born_on_stacked_touch counts a write open (or O_TRUNC open) of an overlayfs
+// file on a kernel whose stacked open the touch hook cannot see through
+// (born_cfg.stacked_abi). Only the user-facing open reaches here with the
+// overlay's inode; whether it has a backing file on a watched filesystem is
+// not known, so each is counted and the race verdicts go to unknown.
+#define CILOCK_OVERLAYFS_MAGIC 0x794c7630
+static __always_inline void
+born_on_stacked_touch(struct inode *inode)
+{
+    if (!inode) return;
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0) return;
+    struct born_cfg *cfg = bpf_map_lookup_elem(&born_cfg_map, &zero);
+    if (!cfg || !cfg->stacked_abi) return;
+    struct super_block___born *sb = (void *)BPF_CORE_READ(inode, i_sb);
+    if (!sb || BPF_CORE_READ(sb, s_magic) != CILOCK_OVERLAYFS_MAGIC) return;
+    struct born_stats *st = bpf_map_lookup_elem(&born_stats, &zero);
+    BORN_COUNT(st, stacked_touch);
+}
+
+// born_on_dentry_open: do_dentry_open's entry, whose file is not yet open:
+// f_inode is not set (the function sets it), so the inode is the dentry's.
+// Limit: a stacked filesystem's backing-file open (open_with_fake_path, before
+// 6.8) carries the real inode as the function's second argument and a fake path
+// whose dentry is the upper filesystem's, which is not a watched filesystem; the
+// note for that open is not made. The ledger does not support overlayfs in v1
+// (WST_MULTI, WST_UNSUPPORTED_FS), and this program reads only the first
+// argument so that one body serves the 2-argument and 3-argument ABIs.
+// A write open takes the count here; an open with O_TRUNC and no write mode
+// (Linux allows O_RDONLY|O_TRUNC) takes it after the open, in do_open's
+// handle_truncate, which cannot be hooked (static, inlined) and runs later
+// than this entry, so the note is made now.
+static __always_inline void
+born_on_dentry_open(struct file *file)
+{
+    if (!file) return;
+    fmode_t fmode = BPF_CORE_READ(file, f_mode);
+    __u32 fflags = BPF_CORE_READ(file, f_flags);
+    if (!(fmode & CILOCK_FMODE_WRITE) && !(fflags & CILOCK_O_TRUNC)) return;
+    int creating = (fmode & CILOCK_FMODE_CREATED) || (fflags & CILOCK_O_TMPFILE);
+    struct inode *inode = BPF_CORE_READ(file, f_path.dentry, d_inode);
+    born_on_stacked_touch(inode);
+    born_on_touch(inode, creating);
+}
+
+// born_on_vfs_truncate: truncate(2) by path counts as a writer for the length
+// of the truncate (vfs_truncate: get_write_access, security_path_truncate,
+// do_truncate), on no struct file.
+static __always_inline void
+born_on_vfs_truncate(const struct path *path)
+{
+    if (!path) return;
+    born_on_touch(BPF_CORE_READ(path, dentry, d_inode), 0);
+}
+
+SEC("fentry/do_dentry_open")
+int BPF_PROG(fentry_do_dentry_open, struct file *file)
+{
+    born_on_dentry_open(file);
+    return 0;
+}
+
+SEC("fentry/vfs_truncate")
+int BPF_PROG(fentry_vfs_truncate, const struct path *path)
+{
+    born_on_vfs_truncate(path);
+    return 0;
+}
+
+SEC("kprobe/do_dentry_open")
+int BPF_KPROBE(kprobe_do_dentry_open, struct file *file)
+{
+    born_on_dentry_open(file);
+    return 0;
+}
+
+SEC("kprobe/vfs_truncate")
+int BPF_KPROBE(kprobe_vfs_truncate, const struct path *path)
+{
+    born_on_vfs_truncate(path);
+    return 0;
+}
+
+// born_spend_note is the end of a birth's race accounting, a subprogram of its
+// own because inlined into born_on_open it takes the test object's verifier
+// walk over its instruction limit. Who raced the birth: every toucher noted in
+// pre_open before this entry existed. Each noted itself before it took the
+// write count it left in i_writecount (born_on_touch), and this read comes
+// after the count's read, which comes after born_fence: a holder the count
+// showed is noted here, or its second lookup found this entry and took post_*
+// (born_note_racer). No clock is involved: a holder that has not run any later
+// hook is still in the note. The note is spent either way.
+//
+// The key died when the inode is nameless (nothing sees it die) or a death or
+// a dead toucher marked the note, and a (dev, ino) number comes back as another
+// inode: the entry takes the mark with the bits, so the number's next birth
+// cannot inherit them as its own. Every store to a race byte is a plain store
+// of 1, never a read-modify-write: a death storing died between the read and
+// the write would be written over (the ratchet in born_ledger_ratchet_test.go).
+static __attribute__((noinline)) void
+born_spend_note(struct born_val *v, struct born_key *k, int raced, int nameless, int nogen)
+{
+    if (v && nameless && nogen)
+        v->died = 1;
+    struct pre_val *pv = bpf_map_lookup_elem(&pre_open, k);
+    if (pv) {
+        if (v && pv->dead && nogen)
+            v->died = 1;
+        if (raced && v) {
+            if (pv->lin) v->pre_lin = 1;
+            if (pv->out) v->pre_out = 1;
+        }
+        bpf_map_delete_elem(&pre_open, k);
+    }
+}
 
 // born_on_open runs from fentry/security_file_open for every task, after the
 // filter_enabled check: births need lineage, which exists only after the
@@ -5572,6 +5946,9 @@ born_on_write(struct file *file, int how)
 static __always_inline void
 born_on_open(struct file *file, __u32 *s)
 {
+    // Test object only: a task stalled before this hook ran (born_test_stall_map).
+    if (born_test_stalled(BORN_STALL_OPEN))
+        return;
     // A second security_file_open inside one open is a stacked filesystem
     // opening its backing file (overlayfs). v1 does not pair the two, so the
     // open is WST_MULTI and the lineage side stops; the outside-writer side
@@ -5604,7 +5981,7 @@ born_on_open(struct file *file, __u32 *s)
     if (!lineage) {
         // No allowlist here: a key that is absent just misses.
         if (fmode & CILOCK_FMODE_WRITE)
-            born_taint(&k, st, BORN_TAINT_OPEN);
+            born_taint(inode, &k, st, BORN_TAINT_OPEN);
         return;
     }
     if (multi)
@@ -5675,6 +6052,8 @@ born_on_open(struct file *file, __u32 *s)
                 // A generation-keyed entry is another inode's: unproven.
                 v->taint = 1;
                 BORN_COUNT(st, eexist);
+                v->other = 1;
+                v->died = 1; // two inodes on one entry: unknown, an outside bit included
                 born_snap(s, WST_TAINTED_AT_OPEN);
                 return;
             }
@@ -5684,6 +6063,10 @@ born_on_open(struct file *file, __u32 *s)
             // below and adds to that history; it never clears it. It does
             // bring a dead entry back, before the barrier: the number names
             // this inode now, unless the count read after it says otherwise.
+            // The number was taken before, so an earlier inode bore it: the
+            // key is died, and whatever race history it carries cannot be
+            // told from this inode's. Set before anything else is read.
+            v->died = 1;
             v->pending = 1;
             v->dead = 0;
         }
@@ -5703,6 +6086,13 @@ born_on_open(struct file *file, __u32 *s)
             v->dead = 1;
             BORN_COUNT(st, deaths);
         }
+        born_spend_note(v, &k, raced, nameless, nogen);
+        // One count per raced birth: a (dev, ino) key can be born more than
+        // once (the number comes back), and userspace accounts for each birth
+        // the ledger counted. Births on one key never overlap (an inode is
+        // freed only after the creating open returns), so a plain add is safe.
+        if (raced && v && v->raced < 255)
+            v->raced++;
         // The test passed: the entry vouches from here on. A failed or
         // raced birth leaves it pending (and tainted): never a credit.
         if (v && !raced)
@@ -5736,10 +6126,22 @@ born_on_open(struct file *file, __u32 *s)
 // stored: a pre-check in an LSM hook is not, since vfs_rename runs
 // security_inode_rename before it locks the replaced inode and an unlink of a
 // second name can drop the count concurrently. The fence orders that store
-// before the lookup, against a birth that publishes its entry and then reads
-// the count (born_on_open). Only an inode whose count reached 0 can be freed,
-// and only a freed inode's number can be handed out again, and this runs
+// before the lookups, against a birth that publishes its entry and then reads
+// the count (born_on_open) and a toucher that stores its note and then reads
+// the count (born_note_racer). Only an inode whose count reached 0 can be
+// freed, and only a freed inode's number can be handed out again, and this runs
 // before the helper returns, so every reuse of a born number follows it.
+//
+// A key without a generation (ext2/3/4) that has died during the trace answers
+// every race with unknown, and
+// the mark goes where a death cannot undo it: on the entry (died, sticky,
+// entries are never deleted), or, when the inode has no entry yet, on the note
+// (pre_open dead), which the number's next birth spends into its entry. This
+// never deletes a note and never clears a bit: a toucher that is storing a
+// bit in the note while this runs still lands it. An inode with neither an
+// entry nor a note has nothing a later inode on the number could inherit; a
+// toucher that arrives later, through a descriptor it kept, finds the count at
+// 0 itself (born_note_racer) and marks the key.
 static __always_inline void
 born_on_death(struct inode *inode)
 {
@@ -5751,11 +6153,18 @@ born_on_death(struct inode *inode)
     struct born_stats *st = bpf_map_lookup_elem(&born_stats, &zero);
     born_fence(st);
     struct born_key k = {};
-    born_key_of(&k, inode);
+    int reusable = born_key_of(&k, inode);
     struct born_val *v = bpf_map_lookup_elem(&born, &k);
-    if (!v) return;
-    v->dead = 1;
-    BORN_COUNT(st, deaths);
+    if (v) {
+        if (reusable)
+            v->died = 1;
+        v->dead = 1;
+        BORN_COUNT(st, deaths);
+        return;
+    }
+    struct pre_val *p = reusable ? bpf_map_lookup_elem(&pre_open, &k) : 0;
+    if (p)
+        p->dead = 1;
 }
 
 SEC("fexit/drop_nlink")
@@ -5809,7 +6218,7 @@ born_on_receive(struct file *file)
     if (!(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_WRITE)) return 0;
     struct born_key k = {};
     born_key_of(&k, inode);
-    born_taint(&k, st, BORN_TAINT_RECV);
+    born_taint(inode, &k, st, BORN_TAINT_RECV);
     return 0;
 }
 
@@ -5864,7 +6273,7 @@ born_on_path_truncate(const struct path *path)
     if (born_lineage(st, 1)) return 0;
     struct born_key k = {};
     born_key_of(&k, inode);
-    born_taint(&k, st, BORN_TAINT_TRUNC);
+    born_taint(inode, &k, st, BORN_TAINT_TRUNC);
     return 0;
 }
 
@@ -5918,7 +6327,7 @@ born_on_ioctl(struct file *file, unsigned int cmd)
     struct born_stats *st = bpf_map_lookup_elem(&born_stats, &zero);
     struct born_key k = {};
     born_key_of(&k, inode);
-    born_taint(&k, st, BORN_TAINT_IOCTL);
+    born_taint(inode, &k, st, BORN_TAINT_IOCTL);
 }
 
 SEC("fentry/security_file_ioctl")

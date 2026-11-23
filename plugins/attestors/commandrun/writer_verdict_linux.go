@@ -40,6 +40,7 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 		TaintIoctls: cap.TaintIoctl, FilesReceived: cap.Received, ReceiptsObserved: cap.ReceiptsObserved,
 		MemoryCrossProcess: cap.MemoryCrossProcess, MemoryAccessObserved: cap.MemoryAccessObserved,
 	}
+	applyRaceEvents(d, cap)
 	healthy := cap.Mode == ebpf.WritersModeBornLedger
 	// One ledger read per inode: the unhashed opens and the per-path views
 	// (BuildWrittenReads) of one file share it.
@@ -126,6 +127,26 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 		}
 	}
 	return d
+}
+
+// applyRaceEvents copies the ledger's race events into the diagnostics, and
+// only when the ledger was healthy and classified every race.
+func applyRaceEvents(d *WritersDiagnostics, cap ebpf.WritersCapture) {
+	if !cap.RaceObserved || cap.Mode != ebpf.WritersModeBornLedger {
+		return
+	}
+	d.RaceEventsObserved = true
+	for _, e := range cap.Races {
+		d.RaceEvents = append(d.RaceEvents, WriterRaceEvent{Dev: e.Dev, Ino: e.Ino, Gen: e.Gen, Racers: e.Racers})
+		switch e.Racers {
+		case ebpf.RacersBuild:
+			d.RaceBuild++
+		case ebpf.RacersOutside:
+			d.RaceOutside++
+		default:
+			d.RaceUnknown++
+		}
+	}
 }
 
 // writeIndex is, per device and inode number, the generations a traced

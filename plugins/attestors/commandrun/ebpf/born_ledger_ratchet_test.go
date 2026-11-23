@@ -21,6 +21,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -85,6 +86,7 @@ func TestBornLedgerConstantsMatchBPFSource(t *testing.T) {
 		"WST_MASK":             0xff00,
 		"CILOCK_FMODE_CREATED": 0x100000, // v5.10, v6.6 fs.h; 1 << 20 at v7.3
 		"CILOCK_O_TMPFILE":     020000000,
+		"CILOCK_O_TRUNC":       01000,
 		"CILOCK_FMODE_WRITE":   0x2,
 		"BORN_KEY_NOGEN":       bornKeyNoGen,
 	}
@@ -166,6 +168,86 @@ func TestKnameWalkersHaveTheirOwnScratch(t *testing.T) {
 		body := regexp.MustCompile(`(?s)BPF_PROG\(` + prog + `,.*?\n}\n`).Find(src)
 		if body == nil || !regexp.MustCompile(`KNAME_SLOT_`).Match(body) {
 			t.Errorf("%s shares path_unlink_hook and must pass its own slot", prog)
+		}
+	}
+}
+
+// The touch hooks (born_on_touch) note every task that is about to take write
+// access before it takes it, so a raced birth can name its holders. They are
+// optional to the ledger's mode, and every race verdict depends on them, so the
+// tables that attach them and the C programs they name must stay one set.
+func TestTouchHooksAreWiredAsOptionalHooksWithKprobeTwins(t *testing.T) {
+	src, err := os.ReadFile("bpf/openat_kprobe.bpf.c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range bornTouchHooks {
+		for _, o := range bornHookOrder {
+			if o == h {
+				t.Errorf("%s is in bornHookOrder: a kernel without it would switch the whole ledger off", h)
+			}
+		}
+		var th *bornTaintHook
+		for i := range bornTaintHooks {
+			if bornTaintHooks[i].hook == h {
+				th = &bornTaintHooks[i]
+			}
+		}
+		if th == nil {
+			t.Errorf("%s is not in bornTaintHooks: nothing attaches it", h)
+			continue
+		}
+		if !th.atLeast {
+			t.Errorf("%s must accept a kernel signature with more arguments (do_dentry_open's list changed in 6.8)", h)
+		}
+		tw, ok := bornKprobeTwins[h]
+		if !ok || tw.target != th.target {
+			t.Errorf("%s has no kprobe twin on %s: a preemptible kernel would attach the fentry, whose skipped runs void every verdict", h, th.target)
+			continue
+		}
+		for _, sec := range []string{
+			`SEC("fentry/` + th.target + `")` + "\nint BPF_PROG(" + th.prog + ",",
+			`SEC("kprobe/` + th.target + `")` + "\nint BPF_KPROBE(" + tw.prog + ",",
+		} {
+			if !regexp.MustCompile(regexp.QuoteMeta(sec)).Match(src) {
+				t.Errorf("BPF source lacks %q", sec)
+			}
+		}
+	}
+	// Both entry points reach the one body, and only a write open takes the
+	// count: a toucher is noted before it is counted.
+	for _, want := range []string{
+		`born_on_dentry_open(file);`,
+		`born_on_vfs_truncate(path);`,
+		`if (!(fmode & CILOCK_FMODE_WRITE) && !(fflags & CILOCK_O_TRUNC)) return;`,
+		`born_note_racer(inode, k, st, 1);`,
+		`born_on_stacked_touch(inode);`,
+		`#define CILOCK_OVERLAYFS_MAGIC 0x794c7630`,
+		`born_note_racer(inode, &k, st, !lineage);`,
+		`if (lineage && creating) return;`,
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("BPF source lacks %q", want)
+		}
+	}
+	// Only the birth spends a note: a death (or anything else) that deleted one
+	// would let a toucher's bit vanish between its lookup and its store, and
+	// the reused-number flag the death-time deletion needed is gone.
+	if n := strings.Count(string(src), "bpf_map_delete_elem(&pre_open"); n != 1 {
+		t.Errorf("BPF source deletes from pre_open in %d places, want only the birth's spend", n)
+	}
+	// A race byte is only ever stored 1 by a plain store; an OR (a read, then a
+	// write of the old value) would write over a concurrent store of 1.
+	if regexp.MustCompile(`->(died|post_out|post_lin|pre_out|pre_lin|raced)\s*(\|=|=\s*0\b)`).Match(src) {
+		t.Error("BPF source writes a race byte other than as a plain store of 1")
+	}
+	if strings.Contains(string(src), "->reused") {
+		t.Error("BPF source still sets the reused flag: the key's death is v->died")
+	}
+	// The verdict reads no clock, and no grace is left in the object.
+	for _, gone := range []string{"born_ns", "raceGrace"} {
+		if strings.Contains(string(src), gone) {
+			t.Errorf("BPF source still mentions %s", gone)
 		}
 	}
 }

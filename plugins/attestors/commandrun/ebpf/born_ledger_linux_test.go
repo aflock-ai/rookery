@@ -246,6 +246,41 @@ func TestDecodeBornStats(t *testing.T) {
 			t.Errorf("%d fields: MemoryCrossProcess %d counted %v", c.n, got.MemoryCrossProcess, got.MemoryCrossCounted)
 		}
 	}
+	for _, c := range []struct {
+		n       int
+		counted bool
+	}{{15, false}, {16, true}} { // 16: pre_overflow after vm_cross
+		var got WritersCapture
+		if err := decodeBornStats(enc(c.n), &got); err != nil {
+			t.Fatalf("%d fields: %v", c.n, err)
+		}
+		if got.PreCounted != c.counted || (c.counted && got.PreOverflow != 16) || (!c.counted && got.PreOverflow != 0) {
+			t.Errorf("%d fields: PreOverflow %d counted %v", c.n, got.PreOverflow, got.PreCounted)
+		}
+	}
+	// 17: stacked_touch after pre_overflow. A record without it leaves the
+	// stacked opens unmeasured, which makes every race unknown.
+	for _, c := range []struct {
+		n       int
+		counted bool
+	}{{16, false}, {17, true}} {
+		var got WritersCapture
+		if err := decodeBornStats(enc(c.n), &got); err != nil {
+			t.Fatalf("%d fields: %v", c.n, err)
+		}
+		if got.StackedCounted != c.counted || (c.counted && got.StackedTouch != 17) || (!c.counted && got.StackedTouch != 0) {
+			t.Errorf("%d fields: StackedTouch %d counted %v", c.n, got.StackedTouch, got.StackedCounted)
+		}
+		intact := got
+		intact.Mode, intact.TouchObserved = WritersModeBornLedger, true
+		intact.StackedTouch, intact.PreOverflow = 0, 0
+		if lost := raceNotesLost(intact); lost == c.counted {
+			t.Errorf("%d fields: raceNotesLost = %v with the other counters intact", c.n, lost)
+		}
+		if v := raceVerdictOf(raceBytes(1, 1, 0, 0, 0, 0), raceNotesLost(intact)); c.counted == (v != RacersBuild) {
+			t.Errorf("%d fields: a build-only race is %q", c.n, v)
+		}
+	}
 	var got WritersCapture
 	if err := decodeBornStats(enc(10), &got); err == nil {
 		t.Error("an 80-byte born_stats decoded: it lacks deaths")
@@ -384,8 +419,11 @@ func TestBornLedgerObjectShape(t *testing.T) {
 	if !ok {
 		t.Skip("the embedded object predates the born ledger")
 	}
-	if born.Type != ebpf.Hash || born.KeySize != 16 || born.ValueSize != 8 {
-		t.Errorf("born is %v key %d value %d; want Hash 16 8", born.Type, born.KeySize, born.ValueSize)
+	if born.Type != ebpf.Hash || born.KeySize != 16 || born.ValueSize != bornValSize {
+		t.Errorf("born is %v key %d value %d; want Hash 16 %d (struct born_val with the race bytes)", born.Type, born.KeySize, born.ValueSize, bornValSize)
+	}
+	if pre, ok := spec.Maps["pre_open"]; !ok || pre.Type != ebpf.Hash || pre.KeySize != 16 || pre.ValueSize != 4 {
+		t.Errorf("pre_open is %+v; want Hash 16 4 (the racers a birth reads)", pre)
 	}
 	st, ok := spec.Maps["born_stats"]
 	if !ok {
@@ -427,5 +465,34 @@ func TestRecursionMissesBTFIsReadOnce(t *testing.T) {
 	}
 	if loads != 1 {
 		t.Fatalf("kernel BTF loaded %d times for 1000 questions, want 1", loads)
+	}
+}
+
+// A hook whose kernel function takes more arguments than the program reads is
+// kept (do_dentry_open is (file, inode, open) before 6.8 and (file, open)
+// after it), one that takes fewer, or is absent, is pruned with its reason.
+func TestPruneBornHooksAtLeast(t *testing.T) {
+	spec := &ebpf.CollectionSpec{Programs: map[string]*ebpf.ProgramSpec{
+		"fentry_do_dentry_open": {}, "fentry_vfs_truncate": {}, "fentry_security_file_receive": {},
+	}}
+	why := pruneBornHooks(spec, func(name string) (int, bool) {
+		switch name {
+		case "do_dentry_open":
+			return 3, true
+		case "vfs_truncate":
+			return 0, true
+		case "security_file_receive":
+			return 2, true
+		}
+		return 0, false
+	})
+	if _, ok := spec.Programs["fentry_do_dentry_open"]; !ok {
+		t.Error("the open touch hook pruned though the kernel's do_dentry_open takes more arguments than it reads")
+	}
+	if _, ok := spec.Programs["fentry_vfs_truncate"]; ok || !strings.Contains(why[BornHookTouchTruncate], "vfs_truncate") {
+		t.Errorf("a vfs_truncate with no arguments kept or unexplained: %v", why)
+	}
+	if _, ok := spec.Programs["fentry_security_file_receive"]; ok {
+		t.Error("a hook that is not atLeast kept on a different argument count")
 	}
 }

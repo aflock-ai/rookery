@@ -317,6 +317,9 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 				writers.ReceiptsObserved = false
 				writers.MemoryCrossProcess = 0
 				writers.MemoryAccessObserved = false
+				writers.RaceEvents = nil
+				writers.RaceEventsObserved = false
+				writers.RaceBuild, writers.RaceOutside, writers.RaceUnknown = 0, 0, 0
 				capture.Writers = &writers
 				summary.Diagnostics.Capture = &capture
 			}

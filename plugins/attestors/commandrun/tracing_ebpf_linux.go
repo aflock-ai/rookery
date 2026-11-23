@@ -959,7 +959,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// The born ledger's verdicts: every open has been recorded (the pools
 	// have ended), the tree is dead, and the ledger's maps and the hooks'
 	// miss counts are still live.
-	r.writersCapture = applyWriterVerdicts(pctx.processes, consumer.WritersCapture(), consumer.BornClean)
+	wc := consumer.WritersCapture()
+	wc.Races, wc.RaceObserved = consumer.RaceEvents(wc)
+	r.writersCapture = applyWriterVerdicts(pctx.processes, wc, consumer.BornClean)
 	// The unread reports are evidence only while every marking hook ran on
 	// every call; otherwise none is kept, and no open is marked unread.
 	if ok, why := consumer.UnreadObserved(); ok {

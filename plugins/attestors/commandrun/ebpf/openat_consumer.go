@@ -906,7 +906,8 @@ func Open() (*Consumer, error) {
 	case kverErr != nil:
 		c.bornCfgErr = "kernel version unknown: " + kverErr.Error()
 	default:
-		if err := cfg.Put(uint32(0), struct{ PFIOWorker, Pad uint32 }{bornPFIOWorker(kver), 0}); err != nil {
+		n, known := funcArgs("do_dentry_open")
+		if err := cfg.Put(uint32(0), struct{ PFIOWorker, StackedABI uint32 }{bornPFIOWorker(kver), bornStackedABI(n, known)}); err != nil {
 			c.bornCfgErr = err.Error()
 		}
 	}

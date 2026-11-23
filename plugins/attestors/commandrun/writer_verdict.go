@@ -214,4 +214,27 @@ type WritersDiagnostics struct {
 	// memory-cross-process gap).
 	MemoryCrossProcess   uint64 `json:"memoryCrossProcess,omitempty"`
 	MemoryAccessObserved bool   `json:"memoryAccessObserved,omitempty"`
+	// RaceEvents says, for each birth the ledger tainted by the post-insert
+	// re-read (RaceTaints counts them), whether every task that held write
+	// access at the race was of the build: "build", or "outside" (some other task
+	// touched the inode), or "unknown" (the tracer cannot say: a toucher note
+	// was lost, or a hook that notes touchers before they take write access did
+	// not attach or missed a run). RaceEventsObserved says the ledger was healthy
+	// and the list is complete; without it RaceEvents is empty and a reader
+	// places no race. RaceBuild, RaceOutside and RaceUnknown count the events by word.
+	RaceEvents         []WriterRaceEvent `json:"raceEvents,omitempty"`
+	RaceEventsObserved bool              `json:"raceEventsObserved,omitempty"`
+	RaceBuild          uint64            `json:"raceBuild,omitempty"`
+	RaceOutside        uint64            `json:"raceOutside,omitempty"`
+	RaceUnknown        uint64            `json:"raceUnknown,omitempty"`
+}
+
+// WriterRaceEvent is one raced birth (WritersDiagnostics.RaceEvents): the
+// inode under the ledger's key (Gen 0 where the key has no generation), dev in
+// stat(2)'s encoding.
+type WriterRaceEvent struct {
+	Dev    uint64 `json:"dev"`
+	Ino    uint64 `json:"ino"`
+	Gen    uint32 `json:"gen"`
+	Racers string `json:"racers"`
 }

@@ -138,6 +138,22 @@ const (
 	BornHookVMAccess = "fexit/mm_access"
 )
 
+// The touch hooks note who is about to take write access to an inode, before
+// the write count goes up (born_on_touch): do_dentry_open for every open for
+// write, vfs_truncate for truncate(2) by path, the two callers of
+// get_write_access. They are NOT in bornHookOrder: a kernel without one, or a
+// run in which one missed, leaves the ledger on (every other verdict holds) and
+// leaves each raced birth "unknown", since a holder may have no note
+// (WritersCapture.TouchObserved).
+const (
+	BornHookTouchOpen     = "fentry/do_dentry_open"
+	BornHookTouchTruncate = "fentry/vfs_truncate"
+)
+
+// bornTouchHooks are the touch hooks; every one must be attached and unmissed
+// for a race verdict to be anything but unknown.
+var bornTouchHooks = []string{BornHookTouchOpen, BornHookTouchTruncate}
+
 // bornHookOrder is the order writersMode checks the hooks in, so the Reason
 // names the same first failure on every run.
 var bornHookOrder = []string{BornHookOpen, BornHookReceive, BornHookTruncate, BornHookPerm, BornHookFileTruncate, BornHookIoctl, BornHookIoctlCompat, BornHookDropNlink, BornHookClearNlink, BornHookSetNlink}
@@ -148,18 +164,27 @@ var bornHookOrder = []string{BornHookOpen, BornHookReceive, BornHookTruncate, Bo
 type bornTaintHook struct {
 	hook, prog, target string
 	nargs              int
+	// atLeast: the kernel function may take more arguments than nargs (the
+	// program reads only its first nargs, which every signature of the
+	// function has).
+	atLeast bool
 }
 
 var bornTaintHooks = []bornTaintHook{
-	{BornHookReceive, "fentry_security_file_receive", "security_file_receive", 1},
-	{BornHookTruncate, "fentry_security_path_truncate", "security_path_truncate", 1},
-	{BornHookFileTruncate, "fentry_security_file_truncate", "security_file_truncate", 1},
-	{BornHookIoctl, "fentry_security_file_ioctl", "security_file_ioctl", 3},
-	{BornHookIoctlCompat, "fentry_security_file_ioctl_compat", "security_file_ioctl_compat", 3},
-	{BornHookDropNlink, "fexit_drop_nlink", "drop_nlink", 1},
-	{BornHookClearNlink, "fexit_clear_nlink", "clear_nlink", 1},
-	{BornHookSetNlink, "fexit_set_nlink", "set_nlink", 2},
-	{BornHookVMAccess, "fexit_mm_access", "mm_access", 2},
+	{BornHookReceive, "fentry_security_file_receive", "security_file_receive", 1, false},
+	{BornHookTruncate, "fentry_security_path_truncate", "security_path_truncate", 1, false},
+	{BornHookFileTruncate, "fentry_security_file_truncate", "security_file_truncate", 1, false},
+	{BornHookIoctl, "fentry_security_file_ioctl", "security_file_ioctl", 3, false},
+	{BornHookIoctlCompat, "fentry_security_file_ioctl_compat", "security_file_ioctl_compat", 3, false},
+	{BornHookDropNlink, "fexit_drop_nlink", "drop_nlink", 1, false},
+	{BornHookClearNlink, "fexit_clear_nlink", "clear_nlink", 1, false},
+	{BornHookSetNlink, "fexit_set_nlink", "set_nlink", 2, false},
+	{BornHookVMAccess, "fexit_mm_access", "mm_access", 2, false},
+	// do_dentry_open is (file, inode, open) before 6.8 and (file, open) after, and
+	// vfs_truncate (path, length) with more after it on some kernels: both are read
+	// for their first argument only.
+	{BornHookTouchOpen, "fentry_do_dentry_open", "do_dentry_open", 1, true},
+	{BornHookTouchTruncate, "fentry_vfs_truncate", "vfs_truncate", 1, true},
 }
 
 // bornKprobeTwins are the kprobe programs that replace a ledger hook's fentry
@@ -171,13 +196,15 @@ var bornTaintHooks = []bornTaintHook{
 // off. The nlink hooks are fexits (they read the count the helper stored) and
 // have no twin.
 var bornKprobeTwins = map[string]struct{ prog, target string }{
-	BornHookOpen:         {"kprobe_security_file_open", "security_file_open"},
-	BornHookPerm:         {"kprobe_security_file_permission", "security_file_permission"},
-	BornHookReceive:      {"kprobe_security_file_receive", "security_file_receive"},
-	BornHookTruncate:     {"kprobe_security_path_truncate", "security_path_truncate"},
-	BornHookFileTruncate: {"kprobe_security_file_truncate", "security_file_truncate"},
-	BornHookIoctl:        {"kprobe_security_file_ioctl", "security_file_ioctl"},
-	BornHookIoctlCompat:  {"kprobe_security_file_ioctl_compat", "security_file_ioctl_compat"},
+	BornHookOpen:          {"kprobe_security_file_open", "security_file_open"},
+	BornHookPerm:          {"kprobe_security_file_permission", "security_file_permission"},
+	BornHookReceive:       {"kprobe_security_file_receive", "security_file_receive"},
+	BornHookTruncate:      {"kprobe_security_path_truncate", "security_path_truncate"},
+	BornHookFileTruncate:  {"kprobe_security_file_truncate", "security_file_truncate"},
+	BornHookIoctl:         {"kprobe_security_file_ioctl", "security_file_ioctl"},
+	BornHookIoctlCompat:   {"kprobe_security_file_ioctl_compat", "security_file_ioctl_compat"},
+	BornHookTouchOpen:     {"kprobe_do_dentry_open", "do_dentry_open"},
+	BornHookTouchTruncate: {"kprobe_vfs_truncate", "vfs_truncate"},
 }
 
 // bornKprobeOnly are the programs only the kprobe twins use.
@@ -308,6 +335,17 @@ func bornPFIOWorker(kernelVersion uint32) uint32 {
 	return 0x20000000
 }
 
+// bornStackedABI is born_cfg's stacked_abi: 1 when do_dentry_open takes the
+// inode as an argument (3 parameters, before 6.8: a stacked filesystem's
+// backing-file open then names a different inode than the dentry's) or the
+// kernel's BTF cannot say, 0 when it takes two.
+func bornStackedABI(nargs int, known bool) uint32 {
+	if !known || nargs >= 3 {
+		return 1
+	}
+	return 0
+}
+
 func kernelVersionCode(major, minor, patch uint32) uint32 { return major<<16 | minor<<8 | patch }
 
 // WritersCaptureMode values.
@@ -369,6 +407,30 @@ type WritersCapture struct {
 	// the kernel reports its recursion misses and they are zero) and the
 	// object counts them, so MemoryCrossProcess is a measurement.
 	MemoryAccessObserved bool
+	// PreOverflow counts the toucher notes pre_open refused (born_stats.
+	// pre_overflow); PreCounted says the loaded object counts them at all, and
+	// so tracks touchers. Any overflow, or no count, makes every race unknown.
+	PreOverflow uint64
+	PreCounted  bool
+	// StackedTouch counts write opens of an overlayfs file on a kernel whose
+	// stacked (backing-file) open the touch hook cannot name
+	// (born_stats.stacked_touch): the open that takes the real inode's write
+	// count was not noted, so every race is unknown.
+	StackedTouch uint64
+	// StackedCounted: the loaded object counts them at all; without it the
+	// stacked opens were unmeasured and every race is unknown.
+	StackedCounted bool
+	// TouchObserved: both touch hooks (BornHookTouchOpen, BornHookTouchTruncate)
+	// attached, the kernel reports recursion misses and neither missed a run,
+	// so every task counted in an inode's i_writecount noted itself first.
+	// Without it a holder may have no note, and every race is unknown.
+	// TouchWhy is the first failing condition.
+	TouchObserved bool
+	TouchWhy      string
+	// Races and RaceObserved are RaceEvents's answer, set by the caller that
+	// reads them (Consumer.RaceEvents) once the tree is dead.
+	Races        []RaceEvent
+	RaceObserved bool
 }
 
 // pruneBornHooks deletes from spec each taint program whose target the kernel
@@ -385,7 +447,7 @@ func pruneBornHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, 
 		switch {
 		case !ok:
 			why[h.hook] = "kernel BTF has no function " + h.target
-		case n != h.nargs:
+		case n != h.nargs && !(h.atLeast && n > h.nargs):
 			why[h.hook] = fmt.Sprintf("kernel %s takes %d args, the program expects %d", h.target, n, h.nargs)
 		default:
 			continue
@@ -515,6 +577,7 @@ func (c *Consumer) WritersCapture() WritersCapture {
 	recvMisses, recvMeasured := w.HookMisses[BornHookReceive]
 	w.ReceiptsObserved = recvAttached && recvMeasured && w.MissesMeasured && recvMisses == 0 && w.ReceivedCounted
 	w.MemoryAccessObserved = vmMeasured && w.MissesMeasured && vmMisses == 0 && w.MemoryCrossCounted
+	w.TouchObserved, w.TouchWhy = c.touchObserved(w.MissesMeasured)
 	if vmMeasured {
 		w.HookMisses[BornHookVMAccess] = vmMisses
 	}
@@ -647,6 +710,12 @@ func decodeBornStats(b []byte, w *WritersCapture) error {
 	if len(b) >= 8*(bornStatsVMCrossIndex+1) {
 		w.MemoryCrossProcess, w.MemoryCrossCounted = binary.NativeEndian.Uint64(b[8*bornStatsVMCrossIndex:]), true
 	}
+	if len(b) >= 8*(bornStatsPreOverflowIndex+1) {
+		w.PreOverflow, w.PreCounted = binary.NativeEndian.Uint64(b[8*bornStatsPreOverflowIndex:]), true
+	}
+	if len(b) >= 8*(bornStatsStackedIndex+1) {
+		w.StackedTouch, w.StackedCounted = binary.NativeEndian.Uint64(b[8*bornStatsStackedIndex:]), true
+	}
 	return nil
 }
 
@@ -669,6 +738,12 @@ const bornStatsReceivedIndex = bornStatsFields + 2
 
 // bornStatsVMCrossIndex is struct born_stats's vm_cross, in u64 words.
 const bornStatsVMCrossIndex = bornStatsReceivedIndex + 1
+
+// bornStatsPreOverflowIndex is struct born_stats's pre_overflow, in u64 words.
+const bornStatsPreOverflowIndex = bornStatsVMCrossIndex + 1
+
+// bornStatsStackedIndex is struct born_stats's stacked_touch, in u64 words.
+const bornStatsStackedIndex = bornStatsPreOverflowIndex + 1
 
 // bornKey is struct born_key {u64 ino; u32 dev; u32 gen} with dev in the
 // kernel's s_dev encoding; dev is the stat encoding OpenatEvent.Dev carries.
@@ -716,4 +791,229 @@ func (c *Consumer) BornClean(dev, ino uint64, gen uint32) (present, clean bool, 
 		return false, false, err
 	}
 	return true, binary.NativeEndian.Uint32(val) == 0, nil
+}
+
+// Race events: who raced a birth the ledger tainted.
+//
+// raceTaints says how many births failed the birth test (another write
+// descriptor, or a non-empty file, at the creating open). An outside process
+// racing the build looks exactly like two build threads opening one cache file
+// together. The ledger therefore notes every task that is about to take write
+// access to a watched inode, BEFORE it takes it (the touch hooks: do_dentry_open
+// and vfs_truncate; born_on_touch in the C source), by whether the task was of
+// the build's fork lineage: in the pre_open map while the inode has no entry,
+// in the entry's post_* bytes after. Every task counted in i_writecount thus
+// has a note by the time it is counted, whatever it has or has not run since,
+// and a raced entry says: every toucher was in the build (RacersBuild), some
+// outside task touched it (RacersOutside), or the record cannot say
+// (RacersUnknown: no lineage toucher seen, a cause that is not a race, a note
+// lost, or a touch hook that did not run on every call). Only RacersBuild is a
+// claim; the others are refusals. Nothing here reads a clock.
+
+// Racers values (RaceEvent.Racers; the raceEvents entry of
+// diagnostics.capture.writers).
+const (
+	RacersBuild   = "build"
+	RacersOutside = "outside"
+	RacersUnknown = "unknown"
+)
+
+// maxRaceEvents bounds the events kept. More races than this leave the events
+// unobserved: the trace carries raceTaints and no events, which places nothing.
+const maxRaceEvents = 4096
+
+// RaceEvent is one raced birth: the inode under the ledger's key (Gen is 0 for
+// a key without a generation, ext2/3/4) and who raced it. Dev is stat(2)'s
+// encoding, as OpenatEvent.Dev.
+type RaceEvent struct {
+	Dev, Ino uint64
+	Gen      uint32
+	Racers   string
+}
+
+// bornVal is struct born_val's layout (openat_kprobe.bpf.c): taint u32, dead
+// and pending u16, then the race bytes.
+const (
+	bornValRaced   = 8
+	bornValPreLin  = 9
+	bornValPreOut  = 10
+	bornValPostLin = 11
+	bornValPostOut = 12
+	bornValOther   = 13
+	bornValDied    = 14
+	bornValSize    = 16
+)
+
+// raceVerdictOf is the verdict on one ledger entry's value, "" when the entry
+// is not a raced birth. lost: some toucher may have no note (a note was
+// refused, a touch hook did not run on every call, or the object cannot say),
+// so a build-only answer cannot be given. An outside toucher that was noted is
+// outside whatever else was lost. The creating open is not a toucher (it is the
+// birth), so a raced birth with no other toucher noted is unexplained and
+// unknown.
+func raceVerdictOf(val []byte, lost bool) string {
+	if len(val) < bornValSize || val[bornValRaced] == 0 {
+		return ""
+	}
+	switch {
+	case val[bornValDied] != 0:
+		// An inode number that died during the trace (ext2/3/4 hand it to the
+		// next file): the bytes may be an earlier inode's, so whose touch it
+		// is cannot be told, an outside one included.
+		return RacersUnknown
+	case val[bornValPreOut] != 0 || val[bornValPostOut] != 0:
+		return RacersOutside
+	case lost || val[bornValOther] != 0:
+		return RacersUnknown
+	case val[bornValPreLin] != 0 || val[bornValPostLin] != 0:
+		return RacersBuild
+	}
+	return RacersUnknown
+}
+
+// raceEventsTrusted: the ledger was healthy. Without it there are no events.
+func raceEventsTrusted(w WritersCapture) bool {
+	return w.Mode == WritersModeBornLedger
+}
+
+// raceNotesLost: any holder of write access may be missing from the notes.
+func raceNotesLost(w WritersCapture) bool {
+	return !w.TouchObserved || !w.PreCounted || w.PreOverflow > 0 || !w.StackedCounted || w.StackedTouch > 0
+}
+
+// RaceEvents reads the raced births of the ledger, sorted by inode, once the
+// tree is dead (call with the WritersCapture taken at the same point). observed
+// is false when they cannot be trusted: the ledger is off, the map cannot be
+// read, or there are more than maxRaceEvents. When the notes cannot be trusted
+// (raceNotesLost) the events are still all there, each at most outside or
+// unknown.
+func (c *Consumer) RaceEvents(w WritersCapture) (events []RaceEvent, observed bool) {
+	if c == nil || c.born == nil || c.closing.Load() || !raceEventsTrusted(w) {
+		return nil, false
+	}
+	if c.born.KeySize() != 16 || c.born.ValueSize() < bornValSize {
+		return nil, false
+	}
+	if w.RaceTaint == 0 {
+		// No birth raced: the map, which can hold every file the build
+		// created, need not be scanned.
+		return nil, true
+	}
+	it := c.born.Iterate()
+	key := make([]byte, c.born.KeySize())
+	val := make([]byte, c.born.ValueSize())
+	return raceEventsFrom(w, func() ([]byte, []byte, bool) {
+		if !it.Next(&key, &val) {
+			return nil, nil, false
+		}
+		return key, val, true
+	}, it.Err)
+}
+
+// raceEventsFrom turns the ledger entries next yields into race events: sorted,
+// and observed only when the map was read in full, the list is no longer than
+// maxRaceEvents and it has exactly one event per birth the ledger counted
+// (RaceTaint; a number that came back has one event per birth, the same key
+// each time), so the signed list claims nothing it does not account for.
+func raceEventsFrom(w WritersCapture, next func() (key, val []byte, ok bool), errf func() error) ([]RaceEvent, bool) {
+	lost := raceNotesLost(w)
+	var events []RaceEvent
+	for {
+		key, val, ok := next()
+		if !ok {
+			break
+		}
+		verdict := raceVerdictOf(val, lost)
+		if verdict == "" {
+			continue
+		}
+		// An entry's raced byte counts the births of its key that raced: an
+		// ext2/3/4 number comes back as another file, and each birth was
+		// counted in RaceTaint, so each is an event (the key says which inode
+		// number, and a key that came back is unknown). A byte at its ceiling
+		// stopped counting, and the events then fall short of RaceTaint.
+		for n := 0; n < int(val[bornValRaced]); n++ {
+			if len(events) >= maxRaceEvents {
+				return nil, false
+			}
+			events = append(events, RaceEvent{
+				Dev: userDev(binary.NativeEndian.Uint32(key[8:])), Ino: binary.NativeEndian.Uint64(key[0:]),
+				Gen: binary.NativeEndian.Uint32(key[12:]), Racers: verdict,
+			})
+		}
+	}
+	if errf() != nil || uint64(len(events)) != w.RaceTaint {
+		return nil, false
+	}
+	sort.Slice(events, func(i, j int) bool {
+		a, b := events[i], events[j]
+		if a.Dev != b.Dev {
+			return a.Dev < b.Dev
+		}
+		if a.Ino != b.Ino {
+			return a.Ino < b.Ino
+		}
+		return a.Gen < b.Gen
+	})
+	return events, true
+}
+
+// touchObserved says whether every touch hook ran on every call: both
+// attached, the kernel reports recursion misses (measured), and neither
+// missed a run (a kprobe also counts the hits another kprobe handler on its
+// CPU made it skip). The reason is the first failure.
+func (c *Consumer) touchObserved(measured bool) (bool, string) {
+	progs := make(map[string]bool, len(bornTouchHooks))
+	misses := make(map[string]uint64, len(bornTouchHooks))
+	detail := map[string]string{}
+	for _, h := range bornTouchHooks {
+		prog := c.bornProgs[h]
+		if prog == nil {
+			if why := c.bornWhy[h]; why != "" {
+				detail[h] = why
+			}
+			continue
+		}
+		progs[h] = true
+		st, err := prog.Stats()
+		if err != nil {
+			detail[h] = "stats: " + err.Error()
+			progs[h] = false
+			continue
+		}
+		n := st.RecursionMisses
+		if l, ok := c.bornKprobes[h]; ok {
+			missed, _, ok := linkMissed(l, probeMissedFromLinkInfo())
+			if !ok {
+				detail[h] = "the kprobe's missed count is not reported by this kernel"
+				progs[h] = false
+				continue
+			}
+			n += missed
+		}
+		misses[h] = n
+	}
+	return touchVerdict(progs, measured, misses, detail)
+}
+
+// touchVerdict is touchObserved's decision on what it read.
+func touchVerdict(attached map[string]bool, measured bool, misses map[string]uint64, detail map[string]string) (bool, string) {
+	for _, h := range bornTouchHooks {
+		if !attached[h] {
+			why := h + " not attached"
+			if d := detail[h]; d != "" {
+				why += ": " + d
+			}
+			return false, why
+		}
+	}
+	if !measured {
+		return false, "recursion_misses not reported by this kernel"
+	}
+	for _, h := range bornTouchHooks {
+		if n := misses[h]; n > 0 {
+			return false, fmt.Sprintf("%s missed %d runs", h, n)
+		}
+	}
+	return true, ""
 }
