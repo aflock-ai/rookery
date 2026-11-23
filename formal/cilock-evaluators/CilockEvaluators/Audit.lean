@@ -195,3 +195,8 @@ open CilockEvaluators
 #print axioms SubjectFrom.no_servedMain_needs_no_hook
 #print axioms SubjectFrom.served_asked_per_external
 #print axioms SubjectFrom.no_hook_versus_failed_hook
+#print axioms SubjectFrom.current_scans_the_push
+#print axioms SubjectFrom.current_sees_reverts
+#print axioms SubjectFrom.older_main_not_current
+#print axioms SubjectFrom.holds_admits_older_main
+#print axioms SubjectFrom.tip_target_never_wider

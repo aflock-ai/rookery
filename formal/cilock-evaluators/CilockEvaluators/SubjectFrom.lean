@@ -431,4 +431,66 @@ theorem no_hook_versus_failed_hook :
     verifyAll true false [plain (idx [goodBuild])] [⟨true, some trusted, 0, []⟩] = .result true := by
   decide
 
+/-! ## What a served answer must mean: current, not merely on main
+
+The engine hands the verifier the main a scan recorded and lets the rego read
+the answer; what the answer means is the verifier's. "On main" is not enough.
+Main is linear (squash merges), its commits numbered `0..tip`. The verified
+commit C contains main up to `b`, the commit the verifier admits it onto (the
+merge-base of C and the target, X), and no later main commit. A scan against
+main commit `s` diffs against merge-base(C, s), which on a line is `min b s`.
+
+A fix main made at `f ≤ b`, reverted by C, shows in that diff only when the
+diff base already has it: `f ≤ min b s`. Against an older main (`s < f`) the
+revert diffs clean, and a scan that ran against it never sees the module.
+A sound answer is `current` with a target `t ≥ b`: on main and containing
+`t`. Pushgate's (`mainHistory.ServedMain`, judge-api) takes `t` = main's tip,
+the only target it reads itself, and `tip_target_never_wider` shows that is
+never wider than the admission base. -/
+
+/-- The diff base of a scan against main commit `s`, for a commit admitted onto `b`. -/
+def scanBase (b s : Nat) : Nat := min b s
+
+/-- The rule #22425 shipped: the scan's main is on main. -/
+def holds (tip s : Nat) : Bool := decide (s ≤ tip)
+
+/-- The rule now: on main, and containing the target `t`. -/
+def current (tip t s : Nat) : Bool := decide (s ≤ tip) && decide (t ≤ s)
+
+/-- The scan sees C's revert of a fix main made at `f`. -/
+def seesRevert (b s f : Nat) : Bool := decide (f ≤ scanBase b s)
+
+/-- **A current main scans exactly the push.** With a target at or after the
+admission base, the scan's diff base is the admission base. -/
+theorem current_scans_the_push {tip b t s : Nat} (hb : b ≤ t) (h : current tip t s = true) :
+    scanBase b s = b := by
+  simp only [current, Bool.and_eq_true, decide_eq_true_eq] at h
+  simp only [scanBase]
+  omega
+
+/-- So it sees every revert of a fix the push's base contains. -/
+theorem current_sees_reverts {tip b t s f : Nat} (hb : b ≤ t) (hf : f ≤ b) (h : current tip t s = true) :
+    seesRevert b s f = true := by
+  simp only [seesRevert, current_scans_the_push hb h, decide_eq_true_eq]
+  exact hf
+
+/-- **The gap, closed.** A main older than the admission base is never current. -/
+theorem older_main_not_current {tip b t s : Nat} (hb : b ≤ t) (hs : s < b) :
+    current tip t s = false := by
+  simp only [current, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+  omega
+
+/-- **The gap, as shipped.** Main 0..5, a fix at 2, C admitted onto 3 reverts
+it, the scan ran against 1: on main, so "holds" admits it, and the revert
+diffs clean; "current" refuses it. -/
+theorem holds_admits_older_main :
+    holds 5 1 = true ∧ seesRevert 3 1 2 = false ∧ current 5 3 1 = false := by
+  decide
+
+/-- Main's tip as the target is never wider than the admission base. -/
+theorem tip_target_never_wider {tip b s : Nat} (hb : b ≤ tip) (h : current tip tip s = true) :
+    current tip b s = true := by
+  simp only [current, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+  omega
+
 end CilockEvaluators.SubjectFrom
