@@ -191,3 +191,7 @@ open CilockEvaluators
 #print axioms SubjectFrom.strict_beside_lenient
 #print axioms SubjectFrom.no_externals_keep_the_step
 #print axioms SubjectFrom.served_error_refuses
+#print axioms SubjectFrom.no_served_hook_refuses
+#print axioms SubjectFrom.no_servedMain_needs_no_hook
+#print axioms SubjectFrom.served_asked_per_external
+#print axioms SubjectFrom.no_hook_versus_failed_hook

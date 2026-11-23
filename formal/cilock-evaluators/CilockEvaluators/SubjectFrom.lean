@@ -20,6 +20,14 @@
   A question the engine cannot answer is a refusal, never a verdict: no
   reachability answer for the verify, a reachability error, or a source error.
 
+  The served-main question belongs to an external, not to a scan: each
+  external that declares `servedMain` names its own path in the collection,
+  so two externals on one step can ask about two different mains of the same
+  scan. A verify with no served-main hook refuses every external that declares
+  one, before anything is searched; a hook that errs refuses only where it was
+  asked, by an external that declares the path it erred on, for a collection
+  with a build left to ask about.
+
   Policies with no subjectFrom external are unchanged: `Gate.verify` is their
   model. Signatures, the producer index and the search enter as inputs, as
   in the rest of this package.
@@ -31,13 +39,14 @@ namespace CilockEvaluators.SubjectFrom
 step gate's verdict, `key` the 64-hex sha256 at the external's path (none:
 absent, malformed, or the attestor appears other than once). `ctx` names what
 the external's rego reads of it as input.collection: two collections with the
-same `ctx` look the same to the rego. `servedFailed`: the external declares
-servedMain and the verifier could not answer for this collection's main. -/
+same `ctx` look the same to the rego. `servedErrAt`: the servedMain paths
+(numbered) at which the verifier's answer for the main this collection
+records there errs. -/
 structure Coll where
   gate : Bool
   key : Option String
   ctx : Nat
-  servedFailed : Bool
+  servedErrAt : List Nat
   deriving DecidableEq, Repr
 
 /-- A candidate build found for a key. `verified`: the signature verified and
@@ -93,9 +102,18 @@ inductive Out where
 
 -- cite: attestation/policy/external_subject_from.go:342-398 sha256:1df4847107f83dfced389f9dc502a95df104ec44f710325d8079e8eca0ad1471
 -- cite: attestation/policy/external_subject_from.go:460-488 sha256:f297c97045d0c8c83a53a6175ee50c622055fe5d59af099717de953ab374ee63
-/-- applySubjectFrom for one passed collection. `search k` is the candidates
-the producer index and search return for `k` (none: a source error). -/
-def collOut (search : String → Option (List Build)) (c : Coll) : Out :=
+/-- Whether the served-main question an external asks of `c` errs: the
+external declares servedMain at path `p` (none: it declares none, and never
+asks) and the answer for the main `c` records there errs. -/
+def servedErrs (served : Option Nat) (c : Coll) : Bool :=
+  match served with
+  | none => false
+  | some p => c.servedErrAt.contains p
+
+/-- applySubjectFrom for one passed collection and one external. `search k`
+is the candidates the producer index and search return for `k` (none: a
+source error); `served` the external's servedMain path. -/
+def collOut (search : String → Option (List Build)) (served : Option Nat) (c : Coll) : Out :=
   match c.key with
   | none => .rejected
   | some k =>
@@ -104,7 +122,7 @@ def collOut (search : String → Option (List Build)) (c : Coll) : Out :=
     | some bs =>
       -- The verifier is asked about the main only when some build passed
       -- the checks that do not read the collection.
-      if c.servedFailed && bs.any (staticOk k) then .refused
+      if servedErrs served c && bs.any (staticOk k) then .refused
       else if bs.any (fun b => judge k c.ctx b == .refused) then .refused
       else if bs.any (fun b => judge k c.ctx b == .admitted) then .passed
       else .rejected
@@ -115,11 +133,15 @@ inductive Result where
   deriving DecidableEq, Repr
 
 /-- The step under the external: only collections the gate passed are held
-to it; a verify with no reachability answer refuses. -/
-def verify (hasReach : Bool) (search : String → Option (List Build)) (cs : List Coll) : Result :=
+to it. A verify with no reachability answer refuses, and so does one with no
+served-main hook when the external declares servedMain: both before any
+collection is judged. -/
+def verify (hasReach hasServed : Bool) (served : Option Nat) (search : String → Option (List Build))
+    (cs : List Coll) : Result :=
   if !hasReach then .refused
+  else if served.isSome && !hasServed then .refused
   else
-    let outs := (cs.filter (·.gate)).map (collOut search)
+    let outs := (cs.filter (·.gate)).map (collOut search served)
     if outs.any (· == .refused) then .refused
     else .result (outs.any (· == .passed))
 
@@ -164,11 +186,13 @@ theorem judge_admitted {k : String} {ctx : Nat} {b : Build} (h : judge k ctx b =
 
 /-- **sound.** A passing step has a collection the gate passed whose OWN key
 has a build admitted with the external's rego reading THAT collection. -/
-theorem sound (hasReach : Bool) (search : String → Option (List Build)) (cs : List Coll)
-    (h : verify hasReach search cs = .result true) :
+theorem sound (hasReach hasServed : Bool) (served : Option Nat) (search : String → Option (List Build))
+    (cs : List Coll) (h : verify hasReach hasServed served search cs = .result true) :
     ∃ c ∈ cs, c.gate = true ∧ ∃ k, c.key = some k ∧ ∃ bs, search k = some bs ∧
       ∃ b ∈ bs, judge k c.ctx b = .admitted := by
   unfold verify at h
+  split at h
+  · cases h
   split at h
   · cases h
   · simp only at h
@@ -197,17 +221,29 @@ theorem sound (hasReach : Bool) (search : String → Option (List Build)) (cs : 
               · cases hco
 
 /-- Without a reachability answer the external is never decided. -/
-theorem no_reach_refuses (search : String → Option (List Build)) (cs : List Coll) :
-    verify false search cs = .refused := by
+theorem no_reach_refuses (hasServed : Bool) (served : Option Nat) (search : String → Option (List Build))
+    (cs : List Coll) : verify false hasServed served search cs = .refused := by
+  simp [verify]
+
+/-- **No hook.** A verify with no served-main hook refuses an external that
+declares servedMain whatever the collections are, none included: it is
+refused before anything is searched, not when the question comes up. -/
+theorem no_served_hook_refuses (p : Nat) (search : String → Option (List Build)) (cs : List Coll) :
+    verify true false (some p) search cs = .refused := by
+  simp [verify]
+
+/-- An external that declares no servedMain never needs the hook. -/
+theorem no_servedMain_needs_no_hook (search : String → Option (List Build)) (cs : List Coll) :
+    verify true false none search cs = verify true true none search cs := by
   simp [verify]
 
 /-- A source error on a gated collection's key is a refusal. -/
-theorem source_error_refuses (search : String → Option (List Build)) (cs : List Coll)
+theorem source_error_refuses (served : Option Nat) (search : String → Option (List Build)) (cs : List Coll)
     (c : Coll) (k : String) (hc : c ∈ cs) (hg : c.gate = true) (hk : c.key = some k)
-    (hs : search k = none) : verify true search cs = .refused := by
+    (hs : search k = none) : verify true true served search cs = .refused := by
   unfold verify
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  have : ((cs.filter (·.gate)).map (collOut search)).any (· == .refused) = true := by
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_false]
+  have : ((cs.filter (·.gate)).map (collOut search served)).any (· == .refused) = true := by
     simp only [List.any_eq_true, List.mem_map, List.mem_filter, beq_iff_eq]
     exact ⟨.refused, ⟨c, ⟨hc, hg⟩, by simp [collOut, hk, hs]⟩, rfl⟩
   simp [this]
@@ -223,36 +259,36 @@ def goodBuild : Build := ⟨true, true, true, true, true, some trusted, true, []
 def idx (bs : List Build) : String → Option (List Build) :=
   fun k => if k = trusted then some bs else some []
 
-def clean : Coll := ⟨true, some cand, 0, false⟩
-def dirty : Coll := ⟨false, some trusted, 0, false⟩
+def clean : Coll := ⟨true, some cand, 0, []⟩
+def dirty : Coll := ⟨false, some trusted, 0, []⟩
 
 /-- **The mix.** A clean scan by the candidate's program beside a failing scan
 by the trusted one: the once-per-release reading passes it; per collection it
 fails. -/
 theorem naive_admits_mix : naive (idx [goodBuild]) [clean, dirty] = true := by decide
 
-theorem mix_refused : verify true (idx [goodBuild]) [clean, dirty] = .result false := by decide
+theorem mix_refused : verify true true none (idx [goodBuild]) [clean, dirty] = .result false := by decide
 
 /-- One good scan passes. -/
-theorem trusted_scan_passes : verify true (idx [goodBuild]) [⟨true, some trusted, 0, false⟩] = .result true := by
+theorem trusted_scan_passes : verify true true none (idx [goodBuild]) [⟨true, some trusted, 0, []⟩] = .result true := by
   decide
 
 /-- Each untrusted build, alone, leaves a trusted-looking scan rejected. -/
 theorem untrusted_builds_refused :
     -- signed by another key
-    verify true (idx [{ goodBuild with signerAllowed := false }]) [⟨true, some trusted, 0, false⟩] = .result false ∧
+    verify true true none (idx [{ goodBuild with signerAllowed := false }]) [⟨true, some trusted, 0, []⟩] = .result false ∧
     -- another workflow's collection
-    verify true (idx [{ goodBuild with named := false }]) [⟨true, some trusted, 0, false⟩] = .result false ∧
+    verify true true none (idx [{ goodBuild with named := false }]) [⟨true, some trusted, 0, []⟩] = .result false ∧
     -- the digest is an auxiliary product: `jade` records another digest
-    verify true (idx [{ goodBuild with product := some cand }]) [⟨true, some trusted, 0, false⟩] = .result false ∧
+    verify true true none (idx [{ goodBuild with product := some cand }]) [⟨true, some trusted, 0, []⟩] = .result false ∧
     -- the build's signed subject is another root
-    verify true (idx [{ goodBuild with verified := false }]) [⟨true, some trusted, 0, false⟩] = .result false ∧
+    verify true true none (idx [{ goodBuild with verified := false }]) [⟨true, some trusted, 0, []⟩] = .result false ∧
     -- a commit not reachable from main
-    verify true (idx [{ goodBuild with reachable := some false }]) [⟨true, some trusted, 0, false⟩] = .result false ∧
+    verify true true none (idx [{ goodBuild with reachable := some false }]) [⟨true, some trusted, 0, []⟩] = .result false ∧
     -- the reachability question erred: refused, not failed
-    verify true (idx [{ goodBuild with reachable := none }]) [⟨true, some trusted, 0, false⟩] = .refused ∧
+    verify true true none (idx [{ goodBuild with reachable := none }]) [⟨true, some trusted, 0, []⟩] = .refused ∧
     -- the build's detached product list could not be read: refused, not failed
-    verify true (idx [{ goodBuild with inventoryRead := false }]) [⟨true, some trusted, 0, false⟩] = .refused := by
+    verify true true none (idx [{ goodBuild with inventoryRead := false }]) [⟨true, some trusted, 0, []⟩] = .refused := by
   decide
 
 /-- **Rule 2 per collection.** The release's rego requires the collection it is
@@ -260,38 +296,47 @@ asked about to have a bound base (ctx 2: bound, ctx 1: not). A trusted scan
 with an unbound base beside a bound scan with no build fails: the rego reads
 the trusted scan, not the bound one. -/
 def needsBound : Build := { goodBuild with regoDenies := [1] }
-def trustedUnbound : Coll := ⟨true, some trusted, 1, false⟩
-def boundUntrusted : Coll := ⟨true, some cand, 2, false⟩
+def trustedUnbound : Coll := ⟨true, some trusted, 1, []⟩
+def boundUntrusted : Coll := ⟨true, some cand, 2, []⟩
 
 theorem rule2_mix_refused :
-    verify true (idx [needsBound]) [trustedUnbound, boundUntrusted] = .result false ∧
-    verify true (idx [needsBound]) [⟨true, some trusted, 2, false⟩] = .result true := by
+    verify true true none (idx [needsBound]) [trustedUnbound, boundUntrusted] = .result false ∧
+    verify true true none (idx [needsBound]) [⟨true, some trusted, 2, []⟩] = .result true := by
   decide
 
 /-! ## Several externals on one step -/
 
 -- cite: attestation/policy/external_subject_from.go:260-304 sha256:3df8c303fc5d25bd344b6eaf6dad8a91994d6e4af224d1da5399b5c269c45166
 -- cite: attestation/policy/external_subject_from.go:309-330 sha256:93377ac37030b35bfb0dd97a080b57020428abf57fa7e4aa6405120bb30bd6ba
+/-- One subjectFrom external on the step: its candidate search and the
+servedMain path it declares (none: it declares none). -/
+structure Ext where
+  search : String → Option (List Build)
+  served : Option Nat
+
 /-- Every subjectFrom external on a step judges the collections the steps
-left; a collection stays only if each admits it (applySubjectFrom). -/
-def collOutAll (es : List (String → Option (List Build))) (c : Coll) : Out :=
-  let outs := es.map fun s => collOut s c
+left; a collection stays only if each admits it (applySubjectFrom). Each asks
+its own served-main question, at its own path. -/
+def collOutAll (es : List Ext) (c : Coll) : Out :=
+  let outs := es.map fun e => collOut e.search e.served c
   if outs.any (· == .refused) then .refused
   else if outs.all (· == .passed) then .passed
   else .rejected
 
-def verifyAll (hasReach : Bool) (es : List (String → Option (List Build))) (cs : List Coll) : Result :=
-  -- With no subjectFrom external the reachability answer is never asked for.
+def verifyAll (hasReach hasServed : Bool) (es : List Ext) (cs : List Coll) : Result :=
+  -- With no subjectFrom external the reachability answer is never asked for,
+  -- and the served-main hook only by an external that declares servedMain.
   if !hasReach && !es.isEmpty then .refused
+  else if !hasServed && es.any (·.served.isSome) then .refused
   else
     let outs := (cs.filter (·.gate)).map (collOutAll es)
     if outs.any (· == .refused) then .refused
     else .result (outs.any (· == .passed))
 
-theorem collOutAll_congr {es₁ es₂ : List (String → Option (List Build))}
+theorem collOutAll_congr {es₁ es₂ : List Ext}
     (h : ∀ e, e ∈ es₁ ↔ e ∈ es₂) (c : Coll) : collOutAll es₁ c = collOutAll es₂ c := by
   have hany : ∀ p : Out → Bool,
-      (es₁.map fun s => collOut s c).any p = (es₂.map fun s => collOut s c).any p := by
+      (es₁.map fun e => collOut e.search e.served c).any p = (es₂.map fun e => collOut e.search e.served c).any p := by
     intro p
     apply Bool.eq_iff_iff.mpr
     simp only [List.any_eq_true, List.mem_map]
@@ -299,7 +344,7 @@ theorem collOutAll_congr {es₁ es₂ : List (String → Option (List Build))}
     · rintro ⟨o, ⟨s, hs, rfl⟩, ho⟩; exact ⟨_, ⟨s, (h s).1 hs, rfl⟩, ho⟩
     · rintro ⟨o, ⟨s, hs, rfl⟩, ho⟩; exact ⟨_, ⟨s, (h s).2 hs, rfl⟩, ho⟩
   have hall : ∀ p : Out → Bool,
-      (es₁.map fun s => collOut s c).all p = (es₂.map fun s => collOut s c).all p := by
+      (es₁.map fun e => collOut e.search e.served c).all p = (es₂.map fun e => collOut e.search e.served c).all p := by
     intro p
     apply Bool.eq_iff_iff.mpr
     simp only [List.all_eq_true, List.mem_map]
@@ -310,9 +355,9 @@ theorem collOutAll_congr {es₁ es₂ : List (String → Option (List Build))}
 
 /-- **Name-order independence.** The verdict depends on which externals hold
 the step, never on the order they are named in. -/
-theorem verifyAll_order (hasReach : Bool) {es₁ es₂ : List (String → Option (List Build))}
+theorem verifyAll_order (hasReach hasServed : Bool) {es₁ es₂ : List Ext}
     (h : ∀ e, e ∈ es₁ ↔ e ∈ es₂) (cs : List Coll) :
-    verifyAll hasReach es₁ cs = verifyAll hasReach es₂ cs := by
+    verifyAll hasReach hasServed es₁ cs = verifyAll hasReach hasServed es₂ cs := by
   have : collOutAll es₁ = collOutAll es₂ := funext (collOutAll_congr h)
   have he : es₁.isEmpty = es₂.isEmpty := by
     cases es₁ with
@@ -324,26 +369,66 @@ theorem verifyAll_order (hasReach : Bool) {es₁ es₂ : List (String → Option
       cases es₂ with
       | nil => exact absurd ((h e).1 List.mem_cons_self) (by simp)
       | cons _ _ => rfl
-  simp only [verifyAll, this, he]
+  have hs : es₁.any (·.served.isSome) = es₂.any (·.served.isSome) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [List.any_eq_true]
+    constructor
+    · rintro ⟨e, he, hx⟩; exact ⟨e, (h e).1 he, hx⟩
+    · rintro ⟨e, he, hx⟩; exact ⟨e, (h e).2 he, hx⟩
+  simp only [verifyAll, this, he, hs]
+
+/-- An external with no servedMain. -/
+def plain (search : String → Option (List Build)) : Ext := ⟨search, none⟩
 
 /-- A collection one external rejects is rejected, whichever external comes
 first: the strict one denies unbound bases, the lenient one does not. -/
 theorem strict_beside_lenient :
-    verifyAll true [idx [needsBound], idx [goodBuild]] [trustedUnbound] = .result false ∧
-    verifyAll true [idx [goodBuild], idx [needsBound]] [trustedUnbound] = .result false := by
+    verifyAll true true [plain (idx [needsBound]), plain (idx [goodBuild])] [trustedUnbound] = .result false ∧
+    verifyAll true true [plain (idx [goodBuild]), plain (idx [needsBound])] [trustedUnbound] = .result false := by
   decide
 
 /-- With no subjectFrom external the step is what the steps left, whatever
-the reachability answer. -/
-theorem no_externals_keep_the_step (hasReach : Bool) (cs : List Coll) :
-    verifyAll hasReach [] cs = .result (cs.any (·.gate)) := by
-  cases hasReach <;> simp [verifyAll, collOutAll, List.any_map, Function.comp_def, List.any_filter]
+the reachability and served-main answers. -/
+theorem no_externals_keep_the_step (hasReach hasServed : Bool) (cs : List Coll) :
+    verifyAll hasReach hasServed [] cs = .result (cs.any (·.gate)) := by
+  cases hasReach <;> cases hasServed <;>
+    simp [verifyAll, collOutAll, List.any_map, Function.comp_def, List.any_filter]
 
-/-- A served-main question the verifier could not answer is a refusal. -/
+/-! ## The served-main question: asked per external, refused two ways -/
+
+-- cite: attestation/policy/external_subject_from.go:460-488 sha256:f297c97045d0c8c83a53a6175ee50c622055fe5d59af099717de953ab374ee63
+/-- **Hook failed.** The verifier could not answer for the main an external
+reads at its path: a refusal, but only when that external asks it, for a
+collection with a build left to ask about. -/
 theorem served_error_refuses :
-    verify true (idx [goodBuild]) [⟨true, some trusted, 0, true⟩] = .refused ∧
+    verify true true (some 0) (idx [goodBuild]) [⟨true, some trusted, 0, [0]⟩] = .refused ∧
     -- with no build left to ask about, the scan is rejected, not refused
-    verify true (idx [{ goodBuild with signerAllowed := false }]) [⟨true, some trusted, 0, true⟩] = .result false := by
+    verify true true (some 0) (idx [{ goodBuild with signerAllowed := false }]) [⟨true, some trusted, 0, [0]⟩] =
+      .result false ∧
+    -- an external that declares no servedMain never asks, so cannot be refused by it
+    verify true true none (idx [goodBuild]) [⟨true, some trusted, 0, [0]⟩] = .result true ∧
+    -- the answer errs only for the main at another path: this external is not refused
+    verify true true (some 0) (idx [goodBuild]) [⟨true, some trusted, 0, [1]⟩] = .result true := by
+  decide
+
+/-- **Per external, not per scan.** Two externals on one step read the scan's
+main at two paths. The answer errs for the main at path 1 only: the external
+that reads path 1 refuses, whichever comes first; with only the external that
+reads path 0, or one that reads none, the scan is decided. -/
+theorem served_asked_per_external :
+    verifyAll true true [⟨idx [goodBuild], some 0⟩, ⟨idx [goodBuild], some 1⟩] [⟨true, some trusted, 0, [1]⟩] = .refused ∧
+    verifyAll true true [⟨idx [goodBuild], some 1⟩, ⟨idx [goodBuild], some 0⟩] [⟨true, some trusted, 0, [1]⟩] = .refused ∧
+    verifyAll true true [⟨idx [goodBuild], some 0⟩, plain (idx [goodBuild])] [⟨true, some trusted, 0, [1]⟩] = .result true := by
+  decide
+
+/-- **No hook is not a failed hook.** Without a served-main hook, a step one
+of whose externals declares servedMain is refused even with no collection to
+ask about, where a hook that errs refuses nothing that was never asked; a step
+whose externals declare none is decided without it. -/
+theorem no_hook_versus_failed_hook :
+    verifyAll true false [⟨idx [goodBuild], some 0⟩, plain (idx [goodBuild])] [] = .refused ∧
+    verifyAll true true [⟨idx [goodBuild], some 0⟩, plain (idx [goodBuild])] [] = .result false ∧
+    verifyAll true false [plain (idx [goodBuild])] [⟨true, some trusted, 0, []⟩] = .result true := by
   decide
 
 end CilockEvaluators.SubjectFrom

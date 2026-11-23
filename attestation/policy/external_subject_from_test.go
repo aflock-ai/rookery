@@ -124,8 +124,10 @@ type sfRun struct {
 	noReach   bool
 	served    map[string]bool
 	servedErr error
-	noServed  bool
-	lie       *lyingFinder
+	// servedErrFor, when it names a sha, is the hook's error for that sha
+	servedErrFor map[string]error
+	noServed     bool
+	lie          *lyingFinder
 	// extra verifiers the source accepts signatures from (not functionaries)
 	extra []*invFixture
 	// buildRego replaces the external's rego
@@ -154,6 +156,9 @@ func sfVerify(t *testing.T, scanner, builder *invFixture, r sfRun) (bool, map[st
 	opts := []VerifyOption{WithVerifiedSource(src), WithSubjectDigests([]string{sfCommit})}
 	if !r.noServed {
 		opts = append(opts, WithServedMain(func(_ context.Context, sha string) (bool, error) {
+			if err, ok := r.servedErrFor[sha]; ok {
+				return false, err
+			}
 			return r.served[sha], r.servedErr
 		}))
 	}
@@ -555,4 +560,76 @@ func TestSubjectFromServedMainValidate(t *testing.T) {
 			assert.Contains(t, err.Error(), "servedMain")
 		})
 	}
+}
+
+// sfScanMains is a scan whose run records two mains, at scope.main and
+// scope.other.
+func sfScanMains(t *testing.T, f *invFixture, ref, main, other string) source.CollectionEnvelope {
+	t.Helper()
+	body := fmt.Sprintf(`{"exitcode":0,"scope":{"main":%q,"other":%q},"program":{"digest":{"sha256":%q}}}`, main, other, sfTrusted)
+	return invCollection(t, f, ref, "scan", []string{sfCommit}, map[string]string{sfRunType: body}, nil)
+}
+
+// The served-main question belongs to the external that declares it, at its
+// own path: two externals on one step read two mains of the same scan, and a
+// hook that cannot answer for one of them refuses only through the external
+// that reads it (SubjectFrom.lean, served_asked_per_external).
+func TestSubjectFromServedMainIsAskedPerExternal(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	corpus := []source.CollectionEnvelope{sfScanMains(t, scanner, "scan-1", sfServedMain, sfStaleMain),
+		sfBuild(t, builder, "build-1", sfBuildName, sfRoot, sfMain, map[string]string{"jade": sfTrusted})}
+	second := func(path string) func(*Policy) {
+		return func(p *Policy) {
+			sfServedPolicy(p)
+			ext := p.ExternalAttestations["main-build"]
+			sf := *ext.SubjectFrom
+			sf.ServedMain = nil
+			ext.RegoPolicies = nil
+			if path != "" {
+				sf.ServedMain = &EvidencePath{Attestation: sfRunType, Path: path}
+				ext.RegoPolicies = sfServedRego
+			}
+			ext.Name, ext.SubjectFrom = "second-build", &sf
+			p.ExternalAttestations["second-build"] = ext
+		}
+	}
+	run := func(path, erring string) (bool, error) {
+		pass, _, _, err := sfVerify(t, scanner, builder, sfRun{corpus: corpus, edit: second(path),
+			served: map[string]bool{sfServedMain: true, sfStaleMain: true}, servedErrFor: map[string]error{erring: errors.New("cannot read")},
+			reachable: map[string]bool{sfMain: true}})
+		return pass, err
+	}
+	// main-build reads scope.main (sfServedMain); second-build reads path.
+	for name, erring := range map[string]string{"second-build's main errs": sfStaleMain, "main-build's main errs": sfServedMain} {
+		_, err := run("scope.other", erring)
+		require.Error(t, err, name)
+		assert.True(t, errors.Is(err, ErrEvidenceUnavailable), "%s: %v", name, err)
+	}
+	pass, err := run("", sfStaleMain)
+	require.NoError(t, err, "an external that declares no servedMain never asks")
+	assert.True(t, pass)
+	pass, err = run("scope.main", sfStaleMain)
+	require.NoError(t, err, "neither external reads the main the hook cannot answer for")
+	assert.True(t, pass)
+}
+
+// No served-main hook is not a failed hook. With none, an external that
+// declares servedMain is refused before anything is searched, even for a scan
+// no build could admit; a hook that errs is asked only about a scan with a
+// build left, so the same scan is rejected, not refused
+// (SubjectFrom.lean, no_hook_versus_failed_hook).
+func TestSubjectFromNoServedHookIsNotAFailedHook(t *testing.T) {
+	scanner, builder := newInvFixture(t), newInvFixture(t)
+	corpus := []source.CollectionEnvelope{sfScanMain(t, scanner, "scan-1", sfServedMain)}
+	_, _, _, err := sfVerify(t, scanner, builder, sfRun{corpus: corpus, edit: sfServedPolicy, noServed: true,
+		reachable: map[string]bool{sfMain: true}})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrEvidenceUnavailable), "%v", err)
+	pass, _, _, err := sfVerify(t, scanner, builder, sfRun{corpus: corpus, edit: sfServedPolicy,
+		servedErr: errors.New("ledger down"), reachable: map[string]bool{sfMain: true}})
+	require.NoError(t, err)
+	assert.False(t, pass)
+	pass, _, _, err = sfVerify(t, scanner, builder, sfRun{corpus: corpus, noServed: true, reachable: map[string]bool{sfMain: true}})
+	require.NoError(t, err, "an external with no servedMain needs no hook")
+	assert.False(t, pass)
 }
