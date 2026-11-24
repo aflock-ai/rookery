@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -63,6 +64,12 @@ const (
 	// v0.1 too (the result without the two fields), or a later v0.2 rejection
 	// would be invisible to that gate beside an earlier v0.1 approval.
 	TypeV02 = "https://aflock.ai/attestations/code-review/v0.2"
+	// TypeV03 is v0.2 plus the files the runner left out of the reviewed diff
+	// (Excluded): generated files a staleness gate re-derives. A result is
+	// signed as v0.3 only when it lists one, and the same dual-signing rule as
+	// v0.2 holds: while an older gate is bound, the runner signs the review
+	// under that gate's type too, without the newer fields.
+	TypeV03 = "https://aflock.ai/attestations/code-review/v0.3"
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -85,6 +92,8 @@ var (
 
 	shaRe    = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	digestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// zeroBlob is git's object id for a side that has no file.
+	zeroBlob = strings.Repeat("0", 40)
 )
 
 // Config is the reviewer configuration the round ran under.
@@ -161,6 +170,14 @@ type NeedsHuman struct {
 	Reason   string `json:"reason"`
 }
 
+// Excluded is one file the runner left out of the diff the reviewer read, with
+// the blob the head holds at Path (zeroBlob when the head deleted it), so the
+// claim names the exact bytes that landed unreviewed, not only a path.
+type Excluded struct {
+	Path string `json:"path"`
+	Blob string `json:"blob"`
+}
+
 // approvalKey is the top-level member that marks a result as a person's approval.
 const approvalKey = "approval"
 
@@ -174,6 +191,7 @@ const (
 type Attestor struct {
 	resultFlag string
 	v02        bool
+	v03        bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -200,6 +218,10 @@ type Attestor struct {
 	// or neither; a person's approval may carry Authors, never NeedsHuman.
 	Authors    []Author    `json:"authors,omitempty"`
 	NeedsHuman *NeedsHuman `json:"needsHuman,omitempty"`
+	// Excluded is v0.3's (TypeV03): every file of base..head the reviewer was
+	// not shown. Absent means the reviewer read the whole diff; present, it
+	// lists at least one file. A person's approval never carries it.
+	Excluded []Excluded `json:"excluded,omitempty"`
 	// TimeVerified is FinishedAt as RFC 3339: the signed time a gate orders
 	// attestations for one head by (the newest decides; attestation/policy
 	// external_latest.go reads predicate.timeVerified). It is derived from
@@ -216,6 +238,11 @@ type Option func(*Attestor)
 // gate is bound (code-review-predicate-v02.md, rollout).
 func WithV02() Option { return func(a *Attestor) { a.v02 = true } }
 
+// WithV03 lets a result carry v0.3's excluded list and be signed as TypeV03.
+// Off by default for the reason WithV02 is: a v0.3 statement is invisible to a
+// gate bound to an older type.
+func WithV03() Option { return func(a *Attestor) { a.v03 = true } }
+
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
 
@@ -230,6 +257,7 @@ func New(opts ...Option) *Attestor {
 func init() {
 	detection.Register(Name, detectorYAML)
 	defer attestation.RegisterLegacyAlias(TypeV02, Type)
+	defer attestation.RegisterLegacyAlias(TypeV03, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -259,15 +287,32 @@ func init() {
 				return att, nil
 			},
 		),
+		registry.BoolConfigOption(
+			"v03",
+			"Allow a result carrying predicate v0.3's excluded list, signed as "+TypeV03+". Only where the runner also signs the review under the bound gate's type.",
+			false,
+			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.v03 = val
+				return att, nil
+			},
+		),
 	)
 }
 
 func (a *Attestor) Name() string { return Name }
 
-// Type is v0.2 for a result that carries v0.2's fields, v0.1 otherwise.
+// Type is v0.3 for a result that lists excluded files, v0.2 for one that
+// carries v0.2's fields, v0.1 otherwise.
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
+	if a.Excluded != nil {
+		return TypeV03
+	}
 	if a.Authors != nil || a.NeedsHuman != nil {
 		return TypeV02
 	}
@@ -321,10 +366,13 @@ func (a *Attestor) Load(raw []byte) error {
 	if err := a.workerV02(raw, &r); err != nil {
 		return err
 	}
+	if err := a.workerV03(raw, &r); err != nil {
+		return err
+	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02 := a.resultFlag, a.v02
+	flag, v02, v03 := a.resultFlag, a.v02, a.v03
 	*a = r
-	a.resultFlag, a.v02 = flag, v02
+	a.resultFlag, a.v02, a.v03 = flag, v02, v03
 	return nil
 }
 
@@ -376,9 +424,9 @@ func (a *Attestor) loadApproval(raw []byte) error {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02 := a.resultFlag, a.v02
+	flag, v02, v03 := a.resultFlag, a.v02, a.v03
 	*a = r
-	a.resultFlag, a.v02 = flag, v02
+	a.resultFlag, a.v02, a.v03 = flag, v02, v03
 	return nil
 }
 
@@ -477,6 +525,58 @@ func (a *Attestor) workerV02(raw []byte, r *Attestor) error {
 		}
 	}
 	return r.v02Shape()
+}
+
+// workerV03 is a worker result's v0.3 check: an excluded list given as null
+// would decode as absent and select an older type, v0.3 must be enabled, and
+// the list must name at least one file, each once, by a clean repository path
+// and the 40-hex blob the head holds there.
+func (a *Attestor) workerV03(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "excluded"); err != nil {
+		return err
+	}
+	if r.Excluded == nil {
+		return nil
+	}
+	if !a.v03 {
+		return errors.New("excluded is a v0.3 field; v0.3 is not enabled (--attestor-code-review-v03)")
+	}
+	if len(r.Excluded) == 0 {
+		return errors.New("excluded is empty: omit it when the reviewer read the whole diff")
+	}
+	seen := make(map[string]bool, len(r.Excluded))
+	for i, e := range r.Excluded {
+		if !cleanRepoPath(e.Path) {
+			return fmt.Errorf("excluded[%d].path %q is not a clean path inside the repository", i, e.Path)
+		}
+		if seen[e.Path] {
+			return fmt.Errorf("excluded[%d].path %q is listed twice", i, e.Path)
+		}
+		seen[e.Path] = true
+		if !shaRe.MatchString(e.Blob) {
+			return fmt.Errorf("excluded[%d].blob is not a 40-hex object id (%s for a file the head deleted)", i, zeroBlob)
+		}
+	}
+	return nil
+}
+
+// cleanRepoPath is a path as git names a tracked file: relative, already
+// clean, no parent or current element, no control character.
+func cleanRepoPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || path.Clean(p) != p {
+		return false
+	}
+	for _, el := range strings.Split(p, "/") {
+		if el == ".." || el == "." {
+			return false
+		}
+	}
+	for _, c := range p {
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // v02Shape checks v0.2's fields when present: a non-empty author set of known
