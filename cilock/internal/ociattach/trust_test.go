@@ -182,6 +182,30 @@ func TestCosignAttUnpinnedSignerUnderTheTrustedCADoesNotMakeAReplaceStale(t *tes
 	require.Equal(t, [][]byte{forged, mine}, layers, "the FAILED is written; the unpinned one is not ordered, so stays")
 }
 
+// With no trust, no attached VSA can make a --replace stale however it reads,
+// so a listed referrer whose manifest 404s (an overlapping --replace deleted
+// it between this one's listing and its fetch) is no reason to refuse. Before
+// the fix the newest of overlapping runs was refused this way and its verdict
+// never written (TestAttachReplaceOverlapNeverRemovesTheNewestVerdict).
+func TestAnAbsentReferrerManifestDoesNotRefuseWithoutTrust(t *testing.T) {
+	d := pushImage(t, true)
+	s := newSigner(t)
+	held := s.vsa(t, d, "FAILED")
+	_, err := Attach(d, held, false, Registry{})
+	require.NoError(t, err)
+	l, _, err := listReferrers(d, Registry{})
+	require.NoError(t, err)
+	require.Len(t, l, 1)
+	rt := blobGone{base: remote.DefaultTransport, suffix: "/manifests/" + l[0].Digest.String()}
+
+	passed := s.vsa(t, d, "PASSED")
+	_, err = Attach(d, passed, true, Registry{Transport: rt})
+	require.NoError(t, err, "with no trust nothing it could read would refuse it, so neither does a 404")
+	got, err := Fetch(d, bundletest.VSAType, Registry{})
+	require.NoError(t, err)
+	require.Contains(t, got, passed, "the PASSED is written")
+}
+
 // A listed referrer whose manifest 404s may be a newer FAILED the replica
 // that answered has not caught up with. A verdict that may admit is not
 // written beside it; a FAILED is, since refusing it could leave an older

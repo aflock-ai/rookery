@@ -157,6 +157,24 @@ func TestCosignAttForgedLaterVerdictDoesNotMakeAReplaceStale(t *testing.T) {
 	require.Equal(t, [][]byte{forged, mine}, layers, "the FAILED is written; the forged one is not ordered, so stays")
 }
 
+// With no trust an unreadable layer could not have refused the verdict had it
+// read, so it does not refuse it unread either (refuseStale, the referrers
+// sibling).
+func TestCosignAttUnreadableLayerDoesNotRefuseWithoutTrust(t *testing.T) {
+	d := pushImage(t, false)
+	s := newSigner(t)
+	held := indented(t, s.vsa(t, d, "FAILED"))
+	_, err := AttachCosignAtt(d, held, false, Registry{})
+	require.NoError(t, err)
+	rt := blobGone{base: remote.DefaultTransport, suffix: "/blobs/" + blob(held, dsseLayerType).digest.String()}
+
+	passed := indented(t, s.vsa(t, d, "PASSED"))
+	_, err = AttachCosignAtt(d, passed, true, Registry{Transport: rt})
+	require.NoError(t, err)
+	layers, _ := cosignLayers(t, d)
+	require.Equal(t, [][]byte{held, passed}, layers, "the PASSED is written and the unread layer stays")
+}
+
 // A layer --replace cannot read may be a newer FAILED: a verdict that may
 // admit is not written beside it, and a FAILED is.
 func TestCosignAttUnreadableLayerRefusesOnlyAVerdictThatMayAdmit(t *testing.T) {

@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/cilock/internal/ociattach"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,8 +55,15 @@ func TestAttachReplaceOverlapNeverRemovesTheNewestVerdict(t *testing.T) {
 			}(j)
 		}
 		wg.Wait()
-		for j, err := range errs {
-			require.NoError(t, err, "run %d writer %d", i, j)
+		// The newest verdict is never superseded, so its writer always confirms. An older writer can lose the
+		// race: a newer --replace prunes its referrer between its write and its read-back, and it then reports
+		// ErrNotConfirmed rather than success for a referrer that is gone (the contract
+		// TestConcurrentReplacesLeaveTheNewestAndFailTheOther pins in ociattach). Any other error is a failure.
+		require.NoError(t, errs[len(errs)-1], "run %d: the newest writer", i)
+		for j, err := range errs[:len(errs)-1] {
+			if err != nil {
+				require.ErrorIs(t, err, ociattach.ErrNotConfirmed, "run %d writer %d", i, j)
+			}
 		}
 
 		out := t.TempDir()

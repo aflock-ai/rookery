@@ -218,7 +218,16 @@ var ErrUnreadNewer = errors.New("--replace: an attached verdict could not be rea
 // say in the order. A concurrent newer write that lands after this check is
 // kept by prune, so the image then holds both and Kyverno denies on the newer
 // one if it fails.
+//
+// With no trust (reg.Trust.Empty), no referrer can supersede mine however it
+// reads, so an unreadable one is no reason to refuse either. Refusing then
+// failed the newest of overlapping --replace runs whenever an older run
+// deleted a referrer between this listing and its fetch (the 404 above), and
+// the newest verdict was never written.
 func refuseStale(d name.Digest, own v1.Hash, mine verdictTime, predicateType string, mayAdmit bool, reg Registry) error {
+	if reg.Trust.Empty() {
+		return nil
+	}
 	listed, _, err := listReferrers(d, reg) // uncapped, as admit reads it: a replace past the cap must still run
 	if err != nil {
 		return err

@@ -201,7 +201,9 @@ func AttachCosignAtt(d name.Digest, raw []byte, replace bool, reg Registry) (v1.
 	if newer {
 		return v1.Hash{}, fmt.Errorf("%w: %s already holds a VSA signed after this one", ErrStaleVerdict, attTag(d))
 	}
-	if unread != nil && rawMayAdmit(raw) {
+	// With no trust nothing unread could have been a newer verdict that
+	// refuses this one (refuseStale says why), so it refuses nothing either.
+	if unread != nil && !reg.Trust.Empty() && rawMayAdmit(raw) {
 		return v1.Hash{}, unread
 	}
 	// Only a DSSE layer is read back as an envelope, so the same bytes under
