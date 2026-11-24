@@ -43,3 +43,10 @@ func openForHashing(path string) (*os.File, error) {
 func bracketBefore(_ *os.File, settled os.FileInfo) (os.FileInfo, error) { return settled, nil }
 
 func statForBracket(f *os.File) (os.FileInfo, error) { return f.Stat() }
+
+// openForHashingNoFollow is openForHashing with the final component not followed: a
+// symlink there fails the open with ELOOP instead of reaching its target.
+func openForHashingNoFollow(path string) (*os.File, error) {
+	pathResolutions.Add(1)
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0) //nolint:gosec // G304: hashing a path the tracee named is this attestor's whole job
+}

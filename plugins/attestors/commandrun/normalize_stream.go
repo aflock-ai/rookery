@@ -108,7 +108,7 @@ func streamNormalize(body []byte) (*streamed, bool) {
 			case ver.Meta.Version == "v0.2" && ver.Meta.WriteColumns == nil:
 				decodeOne = func(d *json.Decoder) (ProcessInfo, bool) {
 					var vp V02Process
-					if d.Decode(&vp) != nil || versionReadRefs(&vp, headOnly.Paths, headOnly.Digests) != nil {
+					if d.Decode(&vp) != nil || processRefs(&vp, headOnly.Paths, headOnly.Digests) != nil {
 						return ProcessInfo{}, false
 					}
 					opened += len(vp.OpenedFiles)
@@ -117,7 +117,7 @@ func streamNormalize(body []byte) (*streamed, bool) {
 			case ver.Meta.Version == traceBodyVersionV02 && slices.Equal(ver.Meta.WriteColumns, v02WriteColumns):
 				decodeOne = func(d *json.Decoder) (ProcessInfo, bool) {
 					var tproc V02TraceProcess
-					if d.Decode(&tproc) != nil || versionReadRefs(&tproc.V02Process, headOnly.Paths, headOnly.Digests) != nil {
+					if d.Decode(&tproc) != nil || processRefs(&tproc.V02Process, headOnly.Paths, headOnly.Digests) != nil {
 						return ProcessInfo{}, false
 					}
 					vp := tproc.V02Process

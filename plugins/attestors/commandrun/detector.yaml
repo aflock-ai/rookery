@@ -30,6 +30,15 @@ contract:
       record with a field it does not know; this attestor's own decoder (and an
       older rookery) skips unknown fields, so a verifier that must see both
       versions needs a pushpolicy reader at schema 8 or later.
+      pycSources ({pathId, pyPathId, magic, flags, srcMtime, srcSize, srcHash,
+      pycUnread, pycError, py, pyError, pyDigestId, pySize, pyMtime, pyAt}) and
+      pycSourcesOmitted (a count) are filled at Finalize from openedFiles: per
+      read of a __pycache__/<name>.<tag>[.opt-<1|2>].pyc, the PEP 552 header
+      of the bytes the build read (or pycUnread) and the sibling .py as found
+      at Finalize (pyAt "finalize"; or py absent/unread), at most 4,096 per
+      process (docs/design/planned/pyc-source-record.md). Observations only;
+      a verifier compares them. Additive on v0.2; pushpolicy reads them at
+      schema 9 or later.
       An openedFiles entry may carry dev and ino (additive on v0.2): the
       device and inode its digest was hashed from, as a pair or not at all,
       left off when either is 0 or above 2^53-1. pushpolicy's openedFiles

@@ -1132,7 +1132,13 @@ type ProcessInfo struct {
 	// rewritten bytes it then copies out (docs/design/planned/
 	// ebpf-unhashed-open-identity.md, step 2). Additive on v0.2.
 	VersionReads []VersionRead `json:"versionReads,omitempty"`
-	DirCreates   []DirCreate   `json:"dirCreates,omitempty"`
+	// PycSources are this process's reads of a cached .pyc, each with the
+	// header the build read and its sibling .py as found at Finalize;
+	// PycSourcesOmitted counts those past the cap (pycsources.go). Additive
+	// on v0.2.
+	PycSources        []PycSource `json:"pycSources,omitempty"`
+	PycSourcesOmitted int         `json:"pycSourcesOmitted,omitempty"`
+	DirCreates        []DirCreate `json:"dirCreates,omitempty"`
 	// WrittenDigests is not filled by any backend: the BPF write-tap that
 	// filled it was removed, and products now come from the recorded writes
 	// (FileOps.Writes), fanotify close-write and the path hash
@@ -3094,7 +3100,7 @@ func (rc *CommandRun) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return fmt.Errorf("command-run v0.2 unmarshal: %w", err)
 	}
-	if err := versionReadRefsOf(&p); err != nil {
+	if err := processRefsOf(&p); err != nil {
 		return fmt.Errorf("command-run v0.2 unmarshal: %w", err)
 	}
 	decoded := FromV02(&p)
@@ -3414,6 +3420,8 @@ func (rc *CommandRun) Finalize(ctx *attestation.AttestationContext) error {
 			log.Errorf("command-run: %v", serr)
 		}
 	}()
+	// Before the split above, so a split trace carries them too.
+	rc.recordPycSources(ctx)
 	if rc.Summary == nil {
 		return nil
 	}

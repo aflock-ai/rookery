@@ -207,7 +207,7 @@ func decodeTraceBody(body []byte) (*V02Predicate, error) {
 		if err := json.Unmarshal(body, &p); err != nil {
 			return nil, err
 		}
-		if err := versionReadRefsOf(&p); err != nil {
+		if err := processRefsOf(&p); err != nil {
 			return nil, err
 		}
 		return &p, nil

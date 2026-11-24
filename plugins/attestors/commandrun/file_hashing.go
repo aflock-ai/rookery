@@ -22,6 +22,7 @@ package commandrun
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync/atomic"
 
@@ -146,6 +147,13 @@ var pathResolutions atomic.Int64
 // it returns is the post-read fstat, which the bracket has just shown equal
 // to the pre-read one on every compared field, size included.
 func digestOpenFileStat(f *os.File, hashes []cryptoutil.DigestValue, duringRead func()) (cryptoutil.DigestSet, os.FileInfo, error) {
+	return digestOpenFileStatTap(f, hashes, duringRead, nil)
+}
+
+// digestOpenFileStatTap is digestOpenFileStat with every byte hashed also
+// written to tap (when not nil), so a caller that parses part of the file
+// parses the very bytes the digest covers, not a second read of them.
+func digestOpenFileStatTap(f *os.File, hashes []cryptoutil.DigestValue, duringRead func(), tap io.Writer) (cryptoutil.DigestSet, os.FileInfo, error) {
 	// Settle first: the bracket below can only show a write landing during
 	// the read if the file's ctime is already outside the coarse-clock
 	// window when the pre-read fstat is taken. See ebpf.SettleWindow.
@@ -174,7 +182,11 @@ func digestOpenFileStat(f *os.File, hashes []cryptoutil.DigestValue, duringRead 
 	if duringRead != nil {
 		duringRead()
 	}
-	d, err := cryptoutil.CalculateDigestSet(f, hashes)
+	var r io.Reader = f
+	if tap != nil {
+		r = io.TeeReader(f, tap)
+	}
+	d, err := cryptoutil.CalculateDigestSet(r, hashes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hash: %w", err)
 	}

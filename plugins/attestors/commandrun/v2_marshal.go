@@ -237,37 +237,65 @@ func representable(n uint64) uint64 {
 	return n
 }
 
-// versionReadObject reads one entry's members in order, refusing a key not
-// spelled exactly as versionReadFields names it or given twice: a decode into
-// a map keeps the last of two digestIds silently (Codex on #21012).
-func versionReadObject(b []byte) (map[string]json.RawMessage, error) {
+// strictObject reads one JSON object's members in order, refusing a key not
+// spelled exactly as fields names it or given twice: a decode into a map
+// keeps the last of two digestIds silently, and encoding/json folds case
+// (Codex on #21012). what names the object in an error.
+func strictObject(b []byte, fields map[string]bool, what string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, fmt.Errorf("versionReads entry is not an object")
+		return nil, fmt.Errorf("%s is not an object", what)
 	}
 	out := map[string]json.RawMessage{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
-			return nil, fmt.Errorf("versionReads entry: %w", err)
+			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		k, _ := t.(string)
-		if !versionReadFields[k] {
-			return nil, fmt.Errorf("versionReads entry: unknown field %q", k)
+		if !fields[k] {
+			return nil, fmt.Errorf("%s: unknown field %q", what, k)
 		}
 		if _, dup := out[k]; dup {
-			return nil, fmt.Errorf("versionReads entry: %s given twice", k)
+			return nil, fmt.Errorf("%s: %s given twice", what, k)
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return nil, fmt.Errorf("versionReads entry: %s: %w", k, err)
+			return nil, fmt.Errorf("%s: %s: %w", what, k, err)
 		}
 		out[k] = v
 	}
 	if _, err := dec.Token(); err != nil {
-		return nil, fmt.Errorf("versionReads entry: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	return out, nil
+}
+
+// wholeField is raw[name] as a whole number of at most bits bits, 0 when
+// absent and not required. It takes the numbers a float64 reader
+// (pushpolicy) takes, so the two agree: a JSON number, not a string or null,
+// whole, non-negative, within the field's width and at most 2^53-1, where
+// float64 is exact. 1.0 and 1e0 are 1 here as there (Codex on #21012).
+func wholeField(raw map[string]json.RawMessage, name string, required bool, bits int, what string) (uint64, error) {
+	n, present := raw[name]
+	if !present {
+		if required {
+			return 0, fmt.Errorf("%s: %s is required", what, name)
+		}
+		return 0, nil
+	}
+	lit := bytes.TrimSpace(n)
+	if len(lit) == 0 || (lit[0] != '-' && (lit[0] < '0' || lit[0] > '9')) {
+		return 0, fmt.Errorf("%s: %s %s is not a number", what, name, n)
+	}
+	f, err := strconv.ParseFloat(string(lit), 64)
+	// The field's own width bounds it too: an id is an int index (31 bits,
+	// so it never wraps on a 32-bit int), gen a uint32.
+	limit := math.Min(float64(maxVersionReadValue), math.Exp2(float64(bits))-1)
+	if err != nil || f < 0 || f != math.Trunc(f) || f > limit {
+		return 0, fmt.Errorf("%s: %s %s is not a whole number of at most %d bits (and below 2^53)", what, name, n, bits)
+	}
+	return uint64(f), nil
 }
 
 // UnmarshalJSON decodes a V02VersionRead. It refuses a key not spelled
@@ -275,34 +303,12 @@ func versionReadObject(b []byte) (map[string]json.RawMessage, error) {
 // field that is not a bare non-negative integer, rather than reading it as 0,
 // which names another path's and another digest's entry.
 func (v *V02VersionRead) UnmarshalJSON(b []byte) error {
-	raw, err := versionReadObject(b)
+	raw, err := strictObject(b, versionReadFields, "versionReads entry")
 	if err != nil {
 		return err
 	}
 	whole := func(name string, required bool, bits int) (uint64, error) {
-		n, present := raw[name]
-		if !present {
-			if required {
-				return 0, fmt.Errorf("versionReads entry: %s is required", name)
-			}
-			return 0, nil
-		}
-		// The numbers a float64 reader (pushpolicy) takes, so the two agree:
-		// a JSON number, not a string or null, whole, non-negative, within
-		// the field's width and at most 2^53-1, where float64 is exact. 1.0
-		// and 1e0 are 1 here as there (Codex on #21012).
-		lit := bytes.TrimSpace(n)
-		if len(lit) == 0 || (lit[0] != '-' && (lit[0] < '0' || lit[0] > '9')) {
-			return 0, fmt.Errorf("versionReads entry: %s %s is not a number", name, n)
-		}
-		f, err := strconv.ParseFloat(string(lit), 64)
-		// The field's own width bounds it too: an id is an int index (31
-		// bits, so it never wraps on a 32-bit int), gen a uint32.
-		limit := math.Min(float64(maxVersionReadValue), math.Exp2(float64(bits))-1)
-		if err != nil || f < 0 || f != math.Trunc(f) || f > limit {
-			return 0, fmt.Errorf("versionReads entry: %s %s is not a whole number of at most %d bits (and below 2^53)", name, n, bits)
-		}
-		return uint64(f), nil
+		return wholeField(raw, name, required, bits, "versionReads entry")
 	}
 	var out V02VersionRead
 	var pathID, digestID, gen uint64
@@ -411,10 +417,14 @@ type V02Process struct {
 	// VersionReads is ProcessInfo.VersionReads on the wire. Additive and
 	// optional: absent means none.
 	VersionReads []V02VersionRead `json:"versionReads,omitempty"`
-	Network      *NetworkActivity `json:"network,omitempty"`
-	FileOps      *FileActivity    `json:"fileOps,omitempty"`
-	Syscalls     []SyscallEvent   `json:"syscalls,omitempty"`
-	ExitCode     int              `json:"exitcode,omitempty"`
+	// PycSources and PycSourcesOmitted are ProcessInfo's on the wire
+	// (pycsources.go). Additive and optional: absent means none.
+	PycSources        []V02PycSource   `json:"pycSources,omitempty"`
+	PycSourcesOmitted wholeCount       `json:"pycSourcesOmitted,omitempty"`
+	Network           *NetworkActivity `json:"network,omitempty"`
+	FileOps           *FileActivity    `json:"fileOps,omitempty"`
+	Syscalls          []SyscallEvent   `json:"syscalls,omitempty"`
+	ExitCode          int              `json:"exitcode,omitempty"`
 }
 
 // keysOnce refuses a command-run body in which any object, at any depth,
@@ -444,10 +454,10 @@ func keysOnce(body []byte) error {
 			k, _ := t.(string)
 			fk := foldKey(k)
 			// Go's decoder takes any folding of a field name; pushpolicy
-			// takes the exact one. versionReads must be spelled exactly, so
+			// takes the exact one. These fields must be spelled exactly, so
 			// both readers read the same bytes the same way.
-			if fk == foldedVersionReads && k != "versionReads" {
-				return fmt.Errorf("key %q is a misspelling of versionReads", k)
+			if exact, ok := exactSpellings[fk]; ok && k != exact {
+				return fmt.Errorf("key %q is a misspelling of %s", k, exact)
 			}
 			if stack[n-1].keys[fk] {
 				return fmt.Errorf("key %q given twice in one object", k)
@@ -469,8 +479,15 @@ func keysOnce(body []byte) error {
 	}
 }
 
-// foldedVersionReads is "versionReads" under foldKey.
-var foldedVersionReads = foldKey("versionReads")
+// exactSpellings maps each additive process field, under foldKey, to its one
+// spelling.
+var exactSpellings = func() map[string]string {
+	m := map[string]string{}
+	for _, k := range []string{"versionReads", "pycSources", "pycSourcesOmitted"} {
+		m[foldKey(k)] = k
+	}
+	return m
+}()
 
 // keyFrame is one open object (keys set) or array (keys nil) in keysOnce.
 type keyFrame struct {
@@ -506,19 +523,20 @@ func foldKey(k string) string {
 	}, k)
 }
 
-// versionReadRefs refuses a process whose versionReads entry names a path or
+// processRefs refuses a process whose versionReads entry names a path or
 // digest outside the body's tables (either bound), or a digest entry whose
 // sha256 is not 64 lowercase hex digits: a
 // read with no path or no digest is no read, and is never exposed as one
-// (Codex on #21012).
-func versionReadRefs(vp *V02Process, paths []string, digests []V02DigestEntry) error {
+// (Codex on #21012). It refuses a pycSources entry the same way
+// (pycSourceRefs).
+func processRefs(vp *V02Process, paths []string, digests []V02DigestEntry) error {
 	for _, r := range vp.VersionReads {
 		if r.PathID < 0 || r.PathID >= len(paths) || paths[r.PathID] == "" || r.DigestID < 0 || r.DigestID >= len(digests) ||
 			!isSHA256Hex(digests[r.DigestID].Digests["sha256"]) {
 			return fmt.Errorf("process %d has a versionReads entry naming path %d, digest %d, outside the tables", vp.ProcessID, r.PathID, r.DigestID)
 		}
 	}
-	return nil
+	return pycSourceRefs(vp, paths, digests)
 }
 
 // isSHA256Hex reports whether h is a sha256 in lowercase hex: 64 digits.
@@ -534,10 +552,10 @@ func isSHA256Hex(h string) bool {
 	return true
 }
 
-// versionReadRefsOf is versionReadRefs for every process of p.
-func versionReadRefsOf(p *V02Predicate) error {
+// processRefsOf is processRefs for every process of p.
+func processRefsOf(p *V02Predicate) error {
 	for i := range p.Processes {
-		if err := versionReadRefs(&p.Processes[i], p.Paths, p.Digests); err != nil {
+		if err := processRefs(&p.Processes[i], p.Paths, p.Digests); err != nil {
 			return err
 		}
 	}
@@ -938,7 +956,7 @@ func pathMap[R, V any](d v02Deinterner, refs []R, entry func(R) (int, V)) map[st
 // A predicate whose versionReads names a path or digest outside its tables is
 // refused (nil), the conversion boundary every decoder passes through.
 func FromV02(p *V02Predicate) *CommandRun {
-	if p == nil || versionReadRefsOf(p) != nil {
+	if p == nil || processRefsOf(p) != nil {
 		return nil
 	}
 	rc := New()
@@ -978,6 +996,8 @@ func FromV02(p *V02Predicate) *CommandRun {
 			writeSpans:               writeSpansOf(vp.WriteSpans),
 			ReadEvents:               de.readEvents(vp.ReadEvents),
 			VersionReads:             de.versionReads(vp.VersionReads),
+			PycSources:               de.pycSources(vp.PycSources),
+			PycSourcesOmitted:        int(vp.PycSourcesOmitted),
 			DirCreates:               de.dirCreates(vp.DirCreates),
 			Network:                  vp.Network,
 			FileOps:                  vp.FileOps,
@@ -1219,6 +1239,8 @@ func (in *v02Interner) process(p *ProcessInfo) V02Process {
 		WriteSpans:         v02WriteSpans(p, in.origin, in.spansComplete),
 		ReadEvents:         in.readEvents(p.ReadEvents),
 		VersionReads:       in.versionReads(p.VersionReads),
+		PycSources:         in.pycSources(p.PycSources),
+		PycSourcesOmitted:  wholeCount(p.PycSourcesOmitted),
 		DirCreates:         in.dirCreates(p.DirCreates),
 		Network:            p.Network,
 		FileOps:            p.FileOps,
