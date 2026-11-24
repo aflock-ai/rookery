@@ -195,6 +195,10 @@
     "class": "deferred",
     "reason": "opens a browser for a platform review (cli/policy_bind_pushgate.go:52)"
   },
+  "policy bindings pushgate": {
+    "class": "deferred",
+    "reason": "reads the platform with the session token (cli/policy_session.go:40)"
+  },
   "policy draft": {
     "class": "deferred",
     "reason": "hydrates through the platform with the session; writes -o (cli/policy_draft.go:372)"
@@ -230,6 +234,10 @@
   "policy push": {
     "class": "deferred",
     "reason": "uploads with the session bearer (cli/policy_push.go)"
+  },
+  "policy releases": {
+    "class": "deferred",
+    "reason": "reads the platform with the session token (cli/policy_session.go:40)"
   },
   "policy template": {
     "class": "deferred",

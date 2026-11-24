@@ -37,5 +37,7 @@ func PolicyCmd() *cobra.Command {
 	cmd.AddCommand(PolicyPushCmd())
 	cmd.AddCommand(PolicyPublishCmd())
 	cmd.AddCommand(PolicyBindCmd())
+	cmd.AddCommand(PolicyReleasesCmd())
+	cmd.AddCommand(PolicyBindingsCmd())
 	return cmd
 }

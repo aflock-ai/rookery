@@ -41,6 +41,8 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock policy from-commit` | Author a Witness policy from a commit's CI attestations already in the platform's Archivista. |
 | `cilock policy push` | Upload a signed policy DSSE to the platform and create a release. |
 | `cilock policy bind` | Bind a published policy definition/release to a product on the platform. |
+| `cilock policy releases <definition>` | List a policy definition's published releases: id, tag, policy sha256, publisher, time, status. Not in 4.10.0 or earlier. |
+| `cilock policy bindings pushgate --repo` | List the platform policy bindings that apply to a repository, with mode and activation. Not in 4.10.0 or earlier. |
 | `cilock policy validate` | Validate a Witness/cilock policy document (schema; signature only with `-k` or `--require-signed`). |
 | `cilock policy draft` | Hydrate a hand-authored policy with the tenant's platform trust roots. Returns it UNSIGNED. |
 | `cilock keyid` | Print the canonical keyid (`hex(sha256(PEM(pub)))`) derived from a public or private key. |
@@ -1196,6 +1198,33 @@ cilock policy bind --definition supply-chain --tag v1.0.0 --product my-service
 ```bash
 cilock policy bind pushgate --release 11111111-1111-4111-8111-111111111111 \
   --repo github.com/acme/widget --mode warn --reason "one-day side by side"
+```
+
+## `cilock policy releases <definition>`
+
+> Lists every release published under the named PolicyDefinition, newest first. `policy_sha256` is the sha256 of the signed policy document, the value `cilock policy publish` reports; publish signs the document the platform hydrated from your source, so it can differ from a sha256 of the source file. `status` is `approved` when the platform records the human approval or ceremony that created the release, else `no-approval-on-record`. A publish still waiting for its approval is not a release and is not listed. Not in 4.10.0 or earlier.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--json` | `false` | Emit one JSON object (`definition`, `total`, `truncated`, `releases[]` with `id`, `tag`, `policy_sha256`, `gitoid`, `payload_type`, `publisher`, `created_at`, `status`, `provenance`). |
+| `--platform-url <url>` | the logged-in platform | TestifySec platform URL. |
+
+```bash
+cilock policy releases judge-reviewed-push
+```
+
+## `cilock policy bindings pushgate --repo`
+
+> Lists the platform PolicyBindings that apply to one repository: those scoped to it and the product-wide ones on a product that contains it, with the release each names, the mode the gate judges it in (an unset mode is judged in block), and whether a person activated it. A binding nobody activated is not enforced. Repository assignments made on Pushgate's Gates page are stored by Pushgate and are not readable with a cilock session; confirm those on the page. Not in 4.10.0 or earlier.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--repo <route>` | (required) | Repository route, e.g. `github.com/owner/name`. |
+| `--json` | `false` | Emit one JSON object (`repository`, `total`, `truncated`, `edge_assignments_read` (always `false`), `bindings[]` with `binding_id`, `release_id`, `definition`, `tag`, `mode`, `mode_set`, `state`, `scope`, `product_id`, `product_name`, `created_at`, `activated_at`). |
+| `--platform-url <url>` | the logged-in platform | TestifySec platform URL. |
+
+```bash
+cilock policy bindings pushgate --repo github.com/testifysec/judge
 ```
 
 ## `cilock keyid show`
