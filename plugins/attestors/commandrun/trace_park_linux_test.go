@@ -448,8 +448,10 @@ func openWhileSiblingExecs(spec string) int {
 	parts := strings.SplitN(spec, ":", 2)
 	slow, prog := parts[0], parts[1]
 	runtime.LockOSThread() // the main goroutine stays the thread group leader
+	started := make(chan struct{})
 	go func() {
 		runtime.LockOSThread() // a non-leader thread
+		close(started)
 		deadline := time.Now().Add(20 * time.Second)
 		for {
 			if _, err := os.Stat(slow + ".parked"); err == nil {
@@ -466,10 +468,27 @@ func openWhileSiblingExecs(spec string) int {
 		_ = syscall.Exec(prog, []string{"true"}, os.Environ())
 		os.Exit(7)
 	}()
-	if _, err := os.ReadFile(slow); err != nil {
-		return 2
+	// This binary is linked with cgo, and glibc opens and closes
+	// /sys/devices/system/cpu/online on a thread the runtime starts. While
+	// such a close runs on a sibling, the number it frees can be the one the
+	// leader's open gets, and the tracer then rightly records nothing for the
+	// open (openName: a churned descriptor): no hash, so the gate never runs
+	// and the sibling waits for a marker that never comes. Two sync points
+	// keep the case staged. The leader opens only once the sibling thread is
+	// running Go code, past its own start-up; and since another runtime
+	// thread can still start at any moment, the leader opens again until the
+	// marker exists. The gate writes it while the leader is parked, so it is
+	// there by the time a hashed open returns, and a churned open, recorded
+	// nowhere, leaves the next one to be hashed.
+	<-started
+	for {
+		if _, err := os.ReadFile(slow); err != nil {
+			return 2
+		}
+		if _, err := os.Stat(slow + ".parked"); err == nil {
+			select {}
+		}
 	}
-	select {}
 }
 
 // A non-leader thread's exec takes the leader's tid. If the leader is parked
@@ -536,10 +555,10 @@ func TestSiblingExecWhileTheLeaderIsParkedIsRecorded(t *testing.T) {
 	}
 	rc, err := runAutoTraced(t, dir, []string{self})
 	if err != nil {
-		t.Fatalf("traced run: %v", err)
+		t.Fatalf("traced run: %v (events naming slow.txt: %q)", err, slowEvents(rc))
 	}
 	if !staged.Load() {
-		t.Fatal("the sibling's exec was not held while the leader was parked: the test did not stage the case")
+		t.Fatalf("the sibling's exec was not held while the leader was parked: the test did not stage the case (tracee exit %d; events naming slow.txt: %q)", rc.ExitCode, slowEvents(rc))
 	}
 	p := findProgram(rc, "afterexec")
 	if p == nil {
@@ -555,6 +574,31 @@ func TestSiblingExecWhileTheLeaderIsParkedIsRecorded(t *testing.T) {
 	if rc.ExitCode != 0 {
 		t.Fatalf("exit code %d, want 0 (afterexec is `true`)", rc.ExitCode)
 	}
+}
+
+// slowEvents is what the trace recorded about slow.txt (its syscall events,
+// unhashed opens and opened entries): why its open was not hashed, when it
+// was not.
+func slowEvents(rc *CommandRun) []string {
+	var out []string
+	for i := range rc.Processes {
+		for _, ev := range rc.Processes[i].SyscallEvents {
+			if strings.Contains(ev.Detail, "slow.txt") {
+				out = append(out, ev.Syscall+": "+ev.Detail)
+			}
+		}
+		for _, u := range rc.Processes[i].UnhashedOpens {
+			if strings.HasSuffix(u.Path, "/slow.txt") {
+				out = append(out, "unhashed: "+u.Reason)
+			}
+		}
+		for path, d := range rc.Processes[i].OpenedFiles {
+			if strings.HasSuffix(path, "/slow.txt") {
+				out = append(out, fmt.Sprintf("opened: digest=%v", d != nil))
+			}
+		}
+	}
+	return out
 }
 
 // Unit form of the same rule: an exec entry in a thread group with a parked
