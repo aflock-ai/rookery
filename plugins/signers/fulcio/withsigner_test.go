@@ -223,3 +223,42 @@ func TestAKeyThatIsNotP256IsRefusedLocally(t *testing.T) {
 	}
 	require.Zero(t, *calls)
 }
+
+// cilock's Git signer (gpg.x509.program=cilock: commit, tag and push
+// certificate signing) needs a crypto.Signer from the keyless signer for its
+// CMS envelope. #22181 wrapped every key in cryptoSignerAdapter, which dropped
+// that capability, and every Git signature failed with "did not expose its
+// in-memory signing capability". The capability must survive for a fresh key
+// and for a key given by WithSigner, sign under the certified key, and never
+// hand out the concrete private key.
+func TestSignerExposesACryptoSignerForTheCertifiedKey(t *testing.T) {
+	f := newEchoFulcio(t)
+	token := generateTestToken("", "spiffe://td/tenant/t/node/n")
+	cases := map[string][]Option{
+		"fresh key":   {},
+		"WithSigner":  {WithSigner(&opaqueSigner{key: p256Key(t)})},
+		"session key": {WithSessionKey(p256Key(t))},
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			opts := append([]Option{WithFulcioURL(f.URL), WithToken(token), WithUseHTTP(true)}, extra...)
+			s, err := New(opts...).Signer(context.Background())
+			require.NoError(t, err)
+
+			provider, ok := s.(cryptoutil.CryptoSignerProvider)
+			require.True(t, ok, "the keyless signer is a CryptoSignerProvider")
+			cs := provider.CryptoSigner()
+			require.NotNil(t, cs, "the keyless signer exposes a crypto.Signer")
+			_, isKey := cs.(*ecdsa.PrivateKey)
+			require.False(t, isKey, "the capability must not be the private key itself")
+
+			leafPub, ok := s.(cryptoutil.TrustBundler).Certificate().PublicKey.(*ecdsa.PublicKey)
+			require.True(t, ok)
+			require.True(t, leafPub.Equal(cs.Public()), "the crypto.Signer is for the certified key")
+			digest := sha256.Sum256([]byte("git push certificate"))
+			sig, err := cs.Sign(rand.Reader, digest[:], crypto.SHA256)
+			require.NoError(t, err)
+			require.True(t, ecdsa.VerifyASN1(leafPub, digest[:], sig))
+		})
+	}
+}

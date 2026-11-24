@@ -90,9 +90,22 @@ func (a cryptoSignerAdapter) Sign(r io.Reader) ([]byte, error) {
 	return a.key.Sign(rand.Reader, digest, crypto.SHA256)
 }
 
-// CryptoSigner exposes the wrapped key so protocol signers (the git push certificate's CMS signature) can sign with
-// it; X509Signer.CryptoSigner forwards only when the wrapped signer provides this.
-func (a cryptoSignerAdapter) CryptoSigner() crypto.Signer { return a.key }
+// CryptoSigner gives protocol adapters (cilock's Git CMS signer) the signing
+// capability of the certified key; X509Signer.CryptoSigner forwards it only
+// when the wrapped signer provides it. The wrapper hides the concrete type, so
+// an in-memory *ecdsa.PrivateKey is never handed out.
+func (a cryptoSignerAdapter) CryptoSigner() crypto.Signer {
+	return signOnly{key: a.key}
+}
+
+// signOnly is a crypto.Signer that exposes Public and Sign and nothing else.
+type signOnly struct{ key crypto.Signer }
+
+func (s signOnly) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s signOnly) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.key.Sign(random, digest, opts)
+}
 
 func (a cryptoSignerAdapter) Verifier() (cryptoutil.Verifier, error) {
 	return cryptoutil.NewECDSAVerifier(a.pub, crypto.SHA256), nil
