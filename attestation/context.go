@@ -320,6 +320,10 @@ func (ctx *AttestationContext) HumanSigner() bool {
 type Product struct {
 	MimeType string               `json:"mime_type"`
 	Digest   cryptoutil.DigestSet `json:"digest"`
+	// DigestKind is how Digest was taken (CaptureEntry.DigestKind; walk for
+	// walk mode). Empty with no digest. Internal: not serialized until
+	// product/v0.4 (product-digest-provenance.md section 6).
+	DigestKind DigestKind `json:"-"`
 }
 
 // NewContext creates a new AttestationContext.

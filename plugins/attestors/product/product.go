@@ -915,7 +915,7 @@ func productForSurvivor(path string, entry attestation.CaptureEntry, fi os.FileI
 		// Bad digest data on the trace side — same direct-hash fallback.
 		return hashSurvivorOrWitness(path, mimeType, fi)
 	}
-	return attestation.Product{MimeType: mimeType, Digest: ds}
+	return attestation.Product{MimeType: mimeType, Digest: ds, DigestKind: entry.DigestKind}
 }
 
 // hashSurvivorOrWitness hashes a surviving regular file directly and
@@ -925,7 +925,8 @@ func productForSurvivor(path string, entry attestation.CaptureEntry, fi os.FileI
 func hashSurvivorOrWitness(path, mimeType string, fi os.FileInfo) attestation.Product {
 	if fi.Mode().IsRegular() {
 		if ds, herr := cryptoutil.CalculateDigestSetFromFile(path, []cryptoutil.DigestValue{{Hash: crypto.SHA256}}); herr == nil {
-			return attestation.Product{MimeType: mimeType, Digest: ds}
+			// The product attestor's own read by name: attest-hash.
+			return attestation.Product{MimeType: mimeType, Digest: ds, DigestKind: attestation.DigestKindAttestHash}
 		}
 	}
 	return attestation.Product{MimeType: mimeType, Digest: nil}
@@ -1524,9 +1525,14 @@ func fromDigestMap(workingDir string, digestMap map[string]cryptoutil.DigestSet)
 				mimeType = "text/directory"
 			}
 		}
+		var kind attestation.DigestKind
+		if len(digestSet) > 0 {
+			kind = attestation.DigestKindWalk
+		}
 		products[name] = attestation.Product{
-			MimeType: mimeType,
-			Digest:   digestSet,
+			MimeType:   mimeType,
+			Digest:     digestSet,
+			DigestKind: kind,
 		}
 	}
 	return products
