@@ -21,18 +21,26 @@ package cli
 import (
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/stretchr/testify/require"
 )
 
-// cilock node uninstall would end every cilockd process, the daemon's other roles included,
-// so in this release it refuses with or without --purge, before it looks at the host.
-func TestNodeUninstallIsDisabled(t *testing.T) {
+// cilock node uninstall runs the teardown again (#15222), with and without --purge. The host
+// here is not root, so nodeinstall.Uninstall refuses before it reads or changes anything.
+func TestNodeUninstallRunsTheTeardown(t *testing.T) {
+	saved := uninstallHost
+	t.Cleanup(func() { uninstallHost = saved })
+	var asked int
+	uninstallHost = func() (nodeinstall.Host, error) {
+		asked++
+		return nodeinstall.Host{Root: t.TempDir(), Euid: 1000}, nil
+	}
 	for _, args := range [][]string{{}, {"--purge"}} {
 		cmd := nodeUninstallCmd()
 		cmd.SetArgs(args)
 		cmd.SilenceUsage = true
-		err := cmd.Execute()
-		require.ErrorIs(t, err, errUninstallDisabled, "%v", args)
-		require.ErrorContains(t, err, "uninstall is disabled in this release; see https://github.com/testifysec/judge/issues/15222")
+		require.EqualError(t, cmd.Execute(), "cilock node uninstall must run as root", "%v", args)
 	}
+	require.Equal(t, 2, asked)
+	require.NotContains(t, nodeUninstallCmd().Short, "Disabled")
 }

@@ -21,7 +21,7 @@ const agent1DropIn = "/etc/systemd/system/cilock-agent@agent1.service.d"
 
 // setupHost is what install plus setup leave: the boundary, the node's state and runtime
 // directories, root's setup store and a hand-off a failed setup left behind, the two install accounts, and agent1 with its drop-in and a workspace that has
-// content. No node process is left (pgrep exits 1).
+// content.
 func setupHost(t *testing.T) *fakeHost {
 	t.Helper()
 	f := newFake(t)
@@ -33,7 +33,6 @@ func setupHost(t *testing.T) *fakeHost {
 	require.NoError(t, os.MkdirAll(filepath.Join(f.Root, NodeRuntimeDir), 0o755))
 	f.agent(t, "agent1", "/srv/agent1")
 	f.mkfile(t, "/srv/agent1/build.log", "x")
-	f.failed["pgrep"] = true
 	f.calls = nil
 	return f
 }
@@ -126,7 +125,6 @@ func TestUninstallListsAnAccountItCannotLookUp(t *testing.T) {
 // An empty workspace is listed with rmdir; nothing is listed that is not there.
 func TestUninstallListsOnlyWhatExists(t *testing.T) {
 	f := newFake(t)
-	f.failed["pgrep"] = true // no node process left
 	require.NoError(t, Install(f.Host))
 	f.agent(t, "agent2", "/srv/agent2")
 	var out bytes.Buffer

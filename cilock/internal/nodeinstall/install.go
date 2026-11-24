@@ -27,7 +27,9 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 )
@@ -105,28 +107,124 @@ func (h Host) run(name string, args ...string) error {
 
 func (h Host) daemonReload() error { return h.run(systemctlBin, "daemon-reload") }
 
-// stopNode kills every node-user process and proves none is left: polkit drops a deleted rule
-// asynchronously, and on systemd 257 its grant for cilock-agent@x.service also admits
-// StartTransientUnit once the template is gone. With no process of that uid, nothing can.
-func (h Host) stopNode() error {
+// DaemonUnit is cilockd.service. The node is one of its roles and shares its account with the
+// others (alps2-contract A1, A2), so uninstall never kills by uid, which would take every other
+// role with it: it removes the node's files and restarts this unit (#15222).
+const DaemonUnit = "cilockd.service"
+
+// daemonUnitDirs are the unit directories systemd reads, runtime and transient units included.
+var daemonUnitDirs = []string{
+	"/etc/systemd/system", "/run/systemd/transient", "/run/systemd/system",
+	"/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system",
+}
+
+// daemon reports whether DaemonUnit may be installed and whether it runs. It is absent only with
+// no unit file in any unit directory and systemd answering LoadState=not-found and
+// ActiveState=inactive: a unit whose file was deleted keeps running as not-found. An answer
+// systemd did not give cleanly is an error, so uninstall changes nothing on a guess.
+func (h Host) daemon() (present, running bool, err error) {
+	out, err := h.Run(systemctlBin, "show", "--property=LoadState", "--property=ActiveState", "--property=FragmentPath", "--", DaemonUnit)
+	if err != nil {
+		return false, false, fmt.Errorf("asking systemd for %s: %w: %s", DaemonUnit, err, strings.TrimSpace(string(out)))
+	}
+	state := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			state[k] = v
+		}
+	}
+	load, active := state["LoadState"], state["ActiveState"]
+	if load == "" || active == "" {
+		return false, false, fmt.Errorf("systemd did not say where %s stands: %q", DaemonUnit, strings.TrimSpace(string(out)))
+	}
+	running = slices.Contains([]string{"active", "activating", "reloading", "refreshing"}, active)
+	// A running daemon is restarted last, from the unit file systemd loaded it from; one whose file
+	// is gone (not-found, or deleted since the last daemon-reload) could not come back.
+	frag := state["FragmentPath"]
+	if _, ferr := os.Stat(h.path(frag)); running && (frag == "" || ferr != nil) {
+		return false, false, fmt.Errorf("%s runs without a unit file systemd can restart it from (%q); restore its unit, then run cilock node uninstall", DaemonUnit, frag)
+	}
+	present = load != "not-found" || active != "inactive"
+	for _, dir := range daemonUnitDirs {
+		if _, err := os.Lstat(h.path(filepath.Join(dir, DaemonUnit))); err == nil {
+			present = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, false, err
+		}
+	}
+	return present, running, nil
+}
+
+// removeRule removes the polkit rule and returns once polkit has dropped it. The probe needs the
+// template, so with the template already gone it is skipped only if the rule is too: an earlier
+// run removes the template only after polkit refused (a later --purge depends on this). A rule
+// without its template could not be proved dropped, so it is left in place and every run refuses
+// until install restores the template.
+func (h Host) removeRule() error {
+	template, err := pathExists(h.path(nodeunit.TemplatePath))
+	if err != nil {
+		return err
+	}
+	rule, err := pathExists(h.path(PolkitRulePath))
+	switch {
+	case err != nil:
+		return err
+	case !template && rule:
+		return fmt.Errorf("%s is there without %s, so polkit could not be shown to drop it; uninstall left it, run cilock node install, then uninstall", PolkitRulePath, nodeunit.TemplatePath)
+	}
+	if err = os.Remove(h.path(PolkitRulePath)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("removing %s: %w", PolkitRulePath, err)
+	}
+	if !template {
+		return nil
+	}
+	return h.awaitRevoked()
+}
+
+// pathExists reports whether path exists; any error but "no such file" is returned.
+func pathExists(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// revokeTries and revokeWait bound how long uninstall waits for polkit to drop the rule.
+var revokeTries, revokeWait = 50, 200 * time.Millisecond
+
+// awaitRevoked returns once polkit refuses cilockd the stop of probeUnit, which only the rule
+// granted. polkit drops a deleted rule asynchronously, and on systemd 257 a grant that outlives
+// the template also admits StartTransientUnit by the template's name, as root; so the template
+// stays until the grant is gone. The probe reaches polkit because the template still gives the
+// instance a unit (doctor.go). Only polkit's refusal of that exact call counts: a grant, a bus
+// error or "not loaded" proves nothing, and after the bound uninstall fails closed.
+func (h Host) awaitRevoked() error {
 	var unknown user.UnknownUserError
 	if _, err := h.LookupUser(nodeunit.NodeUser); errors.As(err, &unknown) {
-		return nil
+		return nil // no account, nothing polkit could grant it
 	} else if err != nil {
 		return err
 	}
-	_, _ = h.Run("pkill", "-KILL", "-u", nodeunit.NodeUser) // exit 1 is "none matched"
-	out, err := h.Run("pgrep", "-u", nodeunit.NodeUser)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return nil
+	p := job("stop", probeUnit)
+	var last string
+	for i := 0; i < revokeTries; i++ {
+		if i > 0 {
+			time.Sleep(revokeWait)
+		}
+		line, err := asNode(h, p.argv...)
+		if why, ok := strings.CutPrefix(line, p.refused); err != nil && ok && (why == interactive || why == accessDenied) {
+			return nil
+		}
+		last = line
 	}
-	return fmt.Errorf("%s still has processes or pgrep failed (%v): %s", nodeunit.NodeUser, err, strings.TrimSpace(string(out)))
+	return fmt.Errorf("polkit has not refused cilockd %s since the rule was removed (last answer %q); the template and binary are kept, run cilock node uninstall again",
+		strings.Join(p.argv, " "), last)
 }
 
 // removeServeUnit stops and deletes the node's interim serve unit (setup
-// installs it) before the node's processes are killed, so systemd cannot
-// restart node serve from a binary uninstall then removes.
+// installs it) before the rule goes, so systemd cannot restart node serve
+// from a binary uninstall then removes.
 func (h Host) removeServeUnit() error {
 	if _, err := os.Lstat(h.path(nodeunit.ServeUnitPath)); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -240,34 +338,40 @@ func Install(h Host) error {
 	return h.daemonReload()
 }
 
-// Uninstall stops the node, removes the polkit rule before anything it guards, then the template
-// and binary, and reports what is left (uninstall.go). Only with purge does it remove the node's
-// state directories and the accounts and workspaces install and setup recorded making
-// (created.go), each only while it still matches its record; anything else is listed.
+// Uninstall removes the polkit rule, waits until polkit has dropped it, removes the template and,
+// unless DaemonUnit runs it, the binary, and restarts a running DaemonUnit so its other roles
+// come back without the node; it signals no process. It reports what is left (uninstall.go).
+// Only with purge does it remove the node's state directories and the accounts and workspaces
+// install and setup recorded making (created.go), each only while it still matches its record,
+// and never the account DaemonUnit runs as; anything else is listed.
 func Uninstall(h Host, w io.Writer, purge bool) error {
 	if h.Euid != 0 {
 		return errors.New("cilock node uninstall must run as root")
 	}
-	if err := h.removeServeUnit(); err != nil {
+	shared, running, err := h.daemon()
+	if err != nil {
 		return err
 	}
-	if err := h.stopNode(); err != nil {
+	if err = h.removeServeUnit(); err != nil {
 		return err
 	}
-	if err := os.Remove(h.path(PolkitRulePath)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("removing %s: %w", PolkitRulePath, err)
+	if err = h.removeRule(); err != nil {
+		return err
 	}
 	// The agent drop-ins stay: without the template and the rule they launch nothing, and they
 	// are the root-owned record of which agents exist, which purge needs on a later run.
-	for _, p := range []string{nodeunit.TemplatePath, tmpfilesNode, nodeunit.ShimPath} {
-		if err := os.RemoveAll(h.path(p)); err != nil {
+	gone := []string{nodeunit.TemplatePath, tmpfilesNode}
+	if !shared {
+		gone = append(gone, nodeunit.ShimPath)
+	}
+	for _, p := range gone {
+		if err = os.RemoveAll(h.path(p)); err != nil {
 			return err
 		}
 	}
 	var kept []Leftover
 	if purge {
-		var err error
-		if kept, err = h.purgeRecorded(); err != nil {
+		if kept, err = h.purgeRecorded(shared); err != nil {
 			return err
 		}
 	}
@@ -275,13 +379,18 @@ func Uninstall(h Host, w io.Writer, purge bool) error {
 	if err != nil {
 		return err
 	}
-	left, err := h.stateLeft(agents, purge)
+	left, err := h.stateLeft(agents, purge, shared)
 	if err != nil {
 		return err
 	}
 	left = dedupe(kept, left)
 	if err := h.daemonReload(); err != nil {
 		return err
+	}
+	if running {
+		if err := h.run(systemctlBin, "restart", "--", DaemonUnit); err != nil {
+			return err
+		}
 	}
 	report(w, left, purge)
 	return nil

@@ -191,7 +191,6 @@ func TestUninstallPrintsOnlyShellSafeWorkspaces(t *testing.T) {
 			require.Error(t, err, "ValidWorkspace admits %q", bad)
 
 			f := newFake(t)
-			f.failed["pgrep"] = true // no node process left
 			require.NoError(t, Install(f.Host))
 			f.agent(t, "agent3", "/srv/agent3")
 			p, _ := nodeunit.DropInPath("agent3")

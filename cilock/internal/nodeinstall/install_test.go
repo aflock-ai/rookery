@@ -58,7 +58,11 @@ func newFake(t *testing.T) *fakeHost {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0o755))
 	self := filepath.Join(t.TempDir(), "cilock")
 	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
-	f := &fakeHost{output: map[string]string{"systemd-detect-virt": "none\n"}, failed: map[string]bool{"systemd-detect-virt": true, "pgrep": true}} // pgrep exit 1: no node process
+	f := &fakeHost{output: map[string]string{"systemd-detect-virt": "none\n"}, failed: map[string]bool{"systemd-detect-virt": true}}
+	// No cilockd.service, and polkit refuses cilockd as it does once the node's rule is gone;
+	// doctor tests set their own answers.
+	f.byArgv = map[string]reply{daemonShow: {out: "LoadState=not-found\nActiveState=inactive\n"}}
+	f.output["runuser"], f.failed["runuser"] = revokedAnswer, true
 	f.users = map[string]*user.User{"agent1": {Uid: "1500", Gid: "1500", Username: "agent1"}}
 	f.groups = map[string][]string{}
 	f.tpm = &Device{Char: true, UID: 0, GID: 113, Group: "tss", Perm: 0o660}
@@ -288,27 +292,172 @@ func TestNothingRenderedNamesTheOldNodeAccount(t *testing.T) {
 	}
 }
 
-// polkit drops a deleted rule asynchronously, so no node process may live through teardown.
-func TestUninstallRemovesNothingWhileANodeProcessSurvives(t *testing.T) {
-	f := newFake(t)
-	f.failed["pgrep"] = false // a node process survives
-	require.NoError(t, Install(f.Host))
-	f.LookupUser = func(string) (*user.User, error) { return &user.User{Uid: "998"}, nil }
-	f.calls = nil
-	require.ErrorContains(t, Uninstall(f.Host, io.Discard, false), "still has processes") // pgrep found one
-	_, err := os.Stat(filepath.Join(f.Root, PolkitRulePath))
-	require.NoError(t, err, "nothing is removed while a node process lives")
-	require.Equal(t, []string{"pkill -KILL -u cilockd", "pgrep -u cilockd"}, f.calls)
+const (
+	daemonShow     = "systemctl show --property=LoadState --property=ActiveState --property=FragmentPath -- " + DaemonUnit
+	revokeProbeCmd = "runuser -u cilockd -- systemctl --no-ask-password stop -- cilock-agent@cilockd.service"
+	revokedAnswer  = "Failed to stop cilock-agent@cilockd.service: Interactive authentication required.\n"
+)
 
-	f.failed["pgrep"] = true // exit 1: none left
-	require.NoError(t, Uninstall(f.Host, io.Discard, false))
-	_, err = os.Stat(filepath.Join(f.Root, nodeunit.TemplatePath))
-	require.True(t, os.IsNotExist(err))
+// daemonHost is an installed node beside a cilockd.service in the given ActiveState.
+func daemonHost(t *testing.T, active string) *fakeHost {
+	t.Helper()
+	f := newFake(t)
+	require.NoError(t, Install(f.Host))
+	f.mkfile(t, "/etc/systemd/system/"+DaemonUnit, "[Service]\nUser=cilockd\nExecStart="+nodeunit.ShimPath+" daemon\n")
+	f.byArgv[daemonShow] = reply{out: "LoadState=loaded\nActiveState=" + active + "\nFragmentPath=/etc/systemd/system/" + DaemonUnit + "\n"}
+	f.calls = nil
+	return f
 }
 
-// Uninstall stops cilockd-node.service and removes it before it kills the
-// node account's processes, so systemd cannot restart node serve from a
-// binary uninstall is about to delete (#15157).
+// The node shares cilockd with cilockd.service's other roles (A1, A2, #15222). Uninstall
+// signals no process: it removes the rule, waits for polkit to refuse cilockd before the
+// template goes, keeps the binary the daemon runs, and restarts the daemon last.
+func TestUninstallRestartsTheDaemonAndSignalsNothing(t *testing.T) {
+	f := daemonHost(t, "active")
+	run, probed := f.Run, 0
+	f.Run = func(name string, args ...string) ([]byte, error) {
+		if strings.Join(append([]string{name}, args...), " ") == revokeProbeCmd {
+			probed++
+			require.False(t, f.exists(PolkitRulePath), "probed before the rule was removed")
+			require.True(t, f.exists(nodeunit.TemplatePath), "template removed before polkit refused")
+		}
+		return run(name, args...)
+	}
+	var out strings.Builder
+	require.NoError(t, Uninstall(f.Host, &out, false))
+	require.Equal(t, 1, probed)
+	for _, c := range f.calls {
+		w := strings.Fields(c)
+		require.NotContains(t, []string{"pkill", "pgrep", "kill", "killall"}, w[0], "uninstall signalled processes: %s", c)
+		require.False(t, slices.Contains(w, "kill"), "uninstall signalled processes: %s", c)
+	}
+	require.Equal(t, "systemctl restart -- "+DaemonUnit, f.calls[len(f.calls)-1], f.calls)
+	require.False(t, f.exists(PolkitRulePath))
+	require.False(t, f.exists(nodeunit.TemplatePath))
+	require.True(t, f.exists(nodeunit.ShimPath), DaemonUnit+" still runs the binary")
+	lineWith(t, out.String(), nodeunit.ShimPath, DaemonUnit)
+}
+
+// A daemon that is installed but not running is not started.
+func TestUninstallStartsNoDaemonThatWasNotRunning(t *testing.T) {
+	f := daemonHost(t, "inactive")
+	require.NoError(t, Uninstall(f.Host, io.Discard, false))
+	for _, c := range f.calls {
+		require.False(t, strings.HasPrefix(c, "systemctl restart") || strings.HasPrefix(c, "systemctl start"), c)
+	}
+	require.True(t, f.exists(nodeunit.ShimPath))
+}
+
+// While polkit still grants cilockd, or answers with anything but its refusal, the template and
+// binary stay: on systemd 257 a lingering grant admits a transient root unit by the template's
+// name once the template is gone. Uninstall gives up after a bounded wait and says why.
+func TestUninstallFailsClosedWhilePolkitStillGrants(t *testing.T) {
+	for name, answer := range map[string]reply{
+		"granted":    {},
+		"bus error":  {out: "Failed to connect to bus: No such file or directory\n", fail: true},
+		"not loaded": {out: "Failed to stop cilock-agent@cilockd.service: Unit cilock-agent@cilockd.service not loaded.\n", fail: true},
+		"other unit": {out: "Failed to stop x.service: Interactive authentication required.\n", fail: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := daemonHost(t, "active")
+			f.byArgv[revokeProbeCmd] = answer
+			tries, wait := revokeTries, revokeWait
+			revokeTries, revokeWait = 3, 0
+			t.Cleanup(func() { revokeTries, revokeWait = tries, wait })
+			err := Uninstall(f.Host, io.Discard, false)
+			require.ErrorContains(t, err, "polkit has not refused cilockd")
+			require.ErrorContains(t, err, "run cilock node uninstall again")
+			require.False(t, f.exists(PolkitRulePath))
+			require.True(t, f.exists(nodeunit.TemplatePath))
+			require.True(t, f.exists(nodeunit.ShimPath))
+			var probes int
+			for _, c := range f.calls {
+				if c == revokeProbeCmd {
+					probes++
+				}
+				require.False(t, strings.HasPrefix(c, "systemctl restart"), c)
+			}
+			require.Equal(t, 3, probes)
+		})
+	}
+}
+
+// A plain uninstall then --purge: the second run has no template to probe with, and the first
+// removed it only after polkit refused, so the purge goes ahead. A rule left without its
+// template cannot be proved dropped, so that fails closed.
+func TestUninstallThenPurgeNeedsNoSecondProbe(t *testing.T) {
+	f := daemonHost(t, "active")
+	require.NoError(t, Uninstall(f.Host, io.Discard, false))
+	f.byArgv[revokeProbeCmd] = reply{out: "Failed to stop cilock-agent@cilockd.service: Unit cilock-agent@cilockd.service not loaded.\n", fail: true}
+	f.mkfile(t, NodeStateDir+"/node.json", "{}")
+	f.calls = nil
+	require.NoError(t, Uninstall(f.Host, io.Discard, true))
+	require.NotContains(t, f.calls, revokeProbeCmd)
+	require.False(t, f.exists(NodeStateDir))
+	require.Contains(t, f.calls, "userdel "+nodeunit.NoAgentUser)
+
+	f.mkfile(t, PolkitRulePath, PolkitRule)
+	for range 2 { // a retry refuses too: the rule is left, never taken as dropped
+		require.ErrorContains(t, Uninstall(f.Host, io.Discard, true), "could not be shown to drop it")
+		require.True(t, f.exists(PolkitRulePath))
+	}
+}
+
+// Uninstall touches nothing unless systemd says cleanly where cilockd.service stands.
+func TestUninstallRefusesWhenSystemdCannotSayWhereTheDaemonIs(t *testing.T) {
+	for name, answer := range map[string]reply{
+		"failed":  {out: "Failed to connect to bus\n", fail: true},
+		"garbled": {out: "LoadState=not-found\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			require.NoError(t, Install(f.Host))
+			f.byArgv[daemonShow] = answer
+			f.calls = nil
+			require.ErrorContains(t, Uninstall(f.Host, io.Discard, false), DaemonUnit)
+			require.Equal(t, []string{daemonShow}, f.calls)
+			require.True(t, f.exists(PolkitRulePath))
+		})
+	}
+}
+
+// A running unit whose file was deleted (not-found, or since the last daemon-reload) cannot be
+// restarted, so uninstall refuses; a unit file systemd has not loaded keeps the binary and the account.
+func TestUninstallTreatsAnyTraceOfTheDaemonAsPresent(t *testing.T) {
+	f := newFake(t)
+	require.NoError(t, Install(f.Host))
+	for _, show := range []string{
+		"LoadState=not-found\nActiveState=active\nFragmentPath=\n",
+		"LoadState=loaded\nActiveState=active\nFragmentPath=/etc/systemd/system/" + DaemonUnit + "\n", // file deleted since daemon-reload
+	} {
+		f.byArgv[daemonShow] = reply{out: show}
+		f.calls = nil
+		require.ErrorContains(t, Uninstall(f.Host, io.Discard, false), "restore its unit")
+		require.Equal(t, []string{daemonShow}, f.calls)
+		require.True(t, f.exists(PolkitRulePath))
+	}
+
+	f = newFake(t)
+	require.NoError(t, Install(f.Host))
+	f.mkfile(t, "/run/systemd/transient/"+DaemonUnit, "[Service]\n")
+	require.NoError(t, Uninstall(f.Host, io.Discard, true))
+	require.True(t, f.exists(nodeunit.ShimPath))
+	require.NotContains(t, f.calls, "userdel "+nodeunit.NodeUser)
+}
+
+// --purge deletes the accounts install recorded making, but not the one cilockd.service runs as.
+func TestPurgeKeepsTheAccountTheDaemonRunsAs(t *testing.T) {
+	f := daemonHost(t, "active")
+	var out strings.Builder
+	require.NoError(t, Uninstall(f.Host, &out, true))
+	require.NotContains(t, f.calls, "userdel "+nodeunit.NodeUser)
+	require.Contains(t, f.calls, "userdel "+nodeunit.NoAgentUser, "the account only the node used still goes")
+	lineWith(t, out.String(), "account "+nodeunit.NodeUser, DaemonUnit)
+}
+
+// Uninstall stops cilockd-node.service and removes it before it removes the
+// rule, so systemd cannot restart node serve from a binary uninstall is about
+// to delete (#15157).
 func TestUninstallStopsAndRemovesTheServeUnitFirst(t *testing.T) {
 	f := newFake(t)
 	require.NoError(t, Install(f.Host))
@@ -320,7 +469,7 @@ func TestUninstallStopsAndRemovesTheServeUnitFirst(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "the serve unit is still installed")
 	stop := slices.Index(f.calls, "systemctl disable --now "+nodeunit.ServeUnitName)
 	require.NotEqual(t, -1, stop, f.calls)
-	require.Less(t, stop, slices.Index(f.calls, "pkill -KILL -u "+nodeunit.NodeUser))
+	require.Less(t, stop, slices.Index(f.calls, revokeProbeCmd))
 
 	f.calls = nil
 	require.NoError(t, Uninstall(f.Host, io.Discard, false))

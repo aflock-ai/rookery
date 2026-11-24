@@ -17,27 +17,28 @@
 package cli
 
 import (
-	"errors"
-
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/spf13/cobra"
 )
 
-// errUninstallDisabled is what node uninstall answers in this release. The node now runs as
-// cilockd, the account cilockd.service's other roles share (alps2-contract A1, A2), and
-// nodeinstall.Uninstall still ends every process of that account; its rework is #15222.
-var errUninstallDisabled = errors.New("uninstall is disabled in this release; see https://github.com/testifysec/judge/issues/15222")
+// uninstallHost is the machine node uninstall acts on; tests swap it.
+var uninstallHost = nodeinstall.DefaultHost
 
-// nodeUninstallCmd refuses before it touches the host; see errUninstallDisabled. The --purge flag
-// stays so a scripted call fails on the refusal, not on an unknown flag.
+// nodeUninstallCmd removes the boundary and prints what is left; --purge also removes the node's
+// state and the accounts cilock node made (nodeinstall.Uninstall). It signals no process: the
+// node shares cilockd with cilockd.service's other roles, which it restarts instead (#15222).
 func nodeUninstallCmd() *cobra.Command {
 	var purge bool
 	cmd := &cobra.Command{
 		Use:   "uninstall",
-		Short: "Disabled in this release (#15222)",
+		Short: "Remove the polkit rule first, wait for polkit to drop it, then the template, and list what is left (root)",
 		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			return errUninstallDisabled
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			h, err := uninstallHost()
+			if err != nil {
+				return err
+			}
+			return nodeinstall.Uninstall(h, cmd.OutOrStdout(), purge)
 		},
 	}
 	cmd.Flags().BoolVar(&purge, "purge", false,

@@ -93,7 +93,8 @@ func (h Host) dropInWorkspace(name string) string {
 // stateLeft removes (purge) or lists the node's state directories, then lists every account,
 // workspace and agent drop-in still there. Only purgeRecorded deletes an account or workspace,
 // and only one install or setup recorded making.
-func (h Host) stateLeft(agents []agentRef, purge bool) ([]Leftover, error) {
+// With shared, DaemonUnit runs as the node's account and from the node's binary, so both stay.
+func (h Host) stateLeft(agents []agentRef, purge, shared bool) ([]Leftover, error) {
 	left := make([]Leftover, 0, 8+len(agents)*3)
 	for _, d := range []Leftover{
 		{What: NodeStateDir, Note: "node.json holds this TPM's key blobs; agent/ holds the agent's credentials"},
@@ -109,9 +110,15 @@ func (h Host) stateLeft(agents []agentRef, purge bool) ([]Leftover, error) {
 		}
 		left = append(left, l...)
 	}
-	for _, name := range []string{nodeunit.NodeUser, nodeunit.NoAgentUser} {
-		left = append(left, h.accountLeft(name, "made by cilock node install")...)
+	if shared {
+		left = append(left, Leftover{What: nodeunit.ShimPath, Note: DaemonUnit + " runs it; it goes with that unit"})
+		for _, l := range h.accountLeft(nodeunit.NodeUser, "") {
+			left = append(left, Leftover{What: l.What, Note: DaemonUnit + " runs as it too, so --purge keeps it"})
+		}
+	} else {
+		left = append(left, h.accountLeft(nodeunit.NodeUser, "made by cilock node install")...)
 	}
+	left = append(left, h.accountLeft(nodeunit.NoAgentUser, "made by cilock node install")...)
 	for _, ag := range agents {
 		left = append(left, h.accountLeft(ag.name, "agent account")...)
 		left = append(left, h.workspaceLeft(ag.workspace)...)
@@ -178,7 +185,7 @@ func (h Host) workspaceLeft(ws string) []Leftover {
 }
 
 func report(w io.Writer, left []Leftover, purge bool) {
-	say(w, "cilock node uninstall: removed the polkit rule, the template and the binary\n")
+	say(w, "cilock node uninstall: removed the polkit rule and the template\n")
 	if purge {
 		say(w, "--purge: removed the node's state directories and the accounts and workspaces cilock node recorded making\n")
 	}
@@ -206,7 +213,8 @@ func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format
 // account still with the recorded uid and home. One that no longer matches is kept and listed.
 // Each entry leaves the record as it is settled, so a run that fails part-way resumes there. A
 // record it cannot trust deletes nothing.
-func (h Host) purgeRecorded() ([]Leftover, error) {
+// With keepNode it keeps the node's account and its record, because DaemonUnit runs as it.
+func (h Host) purgeRecorded(keepNode bool) ([]Leftover, error) {
 	c, err := h.readCreated()
 	if err != nil {
 		return nil, fmt.Errorf("--purge deletes nothing it cannot prove cilock node made: %w", err)
@@ -224,6 +232,9 @@ func (h Host) purgeRecorded() ([]Leftover, error) {
 		}
 	}
 	for _, a := range slices.Clone(c.Accounts) {
+		if keepNode && a.Name == nodeunit.NodeUser {
+			continue // stateLeft lists it; the record stays for a purge after DaemonUnit is gone
+		}
 		l, err := h.purgeAccount(a)
 		if err != nil {
 			return nil, err
