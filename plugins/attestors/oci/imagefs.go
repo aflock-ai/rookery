@@ -57,6 +57,12 @@ var maxSmallTotal int64 = 64 << 20
 // imageFile is one kept regular file of an image's final filesystem.
 type imageFile struct {
 	data []byte
+	// sha256 (hex) and size are set instead of data in digest mode: the file's bytes were streamed
+	// through the hash and not retained, so a file larger than maxKeptFile is still identified.
+	sha256 string
+	size   int64
+	// head is the file's first bytes in digest mode, which name its format.
+	head []byte
 	// unread names why data is absent (over the size bounds).
 	unread string
 }
@@ -119,8 +125,18 @@ type imageRef struct {
 	layers                  []layerRef
 }
 
-// readImageFS reads every image in the tarball at p.
+// readImageFS reads every image in the tarball at p, keeping the bytes of each file keep chooses.
 func readImageFS(p string, keep keepFunc) ([]imageFS, error) {
+	return readImageFSMode(p, keep, false)
+}
+
+// readImageFSDigest is readImageFS that streams each chosen file through sha256 and keeps its digest and
+// size, not its bytes. Layers are verified exactly as readImageFS does; only the retained form differs.
+func readImageFSDigest(p string, keep keepFunc) ([]imageFS, error) {
+	return readImageFSMode(p, keep, true)
+}
+
+func readImageFSMode(p string, keep keepFunc, digest bool) ([]imageFS, error) {
 	small, err := readSmallEntries(p)
 	if err != nil {
 		return nil, err
@@ -129,7 +145,7 @@ func readImageFS(p string, keep keepFunc) ([]imageFS, error) {
 	if err != nil {
 		return nil, err
 	}
-	layers, err := readLayers(p, refs, keep)
+	layers, err := readLayers(p, refs, keep, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +392,7 @@ func validSHA256Hex(h string) bool {
 }
 
 // readLayers reads each named layer once, in tar order.
-func readLayers(p string, refs []imageRef, keep keepFunc) (map[string]*imageLayer, error) {
+func readLayers(p string, refs []imageRef, keep keepFunc, digest bool) (map[string]*imageLayer, error) {
 	want := map[string]layerRef{}
 	for _, r := range refs {
 		for _, l := range r.layers {
@@ -390,7 +406,7 @@ func readLayers(p string, refs []imageRef, keep keepFunc) (map[string]*imageLaye
 	defer func() { _ = f.Close() }()
 	out := map[string]*imageLayer{}
 	budget := &decompressionBudget{limit: maxDecompressedImageSize}
-	kept := new(int64)
+	kept := &keptBudget{digest: digest}
 	tr := tar.NewReader(f)
 	for {
 		h, err := tr.Next()
@@ -414,7 +430,7 @@ func readLayers(p string, refs []imageRef, keep keepFunc) (map[string]*imageLaye
 
 // readLayer reads one layer blob: verified against its digest when the
 // layout names one, decompressed if gzip, refused if any other compression.
-func readLayer(r io.Reader, ref layerRef, keep keepFunc, budget *decompressionBudget, kept *int64) *imageLayer {
+func readLayer(r io.Reader, ref layerRef, keep keepFunc, budget *decompressionBudget, kept *keptBudget) *imageLayer {
 	l := &imageLayer{files: newPathTree[*imageFile](), replaced: map[string]bool{}, heads: newPathTree[[]byte](), links: newPathTree[string]()}
 	l.gone = removals{opaque: map[string]bool{}, whiteouts: map[string]bool{}, replaced: l.replaced}
 	if strings.Contains(ref.mediaType, "zstd") {
@@ -459,7 +475,7 @@ func readLayer(r io.Reader, ref layerRef, keep keepFunc, budget *decompressionBu
 }
 
 // applyLayerEntries records one layer's whiteouts and kept files.
-func applyLayerEntries(tr *tar.Reader, l *imageLayer, keep keepFunc, kept *int64) error {
+func applyLayerEntries(tr *tar.Reader, l *imageLayer, keep keepFunc, kept *keptBudget) error {
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -516,14 +532,34 @@ func (l *imageLayer) replace(name string, notDir bool) {
 
 // readRegular reads a regular file entry the filter keeps, whole and within
 // the bounds; its first bytes are kept either way, for a hardlink to it.
-func (l *imageLayer) readRegular(tr io.Reader, h *tar.Header, name string, keep keepFunc, kept *int64) error {
+func (l *imageLayer) readRegular(tr io.Reader, h *tar.Header, name string, keep keepFunc, kept *keptBudget) error {
 	head := make([]byte, 4)
 	n, _ := io.ReadFull(tr, head)
 	l.heads.put(name, head[:n:n])
 	if !keep(name, head[:n]) {
 		return nil
 	}
-	if h.Size > maxKeptFile || *kept+h.Size > maxKeptTotal {
+	if kept.digest {
+		// Hash the rest of the entry as it streams: constant memory, whatever the size. The decompression
+		// budget already bounds the bytes a layer can force through here.
+		sum := sha256.New()
+		_, _ = sum.Write(head[:n])
+		// A sparse entry's holes are zeros the tar reader synthesizes without drawing on the decompression
+		// budget, so the logical bytes hashed are bounded here: per file, and for the whole tarball.
+		limit := min(maxDecompressedLayerSize, maxDecompressedImageSize-kept.total)
+		rest, err := io.Copy(sum, io.LimitReader(tr, limit+1))
+		if err != nil {
+			return err
+		}
+		if rest > limit {
+			l.files.put(name, &imageFile{unread: fmt.Sprintf("%s exceeds the bound on bytes hashed", name)})
+			return nil
+		}
+		kept.total += rest
+		l.files.put(name, &imageFile{sha256: hex.EncodeToString(sum.Sum(nil)), size: int64(n) + rest, head: head[:n:n]})
+		return nil
+	}
+	if h.Size > maxKeptFile || kept.total+h.Size > maxKeptTotal {
 		l.files.put(name, &imageFile{unread: fmt.Sprintf("%s (%d bytes) exceeds the bounds for a file read whole", name, h.Size)})
 		return nil
 	}
@@ -531,9 +567,15 @@ func (l *imageLayer) readRegular(tr io.Reader, h *tar.Header, name string, keep 
 	if err != nil {
 		return err
 	}
-	*kept += h.Size
+	kept.total += h.Size
 	l.files.put(name, &imageFile{data: append(head[:n:n], rest...)})
 	return nil
+}
+
+// keptBudget is the bytes of whole files kept so far in one tarball, and whether files are digested instead.
+type keptBudget struct {
+	total  int64
+	digest bool
 }
 
 // linkHardlink adds a hardlink entry: the same file as target. A target an
