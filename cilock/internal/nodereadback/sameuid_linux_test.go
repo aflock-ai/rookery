@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/stretchr/testify/require"
 )
 
@@ -618,4 +619,36 @@ func TestSameUIDCatchUpChecksTheTimeBoundBeforeAnswering(t *testing.T) {
 	afterProbe = func(int) { maxCounterPass = 0 }
 	t.Cleanup(func() { maxCounterPass, afterProbe = oldMax, oldProbe })
 	require.Equal(t, Unknown, SameUIDOutsideUnit(7, unitCG))
+}
+
+// ProcView names the first reason a scan from this view could not answer
+// none-at-launch, in the order SameUIDOutsideUnit checks them (#15247).
+func TestProcViewNamesWhatAScanCannotSee(t *testing.T) {
+	host := map[string][2]string{"1/1": {"0", "/init.scope"}}
+	for _, tc := range []struct {
+		name, opts string
+		change     func(t *testing.T)
+		want       string
+	}{
+		{"full", "rw", func(*testing.T) {}, nodeevidence.ProcViewFull},
+		{"hidepid_off", "rw,hidepid=off", func(*testing.T) {}, nodeevidence.ProcViewFull},
+		{"hidepid_2", "rw,hidepid=2", func(*testing.T) {}, nodeevidence.ProcViewHidepid},
+		{"hidepid_invisible", "rw,hidepid=invisible", func(*testing.T) {}, nodeevidence.ProcViewHidepid},
+		{"private_pid_namespace", "rw,hidepid=2", func(t *testing.T) { pidNS(t, procRoot, "pid:[4026532201]", initPIDNS) },
+			nodeevidence.ProcViewPrivatePIDNamespace},
+		{"no_pid1", "rw", func(t *testing.T) { require.NoError(t, os.RemoveAll(filepath.Join(procRoot, "1", "status"))) },
+			nodeevidence.ProcViewPID1Unreadable},
+		{"no_proc_mount", "rw", func(t *testing.T) {
+			require.NoError(t, os.WriteFile(procMountinfo, []byte("22 1 0:21 / /mnt rw - tmpfs tmpfs rw\n"), 0o600))
+		}, nodeevidence.ProcViewNoProcMount},
+		{"no_mountinfo", "rw", func(t *testing.T) { require.NoError(t, os.Remove(procMountinfo)) },
+			nodeevidence.ProcViewMountinfoUnreadable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeProc(t, tc.opts, host)
+			tc.change(t)
+			require.Equal(t, tc.want, ProcView())
+			require.Equal(t, tc.want == nodeevidence.ProcViewFull, hostPIDNS() && fullView(), "ProcView agrees with the scan's own gate")
+		})
+	}
 }

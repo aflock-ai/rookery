@@ -19,12 +19,15 @@
 package nodeinstall
 
 import (
+	"bufio"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/stretchr/testify/require"
 )
@@ -284,4 +287,71 @@ func status(checks []Check, name string) string {
 		}
 	}
 	return "missing"
+}
+
+// serveStatus answers node.status on the status socket under root with answer, as a running
+// cilockd would, after checking the request is exactly the one node.status line.
+func serveStatus(t *testing.T, root, answer string) {
+	t.Helper()
+	p := filepath.Join(root, nodeevidence.StatusSocketPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	ln, err := net.Listen("unix", p)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			if line == `{"type":"node.status"}`+"\n" {
+				_, _ = c.Write([]byte(answer + "\n"))
+			}
+			_ = c.Close()
+		}
+	}()
+}
+
+// Doctor runs as root, and root's view of /proc says nothing about cilockd's (#15246), so the
+// same-uid-view check takes cilockd's own answer and names the reason it cannot see (#15247).
+func TestDoctorProcView(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer, status, detail string
+	}{
+		{"full", `{"type":"node.status.result","proc_view":"full"}`, "pass", "sees every process"},
+		{"hidepid", `{"type":"node.status.result","proc_view":"hidepid"}`, "fail", "hidepid"},
+		{"pidns", `{"type":"node.status.result","proc_view":"private-pid-namespace"}`, "fail", "private PID namespace"},
+		{"pid1", `{"type":"node.status.result","proc_view":"pid1-unreadable"}`, "fail", "/proc/1/status"},
+		{"nomount", `{"type":"node.status.result","proc_view":"no-proc-mount"}`, "fail", "no proc mount"},
+		{"mountinfo", `{"type":"node.status.result","proc_view":"mountinfo-unreadable"}`, "fail", "mountinfo"},
+		{"unknown", `{"type":"node.status.result","proc_view":"partial"}`, "fail", `"partial"`},
+		{"old", `{"type":"node.status.result"}`, "warn", "does not report"},
+		{"type", `{"type":"launch.result","proc_view":"full"}`, "warn", "launch.result"},
+		{"json", `<html>`, "warn", "does not decode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			serveStatus(t, f.Root, tc.answer)
+			c := find(t, Doctor(f.Host), "same-uid-view")
+			require.Equal(t, tc.status, c.Status, c.Detail)
+			require.Contains(t, c.Detail, tc.detail)
+		})
+	}
+	t.Run("none", func(t *testing.T) {
+		c := find(t, Doctor(newFake(t).Host), "same-uid-view")
+		require.Equal(t, "warn", c.Status)
+		require.Contains(t, c.Detail, "rerun once the node serves")
+	})
+}
+
+func find(t *testing.T, cs []Check, name string) Check {
+	t.Helper()
+	for _, c := range cs {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no %s check in %+v", name, cs)
+	return Check{}
 }

@@ -112,3 +112,17 @@ func TestServeStatusEndsWithItsContext(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, within(t, eventWait, func() error { return <-errc }), context.Canceled)
 }
+
+// With a ProcView reader set, node.status carries what it read at the time
+// of the request (#15247); without one the member is absent.
+func TestNodeStatusReportsTheProcView(t *testing.T) {
+	s, _, _, _ := newServer(t)
+	view := nodeevidence.ProcViewHidepid
+	s.ProcView = func() string { return view }
+	var got nodeevidence.NodeStatus
+	require.NoError(t, json.Unmarshal(askStatus(t, s, `{"type":"node.status"}`+"\n"), &got))
+	require.Equal(t, nodeevidence.ProcViewHidepid, got.ProcView)
+	view = nodeevidence.ProcViewFull
+	require.NoError(t, json.Unmarshal(askStatus(t, s, `{"type":"node.status"}`+"\n"), &got))
+	require.Equal(t, nodeevidence.ProcViewFull, got.ProcView, "read per request, not at start")
+}

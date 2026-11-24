@@ -51,10 +51,10 @@ func TestWireShapes(t *testing.T) {
 		{LaunchEnded{MsgLaunchEnded, "l", time.Date(2026, 10, 18, 20, 0, 0, 0, time.UTC), 0, []string{"g"}},
 			`{"type":"launch.ended","launch_id":"l","ended_at":"2026-10-18T20:00:00Z","exit_status":0,"collections":["g"]}`},
 		{NodeStatus{MsgNodeStatusRes, 812, time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC), "https://p", "https://p/tsa", "k",
-			[]StatusLaunch{{"l", "agent1", "cilock-agent@agent1.service", "0123", 4242, "g", time.Date(2026, 10, 21, 11, 0, 0, 0, time.UTC)}}},
+			[]StatusLaunch{{"l", "agent1", "cilock-agent@agent1.service", "0123", 4242, "g", time.Date(2026, 10, 21, 11, 0, 0, 0, time.UTC)}}, ProcViewFull},
 			`{"type":"node.status.result","pid":812,"started_at":"2026-10-21T10:00:00Z","platform_url":"https://p","tsa_url":"https://p/tsa",` +
 				`"node_key_sha256":"k","launches":[{"launch_id":"l","user":"agent1","unit":"cilock-agent@agent1.service",` +
-				`"invocation_id":"0123","main_pid":4242,"receipt_gitoid":"g","started_at":"2026-10-21T11:00:00Z"}]}`},
+				`"invocation_id":"0123","main_pid":4242,"receipt_gitoid":"g","started_at":"2026-10-21T11:00:00Z"}],"proc_view":"full"}`},
 		{LaunchResult{Type: MsgLaunchResult, LaunchID: "l", Refusal: &Refusal{Code: "uid-shared"}},
 			`{"type":"launch.result","launch_id":"l","refusal":{"code":"uid-shared"}}`},
 		{Hello{MsgHello, "a", "c", "e", nil},

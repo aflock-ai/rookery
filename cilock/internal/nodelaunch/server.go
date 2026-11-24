@@ -145,6 +145,9 @@ type Server struct {
 	// Status is what node.status reports besides the launches: this
 	// process, the URLs it resolved and the key it signs with.
 	Status nodeevidence.NodeStatus
+	// ProcView, when set, is read on each node.status into its proc_view:
+	// what this account sees of /proc (nodereadback.ProcView).
+	ProcView func() string
 	// Signer opens each launch's sign.sock; nil launches without one.
 	Signer *SignerDoor
 	// Identity, when set, must succeed before a unit is started: the node

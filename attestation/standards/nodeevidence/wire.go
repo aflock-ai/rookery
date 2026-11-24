@@ -239,7 +239,21 @@ type NodeStatus struct {
 	TSAURL        string         `json:"tsa_url"`
 	NodeKeySHA256 string         `json:"node_key_sha256"`
 	Launches      []StatusLaunch `json:"launches"`
+	// ProcView is what the serving account sees of /proc, read when asked:
+	// ProcViewFull, or the first reason a same_uid_outside_unit scan it runs
+	// could not answer none-at-launch. Absent from a node that predates it.
+	ProcView string `json:"proc_view,omitempty"`
 }
+
+// The values of NodeStatus.ProcView (#15247).
+const (
+	ProcViewFull                = "full"
+	ProcViewPrivatePIDNamespace = "private-pid-namespace"
+	ProcViewMountinfoUnreadable = "mountinfo-unreadable"
+	ProcViewNoProcMount         = "no-proc-mount"
+	ProcViewHidepid             = "hidepid"
+	ProcViewPID1Unreadable      = "pid1-unreadable"
+)
 
 // StatusLaunch is one launch registry entry: a launch whose receipt the
 // platform holds and whose unit's invocation has not been seen to end.

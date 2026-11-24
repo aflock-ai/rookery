@@ -63,6 +63,9 @@ func (s *Server) answerStatus(c net.Conn) {
 	}
 	st := s.Status
 	st.Type, st.Launches = nodeevidence.MsgNodeStatusRes, s.Launches()
+	if s.ProcView != nil {
+		st.ProcView = s.ProcView()
+	}
 	_ = json.NewEncoder(c).Encode(st)
 }
 

@@ -157,6 +157,7 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 	return &nodelaunch.Server{
 		Status: nodeevidence.NodeStatus{PID: os.Getpid(), StartedAt: time.Now().UTC(), PlatformURL: platformURL,
 			TSAURL: disc.TSAURL, NodeKeySHA256: hex.EncodeToString(keySum[:])},
+		ProcView:  nodereadback.ProcView,
 		Units:     units,
 		Handshake: nodelaunch.CtlHandshake{SocketPath: nodectl.SocketPath, OnHello: receipts.OnHello, Timeout: 2 * time.Minute},
 		ReadFile:  os.ReadFile,

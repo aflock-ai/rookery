@@ -17,13 +17,19 @@
 package nodeinstall
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 )
 
@@ -55,7 +61,63 @@ func Doctor(h Host) []Check {
 	} else {
 		checks = append(checks, Check{"tpm", statusPass, "/dev/tpmrm0"})
 	}
-	return append(checks, tpmAccessCheck(h), ruleLoadedCheck(h), ruleScopedCheck(h), transientCheck(h))
+	return append(checks, tpmAccessCheck(h), ruleLoadedCheck(h), ruleScopedCheck(h), transientCheck(h), sameUIDViewCheck(h))
+}
+
+// procViewWhy says why a cilockd whose /proc view is the key cannot answer
+// same_uid_outside_unit none-at-launch, so every launch's B9 is unknown.
+var procViewWhy = map[string]string{
+	nodeevidence.ProcViewPrivatePIDNamespace: "cilockd's /proc belongs to a private PID namespace, so host processes are hidden from it",
+	nodeevidence.ProcViewMountinfoUnreadable: "cilockd cannot read /proc/self/mountinfo, so it cannot tell whether hidepid hides processes",
+	nodeevidence.ProcViewNoProcMount:         "cilockd sees no proc mount at /proc",
+	nodeevidence.ProcViewHidepid:             "/proc is mounted with hidepid as cilockd sees it, so other accounts' processes are hidden from it",
+	nodeevidence.ProcViewPID1Unreadable:      "cilockd cannot read /proc/1/status",
+}
+
+// sameUIDViewCheck asks the running cilockd what it sees of /proc. Doctor runs as root and
+// root's view proves nothing about the node account's (#15246), so the check takes cilockd's
+// own answer from node.status, and warns when there is no cilockd to ask.
+func sameUIDViewCheck(h Host) Check {
+	const name = "same-uid-view"
+	st, err := askNodeStatus(h.path(nodeevidence.StatusSocketPath))
+	switch {
+	case err != nil:
+		return Check{name, statusWarn, "could not ask cilockd for its /proc view (" + err.Error() + "); rerun once the node serves"}
+	case st.ProcView == "":
+		return Check{name, statusWarn, "this cilockd does not report its /proc view; upgrade it and rerun"}
+	case st.ProcView == nodeevidence.ProcViewFull:
+		return Check{name, statusPass, "cilockd sees every process, so same_uid_outside_unit can be answered"}
+	}
+	why, ok := procViewWhy[st.ProcView]
+	if !ok {
+		why = fmt.Sprintf("cilockd reports a /proc view doctor does not know: %q", st.ProcView)
+	}
+	return Check{name, statusFail, why + "; every launch will record same_uid_outside_unit unknown"}
+}
+
+// askNodeStatus sends node.status on the status socket and reads one bounded answer.
+func askNodeStatus(path string) (nodeevidence.NodeStatus, error) {
+	var st nodeevidence.NodeStatus
+	c, err := net.DialTimeout("unix", path, 2*time.Second)
+	if err != nil {
+		return st, err
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, werr := io.WriteString(c, `{"type":"`+nodeevidence.MsgNodeStatus+`"}`+"\n"); werr != nil {
+		return st, werr
+	}
+	line, err := bufio.NewReader(io.LimitReader(c, 1<<20)).ReadBytes('\n')
+	if err != nil {
+		return st, fmt.Errorf("reading node.status: %w", err)
+	}
+	if err = json.Unmarshal(line, &st); err != nil {
+		return st, fmt.Errorf("node.status does not decode: %w", err)
+	}
+	if st.Type != nodeevidence.MsgNodeStatusRes {
+		return st, fmt.Errorf("node.status answered type %q", st.Type)
+	}
+	return st, nil
 }
 
 func versionCheck(h Host, name string, re *regexp.Regexp, min int) Check {

@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"golang.org/x/sys/unix"
 )
 
@@ -351,10 +352,23 @@ func hostPIDNS() bool {
 // is mounted with hidepid off (absent, 0 or "off"), and PID 1 is readable.
 // hidepid hides processes even from a reader that can see PID 1, so the
 // mount option is the check; PID 1 only confirms the view is live.
-func fullView() bool {
+func fullView() bool { return mountView() == nodeevidence.ProcViewFull }
+
+// ProcView names what this process sees of /proc: ProcViewFull when a scan
+// it runs could answer none-at-launch, else the first reason it could not,
+// checked in the order SameUIDOutsideUnit checks them. cilockd reports it on
+// node.status so doctor learns the serving account's view, not root's.
+func ProcView() string {
+	if !hostPIDNS() {
+		return nodeevidence.ProcViewPrivatePIDNamespace
+	}
+	return mountView()
+}
+
+func mountView() string {
 	b, err := os.ReadFile(procMountinfo) // #nosec G304 -- /proc/self/mountinfo, or a test's fake
 	if err != nil {
-		return false
+		return nodeevidence.ProcViewMountinfoUnreadable
 	}
 	found := false
 	for _, line := range strings.Split(string(b), "\n") {
@@ -366,12 +380,17 @@ func fullView() bool {
 		found = true // the last /proc mount is the one in view; each must be open
 		for _, opt := range strings.Split(g[2], ",") {
 			if v, ok := strings.CutPrefix(opt, "hidepid="); ok && v != "0" && v != "off" {
-				return false
+				return nodeevidence.ProcViewHidepid
 			}
 		}
 	}
-	_, err = os.Stat(procRoot + "/1/status")
-	return found && err == nil
+	if !found {
+		return nodeevidence.ProcViewNoProcMount
+	}
+	if _, err = os.Stat(procRoot + "/1/status"); err != nil {
+		return nodeevidence.ProcViewPID1Unreadable
+	}
+	return nodeevidence.ProcViewFull
 }
 
 // processOutside reports whether any thread of the process at dir runs as

@@ -141,11 +141,12 @@ func tenantLabel(d Defaults) string {
 }
 
 // checkHost runs the read-only doctor checks that matter before anything is
-// written. The installed-file checks are skipped: install writes them next.
+// written. The installed-file checks are skipped: install writes them next,
+// and same-uid-view asks a cilockd that has not started yet.
 func checkHost(w io.Writer, h nodeinstall.Host) error {
 	for _, c := range nodeinstall.Doctor(h) {
 		switch c.Name {
-		case "template", "polkit-rule", "polkit-rule-loaded", "polkit-rule-scoped", "tpm-access", "transient-unit-refused":
+		case "template", "polkit-rule", "polkit-rule-loaded", "polkit-rule-scoped", "tpm-access", "transient-unit-refused", "same-uid-view":
 			continue
 		case "tpm":
 			if c.Status != "pass" {
