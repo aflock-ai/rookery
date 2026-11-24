@@ -459,7 +459,13 @@ func runUnderEBPFRun(t *testing.T, argv []string) *CommandRun {
 		WithTracing(true),
 		WithSilent(true),
 	)
-	if err := rc.Attest(actx); err != nil {
+	// A kernel that never finishes a BPF link attach or close would hang here
+	// until the package timeout; the bound fails this test instead (#17125).
+	err = runTraceBounded(t.Name(), ebpfTraceBound, func() error { return rc.Attest(actx) })
+	if errors.Is(err, errTraceStuck) {
+		t.Fatal(err)
+	}
+	if err != nil {
 		t.Logf("Attest returned (may be expected on exit!=0): %v", err)
 		// The eBPF-unavailable help runs past the report's 30-line excerpt,
 		// which cut the one line saying why (#17429): repeat it last.
