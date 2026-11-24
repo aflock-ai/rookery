@@ -40,6 +40,11 @@ contract:
       2^53-1. Integers up to 2^53-1 are exact in float64, so two spellings of
       one value (1, 1.0, 1e0) name the same entry and no spelling names another;
       a key given twice anywhere in the trace refuses it.
+      summary.diagnostics.capture.proc (targets, renames and the flags that say
+      the lists are whole) is additive on v0.2 and travels in the companion only:
+      it is stripped from the v0.3 skeleton like every field newer than the
+      pinned verifiers. A reader that does not know it ignores it and places
+      nothing on a /proc/<n>/ path.
     volatile_fields: []
   # The companion: the coalesced trace/v0.2 body of a split trace, a separately signed
   # DSSE envelope on its own subject, bound by the digest the skeleton signs.

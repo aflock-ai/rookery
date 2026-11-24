@@ -435,10 +435,10 @@ func (r *CommandRun) recordFanotifyDiagnostics(d *TraceDiagnostics) {
 // captureDiagnostics is diagnostics.capture from what the trace stashed, nil
 // when nothing was.
 func (r *CommandRun) captureDiagnostics() *CaptureDiagnostics {
-	if r.openCapture == nil && r.writersCapture == nil && r.admissionCapture == nil {
+	if r.openCapture == nil && r.writersCapture == nil && r.admissionCapture == nil && r.procCapture == nil {
 		return nil
 	}
-	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture, Admission: r.admissionCapture, Preemption: r.preemption}
+	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture, Admission: r.admissionCapture, Preemption: r.preemption, Proc: r.procCapture}
 }
 
 func New(opts ...Option) *CommandRun {
@@ -1482,6 +1482,9 @@ type CaptureDiagnostics struct {
 	Open *OpenCaptureDiagnostics `json:"open,omitempty"`
 	// Writers is the born ledger's health and verdicts.
 	Writers *WritersDiagnostics `json:"writers,omitempty"`
+	// Proc is the task each /proc/<n>/ open resolved to and the renames of task
+	// names (proc_targets.go).
+	Proc *ProcDiagnostics `json:"proc,omitempty"`
 	// Admission: how the kernel decided which tasks are the build's (the
 	// fork hooks that attached and the counts they kept).
 	Admission *ebpf.AdmissionCapture `json:"admission,omitempty"`
@@ -2734,6 +2737,8 @@ type CommandRun struct {
 	// writersCapture: the born ledger's health and verdicts, taken before
 	// the programs detached (applyWriterVerdicts); nil on the ptrace path.
 	writersCapture *WritersDiagnostics
+	// procCapture: diagnostics.capture.proc (proc_targets.go); nil on the ptrace path.
+	procCapture *ProcDiagnostics
 	// unreadReleases: the opens the eBPF tracer saw released unread, kept
 	// only when it observed every marking hook (markUnreadOpens); nil on
 	// every other backend.

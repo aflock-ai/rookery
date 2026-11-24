@@ -661,6 +661,21 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		}()
 		for ev := range evCh {
 			readTotal.Add(1)
+			// A procfs resolution and a rename are kernel facts about an
+			// inode and a task, true whoever reported them, so neither goes
+			// through admission: a record from a process the trace could not
+			// prove only adds a refusal (an extra rename) or an entry no
+			// proven open joins.
+			if ev.ProcTarget != nil || ev.ProcRename != nil {
+				pctx.mu.Lock()
+				if ev.ProcTarget != nil {
+					pctx.proc.noteTarget(ev.ProcTarget)
+				} else {
+					pctx.proc.noteRename(ev.ProcRename)
+				}
+				pctx.mu.Unlock()
+				continue
+			}
 			if !adm.admit(ev, dispatch) {
 				return
 			}
@@ -962,6 +977,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	wc := consumer.WritersCapture()
 	wc.Races, wc.RaceObserved = consumer.RaceEvents(wc)
 	r.writersCapture = applyWriterVerdicts(pctx.processes, wc, consumer.BornClean)
+	r.procCapture = pctx.proc.diagnostics(consumer.ProcCapture())
 	// The unread reports are evidence only while every marking hook ran on
 	// every call; otherwise none is kept, and no open is marked unread.
 	if ok, why := consumer.UnreadObserved(); ok {

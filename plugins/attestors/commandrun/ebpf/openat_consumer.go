@@ -96,6 +96,8 @@ const (
 	EVT_WRITE_CHUNK = 15 // chunk of bytes from sys_write — symmetric to EVT_READ_CHUNK
 	EVT_SENDMSG     = 16 // every datagram/raw/packet send, via security_socket_sendmsg
 	EVT_LINKAT      = 17 // link/linkat: Path is the new name, Mode the st_mode of the file linked
+	EVT_PROC_TARGET = 18 // a procfs pid inode an open reached: the task the kernel resolved
+	EVT_PROC_RENAME = 19 // a task renamed after its exec (prctl PR_SET_NAME, /proc/<n>/comm)
 )
 
 // SendDest* say where a SendEvent's Addr came from. They match the C
@@ -198,16 +200,18 @@ const (
 // in order. Type discrimination is via the leading event_type field
 // in the ring-buffer record.
 type Event struct {
-	Type      uint32          // EVT_OPENAT / EVT_EXECVE / ...
-	Openat    *OpenatEvent    // EVT_OPENAT
-	Execve    *ExecveEvent    // EVT_EXECVE
-	FileOp    *FileOpEvent    // EVT_UNLINKAT / EVT_RENAMEAT / EVT_FCHMODAT
-	Security  *SecurityEvent  // EVT_SECURITY
-	Write     *WriteEvent     // EVT_WRITE
-	Net       *NetEvent       // EVT_SOCKET / EVT_CONNECT / EVT_BIND
-	Send      *SendEvent      // EVT_SENDMSG
-	ReadChunk *ReadChunkEvent // EVT_READ_CHUNK
-	Close     *CloseEvent     // EVT_CLOSE
+	Type       uint32           // EVT_OPENAT / EVT_EXECVE / ...
+	Openat     *OpenatEvent     // EVT_OPENAT
+	Execve     *ExecveEvent     // EVT_EXECVE
+	FileOp     *FileOpEvent     // EVT_UNLINKAT / EVT_RENAMEAT / EVT_FCHMODAT
+	Security   *SecurityEvent   // EVT_SECURITY
+	Write      *WriteEvent      // EVT_WRITE
+	Net        *NetEvent        // EVT_SOCKET / EVT_CONNECT / EVT_BIND
+	Send       *SendEvent       // EVT_SENDMSG
+	ReadChunk  *ReadChunkEvent  // EVT_READ_CHUNK
+	Close      *CloseEvent      // EVT_CLOSE
+	ProcTarget *ProcTargetEvent // EVT_PROC_TARGET
+	ProcRename *ProcRenameEvent // EVT_PROC_RENAME
 }
 
 // ReadChunkEvent carries a slice of bytes the kernel returned to the
@@ -526,6 +530,11 @@ type Consumer struct {
 	// sendHook is true when the security_socket_sendmsg probe attached.
 	// Without it no datagram, raw or packet send is seen (#14821).
 	sendHook bool
+	// procRenameHook is true when the __set_task_comm probe attached;
+	// procStats is the proc_stats map (nil in an object without the proc records).
+	procRenameHook bool
+	procRenameLink link.Link
+	procStats      *ebpf.Map
 	// wroteHooks are the write-path fexit programs that attached
 	// (WriteHookPrograms); each reports the file its call wrote bytes to.
 	wroteHooks []string
@@ -1194,6 +1203,10 @@ func Open() (*Consumer, error) {
 		if kprobeSyms[i] == SendHookSymbol {
 			c.sendHook = true
 		}
+		if progName == procRenameProgram {
+			c.procRenameHook = true
+			c.procRenameLink = l
+		}
 		if progName == "kprobe_vm_mmap_pgoff" {
 			c.mmapViaVM = true
 			// The sys_mmap entry probe now only marks the call; the
@@ -1332,6 +1345,9 @@ func Open() (*Consumer, error) {
 	}
 	if w, ok := coll.Maps["open_witness"]; ok {
 		c.openWitness = w
+	}
+	if ps, ok := coll.Maps[procStatsMap]; ok {
+		c.procStats = ps
 	}
 	if stats, ok := coll.Maps[admissionStatsMap]; ok {
 		c.admissionStats = stats
@@ -2358,6 +2374,7 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				// it's the canonical fork hook + costs nothing when
 				// attached but unhelpful.
 				"kprobe_wake_up_new_task",
+				procRenameProgram,
 				// V1.4 read-tap (gated by read_tap_enabled map; cheap when off)
 				"kprobe_read_x64", "kretprobe_read_x64",
 				"kprobe_pread64_x64", "kretprobe_pread64_x64",
@@ -2403,6 +2420,7 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				"__x64_sys_sendfile", "__x64_sys_sendfile64",
 				"vm_mmap_pgoff", "__x64_sys_mmap", "__x64_sys_mmap",
 				"wake_up_new_task",
+				ProcRenameSymbol,
 				"__x64_sys_read", "__x64_sys_read",
 				"__x64_sys_pread64", "__x64_sys_pread64",
 				"__x64_sys_close",
@@ -2432,6 +2450,7 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				"kprobe_vm_mmap_pgoff", "kprobe_mmap_arm64", "kretprobe_mmap_arm64",
 				// V2 Phase 8 primary fork hook (kernel-internal, arch-neutral).
 				"kprobe_wake_up_new_task",
+				procRenameProgram,
 				"kprobe_read_arm64", "kretprobe_read_arm64",
 				"kprobe_pread64_arm64", "kretprobe_pread64_arm64",
 				"kprobe_close_arm64",
@@ -2459,6 +2478,7 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				"__arm64_sys_sendfile", "__arm64_sys_sendfile64",
 				"vm_mmap_pgoff", "__arm64_sys_mmap", "__arm64_sys_mmap",
 				"wake_up_new_task",
+				ProcRenameSymbol,
 				"__arm64_sys_read", "__arm64_sys_read",
 				"__arm64_sys_pread64", "__arm64_sys_pread64",
 				"__arm64_sys_close",
@@ -2557,6 +2577,18 @@ func decodeEvent(raw []byte) (*Event, error) {
 			return nil, err
 		}
 		return &Event{Type: evtType, Close: cl}, nil
+	case EVT_PROC_TARGET:
+		pt, err := decodeProcTargetEvent(raw)
+		if err != nil {
+			return nil, err
+		}
+		return &Event{Type: evtType, ProcTarget: pt}, nil
+	case EVT_PROC_RENAME:
+		pr, err := decodeProcRenameEvent(raw)
+		if err != nil {
+			return nil, err
+		}
+		return &Event{Type: evtType, ProcRename: pr}, nil
 	default:
 		return nil, fmt.Errorf("unknown event_type=%d (raw len=%d)", evtType, len(raw))
 	}

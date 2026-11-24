@@ -55,6 +55,8 @@ enum cilock_event_type {
     EVT_WRITE_CHUNK = 15, // chunk of bytes copied from user buffer on write — symmetric to EVT_READ_CHUNK
     EVT_SENDMSG     = 16, // every datagram/raw/packet send, via security_socket_sendmsg
     EVT_LINKAT      = 17, // link/linkat: path = the new name, once security_path_link names it
+    EVT_PROC_TARGET = 18, // a procfs pid inode an open reached: the task the kernel resolved (proc_target_event)
+    EVT_PROC_RENAME = 19, // a task renamed after its exec: prctl PR_SET_NAME, /proc/<n>/comm (proc_rename_event)
 };
 
 // Common header at the start of every event. event_type is read first
@@ -1509,6 +1511,278 @@ unread_release(struct file *file)
                     (c.flags & UV_WINTENT) | (c.read_seen ? UV_READ : 0) | (c.other_seen ? UV_OTHER : 0));
 }
 
+// ───── procfs pid inodes: the task a /proc/<n>/ file resolved to ─────
+// A path names /proc/<n>/comm by a number that means one task in one pid
+// namespace and another in the next, so nothing in the path says whose file
+// it is. The kernel decided at open: PROC_I(inode)->pid is the struct pid the
+// file belongs to for the inode's whole life. proc_target_emit sends it, keyed
+// by the inode (dev, ino), once per open: the host (init namespace) number of
+// that pid, the host tgid of the task attached to it (0 when none is: the task
+// has gone), the pid namespace the procfs mount shows and the reader's own.
+// Writes and reads of one inode share the answer, so userspace joins on (dev,
+// ino). Types are local CO-RE views: the reduced x86 header carries none.
+#define PROC_SUPER_MAGIC 0x9fa0
+
+struct hlist_node___pt {
+    struct hlist_node___pt *next;
+    struct hlist_node___pt **pprev;
+} __attribute__((preserve_access_index));
+struct hlist_head___pt {
+    struct hlist_node___pt *first;
+} __attribute__((preserve_access_index));
+struct pid___pt {
+    struct hlist_head___pt tasks[4];
+} __attribute__((preserve_access_index));
+// 4.19+ links a task into its pids through pid_links[]; before, pids[].node
+// (a hlist_node first in a pid_link).
+struct task_struct___pt {
+    struct hlist_node___pt pid_links[4];
+} __attribute__((preserve_access_index));
+struct pid_link___pt {
+    struct hlist_node___pt node;
+    struct pid *pid;
+} __attribute__((preserve_access_index));
+struct task_struct___ptold {
+    struct pid_link___pt pids[4];
+} __attribute__((preserve_access_index));
+struct super_block___pt {
+    unsigned long s_magic;
+    void *s_fs_info;
+} __attribute__((preserve_access_index));
+struct proc_inode___pt {
+    struct pid *pid;
+    struct inode vfs_inode;
+} __attribute__((preserve_access_index));
+// proc_fs_info holds the pid namespace in s_fs_info from the kernels that have
+// it; before, s_fs_info is the pid_namespace itself.
+struct proc_fs_info___pt {
+    struct pid_namespace *pid_ns;
+} __attribute__((preserve_access_index));
+
+#define PS_TARGETS      0 // proc target records the ring took
+#define PS_UNRESOLVED   1 // of those, with no task behind the pid (tgid 0)
+#define PS_ATTEMPTS     2 // proc target records sent (taken plus refused)
+#define PS_RENAMES      3 // rename records the ring took
+#define PS_RENAME_TRIES 4 // rename records sent (taken plus refused)
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 8);
+    __type(key, __u32);
+    __type(value, __u64);
+} proc_stats SEC(".maps");
+
+static __always_inline void
+bump_proc(__u32 slot)
+{
+    __u64 *cnt = bpf_map_lookup_elem(&proc_stats, &slot);
+    if (cnt) (*cnt)++;
+}
+
+// proc_target_event: 128 bytes, hdr(56) + ino(8) + dev(4) + gen(4) + tid(4)
+// + tgid(4) + ns(4) + reader_ns(4) + start(8) + name(32). The header is the opening task's.
+struct proc_target_event {
+    struct cilock_evt_hdr hdr;
+    __u64 ino;
+    __u32 dev;
+    __u32 gen;
+    __u32 tid;       // numbers[0].nr of the pid: its number in the initial pid namespace
+    __u32 tgid;      // the attached task's tgid in the initial namespace; 0 when unresolved
+    __u32 ns;        // inode number of the pid namespace the procfs mount shows; 0 unread
+    __u32 reader_ns; // inode number of the opening task's own pid namespace; 0 unread
+    __u64 start;     // start_time of the task's thread group leader, ns since boot; 0 unresolved
+    char name[32];   // the opened dentry's own name (d_name), NUL-terminated, cut at 31 bytes
+};
+
+// task_pidns_inum is the inode number of the pid namespace t runs in (the one
+// its thread_pid's last level names), 0 when unreadable.
+static __always_inline __u32
+task_pidns_inum(struct task_struct *t)
+{
+    struct pid *p = BPF_CORE_READ(t, thread_pid);
+    if (!p) return 0;
+    __u32 lvl = BPF_CORE_READ(p, level);
+    if (lvl >= PIDNS_LEVEL_MAX) return 0;
+    struct upid up = {};
+    if (bpf_probe_read_kernel(&up, sizeof(up),
+            (void *)p + bpf_core_field_offset(struct pid, numbers) +
+            (__u64)lvl * bpf_core_type_size(struct upid)))
+        return 0;
+    return up.ns ? BPF_CORE_READ(up.ns, ns.inum) : 0;
+}
+
+static __always_inline __u32
+proc_sb_pidns(struct super_block___pt *sb)
+{
+    void *fsi = BPF_CORE_READ(sb, s_fs_info);
+    if (!fsi) return 0;
+    struct pid_namespace *pns;
+    if (bpf_core_type_exists(struct proc_fs_info___pt))
+        pns = BPF_CORE_READ((struct proc_fs_info___pt *)fsi, pid_ns);
+    else
+        pns = fsi;
+    return pns ? BPF_CORE_READ(pns, ns.inum) : 0;
+}
+
+// proc_resolve reads the pid's initial-namespace number into *tid and, from
+// the one task the kernel linked to it as PIDTYPE_PID (index 0 on every
+// kernel), that task's tgid into *tgid. A number that disagrees with the
+// task's own pid, or a pid with no task, leaves *tgid 0.
+static __always_inline void
+proc_resolve(struct pid *pid, __u32 *tid, __u32 *tgid, __u64 *start)
+{
+    struct upid up0 = {};
+    *tid = 0;
+    *tgid = 0;
+    *start = 0;
+    if (bpf_probe_read_kernel(&up0, sizeof(up0),
+            (void *)pid + bpf_core_field_offset(struct pid, numbers)))
+        return;
+    *tid = (__u32)up0.nr;
+    struct hlist_node___pt *first = NULL;
+    if (bpf_probe_read_kernel(&first, sizeof(first),
+            (void *)pid + bpf_core_field_offset(struct pid___pt, tasks)) || !first)
+        return;
+    struct task_struct___pt *nt = NULL;
+    struct task_struct___ptold *ot = NULL;
+    __u64 off;
+    if (bpf_core_field_exists(nt->pid_links))
+        off = bpf_core_field_offset(struct task_struct___pt, pid_links);
+    else if (bpf_core_field_exists(ot->pids))
+        off = bpf_core_field_offset(struct task_struct___ptold, pids);
+    else
+        return;
+    struct task_struct *task = (struct task_struct *)((void *)first - off);
+    if ((__u32)BPF_CORE_READ(task, pid) != *tid)
+        return;
+    *tgid = (__u32)BPF_CORE_READ(task, tgid);
+    *start = leader_start_ns(task);
+}
+
+// proc_target_emit answers one completed open from the struct file the kernel
+// opened: the open witness (vfs_open / finish_open returned 0, or their
+// kprobe-session twins) calls it for every file a build task opened, whichever
+// way it came (openat, openat2, open(2), the compat table, io_uring, an fd
+// another thread replaced before the syscall returned). Nothing here reads the
+// descriptor table, so the record names the file the kernel opened and no
+// other. The record's (dev, ino, gen) are the open record's own identity
+// (open_fill_emit) taken from the same inode.
+static __attribute__((noinline)) void
+proc_target_emit(struct file *file)
+{
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode) return;
+    struct super_block___pt *sb = (struct super_block___pt *)BPF_CORE_READ(inode, i_sb);
+    if (!sb || BPF_CORE_READ(sb, s_magic) != PROC_SUPER_MAGIC) return;
+    struct proc_inode___pt *pi = (struct proc_inode___pt *)((void *)inode -
+        bpf_core_field_offset(struct proc_inode___pt, vfs_inode));
+    struct pid *pid = NULL;
+    if (bpf_probe_read_kernel(&pid, sizeof(pid), (void *)pi + bpf_core_field_offset(struct proc_inode___pt, pid))) {
+        // An answer that could not be read is a refused record: counted, so
+        // the targets are not observed.
+        bump_proc(PS_ATTEMPTS);
+        return;
+    }
+    if (!pid) return; // a procfs file that belongs to no task (/proc/sys, /proc/meminfo)
+    struct proc_target_event pe = {};
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    fill_hdr(&pe.hdr, EVT_PROC_TARGET, (__u32)pid_tgid, (__u32)(pid_tgid >> 32));
+    pe.ino = (__u64)BPF_CORE_READ(inode, i_ino);
+    pe.dev = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
+    pe.gen = (__u32)BPF_CORE_READ(inode, i_generation);
+    pe.ns = proc_sb_pidns(sb);
+    pe.reader_ns = task_pidns_inum((struct task_struct *)bpf_get_current_task());
+    proc_resolve(pid, &pe.tid, &pe.tgid, &pe.start);
+    const unsigned char *dname = BPF_CORE_READ(file, f_path.dentry, d_name.name);
+    if (!dname || bpf_probe_read_kernel_str(pe.name, sizeof(pe.name), dname) < 0)
+        pe.name[0] = 0;
+    bump_proc(PS_ATTEMPTS);
+    if (bpf_ringbuf_output(&events, &pe, sizeof(pe), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_OPEN);
+    else {
+        bump_proc(PS_TARGETS);
+        if (!pe.tgid)
+            bump_proc(PS_UNRESOLVED);
+    }
+}
+
+// ───── the file an open syscall's descriptor holds is the file it opened ─────
+// proc_target_emit answers for the struct file vfs_open completed. The open
+// record the syscall's return probe writes names the inode its descriptor
+// table holds at the returned number, and another thread can have replaced that
+// descriptor in between (dup3, close and reopen). The two then name different
+// files, and the target record of one would be joined to the open record of the
+// other. So the witness leaves a mark on the task for a procfs pid file it saw
+// complete (and clears it for any other file), and the return probe takes the
+// mark: a procfs pid file in the descriptor table with no matching mark, or a
+// mark left for a file the descriptor table no longer holds, gives the open
+// record no identity at all (as an fd closed before the probe ran does), and a
+// reader places nothing on it.
+struct proc_open_mark {
+    __u64 ino;
+    __u32 dev;
+    __u32 gen;
+    __u32 valid;
+    __u32 pad;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, struct proc_open_mark);
+} proc_open_mark SEC(".maps");
+
+// proc_pid_inode says inode is a procfs file that belongs to a task, or that
+// could not be read to say it does not (counted as one: fail closed).
+static __always_inline int
+proc_pid_inode(struct inode *inode)
+{
+    struct super_block___pt *sb = (struct super_block___pt *)BPF_CORE_READ(inode, i_sb);
+    if (!sb || BPF_CORE_READ(sb, s_magic) != PROC_SUPER_MAGIC) return 0;
+    struct proc_inode___pt *pi = (struct proc_inode___pt *)((void *)inode -
+        bpf_core_field_offset(struct proc_inode___pt, vfs_inode));
+    struct pid *pid = NULL;
+    if (bpf_probe_read_kernel(&pid, sizeof(pid), (void *)pi + bpf_core_field_offset(struct proc_inode___pt, pid)))
+        return 1;
+    return pid != NULL;
+}
+
+// proc_open_note is the witness's half: record, on the opening task, the
+// procfs pid file this completed open produced, or that it produced none.
+static __always_inline void
+proc_open_note(struct file *file)
+{
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    int is_proc = inode && proc_pid_inode(inode);
+    struct proc_open_mark *m = bpf_task_storage_get(&proc_open_mark, bpf_get_current_task_btf(), 0,
+        is_proc ? BPF_LOCAL_STORAGE_GET_F_CREATE : 0);
+    if (!m) return;
+    m->valid = is_proc;
+    if (is_proc) {
+        m->ino = (__u64)BPF_CORE_READ(inode, i_ino);
+        m->dev = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
+        m->gen = (__u32)BPF_CORE_READ(inode, i_generation);
+    }
+}
+
+// proc_open_unproven is the return probe's half: 1 when the file its descriptor
+// table holds (inode, NULL when none) is not the procfs pid file the witness
+// saw this open complete. It takes the mark either way.
+static __always_inline int
+proc_open_unproven(struct task_struct *task, struct inode *inode)
+{
+    struct proc_open_mark *m = bpf_task_storage_get(&proc_open_mark, task, 0, 0);
+    int valid = m && m->valid;
+    int bad;
+    if (inode && proc_pid_inode(inode))
+        bad = !(valid && m->ino == (__u64)BPF_CORE_READ(inode, i_ino) &&
+                m->dev == (__u32)BPF_CORE_READ(inode, i_sb, s_dev) &&
+                m->gen == (__u32)BPF_CORE_READ(inode, i_generation));
+    else
+        bad = valid;
+    if (m) m->valid = 0;
+    return bad;
+}
+
 // open_fill_emit finishes an openat_event whose header, dirfd, flags, comm and
 // user path are already set, then emits it. The kretprobe (stash entry) and the
 // fexit / sys_exit paths (scratch slot) both end here, so the inode identity,
@@ -1533,8 +1807,18 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule, __u64 entry_t
     if ((int)ret >= 0) {
         struct task_struct *task = bpf_get_current_task_btf();
         struct file *file = current_fd_file(task, (int)ret);
+        // The inode is read from the file once: the comparison below and every
+        // identity field after it come from this one inode, so a struct file the
+        // kernel recycled between two reads (SLAB_TYPESAFE_BY_RCU) cannot give the
+        // comparison one file and the record another.
+        struct inode *inode = file ? BPF_CORE_READ(file, f_inode) : NULL;
+        // A descriptor another thread replaced after the open completed holds a
+        // file this open did not open: it names no identity (proc_open_unproven).
+        if (proc_open_unproven(task, inode)) {
+            file = NULL;
+            inode = NULL;
+        }
         if (file) {
-            struct inode *inode = BPF_CORE_READ(file, f_inode);
             if (inode) {
                 ev->size_at_open = (__u64)BPF_CORE_READ(inode, i_size);
                 ev->ino          = (__u64)BPF_CORE_READ(inode, i_ino);
@@ -6668,7 +6952,15 @@ witness_completed_open(struct file *file)
     struct open_inflight *inf = bpf_task_storage_get(&open_inflight,
         bpf_get_current_task_btf(), 0, 0);
     struct file___witness *wf = (void *)file;
-    if (s || (inf && (inf->marks & INFLIGHT_OPEN))) {
+    int in_window = s || (inf && (inf->marks & INFLIGHT_OPEN));
+    // Every procfs pid file a build task opened is answered here, from the
+    // struct file the kernel opened, in or out of an open window: an io_uring
+    // open, open(2), an fd another thread replaced before the return probe all
+    // reach vfs_open or finish_open. Nothing counts opens to infer completeness;
+    // an open with no record here simply has no target, and a reader places nothing on it.
+    proc_open_note(file);
+    proc_target_emit(file);
+    if (in_window) {
         bump_witness(WITNESS_IN_WINDOW);
     } else if (BPF_CORE_READ(wf, f_inode, i_sb, s_magic) == CILOCK_PID_FS_MAGIC) {
         bump_witness(WITNESS_PIDFS);
@@ -7084,4 +7376,64 @@ RET_FEXIT("__arm64_sys_mmap",         fexitret_mmap_arm64,      mmap_syscall_ret
 RET_FEXIT("__arm64_sys_connect",      fexitret_connect_arm64,   emit_connect_ret(-1, ret))
 #endif
 
+// ───── task renames ─────
+// A task's name (comm, 15 bytes) is chosen by whoever calls prctl(PR_SET_NAME),
+// pthread_setname_np, or writes /proc/<n>/comm, and read back through
+// /proc/<n>/comm: bytes that cross with no file. All three end in
+// __set_task_comm(tsk, buf, exec); exec is true only for the name an exec
+// gives (the image's basename, already a recorded path), which is not sent.
+// Sent when the caller is a build task or the renamed task is one (an
+// outsider renaming a build task). cilock itself is neither.
+// proc_rename_event: 88 bytes, hdr(56, the caller) + tid(4) + tgid(4) + flags(4)
+// + pad(4) + comm(16, the new name).
+#define PRN_CALLER_WATCHED 1
+#define PRN_TARGET_WATCHED 2
+struct proc_rename_event {
+    struct cilock_evt_hdr hdr;
+    __u32 tid;   // the renamed task's number in the initial pid namespace
+    __u32 tgid;  // its tgid there
+    __u32 flags;
+    __u32 pad;
+    char comm[TASK_COMM_LEN];
+};
+
+SEC("kprobe/__set_task_comm")
+int kprobe_set_task_comm(struct pt_regs *ctx)
+{
+    struct task_struct *tsk = (struct task_struct *)PT_REGS_PARM1_CORE(ctx);
+    const char *buf = (const char *)PT_REGS_PARM2_CORE(ctx);
+    if (!tsk || (PT_REGS_PARM3_CORE(ctx) & 0xff)) return 0;
+    __u32 zero = 0;
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    __u32 tgid = (__u32)BPF_CORE_READ(tsk, tgid);
+    if (self_tgid && *self_tgid != 0 && tgid == *self_tgid) return 0;
+    __u32 pid = 0, ctgid = 0, ppid = 0; // every path reads them: an unset slot is a verifier error on older kernels
+    __u32 flags = 0;
+    if (emit_filter(&pid, &ctgid, &ppid)) flags |= PRN_CALLER_WATCHED;
+    if (watched_has_task(tsk)) flags |= PRN_TARGET_WATCHED;
+    if (!flags) return 0;
+    struct proc_rename_event ev = {};
+    if (!(flags & PRN_CALLER_WATCHED)) {
+        pid = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
+        ctgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    }
+    fill_hdr(&ev.hdr, EVT_PROC_RENAME, pid, ctgid);
+    ev.tid = (__u32)BPF_CORE_READ(tsk, pid);
+    ev.tgid = tgid;
+    ev.flags = flags;
+    if (bpf_probe_read_kernel_str(ev.comm, sizeof(ev.comm), buf) < 0)
+        ev.comm[0] = 0;
+    bump_proc(PS_RENAME_TRIES);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_OTHER);
+    else
+        bump_proc(PS_RENAMES);
+    return 0;
+}
+
+
+// Pointers nothing reads: they keep the two record types in the object's BTF,
+// so the layout test (../proc_target_test.go) holds the Go decoder to them.
+struct proc_target_event *proc_target_event_btf __attribute__((used));
+struct proc_rename_event *proc_rename_event_btf __attribute__((used));
 char LICENSE[] SEC("license") = "GPL";

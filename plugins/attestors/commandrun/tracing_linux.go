@@ -108,6 +108,10 @@ type ptraceContext struct {
 	// descriptor the kernel returned (see handleOpenatExit).
 	pendingOpens map[int]pendingOpen
 
+	// proc records what the eBPF tracer resolved for /proc/<n>/ opens and which
+	// tasks were renamed (proc_targets.go). Guarded by mu.
+	proc procRecords
+
 	// fsVerityState is the opportunistic fs-verity sealing state for
 	// the trace. Set by runCmd before tracing starts when
 	// CILOCK_FSVERITY enables it. nil when disabled.

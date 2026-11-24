@@ -300,6 +300,13 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 			summary.Diagnostics.ProductsDeletedObserved = 0
 			summary.Diagnostics.ProductsDeletedPreexisting = 0
 			summary.Diagnostics.ProductsDeletedPaths = nil
+			if c := summary.Diagnostics.Capture; c != nil && c.Proc != nil {
+				// capture.proc (the resolved /proc targets and renames) is newer
+				// than every pinned verifier; it stays in the companion.
+				capture := *c
+				capture.Proc = nil
+				summary.Diagnostics.Capture = &capture
+			}
 			skel.Summary = &summary
 		}
 	}
