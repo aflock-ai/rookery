@@ -140,9 +140,10 @@ func TestRunGitSignerFailsClosedWhenTimestampFails(t *testing.T) {
 
 // The tests above stub the signer with cryptoutil.NewSigner, which has always
 // exposed CryptoSigner. The real one comes from the fulcio plugin, whose
-// session-key adapter (#22181) dropped it, and every git push certificate was
-// refused. Sign through the real plugin against a fake Fulcio so the stub
-// cannot hide that again.
+// session-key adapter (#22181) dropped it, and every git commit, tag and push
+// certificate signature was refused for two days. Sign through the real plugin
+// against a fake Fulcio, once per key construction the plugin accepts, so the
+// next wrapper that drops CryptoSigner fails here and not in a release.
 func TestRunGitSignerSignsWithTheFulcioPluginSigner(t *testing.T) {
 	isolateStores(t)
 	t.Setenv(platformconfig.PlatformURLEnv, "")
@@ -155,29 +156,67 @@ func TestRunGitSignerSignsWithTheFulcioPluginSigner(t *testing.T) {
 	resolveGitSigningToken = func(string, string) (auth.SignTokenResult, error) {
 		return auth.SignTokenResult{Token: token}, nil
 	}
-	loadGitSigningSigner = func(ctx context.Context, _, token string) (cryptoutil.Signer, error) {
-		return fulciosigner.New(fulciosigner.WithFulcioURL(fulcio.URL), fulciosigner.WithToken(token),
-			fulciosigner.WithUseHTTP(true)).Signer(ctx)
+	newKey := func(t *testing.T) *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		return key
 	}
-	addGitSignatureTimestamp = func(_ context.Context, signed *pkcs7.SignedData, _ string) error {
-		data := signed.GetSignedData()
-		require.Len(t, data.SignerInfos, 1)
-		return data.SignerInfos[0].SetUnauthenticatedAttributes([]pkcs7.Attribute{{
-			Type:  oidAttributeTimeStampToken,
-			Value: asn1.RawValue{FullBytes: mintRFC3161Token(t, data.SignerInfos[0].EncryptedDigest)},
-		}})
+	sessionKey, heldKey := newKey(t), newKey(t)
+	cases := []struct {
+		name string
+		opt  []fulciosigner.Option
+		key  crypto.PublicKey // the key the certificate must certify; nil for a fresh key
+	}{
+		{name: "fresh key"},
+		{name: "WithSessionKey", opt: []fulciosigner.Option{fulciosigner.WithSessionKey(sessionKey)}, key: sessionKey.Public()},
+		// A crypto.Signer that is not an *ecdsa.PrivateKey, like the node's TPM key.
+		{name: "WithSigner", opt: []fulciosigner.Option{fulciosigner.WithSigner(heldSigner{heldKey})}, key: heldKey.Public()},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addGitSignatureTimestamp = func(_ context.Context, signed *pkcs7.SignedData, _ string) error {
+				data := signed.GetSignedData()
+				require.Len(t, data.SignerInfos, 1)
+				return data.SignerInfos[0].SetUnauthenticatedAttributes([]pkcs7.Attribute{{
+					Type:  oidAttributeTimeStampToken,
+					Value: asn1.RawValue{FullBytes: mintRFC3161Token(t, data.SignerInfos[0].EncryptedDigest)},
+				}})
+			}
+			loadGitSigningSigner = func(ctx context.Context, _, token string) (cryptoutil.Signer, error) {
+				opts := append([]fulciosigner.Option{fulciosigner.WithFulcioURL(fulcio.URL),
+					fulciosigner.WithToken(token), fulciosigner.WithUseHTTP(true)}, tc.opt...)
+				return fulciosigner.New(opts...).Signer(ctx)
+			}
 
-	payload := []byte("certificate version 0.1\npusher x\n")
-	var stdout, stderr bytes.Buffer
-	err := RunGitSigner(context.Background(), []string{"--status-fd=2", "-bsau", "identity"}, bytes.NewReader(payload), &stdout, &stderr)
-	require.NoError(t, err)
-	block, _ := pem.Decode(stdout.Bytes())
-	require.NotNil(t, block)
-	p7, err := pkcs7.Parse(block.Bytes)
-	require.NoError(t, err)
-	p7.Content = payload
-	require.NoError(t, p7.Verify())
+			payload := []byte("certificate version 0.1\npusher x\n")
+			var stdout, stderr bytes.Buffer
+			err := RunGitSigner(context.Background(), []string{"--status-fd=2", "-bsau", "identity"}, bytes.NewReader(payload), &stdout, &stderr)
+			require.NoError(t, err)
+			assert.Contains(t, stderr.String(), "[GNUPG:] SIG_CREATED D 19 8")
+			block, rest := pem.Decode(stdout.Bytes())
+			require.NotNil(t, block)
+			assert.Empty(t, rest)
+			p7, err := pkcs7.Parse(block.Bytes)
+			require.NoError(t, err)
+			p7.Content = payload
+			require.NoError(t, p7.Verify())
+			if tc.key != nil {
+				signer := p7.GetOnlySigner()
+				require.NotNil(t, signer)
+				assert.True(t, tc.key.(*ecdsa.PublicKey).Equal(signer.PublicKey), "the signature is under the given key")
+			}
+		})
+	}
+}
+
+// heldSigner exposes only crypto.Signer, so the plugin cannot reach the private
+// key the way it can for an *ecdsa.PrivateKey.
+type heldSigner struct{ key *ecdsa.PrivateKey }
+
+func (h heldSigner) Public() crypto.PublicKey { return h.key.Public() }
+
+func (h heldSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return h.key.Sign(r, digest, opts)
 }
 
 func TestRunGitSignerRejectsInsecurePlatformBeforeIdentityResolution(t *testing.T) {
