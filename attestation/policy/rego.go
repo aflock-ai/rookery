@@ -341,8 +341,10 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	// — it evaluates against a shape those paths no longer exist in. Detecting
 	// which modules still use the old shape is hard; warn loudly whenever the
 	// wrap activates (warn-first; enforcement deferred) so the shape change is
-	// visible. Behavior is unchanged.
-	log.Warn("cross-step rego input shape active; legacy modules referencing top-level input fields (e.g. input.name) will silently not match (#6266)")
+	// visible. Behavior is unchanged. It fires on every evaluation, so it is
+	// logged once per process and then at most every 10 minutes with a
+	// suppressed count; one line per evaluation buried every other warning.
+	log.WarnEvery(10*time.Minute, "cross-step rego input shape active; legacy modules referencing top-level input fields (e.g. input.name) will silently not match (#6266)")
 	stepsData, externalData, collectionData := splitStepAndExternalContext(stepContext[0])
 	if signers, ok := stepContext[0][signersContextKey]; ok {
 		// An external's own input: the predicate and the verified signers,

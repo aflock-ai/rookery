@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
@@ -184,7 +185,9 @@ func allWildcard(vo *VerifyPolicySignatureOptions) bool {
 
 func VerifyPolicySignature(ctx context.Context, envelope dsse.Envelope, vo *VerifyPolicySignatureOptions) error {
 	if allWildcard(vo) {
-		log.Warn("policy signature verification is using all-wildcard certificate constraints; any certificate from a trusted CA will be accepted as a policy signer — use VerifyWithPolicyCertConstraints to restrict")
+		// Once per process, then at most every 10 minutes with a suppressed
+		// count: it fired on every verification. The condition is unchanged.
+		log.WarnEvery(10*time.Minute, "policy signature verification is using all-wildcard certificate constraints; any certificate from a trusted CA will be accepted as a policy signer — use VerifyWithPolicyCertConstraints to restrict")
 	}
 	passedPolicyVerifiers, err := envelope.Verify(dsse.VerifyWithVerifiers(vo.policyVerifiers...), dsse.VerifyWithTimestampVerifiers(vo.policyTimestampAuthorities...), dsse.VerifyWithRoots(vo.policyCARoots...), dsse.VerifyWithIntermediates(vo.policyCAIntermediates...))
 	if err != nil {

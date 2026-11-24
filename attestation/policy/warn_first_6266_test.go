@@ -73,8 +73,23 @@ func installWarnCapture(t *testing.T) *warnCapture {
 	prev := log.GetLogger()
 	c := &warnCapture{}
 	log.SetLogger(c)
-	t.Cleanup(func() { log.SetLogger(prev) })
+	// The per-evaluation warnings are rate-limited process-wide; start each
+	// test from a first call so its first warning is observable.
+	log.ResetWarnEvery()
+	t.Cleanup(func() { log.SetLogger(prev); log.ResetWarnEvery() })
 	return c
+}
+
+func (w *warnCapture) countContaining(sub string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, l := range w.lines {
+		if strings.Contains(l, sub) {
+			n++
+		}
+	}
+	return n
 }
 
 // warnFakeVerifier is a minimal cryptoutil.Verifier whose KeyID is fixed, so a
@@ -130,6 +145,20 @@ func TestWarn_R3_201_CrossStepInputShape(t *testing.T) {
 		_ = buildRegoInput(attestorData, stepCtx)
 		if !cap.sawContaining(want) {
 			t.Fatalf("expected WARN containing %q, got lines: %v", want, cap.lines)
+		}
+	})
+
+	// Prod evaluates this path ~50 times an hour; one line per evaluation
+	// buried every other warning. The first stays observable, repeats are
+	// rate-limited (at most one per 10 minutes, with a suppressed count).
+	t.Run("repeated_activation_warns_once", func(t *testing.T) {
+		cap := installWarnCapture(t)
+		stepCtx := []map[string]interface{}{{"stepA": map[string]interface{}{"type": "x"}}}
+		for i := 0; i < 1000; i++ {
+			_ = buildRegoInput(attestorData, stepCtx)
+		}
+		if n := cap.countContaining(want); n != 1 {
+			t.Fatalf("1000 activations: want exactly 1 WARN containing %q, got %d", want, n)
 		}
 	})
 
