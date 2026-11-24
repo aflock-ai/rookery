@@ -25,6 +25,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,7 +83,7 @@ func lvEvalPolicies(in ast.Value, pols []RegoPolicy) lvResult {
 	defer cancel()
 	rs, err := rego.New(opts...).Eval(ctx)
 	if err != nil {
-		return lvResult{err: err.Error()}
+		return lvResult{err: lvErrorText(err)}
 	}
 	var out []string
 	for _, r := range rs {
@@ -369,16 +370,167 @@ func TestPageFaultEvaluationMatchesEagerOverTheRepoPolicies(t *testing.T) {
 	}
 	sort.Strings(files)
 	require.NotEmpty(t, files)
+	sets := lvRepoModuleSets(t, root, files)
+	// A module of a multi-module set that does not compile alone (v4's
+	// code-review-v02.rego reads v3's pred and signers) is only meaningful in
+	// its set: alone, both sides would compare one compile error with another.
+	companion := map[string]bool{}
+	for _, set := range sets {
+		for _, m := range set {
+			if !lvCompiles([]RegoPolicy{m}) {
+				companion[m.Name] = true
+			}
+		}
+	}
 	inputs := lvInputs(t)
 	for _, f := range files {
+		rel, _ := filepath.Rel(root, f)
+		if companion[rel] {
+			continue
+		}
 		src, err := os.ReadFile(f)
 		require.NoError(t, err)
-		rel, _ := filepath.Rel(root, f)
 		for iname, in := range inputs {
 			t.Run(rel+"/"+iname, func(t *testing.T) {
 				lvCompareOne(t, []RegoPolicy{{Name: rel, Module: src}}, in)
 			})
 		}
 	}
-	t.Logf("%d repository policies x %d inputs", len(files), len(inputs))
+	for _, set := range sets {
+		names := make([]string, len(set))
+		for i, m := range set {
+			names[i] = m.Name
+		}
+		label := strings.Join(names, "+")
+		require.True(t, lvCompiles(set), "the module set %s, as a policy embeds it, does not compile", label)
+		for iname, in := range inputs {
+			t.Run(label+"/"+iname, func(t *testing.T) {
+				lvCompareOne(t, set, in)
+			})
+		}
+	}
+	t.Logf("%d repository policies (%d only in a set) and %d module sets x %d inputs", len(files), len(companion), len(sets), len(inputs))
+}
+
+// lvRepoModuleSets is every regopolicies list of two or more modules in a
+// *.policy.json under root whose modules are all repository .rego files (by
+// content), each module named by its file. Such a list is compiled as one
+// module set in production, so it is evaluated as one here.
+func lvRepoModuleSets(t *testing.T, root string, regoFiles []string) [][]RegoPolicy {
+	t.Helper()
+	byContent := map[string]string{}
+	for _, f := range regoFiles {
+		src, err := os.ReadFile(f)
+		require.NoError(t, err)
+		rel, _ := filepath.Rel(root, f)
+		if _, ok := byContent[string(src)]; !ok {
+			byContent[string(src)] = rel
+		}
+	}
+	var sets [][]RegoPolicy
+	seen := map[string]bool{}
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch x := v.(type) {
+		case map[string]interface{}:
+			if set := lvRepoModuleSet(x["regopolicies"], byContent); set != nil {
+				key := ""
+				for _, m := range set {
+					key += m.Name + "\n"
+				}
+				if !seen[key] {
+					seen[key] = true
+					sets = append(sets, set)
+				}
+			}
+			for _, k := range lvSortedKeys(x) {
+				walk(x[k])
+			}
+		case []interface{}:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	err := filepath.WalkDir(filepath.Join(root, "deploy"), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".policy.json") {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		require.NoError(t, err)
+		var doc interface{}
+		require.NoError(t, json.Unmarshal(b, &doc), p)
+		walk(doc)
+		return nil
+	})
+	require.NoError(t, err)
+	return sets
+}
+
+// lvRepoModuleSet is v, a regopolicies list, as a module set named by
+// repository file, or nil when it holds under two modules or one that is not
+// a repository file.
+func lvRepoModuleSet(v interface{}, byContent map[string]string) []RegoPolicy {
+	raw, ok := v.([]interface{})
+	if !ok || len(raw) < 2 {
+		return nil
+	}
+	b, _ := json.Marshal(raw)
+	var pols []RegoPolicy
+	if json.Unmarshal(b, &pols) != nil {
+		return nil
+	}
+	set := make([]RegoPolicy, 0, len(pols))
+	for _, p := range pols {
+		name, ok := byContent[string(p.Module)]
+		if !ok {
+			return nil
+		}
+		set = append(set, RegoPolicy{Name: name, Module: p.Module})
+	}
+	return set
+}
+
+func lvSortedKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// lvCompiles reports whether the module set compiles under the engine's
+// capabilities.
+func lvCompiles(pols []RegoPolicy) bool {
+	mods := map[string]*ast.Module{}
+	for i, p := range pols {
+		m, err := ast.ParseModule(p.Name, string(p.Module))
+		if err != nil {
+			return false
+		}
+		mods[fmt.Sprintf("%d:%s", i, p.Name)] = m
+	}
+	c := ast.NewCompiler().WithCapabilities(restrictedCapabilities())
+	c.Compile(mods)
+	return !c.Failed()
+}
+
+// lvErrorText is an engine error as text, a multi-error compile failure with
+// its errors sorted: the compiler reports them in no fixed order, and the
+// order is not part of the verdict.
+func lvErrorText(err error) string {
+	var errs ast.Errors
+	if errors.As(err, &errs) && len(errs) > 1 {
+		lines := make([]string, len(errs))
+		for i, e := range errs {
+			lines[i] = e.Error()
+		}
+		sort.Strings(lines)
+		return fmt.Sprintf("%d errors occurred:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	return err.Error()
 }
