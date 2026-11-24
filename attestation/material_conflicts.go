@@ -29,6 +29,10 @@ import (
 // Verifiers decode it; producers still emit material/v0.3.
 const MaterialTypeV04 = "https://aflock.ai/attestations/material/v0.4"
 
+// MaterialTypeV03 is the material predicate cilock emits today. v0.4 is its
+// one-way upgrade (legacy.go upgradedTypes).
+const MaterialTypeV03 = "https://aflock.ai/attestations/material/v0.3"
+
 // MaterialConflict is one path a step read with more than one content. It is
 // not a material: the path has no leaf, and every content read is listed.
 type MaterialConflict struct {

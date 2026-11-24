@@ -801,13 +801,7 @@ func collectionContextNeeded(coll attestation.Collection, stepData map[string]in
 		perKey[conflictKey(att.Type)]++
 	}
 	for _, att := range coll.Attestations {
-		wanted := false
-		for _, key := range attestation.RenamedSpellings(att.Type) {
-			if need.wantsType(depStep, key) || need.wantsCollectionAttestation(depStep, key) {
-				wanted = true
-				break
-			}
-		}
+		wanted := attestorWanted(att.Type, depStep, need)
 		if !wanted && perKey[conflictKey(att.Type)] == 1 {
 			kept = true
 			continue
@@ -835,6 +829,12 @@ func collectionContextNeeded(coll attestation.Collection, stepData map[string]in
 			continue
 		}
 		kept = true
+		if err := refuseConflictedContextBody(att, depStep, need); err != nil {
+			if ambiguous == nil {
+				ambiguous = fmt.Errorf("collection %s: %w", reference, err)
+			}
+			continue
+		}
 		addStepContextBody(attestors, stepData, att.Type, data, depStep, reference, need)
 	}
 	return attestors, kept, ambiguous
@@ -1359,6 +1359,12 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 		// collection fails — a passing duplicate must not shadow a failing
 		// one (no last-writer-wins bypass).
 		for _, entry := range attestors {
+			// A conflicted material/v0.4 body never answers a v0.3 pin (#13477).
+			if err := refuseConflictedUpgrade(expected.Type, entry); err != nil {
+				passed = false
+				reasons = append(reasons, err)
+				continue
+			}
 			attestor := entry.Attestation
 			debugFaulted := lazyFaulted.Load()
 			evalErr := EvaluateRegoPolicyForPredicateType(attestor, entry.Type, expected.RegoPolicies, stepContext)

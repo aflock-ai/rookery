@@ -19,8 +19,37 @@ const upgradedCredLeakType = "https://aflock.ai/attestations/cred-leak/v0.2"
 
 var credLeakV01Class = []string{newCredLeakType, oldSecretscanType, witnessSecretscanType}
 
-func TestUpgradedTypesIsExactlyOnePair(t *testing.T) {
-	assert.Equal(t, map[string]string{newCredLeakType: upgradedCredLeakType}, upgradedTypes)
+func TestUpgradedTypesTable(t *testing.T) {
+	assert.Equal(t, map[string]string{
+		newCredLeakType: upgradedCredLeakType,
+		materialV03Type: MaterialTypeV04,
+	}, upgradedTypes)
+}
+
+// material/v0.4 is material/v0.3 plus signed read conflicts (#13477, design
+// docs/design/planned/trace-material-read-conflicts.md section 9). It answers
+// a step naming any v0.3 spelling; v0.3 never answers a step naming v0.4.
+const materialV03Type = "https://aflock.ai/attestations/material/v0.3"
+
+var materialV03Class = []string{materialV03Type, "https://witness.dev/attestations/material/v0.3"}
+
+func TestMaterialV04UpgradesV03OneWay(t *testing.T) {
+	got := EquivalentTypes(MaterialTypeV04)
+	assert.Equal(t, MaterialTypeV04, got[0])
+	assert.ElementsMatch(t, append([]string{MaterialTypeV04}, materialV03Class...), got)
+	assert.Equal(t, got, RenamedSpellings(MaterialTypeV04))
+	for _, old := range materialV03Class {
+		assert.Equal(t, materialV03Type, TypeClass(old), old)
+		assert.NotContains(t, EquivalentTypes(old), MaterialTypeV04, old)
+		assert.NotContains(t, RenamedSpellings(old), MaterialTypeV04, old)
+		assert.Contains(t, ExpandRenamedTypes([]string{old}), MaterialTypeV04, old)
+	}
+	assert.Equal(t, materialV03Type, TypeClass(MaterialTypeV04))
+	assert.Equal(t, []string{MaterialTypeV04}, ExpandRenamedTypes([]string{MaterialTypeV04}))
+	for _, other := range []string{"https://aflock.ai/attestations/material/v0.1", "https://witness.dev/attestations/material/v0.1"} {
+		assert.NotContains(t, EquivalentTypes(other), MaterialTypeV04, other)
+		assert.NotContains(t, ExpandRenamedTypes([]string{other}), MaterialTypeV04, other)
+	}
 }
 
 func TestUpgradedTypeReadsAsTheOldClassOneWay(t *testing.T) {

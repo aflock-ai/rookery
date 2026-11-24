@@ -1,4 +1,4 @@
--- cite: attestation/policy/step.go:1223-1411 sha256:2b55d0fbee6fef729d6ae10675fe514f55237590512543905dc04ed4582365e6
+-- cite: attestation/policy/step.go:1241-1435 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
 -- cite: attestation/policy/policy.go:1945-2097 sha256:e4e1990e80ea08f56ee7095a4c2cea689d25b9615e06f1fb6d423ec0669ef5a3
 -- cite: attestation/policy/policy.go:2111-2152 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
@@ -97,13 +97,13 @@ def anyRefused (ev : Evaluators) (c : Collection) (s : Step) : Bool :=
   s.expected.any (fun e => (attestorsOf c e.type).any
     (fun a => (attestorVerdicts ev a e).any (fun v => v == .refused)))
 
--- cite: attestation/policy/step.go:1223-1411 sha256:2b55d0fbee6fef729d6ae10675fe514f55237590512543905dc04ed4582365e6
+-- cite: attestation/policy/step.go:1241-1435 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
 -- cite: attestation/policy/regorefusal.go:32-44 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
 -- cite: attestation/policy/step.go:1030-1033 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
 -- cite: attestation/policy/step.go:1047-1055 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d
 -- cite: attestation/policy/step.go:1057-1062 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
 -- cite: attestation/policy/step.go:1091-1099 sha256:5b1c9fe372bf6b19bdc15ca4eec5bb76c8b202999b85531065ff93a166476120
--- cite: attestation/policy/step.go:1244-1321 sha256:f8ce51cf19e0dd1b9b1ce5b436c0d86b4a3e457b4cbb28b78094f3e24ae65a1c
+-- cite: attestation/policy/step.go:1307-1390 sha256:b7776c1e3081b7979704d00a2a4cb2d443a38adbbe31743bd8271ab6207761e0
 /-- `gateOneContext` (step.go):
 * exact step-name match, else skipped (step.go);
 * no required attestations: rejected (F9, step.go);

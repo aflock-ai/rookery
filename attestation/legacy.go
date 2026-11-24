@@ -28,7 +28,7 @@ var legacyAliases = map[string]string{ //nolint:gosec // G101: these are attesta
 	"https://witness.dev/attestations/k8smanifest/v0.2":     "https://aflock.ai/attestations/k8smanifest/v0.2",
 	"https://witness.dev/attestations/lockfiles/v0.1":       "https://aflock.ai/attestations/lockfiles/v0.1",
 	"https://witness.dev/attestations/material/v0.1":        "https://aflock.ai/attestations/material/v0.1",
-	"https://witness.dev/attestations/material/v0.3":        "https://aflock.ai/attestations/material/v0.3",
+	"https://witness.dev/attestations/material/v0.3":        MaterialTypeV03,
 	"https://witness.dev/attestations/maven/v0.1":           "https://aflock.ai/attestations/maven/v0.1",
 	"https://witness.dev/attestations/oci/v0.1":             "https://aflock.ai/attestations/oci/v0.1",
 	"https://witness.dev/attestations/omnitrail/v0.1":       "https://aflock.ai/attestations/omnitrail/v0.1",
@@ -86,8 +86,15 @@ var supersededTypes = map[string]string{ //nolint:gosec // G101: attestation typ
 // secret, so admitting v0.1 under that pin would quietly undo it. Every
 // in-tree reader of v0.1 reads only fields whose meaning v0.2 keeps, so
 // stored v0.1 pins keep working on new scans.
+//
+// material/v0.4 is material/v0.3 plus signed read conflicts (#13477,
+// docs/design/planned/trace-material-read-conflicts.md section 9). A v0.4 body
+// whose conflicts list is non-empty never answers a v0.3 pin: the policy step
+// gate refuses it there (policy.refuseConflictedUpgrade), because v0.3 Rego
+// cannot see a disputed path the v0.4 leaves omit.
 var upgradedTypes = map[string]string{ //nolint:gosec // G101: attestation type URIs, not credentials
 	"https://aflock.ai/attestations/cred-leak/v0.1": "https://aflock.ai/attestations/cred-leak/v0.2",
+	MaterialTypeV03: MaterialTypeV04,
 }
 
 // upgradedFrom returns the canonical old type that canonical upgrades, or "".

@@ -251,7 +251,7 @@ func withRawInventory(a Attestor) (Attestor, error) {
 	}
 	kind := ""
 	switch ResolveLegacyType(r.Type()) {
-	case "https://aflock.ai/attestations/material/v0.3", MaterialTypeV04:
+	case MaterialTypeV03, MaterialTypeV04:
 		kind = string(MaterialRunType)
 	case "https://aflock.ai/attestations/product/v0.3":
 		kind = string(ProductRunType)

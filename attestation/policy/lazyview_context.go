@@ -356,6 +356,12 @@ func lazyCollectionContextNeeded(pc PassedCollection, stepData map[string]interf
 				"the cross-step context could show only one of them, so this evidence is refused as ambiguous (#11397, #12402)",
 				reference, depStep, attestation.ResolveLegacyType(it.body.attType))
 		}
+		if it.refused != nil {
+			if ambiguous == nil {
+				ambiguous = fmt.Errorf("collection %s: %w", reference, it.refused)
+			}
+			continue
+		}
 		if it.wanted {
 			addStepContextBody(attestors, stepData, it.body.attType, it.body.value, depStep, reference, need)
 		}
@@ -366,6 +372,9 @@ func lazyCollectionContextNeeded(pc PassedCollection, stepData map[string]interf
 type lazyItem struct {
 	body   attestorBody
 	wanted bool
+	// refused is set when a wanted body may not be shown under a key the
+	// step reads (refuseConflictedContextBody, #13477).
+	refused error
 }
 
 // lazyResolveItems resolves every attestor a step could read, or must compare,
@@ -398,7 +407,11 @@ func lazyResolveItems(coll attestation.Collection, traces func(string) ([]byte, 
 			return nil, true
 		}
 		if outcome == lazyOK {
-			items = append(items, lazyItem{body: body, wanted: wanted})
+			var refused error
+			if wanted {
+				refused = refuseConflictedContextBody(att, depStep, need)
+			}
+			items = append(items, lazyItem{body: body, wanted: wanted, refused: refused})
 		}
 	}
 	return items, false
