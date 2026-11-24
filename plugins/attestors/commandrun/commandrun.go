@@ -4194,8 +4194,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// digest, witness-only nil, or survivor-walk placeholder) for the path.
 	for path, raw := range rc.fanotifyProductDigests {
 		out[path] = attestation.CaptureEntry{
-			Digest: map[string]string{"sha256": fmt.Sprintf("%x", raw[:])},
-			Source: "fanotify-close-write",
+			Digest:     map[string]string{"sha256": fmt.Sprintf("%x", raw[:])},
+			Source:     "fanotify-close-write",
+			DigestKind: attestation.DigestKindClose,
 		}
 	}
 	// A written file whose close-write digest went stale carries NO digest,
@@ -4231,7 +4232,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		prod, ok := openProductAt(path, written)
 		if ok && prod.counted {
 			if d := prod.digest(); d != nil {
-				out[path] = attestation.CaptureEntry{Digest: d, Source: "fanotify-close-write-unresolved"}
+				// The trace export's own read: exit-hash, though the nil
+				// entry above it shares this Source.
+				out[path] = attestation.CaptureEntry{Digest: d, Source: "fanotify-close-write-unresolved", DigestKind: attestation.DigestKindExitHash}
 				identityBound[path] = true
 				prod.close()
 				continue

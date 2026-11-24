@@ -141,12 +141,42 @@ type CaptureEntry struct {
 	// before path-hash fallback could run, fd reuse race, etc.).
 	Digest map[string]string
 
-	// Source records how this digest was obtained — "read-tap" for
-	// in-kernel streaming hash, "path-hash" for fallback re-read,
-	// "ima" for kernel measurement, etc. Emitted into the attestation
-	// so verifiers can distinguish trust levels.
+	// Source names the trace path that produced the entry
+	// ("trace-write-tap", "trace-pathhash", "fanotify-close-write", ...).
+	// It is not emitted into any attestation, and one Source string can
+	// cover digests taken in different ways, so it does not say how the
+	// digest was taken; DigestKind does.
 	Source string
+
+	// DigestKind records how Digest was taken, set where the digest is
+	// taken (docs/design/planned/product-digest-provenance.md, section 10
+	// and Decided item 6). Empty when Digest is nil, and at a construction
+	// site not yet migrated (#12498 step 1). Internal: not serialized.
+	DigestKind DigestKind
 }
+
+// DigestKind is how a product digest was observed: the closed vocabulary of
+// product-digest-provenance.md section 3, with exit-hash and attest-hash told
+// apart by who read the bytes (Decided item 7). Neither claims a time.
+type DigestKind string
+
+const (
+	// DigestKindClose: the kernel hashed the final bytes when the writer
+	// closed the file (fanotify close-write).
+	DigestKindClose DigestKind = "close"
+	// DigestKindWriteTap: the hash of the bytes the writing process(es)
+	// emitted, all writers agreeing (eBPF write-tap).
+	DigestKindWriteTap DigestKind = "write-tap"
+	// DigestKindExitHash: the trace export read the path, through an
+	// identity-checked descriptor where it could open one.
+	DigestKindExitHash DigestKind = "exit-hash"
+	// DigestKindAttestHash: the product attestor re-read the path by name
+	// because the trace left the entry without a usable digest.
+	DigestKindAttestHash DigestKind = "attest-hash"
+	// DigestKindWalk: walk mode hashed the working directory, with no
+	// trace observing the write.
+	DigestKindWalk DigestKind = "walk"
+)
 
 // ResolveCaptureMode picks a concrete data source for an auto-mode
 // AttestationContext. Called by material/product attestors at run
