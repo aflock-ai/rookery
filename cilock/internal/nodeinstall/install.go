@@ -138,11 +138,8 @@ func (h Host) daemon() (present, running bool, err error) {
 		return false, false, fmt.Errorf("systemd did not say where %s stands: %q", DaemonUnit, strings.TrimSpace(string(out)))
 	}
 	running = slices.Contains([]string{"active", "activating", "reloading", "refreshing"}, active)
-	// A running daemon is restarted last, from the unit file systemd loaded it from; one whose file
-	// is gone (not-found, or deleted since the last daemon-reload) could not come back.
-	frag := state["FragmentPath"]
-	if _, ferr := os.Stat(h.path(frag)); running && (frag == "" || ferr != nil) {
-		return false, false, fmt.Errorf("%s runs without a unit file systemd can restart it from (%q); restore its unit, then run cilock node uninstall", DaemonUnit, frag)
+	if err = h.restartable(running, load, state["FragmentPath"]); err != nil {
+		return false, false, err
 	}
 	present = load != "not-found" || active != "inactive"
 	for _, dir := range daemonUnitDirs {
@@ -153,6 +150,22 @@ func (h Host) daemon() (present, running bool, err error) {
 		}
 	}
 	return present, running, nil
+}
+
+// restartable refuses a running DaemonUnit that uninstall could not restart last, from the unit
+// file systemd loaded it from: a masked one (FragmentPath=/dev/null), which systemd refuses to
+// restart, or one whose file is gone (not-found, or deleted since the last daemon-reload).
+func (h Host) restartable(running bool, load, frag string) error {
+	if !running {
+		return nil
+	}
+	if load == "masked" || frag == "/dev/null" {
+		return fmt.Errorf("%s is masked but still runs, so systemd would refuse to restart it after uninstall; run systemctl unmask %s, then cilock node uninstall", DaemonUnit, DaemonUnit)
+	}
+	if _, err := os.Stat(h.path(frag)); frag == "" || err != nil {
+		return fmt.Errorf("%s runs without a unit file systemd can restart it from (%q); restore its unit, then run cilock node uninstall", DaemonUnit, frag)
+	}
+	return nil
 }
 
 // removeRule removes the polkit rule and returns once polkit has dropped it. The probe needs the
@@ -389,7 +402,7 @@ func Uninstall(h Host, w io.Writer, purge bool) error {
 	}
 	if running {
 		if err := h.run(systemctlBin, "restart", "--", DaemonUnit); err != nil {
-			return err
+			return fmt.Errorf("the node is removed, but %s did not restart and its other roles may be down; run systemctl restart %s: %w", DaemonUnit, DaemonUnit, err)
 		}
 	}
 	report(w, left, purge)

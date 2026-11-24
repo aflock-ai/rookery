@@ -215,7 +215,7 @@ func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format
 // record it cannot trust deletes nothing.
 // With keepNode it keeps the node's account and its record, because DaemonUnit runs as it.
 func (h Host) purgeRecorded(keepNode bool) ([]Leftover, error) {
-	c, err := h.readCreated()
+	c, err := h.loadCreated()
 	if err != nil {
 		return nil, fmt.Errorf("--purge deletes nothing it cannot prove cilock node made: %w", err)
 	}

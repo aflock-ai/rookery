@@ -266,11 +266,7 @@ func TestNothingRenderedNamesTheOldNodeAccount(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		// CreatedPath (#15109) keeps its old name until its move is migrated: hosts installed
-		// before R1 already hold a record there, which uninstall must still find.
-		if p != filepath.Join(f.Root, CreatedPath) {
-			require.NotContains(t, p, oldNodeName)
-		}
+		require.NotContains(t, p, oldNodeName)
 		b, err := os.ReadFile(p) // #nosec G304 -- the test's own temp root
 		require.NoError(t, err)
 		require.NotContains(t, string(b), oldNodeName, p)
@@ -443,6 +439,28 @@ func TestUninstallTreatsAnyTraceOfTheDaemonAsPresent(t *testing.T) {
 	require.NoError(t, Uninstall(f.Host, io.Discard, true))
 	require.True(t, f.exists(nodeunit.ShimPath))
 	require.NotContains(t, f.calls, "userdel "+nodeunit.NodeUser)
+}
+
+// A masked unit that still runs cannot be restarted (FragmentPath=/dev/null), so uninstall refuses
+// before it changes anything.
+func TestUninstallRefusesAMaskedRunningDaemon(t *testing.T) {
+	f := daemonHost(t, "active")
+	f.byArgv[daemonShow] = reply{out: "LoadState=masked\nActiveState=active\nFragmentPath=/dev/null\n"}
+	err := Uninstall(f.Host, io.Discard, false)
+	require.ErrorContains(t, err, "masked")
+	require.ErrorContains(t, err, "systemctl unmask "+DaemonUnit)
+	require.Equal(t, []string{daemonShow}, f.calls)
+	require.True(t, f.exists(PolkitRulePath))
+}
+
+// The node is gone by the time the restart runs; a failed restart says so and names the command.
+func TestUninstallNamesTheRestartWhenItFails(t *testing.T) {
+	f := daemonHost(t, "active")
+	f.byArgv["systemctl restart -- "+DaemonUnit] = reply{out: "Job failed\n", fail: true}
+	err := Uninstall(f.Host, io.Discard, false)
+	require.ErrorContains(t, err, "the node is removed")
+	require.ErrorContains(t, err, "run systemctl restart "+DaemonUnit)
+	require.False(t, f.exists(PolkitRulePath))
 }
 
 // --purge deletes the accounts install recorded making, but not the one cilockd.service runs as.

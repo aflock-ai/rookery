@@ -128,7 +128,7 @@ func TestUninstallPurgeRefusesARecordItCannotTrust(t *testing.T) {
 		},
 		"dir not root's": func(t *testing.T, f *fakeHost) {
 			f.OwnerOf = func(p string) (int, error) {
-				if strings.HasSuffix(p, "/etc/cilock-node") {
+				if strings.HasSuffix(p, filepath.Dir(CreatedPath)) {
 					return 998, nil
 				}
 				return 0, nil
@@ -324,4 +324,93 @@ func TestUninstallPurgeKeepsAWorkspaceUnderAnAncestorItCannotTrust(t *testing.T)
 			require.Contains(t, lineWith(t, out.String(), tc.ws, rmRF+tc.ws), "kept by --purge")
 		})
 	}
+}
+
+// moveHost is an installed host whose record still sits where hosts installed before #15222 have
+// it: Install's record moved to LegacyCreatedPath.
+func moveHost(t *testing.T) (*fakeHost, string) {
+	t.Helper()
+	f := newFake(t)
+	require.NoError(t, Install(f.Host))
+	rec, _ := f.read(t, CreatedPath)
+	require.NoError(t, os.Remove(filepath.Join(f.Root, CreatedPath)))
+	f.mkfile(t, LegacyCreatedPath, rec)
+	return f, rec
+}
+
+// A record only at the old path is read, and the first change writes it to the new path alone.
+func TestARecordAtTheOldPathIsReadThenMoved(t *testing.T) {
+	f, _ := moveHost(t)
+	c, err := f.readCreated()
+	require.NoError(t, err)
+	require.Len(t, c.Accounts, 2)
+	require.NoError(t, RecordWorkspace(f.Host, "/srv/agent1", "1500"))
+	require.False(t, f.exists(LegacyCreatedPath), "the old copy outlived the move")
+	c, err = f.readCreated()
+	require.NoError(t, err)
+	require.Len(t, c.Accounts, 2)
+	require.Equal(t, []CreatedWorkspace{{Path: "/srv/agent1", UID: "1500"}}, c.Workspaces)
+	require.NotContains(t, CreatedPath, oldNodeName)
+}
+
+// A new install writes the new path and never the old one.
+func TestANewRecordIsWrittenOnlyAtTheNewPath(t *testing.T) {
+	f := newFake(t)
+	require.NoError(t, Install(f.Host))
+	require.True(t, f.exists(CreatedPath))
+	require.False(t, f.exists(LegacyCreatedPath))
+	require.False(t, f.exists(filepath.Dir(LegacyCreatedPath)))
+}
+
+// A move that stopped after the copy leaves two equal records: purge goes ahead and the old copy goes.
+func TestTwoEqualRecordsAreOne(t *testing.T) {
+	f, rec := moveHost(t)
+	f.mkfile(t, CreatedPath, rec)
+	require.NoError(t, Uninstall(f.Host, &bytes.Buffer{}, true))
+	require.Contains(t, f.calls, "userdel "+nodeunit.NoAgentUser)
+	require.False(t, f.exists(LegacyCreatedPath))
+}
+
+// Two records that differ cannot both be what install and setup made: purge deletes nothing.
+func TestTwoDifferentRecordsAreRefused(t *testing.T) {
+	f, _ := moveHost(t)
+	f.mkfile(t, CreatedPath, `{"accounts":[],"workspaces":[]}`)
+	f.mkfile(t, NodeStateDir+"/node.json", "{}")
+	err := Uninstall(f.Host, &bytes.Buffer{}, true)
+	require.ErrorContains(t, err, CreatedPath)
+	require.ErrorContains(t, err, LegacyCreatedPath)
+	require.ErrorContains(t, err, "differ")
+	noAccountTouched(t, f.calls)
+	require.True(t, f.exists(LegacyCreatedPath))
+	require.True(t, f.exists(NodeStateDir+"/node.json"))
+	require.ErrorContains(t, RecordWorkspace(f.Host, "/srv/x", "1"), "differ")
+}
+
+// The old copy is kept unless the new one landed under directories only root can change.
+func TestTheOldRecordStaysWhenTheNewDirectoryIsASymlink(t *testing.T) {
+	f, _ := moveHost(t)
+	dir := filepath.Join(f.Root, filepath.Dir(CreatedPath))
+	require.NoError(t, os.RemoveAll(dir))
+	require.NoError(t, os.Symlink(t.TempDir(), dir))
+	require.Error(t, RecordWorkspace(f.Host, "/srv/agent1", "1500"))
+	require.True(t, f.exists(LegacyCreatedPath))
+}
+
+// The record lives outside every directory purge removes: on a host installed before the move, a
+// purge that keeps cilockd for cilockd.service keeps its entry, and a purge after the daemon is
+// gone deletes the account.
+func TestTheMovedRecordOutlivesAPurgeThatKeepsTheDaemonAccount(t *testing.T) {
+	f := daemonHost(t, "active")
+	rec, _ := f.read(t, CreatedPath)
+	require.NoError(t, os.RemoveAll(filepath.Join(f.Root, filepath.Dir(CreatedPath))))
+	f.mkfile(t, LegacyCreatedPath, rec)
+	require.NoError(t, Uninstall(f.Host, &bytes.Buffer{}, true))
+	require.NotContains(t, f.calls, "userdel "+nodeunit.NodeUser)
+	require.False(t, f.exists(LegacyCreatedPath))
+
+	require.NoError(t, os.Remove(filepath.Join(f.Root, "/etc/systemd/system", DaemonUnit)))
+	f.byArgv[daemonShow] = reply{out: "LoadState=not-found\nActiveState=inactive\n"}
+	f.calls = nil
+	require.NoError(t, Uninstall(f.Host, &bytes.Buffer{}, true))
+	require.Contains(t, f.calls, "userdel "+nodeunit.NodeUser)
 }

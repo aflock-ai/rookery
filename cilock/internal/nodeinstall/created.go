@@ -27,8 +27,14 @@ import (
 
 // CreatedPath records each account and workspace install and setup made, so purge deletes
 // those and nothing else: an account's shape does not say who made it. Only root writes it, in a
-// directory only root writes; purge refuses a record anyone else could have written.
-const CreatedPath = "/etc/cilock-node/created.json"
+// directory only root writes; purge refuses a record anyone else could have written. It sits
+// outside every directory purge removes, so the node account's entry outlives a purge that keeps
+// that account for cilockd.service.
+const CreatedPath = "/var/lib/cilockd-install/created.json"
+
+// LegacyCreatedPath is where hosts installed before #15222 keep the record. It is read when
+// CreatedPath is not there, and removed once the record has been written to CreatedPath.
+const LegacyCreatedPath = "/etc/cilock-node/created.json"
 
 // CreatedAccount is an account install or setup made with useradd, as it was right after.
 type CreatedAccount struct {
@@ -70,7 +76,7 @@ func RecordWorkspace(h Host, path, uid string) error {
 }
 
 func (h Host) updateCreated(change func(*created)) error {
-	c, err := h.readCreated()
+	c, err := h.loadCreated()
 	if err != nil {
 		return err
 	}
@@ -83,34 +89,78 @@ func (h Host) writeCreated(c created) error {
 	if err != nil {
 		return err
 	}
-	return h.writeFile(CreatedPath, append(b, '\n'), 0o600)
+	if err = h.writeFile(CreatedPath, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	// The old copy goes only once the new one sits where readCreated will trust it.
+	if err = h.rootChain(CreatedPath); err != nil {
+		return err
+	}
+	if err = os.Remove(h.path(LegacyCreatedPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
-// readCreated reads the record. Absent is an empty record; a record or directory not owned by
-// root, writable by anyone else, or a symlink is refused, never read as "nothing recorded".
+// loadCreated is readCreated for a caller about to change the record. A record still at
+// LegacyCreatedPath is first written to CreatedPath unchanged, so a run stopped before the old
+// copy is removed leaves two equal records, which readCreated accepts.
+func (h Host) loadCreated() (created, error) {
+	c, err := h.readCreated()
+	if err != nil {
+		return c, err
+	}
+	old, err := pathExists(h.path(LegacyCreatedPath))
+	if err != nil || !old {
+		return c, err
+	}
+	return c, h.writeCreated(c)
+}
+
+// readCreated reads the record at CreatedPath, or at LegacyCreatedPath when only that is there.
+// Both there and different is refused: which one install and setup wrote cannot be known.
 func (h Host) readCreated() (created, error) {
-	full := h.path(CreatedPath)
-	fi, err := os.Lstat(full)
-	if errors.Is(err, os.ErrNotExist) {
-		return created{}, nil
-	} else if err != nil {
-		return created{}, err
-	}
-	if err = h.rootOnly(full, fi, 0o644); err != nil {
-		return created{}, err
-	}
-	if err = h.rootChain(CreatedPath); err != nil {
-		return created{}, err
-	}
-	b, err := os.ReadFile(full) // #nosec G304 -- the fixed record path under Root
+	c, have, err := h.readRecord(CreatedPath)
 	if err != nil {
 		return created{}, err
 	}
-	var c created
-	if err := json.Unmarshal(b, &c); err != nil {
-		return created{}, fmt.Errorf("%s: %w", CreatedPath, err)
+	old, haveOld, err := h.readRecord(LegacyCreatedPath)
+	switch {
+	case err != nil:
+		return created{}, err
+	case have && haveOld && !(slices.Equal(c.Accounts, old.Accounts) && slices.Equal(c.Workspaces, old.Workspaces)):
+		return created{}, fmt.Errorf("%s and %s both exist and differ, so which one cilock node wrote is not known; keep the right one, remove the other, then rerun", CreatedPath, LegacyCreatedPath)
+	case have:
+		return c, nil
 	}
-	return c, nil
+	return old, nil
+}
+
+// readRecord reads the record at p. Absent is an empty record; a record or directory not owned by
+// root, writable by anyone else, or a symlink is refused, never read as "nothing recorded".
+func (h Host) readRecord(p string) (created, bool, error) {
+	full := h.path(p)
+	fi, err := os.Lstat(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return created{}, false, nil
+	} else if err != nil {
+		return created{}, false, err
+	}
+	if err = h.rootOnly(full, fi, 0o644); err != nil {
+		return created{}, false, err
+	}
+	if err = h.rootChain(p); err != nil {
+		return created{}, false, err
+	}
+	b, err := os.ReadFile(full) // #nosec G304 -- a fixed record path under Root
+	if err != nil {
+		return created{}, false, err
+	}
+	var c created
+	if err = json.Unmarshal(b, &c); err != nil {
+		return created{}, false, fmt.Errorf("%s: %w", p, err)
+	}
+	return c, true, nil
 }
 
 // rootChain refuses p unless every directory above it is a real directory (not a symlink) that
