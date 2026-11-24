@@ -3736,7 +3736,7 @@ func unnamedMoveProductAt(p string, m unnamedMove, written writeEvidence) (unnam
 	if d == nil {
 		return unnamedMoveProduct{}, false
 	}
-	e.entry = attestation.CaptureEntry{Digest: d, Source: source}
+	e.entry = attestation.CaptureEntry{Digest: d, Source: source, DigestKind: attestation.DigestKindExitHash}
 	return e, true
 }
 
@@ -3994,8 +3994,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		if ds, ok := writtenDigests[p]; ok {
 			if dm, err := ds.ToNameMap(); err == nil && dm != nil {
 				out[p] = attestation.CaptureEntry{
-					Digest: dm,
-					Source: "trace-write-tap",
+					Digest:     dm,
+					Source:     "trace-write-tap",
+					DigestKind: attestation.DigestKindWriteTap,
 				}
 				continue
 			}
@@ -4101,8 +4102,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// digest; pre-content is lost unless the verifier has it
 		// from a prior attestation.
 		out[p] = attestation.CaptureEntry{
-			Digest: digest,
-			Source: rc.pathhashSource(p),
+			Digest:     digest,
+			Source:     rc.pathhashSource(p),
+			DigestKind: attestation.DigestKindExitHash,
 		}
 	}
 
@@ -4155,7 +4157,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			if opened && prod.counted {
 				if d := prod.digest(); d != nil {
 					prod.close()
-					out[path] = attestation.CaptureEntry{Digest: d, Source: "trace-write-identity"}
+					out[path] = attestation.CaptureEntry{Digest: d, Source: "trace-write-identity", DigestKind: attestation.DigestKindExitHash}
 					identityBound[path] = true
 					return nil
 				}
@@ -4168,12 +4170,13 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 				why = unprovenSurvivorOnly
 			}
 			var dm map[string]string
+			var kind attestation.DigestKind
 			if ds, ok := writtenDigests[path]; ok {
-				if m, e := ds.ToNameMap(); e == nil {
-					dm = m
+				if m, e := ds.ToNameMap(); e == nil && m != nil {
+					dm, kind = m, attestation.DigestKindWriteTap
 				}
 			}
-			out[path] = attestation.CaptureEntry{Digest: dm, Source: "trace-mtime-survivor"}
+			out[path] = attestation.CaptureEntry{Digest: dm, Source: "trace-mtime-survivor", DigestKind: kind}
 			markUnproven(path, why)
 			return nil
 		})
@@ -4747,9 +4750,14 @@ func (rc *CommandRun) TraceCacheArtifacts() map[string]attestation.CaptureEntry 
 			return
 		}
 		digest := pathHashIfExists(path, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+		var kind attestation.DigestKind
+		if digest != nil {
+			kind = attestation.DigestKindExitHash
+		}
 		out[path] = attestation.CaptureEntry{
-			Digest: digest,
-			Source: "trace-pathhash",
+			Digest:     digest,
+			Source:     "trace-pathhash",
+			DigestKind: kind,
 		}
 	}
 	for i := range rc.Processes {

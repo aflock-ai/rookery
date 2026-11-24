@@ -152,7 +152,7 @@ type CaptureEntry struct {
 	// taken (docs/design/planned/product-digest-provenance.md, section 10
 	// and Decided item 6). Empty when Digest is nil, and at a construction
 	// site not yet migrated (#12498 step 1). Internal: not serialized.
-	DigestKind DigestKind
+	DigestKind DigestKind `json:"-"`
 }
 
 // DigestKind is how a product digest was observed: the closed vocabulary of
