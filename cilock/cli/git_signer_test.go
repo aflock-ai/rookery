@@ -25,6 +25,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
+	fulciosigner "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 	"github.com/digitorus/pkcs7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -135,6 +136,48 @@ func TestRunGitSignerFailsClosedWhenTimestampFails(t *testing.T) {
 	assert.ErrorContains(t, err, "timestamp Git signature")
 	assert.Empty(t, stdout.Bytes(), "a commit signature must never be emitted without its TSA token")
 	assert.Empty(t, stderr.Bytes(), "success status must never be emitted before timestamping succeeds")
+}
+
+// The tests above stub the signer with cryptoutil.NewSigner, which has always
+// exposed CryptoSigner. The real one comes from the fulcio plugin, whose
+// session-key adapter (#22181) dropped it, and every git push certificate was
+// refused. Sign through the real plugin against a fake Fulcio so the stub
+// cannot hide that again.
+func TestRunGitSignerSignsWithTheFulcioPluginSigner(t *testing.T) {
+	isolateStores(t)
+	t.Setenv(platformconfig.PlatformURLEnv, "")
+	fulcio := newFakeFulcio(t, nil)
+	oldResolve, oldLoad, oldTimestamp := resolveGitSigningToken, loadGitSigningSigner, addGitSignatureTimestamp
+	t.Cleanup(func() {
+		resolveGitSigningToken, loadGitSigningSigner, addGitSignatureTimestamp = oldResolve, oldLoad, oldTimestamp
+	})
+	token := unverifiedJWT(t, map[string]any{"email": "alice@acme.com", "exp": time.Now().Add(time.Hour).Unix()})
+	resolveGitSigningToken = func(string, string) (auth.SignTokenResult, error) {
+		return auth.SignTokenResult{Token: token}, nil
+	}
+	loadGitSigningSigner = func(ctx context.Context, _, token string) (cryptoutil.Signer, error) {
+		return fulciosigner.New(fulciosigner.WithFulcioURL(fulcio.URL), fulciosigner.WithToken(token),
+			fulciosigner.WithUseHTTP(true)).Signer(ctx)
+	}
+	addGitSignatureTimestamp = func(_ context.Context, signed *pkcs7.SignedData, _ string) error {
+		data := signed.GetSignedData()
+		require.Len(t, data.SignerInfos, 1)
+		return data.SignerInfos[0].SetUnauthenticatedAttributes([]pkcs7.Attribute{{
+			Type:  oidAttributeTimeStampToken,
+			Value: asn1.RawValue{FullBytes: mintRFC3161Token(t, data.SignerInfos[0].EncryptedDigest)},
+		}})
+	}
+
+	payload := []byte("certificate version 0.1\npusher x\n")
+	var stdout, stderr bytes.Buffer
+	err := RunGitSigner(context.Background(), []string{"--status-fd=2", "-bsau", "identity"}, bytes.NewReader(payload), &stdout, &stderr)
+	require.NoError(t, err)
+	block, _ := pem.Decode(stdout.Bytes())
+	require.NotNil(t, block)
+	p7, err := pkcs7.Parse(block.Bytes)
+	require.NoError(t, err)
+	p7.Content = payload
+	require.NoError(t, p7.Verify())
 }
 
 func TestRunGitSignerRejectsInsecurePlatformBeforeIdentityResolution(t *testing.T) {

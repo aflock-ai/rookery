@@ -90,6 +90,10 @@ func (a cryptoSignerAdapter) Sign(r io.Reader) ([]byte, error) {
 	return a.key.Sign(rand.Reader, digest, crypto.SHA256)
 }
 
+// CryptoSigner exposes the wrapped key so protocol signers (the git push certificate's CMS signature) can sign with
+// it; X509Signer.CryptoSigner forwards only when the wrapped signer provides this.
+func (a cryptoSignerAdapter) CryptoSigner() crypto.Signer { return a.key }
+
 func (a cryptoSignerAdapter) Verifier() (cryptoutil.Verifier, error) {
 	return cryptoutil.NewECDSAVerifier(a.pub, crypto.SHA256), nil
 }
