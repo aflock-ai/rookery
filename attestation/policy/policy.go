@@ -2117,6 +2117,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			er.Passed = append(er.Passed, PassedExternal{
 				Envelope:    env,
 				AiResponses: aiResponses,
+				Signers:     validFunctionaries,
 			})
 		}
 

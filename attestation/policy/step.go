@@ -623,6 +623,10 @@ type ExternalResult struct {
 type PassedExternal struct {
 	Envelope    source.StatementEnvelope
 	AiResponses []AiResponse `json:"AiResponses,omitempty"`
+	// Signers are the envelope's verifiers that matched one of the external's
+	// functionaries, each validated against the policy's roots: who the policy
+	// admitted as having signed it. Empty for an external decided another way.
+	Signers []cryptoutil.Verifier `json:"-"`
 }
 
 // MarshalJSON implements json.Marshaler for PassedExternal.

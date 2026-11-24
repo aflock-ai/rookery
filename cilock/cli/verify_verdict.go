@@ -281,10 +281,21 @@ type VerifyVerdict struct {
 }
 
 // PassedExternalReport is one passed external: its policy name and the sorted, distinct references of
-// its passing envelopes.
+// its passing envelopes, and for each the email SANs of the certificates that matched a functionary.
 type PassedExternalReport struct {
 	Name       string   `json:"name"`
 	References []string `json:"references"`
+	// Signers names, per passing envelope, the emails of the certificates the policy admitted as its
+	// signer: each certificate matched a functionary and chained to the policy's roots. A caller that
+	// records who approved (the lander's Human-Review-Signer) reads it here, never from the envelope
+	// alone. Absent for an envelope whose admitted signers carry no email (a key, an agent's URI).
+	Signers []PassedSignerReport `json:"signers,omitempty"`
+}
+
+// PassedSignerReport is one passing envelope's admitted signer emails, sorted and distinct.
+type PassedSignerReport struct {
+	Reference string   `json:"reference"`
+	Emails    []string `json:"emails"`
 }
 
 // passedExternalsReport lists every external with at least one passing envelope that names a
@@ -293,16 +304,38 @@ func passedExternalsReport(results map[string]policy.ExternalResult) []PassedExt
 	var out []PassedExternalReport
 	for _, name := range slices.Sorted(maps.Keys(results)) {
 		var refs []string
+		emails := map[string][]string{}
 		for _, p := range results[name].Passed {
-			if p.Envelope.Reference != "" {
-				refs = append(refs, p.Envelope.Reference)
+			if p.Envelope.Reference == "" {
+				continue
 			}
+			refs = append(refs, p.Envelope.Reference)
+			emails[p.Envelope.Reference] = append(emails[p.Envelope.Reference], signerEmails(p.Signers)...)
 		}
 		if len(refs) == 0 {
 			continue
 		}
 		slices.Sort(refs)
-		out = append(out, PassedExternalReport{Name: name, References: slices.Compact(refs)})
+		refs = slices.Compact(refs)
+		r := PassedExternalReport{Name: name, References: refs}
+		for _, ref := range refs {
+			if e := emails[ref]; len(e) > 0 {
+				slices.Sort(e)
+				r.Signers = append(r.Signers, PassedSignerReport{Reference: ref, Emails: slices.Compact(e)})
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// signerEmails is the email SANs of the x509 verifiers among vs.
+func signerEmails(vs []cryptoutil.Verifier) []string {
+	var out []string
+	for _, v := range vs {
+		if x, ok := v.(*cryptoutil.X509Verifier); ok && x.Certificate() != nil {
+			out = append(out, x.Certificate().EmailAddresses...)
+		}
 	}
 	return out
 }

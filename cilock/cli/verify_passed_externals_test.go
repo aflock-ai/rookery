@@ -5,12 +5,20 @@
 package cli
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/policy"
@@ -86,4 +94,49 @@ func TestPassedExternalsReport(t *testing.T) {
 		{Name: "z", References: []string{"a", "b"}},
 	}, got)
 	require.Nil(t, passedExternalsReport(nil))
+}
+
+// testEmailVerifier is an x509 verifier for a leaf, issued by a throwaway CA, whose SANs are emails.
+func testEmailVerifier(t *testing.T, emails ...string) cryptoutil.Verifier {
+	t.Helper()
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	ca, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		EmailAddresses: emails, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &key.PublicKey, caKey)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+	v, err := cryptoutil.NewX509Verifier(leaf, nil, []*x509.Certificate{ca}, now)
+	require.NoError(t, err)
+	return v
+}
+
+// A passing envelope names the emails of the certificates the policy admitted as its signer, so a
+// caller can record who approved without fetching and re-verifying the envelope. Only admitted
+// signers count: a passing envelope with no x509 signer names none.
+func TestPassedExternalsReportNamesAdmittedSignerEmails(t *testing.T) {
+	pass := func(ref string, signers ...cryptoutil.Verifier) policy.PassedExternal {
+		return policy.PassedExternal{Envelope: source.StatementEnvelope{Reference: ref}, Signers: signers}
+	}
+	got := passedExternalsReport(map[string]policy.ExternalResult{
+		"code-review": {Passed: []policy.PassedExternal{
+			pass("b", testEmailVerifier(t, "colek42@gmail.com")),
+			pass("a"),
+		}},
+	})
+	require.Equal(t, []PassedExternalReport{{
+		Name:       "code-review",
+		References: []string{"a", "b"},
+		Signers:    []PassedSignerReport{{Reference: "b", Emails: []string{"colek42@gmail.com"}}},
+	}}, got)
 }

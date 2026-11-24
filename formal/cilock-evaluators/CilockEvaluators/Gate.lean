@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1914-2172 sha256:0b311063ea470f43e4a59ba4082809acde2e854a24420bd7bb40833e1eafe5c3
+-- cite: attestation/policy/policy.go:1918-2177 sha256:f91694e5dc92ae4781d86dc50091e3127cff82ff7ccfb5716014484a73390d05
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
