@@ -54,6 +54,9 @@ func (a *Attestor) initGitleaksDetector() (*detect.Detector, error) {
 	if detector != nil && a.maxFileSizeMB > 0 {
 		detector.MaxTargetMegaBytes = a.maxFileSizeMB
 	}
+	if detector != nil {
+		detector.IgnoreGitleaksAllow = a.ignoreGitleaksAllow
+	}
 
 	return detector, nil
 }

@@ -79,6 +79,15 @@ func WithMaxDecodeLayers(maxDecodeLayers int) Option {
 	}
 }
 
+// WithIgnoreGitleaksAllow sets whether an inline gitleaks:allow marker is
+// ignored (default false: gitleaks honours it). A scan that gates a change
+// sets it, because the marker is text the change's own author writes.
+func WithIgnoreGitleaksAllow(ignore bool) Option {
+	return func(a *Attestor) {
+		a.ignoreGitleaksAllow = ignore
+	}
+}
+
 // New creates a new Attestor with the given options
 // It initializes the attestor with default values and applies any provided options
 func New(opts ...Option) *Attestor {
@@ -190,6 +199,22 @@ func baseConfigOptions() []registry.Configurer { //nolint:funlen // one entry pe
 				}
 
 				WithMaxDecodeLayers(maxDecodeLayers)(secretscanAttestor)
+				return secretscanAttestor, nil
+			},
+		),
+
+		// Option: ignore inline gitleaks:allow markers (default: false)
+		registry.BoolConfigOption(
+			"ignore-gitleaks-allow",
+			"Report a finding even on a line carrying an inline gitleaks:allow marker, so the scanned content cannot exempt itself",
+			false,
+			func(a attestation.Attestor, ignore bool) (attestation.Attestor, error) {
+				secretscanAttestor, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("unexpected attestor type: %T is not a secretscan attestor", a)
+				}
+
+				WithIgnoreGitleaksAllow(ignore)(secretscanAttestor)
 				return secretscanAttestor, nil
 			},
 		),

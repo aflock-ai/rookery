@@ -147,13 +147,18 @@ type ScanConfig struct {
 	// MaxDecodeLayers is how many encoding layers are unwrapped looking for
 	// an encoded secret.
 	MaxDecodeLayers int `json:"maxDecodeLayers"`
+	// IgnoreGitleaksAllow is true when a line was reported even though it
+	// carried an inline gitleaks:allow marker. Absent means the marker was
+	// honoured, gitleaks' default.
+	IgnoreGitleaksAllow bool `json:"ignoreGitleaksAllow,omitempty"`
 }
 
 // scanConfig reports the configuration this run actually scanned with.
 func (a *Attestor) scanConfig() *ScanConfig {
 	c := &ScanConfig{
-		MaxFileSizeMB:   a.maxFileSizeMB,
-		MaxDecodeLayers: a.maxDecodeLayers,
+		MaxFileSizeMB:       a.maxFileSizeMB,
+		MaxDecodeLayers:     a.maxDecodeLayers,
+		IgnoreGitleaksAllow: a.ignoreGitleaksAllow,
 	}
 	if a.configPath != "" {
 		c.ConfigDigest = a.configDigest

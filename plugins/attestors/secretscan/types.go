@@ -93,6 +93,9 @@ type Attestor struct {
 	allowList       *AllowList  // Patterns to ignore during scanning
 	configPath      string      // Path to custom Gitleaks config file
 	maxDecodeLayers int         // Maximum layers of encoding to decode
+	// ignoreGitleaksAllow reports a line even when it carries an inline
+	// gitleaks:allow marker, so the scanned change cannot exempt itself.
+	ignoreGitleaksAllow bool
 
 	// Scope (#9313): which files and attestations the scan reads. See scope.go.
 	scope                 string    // "products" (default), "tree", or "diff:<base-ref>"

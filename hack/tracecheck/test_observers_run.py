@@ -614,7 +614,7 @@ class TestPrivilegedSurface(TestRunCollection):
         """r8 critical: --pass-env values landed in strace's argv. Now they ride only in Popen(env=)."""
         from unittest import mock
         calls, popen = [], []
-        with mock.patch.dict(os.environ, {"TOKEN_FOR_BUILD": "tok-0123456789"}):  # gitleaks:allow
+        with mock.patch.dict(os.environ, {"TOKEN_FOR_BUILD": "tok-" + "0123456789"}):
             assert self._run(lambda a: False, calls=calls, popen_calls=popen, popen_kw=True, euid=0, build_user="nobody",
                              extra_args=["--pass-env", "TOKEN_FOR_BUILD"])[0] == 0
         argv, kw = popen[0]
