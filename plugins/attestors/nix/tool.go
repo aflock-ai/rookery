@@ -65,8 +65,18 @@ func (t execTool) queryEnv(home string) []string {
 	return env
 }
 
+// queryTempDir is where the query's throwaway home is made. It is named here, not taken from TMPDIR: a
+// project's dev shell sets TMPDIR, and could point it at a directory it controls and swap the home's
+// contents (a nix.conf) before Nix reads them.
+const queryTempDir = "/tmp"
+
+// makeQueryHome makes the empty directory the query runs with as HOME.
+func makeQueryHome() (string, error) {
+	return os.MkdirTemp(queryTempDir, "nixquery")
+}
+
 func (t execTool) run(ctx context.Context, args ...string) (string, error) {
-	home, err := os.MkdirTemp("", "nixquery")
+	home, err := makeQueryHome()
 	if err != nil {
 		return "", err
 	}
@@ -133,6 +143,13 @@ func storePrefix(storeDir, p string) (string, bool) {
 	rest, ok := strings.CutPrefix(p, storeDir+"/")
 	if !ok {
 		return "", false
+	}
+	// A path that climbs or stands still resolves, in the shell that looks the command up, to something other
+	// than the object it starts with. Repeated and trailing separators change nothing and are let through.
+	for _, part := range strings.Split(rest, "/") {
+		if part == "." || part == ".." {
+			return "", false
+		}
 	}
 	base, _, _ := strings.Cut(rest, "/")
 	return storePathOf(storeDir, storeDir+"/"+base)

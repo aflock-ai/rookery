@@ -92,7 +92,7 @@ func TestMulticallNixStoreIsStartedAsNixStore(t *testing.T) {
 	require.NoError(t, os.MkdirAll(bin, 0o755))
 	require.NoError(t, os.Symlink(self, filepath.Join(bin, "nix-store")))
 
-	resolved, err := trustedNixStore([]string{filepath.Join(bin, "nix-store")}, dir, func(string, string) error { return nil })
+	resolved, err := trustedNixStore([]string{filepath.Join(bin, "nix-store")}, dir, func(p string, _ string) (string, error) { return filepath.EvalSymlinks(p) })
 	require.NoError(t, err)
 	require.NotEqual(t, "nix-store", filepath.Base(resolved), "the verified target is the multicall binary, under its own name")
 
@@ -145,14 +145,15 @@ func TestVerifyNixStoreRefusesWhatIsNotTheRunners(t *testing.T) {
 	// Outside the store directory.
 	outside := filepath.Join(t.TempDir(), "nix-store")
 	require.NoError(t, os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o755))
-	err := verifyNixStore(outside, storeDir)
+	_, err := verifyNixStore(outside, storeDir)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not under")
 
 	// A link into the store resolves to its target, which is judged.
 	link := filepath.Join(t.TempDir(), "nix-store")
 	require.NoError(t, os.Symlink(outside, link))
-	require.Error(t, verifyNixStore(link, storeDir), "a link to a file outside the store")
+	_, err = verifyNixStore(link, storeDir)
+	require.Error(t, err, "a link to a file outside the store")
 
 	// In the store: it qualifies exactly when root owns it. A test user does, so it is refused; a root
 	// run (the queue ring) owns the file, and it passes.
@@ -160,7 +161,7 @@ func TestVerifyNixStoreRefusesWhatIsNotTheRunners(t *testing.T) {
 	require.NoError(t, err)
 	owner, ok := ownerUID(fi)
 	require.True(t, ok)
-	err = verifyNixStore(bin, storeDir)
+	_, err = verifyNixStore(bin, storeDir)
 	if owner == 0 {
 		require.NoError(t, err)
 	} else {
@@ -169,7 +170,8 @@ func TestVerifyNixStoreRefusesWhatIsNotTheRunners(t *testing.T) {
 	}
 
 	// Missing.
-	require.Error(t, verifyNixStore(filepath.Join(storeDir, "absent"), storeDir))
+	_, err = verifyNixStore(filepath.Join(storeDir, "absent"), storeDir)
+	require.Error(t, err)
 
 	// A candidate list with nothing usable yields nothing.
 	_, err = trustedNixStore([]string{outside, link}, storeDir, verifyNixStore)
@@ -181,6 +183,45 @@ var _ storeTool = execTool{}
 
 func TestQueryAsksTheHostStoreReadOnlyNotTheDaemon(t *testing.T) {
 	require.Equal(t, []string{"--store", "local?read-only=true", "--extra-experimental-features", "read-only-local-store"}, storeArgs)
+
+	// What counts is what the executable was given, for each query.
+	root := "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-root"
+	bin := fakeNixStore(t, map[string][]string{root: nil}, map[string]string{root: "sha256:" + strings.Repeat("a", 64)})
+	tool := execTool{bin: bin}
+	_, err := tool.Requisites(t.Context(), root)
+	require.NoError(t, err)
+	_, err = tool.Hashes(t.Context(), []string{root})
+	require.NoError(t, err)
+	log, err := os.ReadFile(filepath.Join(filepath.Dir(bin), "argv.log"))
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+	require.Len(t, lines, 2)
+	for i, want := range []string{"--query --requisites " + root, "--query --hash " + root} {
+		require.True(t, strings.HasPrefix(lines[i], want), lines[i])
+		require.True(t, strings.HasSuffix(lines[i], strings.Join(storeArgs, " ")), "query %d is not read-only: %s", i, lines[i])
+	}
+}
+
+// The query's home is made under a directory the runner names, not under the TMPDIR of a dev shell, which a
+// project can point at a directory it controls.
+func TestQueryHomeIgnoresTMPDIR(t *testing.T) {
+	project := t.TempDir()
+	t.Setenv("TMPDIR", project)
+	home, err := makeQueryHome()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	require.False(t, strings.HasPrefix(home, project), "the home %s is under the TMPDIR %s", home, project)
+	require.DirExists(t, home)
+}
+
+// What is judged is what is run: the verification hands back the path it checked.
+func TestTrustedNixStoreReturnsWhatWasVerified(t *testing.T) {
+	cand := filepath.Join(t.TempDir(), "nix-store")
+	require.NoError(t, os.WriteFile(cand, nil, 0o755))
+	checked := filepath.Join(t.TempDir(), "the-one-that-was-checked")
+	got, err := trustedNixStore([]string{cand}, "/nix/store", func(string, string) (string, error) { return checked, nil })
+	require.NoError(t, err)
+	require.Equal(t, checked, got)
 }
 
 func TestTheFixedNixStoreLocationsAreAbsoluteAndNotOnPATH(t *testing.T) {

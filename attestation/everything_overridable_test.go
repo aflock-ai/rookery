@@ -107,6 +107,11 @@ type missingOverride struct {
 // via a separate versioning mechanism (digest algorithms, signing
 // curves).
 var deliberateExclusionsWhitelist = map[string]struct{}{
+	// plugins/attestors/nix: the fixed places the runner's own nix-store is looked for. Deliberately not
+	// overridable: the binary that answers "what is in the closure" is the runner's, never one a flag, an
+	// environment variable or a project's PATH names (nixstorebin.go; nix-fleet.md section 9.2).
+	"defaultNixStoreCandidates": {},
+
 	// cilock/internal/nodesetup: the dedicated agent account `cilock node
 	// setup` creates. It IS overridable, by `--agent`, but the flag lives in
 	// cilock/cli (node_setup_linux.go) and the default lives beside Resolve so

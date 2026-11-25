@@ -65,6 +65,21 @@ func TestStorePrefixIsTheStoreObjectAPathLiesIn(t *testing.T) {
 	_, ok = storePrefix(store, store+"/not-a-store-name/bin")
 	require.False(t, ok)
 
+	// A path that climbs out of the object it starts with is not that object: the shell resolves it to another.
+	neighbour := store + "/0123456789abcdfghijklmnpqrsvwxyz-other"
+	for _, climbing := range []string{obj + "/../" + "0123456789abcdfghijklmnpqrsvwxyz-other/bin", obj + "/./bin", obj + "/bin/.."} {
+		_, ok = storePrefix(store, climbing)
+		require.False(t, ok, climbing)
+	}
+	_, ok = storePrefix(store, neighbour+"/bin")
+	require.True(t, ok)
+	// Separators the shell collapses do not change the object.
+	for _, plain := range []string{obj + "/bin/", obj + "//bin", obj + "/"} {
+		got, ok = storePrefix(store, plain)
+		require.True(t, ok, plain)
+		require.Equal(t, obj, got, plain)
+	}
+
 	// The store directory is a parameter: another prefix is judged against its own.
 	const other = "/opt/nix/store"
 	got, ok = storePrefix(other, other+"/"+hash+"-gcc-13/bin")

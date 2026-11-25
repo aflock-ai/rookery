@@ -20,3 +20,6 @@ import "syscall"
 
 // openNonBlock keeps an open from waiting for the other end of a FIFO. A regular file ignores it.
 const openNonBlock = syscall.O_NONBLOCK
+
+// openNoFollow refuses to open a link at the final name.
+const openNoFollow = syscall.O_NOFOLLOW

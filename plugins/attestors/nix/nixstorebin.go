@@ -34,47 +34,49 @@ var defaultNixStoreCandidates = []string{
 // It must resolve, through every link, to a regular file under storeDir, owned
 // by root and not writable by group or other, so that neither the project being
 // built nor the user running it can have replaced it. A single-user install
-// (a store owned by the user) does not qualify, and records no closure.
-func verifyNixStore(path, storeDir string) error {
+// (a store owned by the user) does not qualify, and records no closure. It returns the resolved path it
+// checked: that, and no second resolution of the name, is what is run.
+func verifyNixStore(path, storeDir string) (string, error) {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if sd, err := filepath.EvalSymlinks(storeDir); err == nil {
 		storeDir = sd
 	}
 	if rest, ok := strings.CutPrefix(real, storeDir+"/"); !ok || rest == "" {
-		return fmt.Errorf("%s resolves to %s, which is not under %s", path, real, storeDir)
+		return "", fmt.Errorf("%s resolves to %s, which is not under %s", path, real, storeDir)
 	}
 	fi, err := os.Stat(real)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", real)
+		return "", fmt.Errorf("%s is not a regular file", real)
 	}
 	uid, ok := ownerUID(fi)
 	if !ok {
-		return fmt.Errorf("the owner of %s cannot be read on this platform", real)
+		return "", fmt.Errorf("the owner of %s cannot be read on this platform", real)
 	}
 	if uid != 0 {
-		return fmt.Errorf("%s is owned by uid %d, not root", real, uid)
+		return "", fmt.Errorf("%s is owned by uid %d, not root", real, uid)
 	}
 	if fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is writable by group or other", real)
+		return "", fmt.Errorf("%s is writable by group or other", real)
 	}
-	return nil
+	return real, nil
 }
 
 // trustedNixStore returns the resolved path of the first candidate that verifies.
-func trustedNixStore(candidates []string, storeDir string, verify func(path, storeDir string) error) (string, error) {
+func trustedNixStore(candidates []string, storeDir string, verify func(path, storeDir string) (string, error)) (string, error) {
 	var why []string
 	for _, c := range candidates {
-		if err := verify(c, storeDir); err != nil {
+		resolved, err := verify(c, storeDir)
+		if err != nil {
 			why = append(why, err.Error())
 			continue
 		}
-		return filepath.EvalSymlinks(c)
+		return resolved, nil
 	}
 	if len(why) == 0 {
 		return "", fmt.Errorf("no candidate location")

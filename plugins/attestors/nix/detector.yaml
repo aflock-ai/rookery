@@ -1,0 +1,48 @@
+apiVersion: cilock.detection/v0.1
+name: nix
+description: "Records the Nix environment a step ran in: the sha256, size and path of the commit's flake.lock bytes, and the trust settings of nix.conf. Profile resolution and the closure are collected by later versions; until then the record carries a gap saying so."
+
+category: [build]
+
+upstream:
+  name: Nix
+  source: "https://nixos.org/"
+  license: LGPL-2.1-or-later
+  vendor: The Nix contributors
+
+# Fires in a repository that has a flake.lock, in a shell Nix set up
+# (NIX_PROFILES, or IN_NIX_SHELL inside nix-shell and nix develop).
+pre:
+  match:
+    any_of:
+      - file_exists: "flake.lock"
+      - env_set: NIX_PROFILES
+      - env_set: IN_NIX_SHELL
+
+llm_hints:
+  on_match: "Nix environment recorded: the flake.lock sha256, size and path, and the nix.conf trust settings read. The closure is not collected by this version. It records facts only; policy decides whether this environment is the approved one."
+
+contract:
+  tier: extended
+  predicate_type: https://aflock.ai/attestations/nix/v0.1
+  run_type: prematerial
+  stability:
+    level: stable
+    notes: >-
+      Every field is read from the host: the flake.lock bytes and nix.conf.
+      There are no clocks and no random values, so the same host state gives
+      the same predicate. A host change (an edited flake.lock or nix.conf)
+      changes the record, which is the purpose.
+    volatile_fields: []
+  subjects:
+    - prefix: "nix:closure"
+      digest_algs: ["sha256"]
+      description: "one subject, nix:closure, digested by closureDigest: the sha256 of every closure path and its recomputed narHash, sorted by path. Absent when any path could not be hashed."
+    - prefix: "nix:flake-lock"
+      digest_algs: ["sha256"]
+      description: "one subject, nix:flake-lock, digested by the sha256 of the flake.lock bytes. Absent when the commit has no flake.lock."
+  schema_required: true
+  credentials: []
+  fixtures:
+    - name: no-nix-host
+      role: canonical

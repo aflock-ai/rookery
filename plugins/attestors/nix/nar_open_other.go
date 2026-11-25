@@ -18,3 +18,6 @@ package nix
 
 // openNonBlock is zero where there are no FIFOs to wait on.
 const openNonBlock = 0
+
+// openNoFollow is zero where the open has no such flag.
+const openNoFollow = 0
