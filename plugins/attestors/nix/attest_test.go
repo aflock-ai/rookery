@@ -45,8 +45,10 @@ func TestAttestRecordsTheConfigurationAndItsGaps(t *testing.T) {
 	require.Equal(t, []string{"NIX_CONFIG"}, paths(a.Conf.Sources))
 	require.Equal(t, []nv{{"extra-substituters", "https://c.example.org"}}, linesOf(a.Conf, "NIX_CONFIG"))
 	require.Empty(t, a.StoreDir, "no store directory has been established, so none is claimed")
-	require.Len(t, a.Gaps, 1, "the configuration was read whole; only the closure is not collected: %v", a.Gaps)
-	require.Contains(t, a.Gaps[0], "closure")
+	require.Contains(t, strings.Join(a.Gaps, "\n"), "closure")
+	for _, g := range a.Gaps {
+		require.NotContains(t, g, "nix.conf", "the configuration was read whole: %v", a.Gaps)
+	}
 
 	// An input that cannot be read is a gap, not an error: the host still signs what it has.
 	b := New()

@@ -55,8 +55,6 @@ const (
 	DefaultStoreDir = "/nix/store"
 	// DefaultFlakeLock is looked for in the working directory.
 	DefaultFlakeLock = "flake.lock"
-	// DefaultProfile is the profile of last resort, when none is named and the environment names none.
-	DefaultProfile = "/nix/var/nix/profiles/default"
 
 	// SubjectClosure and SubjectFlakeLock are the subject names. Each subject's digest is a sha256:
 	// the closure digest, and the flake.lock's own bytes.
@@ -66,16 +64,13 @@ const (
 	// Where the profile came from.
 	SourceFlag        = "flag"
 	SourceNixProfiles = "NIX_PROFILES"
-	SourceHome        = "home"
-	SourceDefault     = "default"
-	SourcePath        = "PATH"
 )
 
 func init() {
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor { return New() },
 		registry.StringConfigOption(
 			"profile",
-			"Nix profile the step runs with, for example /nix/var/nix/profiles/default. If empty: NIX_PROFILES, then ~/.nix-profile, then the /nix/store entries of PATH, then "+DefaultProfile+".",
+			"Nix profile the step runs with, for example /nix/var/nix/profiles/default. If empty: the NIX_PROFILES entries. A step with no profile records none.",
 			"",
 			func(a attestation.Attestor, val string) (attestation.Attestor, error) {
 				att, ok := a.(*Attestor)
@@ -119,6 +114,9 @@ type Attestor struct {
 	StoreDir string `json:"storeDir,omitempty"`
 	// Profile is the profile that was recorded; absent when the closure roots came from PATH alone.
 	Profile *Profile `json:"profile,omitempty"`
+	// Profiles is every profile that resolved, in the order they were named, each with the store object it
+	// resolved to. Profile is the last of them.
+	Profiles []Profile `json:"profiles,omitempty"`
 	// MissingProfiles are the profiles NIX_PROFILES named that do not exist or are not in the store. The shell
 	// setup Nix installs names ~/.nix-profile whether or not it exists, so one missing is recorded, not an error.
 	MissingProfiles []string `json:"missingProfiles"`
@@ -158,6 +156,11 @@ type Attestor struct {
 	// rootsIncomplete is set when a profile that was asked for or found could not be used, so the closure of what
 	// remains is not the closure of the environment.
 	rootsIncomplete bool
+	// afterProfileResolved runs once a profile link has been resolved and before it is resolved again to be
+	// sure it did not change. Tests use it to change the link in between.
+	afterProfileResolved func()
+	// storePhys is the store directory as the filesystem has it, resolved once for the attestation.
+	storePhys string
 }
 
 // Binary is a program the attestor ran, by where it was found and the digest of its bytes.
@@ -168,13 +171,12 @@ type Binary struct {
 
 // Profile is the profile the step ran with.
 type Profile struct {
-	// Path is the profile as named: the flag, the environment entry, or the default location.
+	// Path is the profile as named: the flag or the environment entry.
 	Path string `json:"path,omitempty"`
-	// Source is flag, NIX_PROFILES, home, default or PATH.
+	// Source is flag or NIX_PROFILES.
 	Source string `json:"source"`
-	// Generation is the generation number of the profile link ("profile-12-link" is 12), 0 when it has none.
-	Generation int `json:"generation,omitempty"`
-	// StorePath is what the profile resolves to.
+	// StorePath is the store object the profile resolves to, after every link on the way is followed by the
+	// filesystem and the result is checked to be a store object, as the filesystem names it.
 	StorePath string `json:"storePath,omitempty"`
 }
 
@@ -232,6 +234,28 @@ func (a *Attestor) declaredStore() string {
 	return ""
 }
 
+// store is the store directory a profile's object is judged against: the test seam, else the one Nix is set up
+// with through NIX_STORE_DIR, else the default prefix, read as the filesystem reads it (every link followed and
+// every ".." applied in order) so that the objects named under it are the ones that exist. The default is not
+// recorded as the host's store: a profile that resolves to a real object directly under it is what establishes
+// that (see resolve).
+func (a *Attestor) store() string {
+	if a.storePhys != "" {
+		return a.storePhys
+	}
+	dir := DefaultStoreDir
+	if a.storeDir != "" {
+		dir = a.storeDir
+	} else if v, set := a.lookup("NIX_STORE_DIR"); set && v != "" {
+		dir = v
+	}
+	if phys, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = phys
+	}
+	a.storePhys = dir
+	return dir
+}
+
 func (a *Attestor) gap(format string, args ...any) {
 	a.Gaps = append(a.Gaps, fmt.Sprintf(format, args...))
 }
@@ -247,19 +271,23 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 
 	a.readFlakeLock(ctx)
 
-	// Profiles and the closure are collected by later changes; until then the record says so.
-	a.gap("this version of the attestor does not collect the closure")
+	roots := a.resolveRoots(ctx.WorkingDir())
+	a.Roots = roots
+
+	// The closure of the roots is read by the next change; until then the record says so.
+	a.gap("this version of the attestor does not read the closure of the roots")
 
 	a.buildSubjects()
 	return nil
 }
 
 func (a *Attestor) reset() {
-	a.NixVersion, a.NixStore, a.Profile, a.Roots, a.FlakeLock = "", nil, nil, nil, nil
+	a.NixVersion, a.NixStore, a.Profile, a.Profiles, a.Roots, a.FlakeLock = "", nil, nil, nil, nil, nil
 	a.ClosureDigest, a.ClosureCount, a.NarHashMismatches, a.NarBytes = "", 0, 0, 0
 	a.Closure, a.Conf, a.Gaps, a.subjects = []ClosurePath{}, Trust{}, nil, nil
 	a.MissingProfiles = []string{}
 	a.rootsIncomplete = false
+	a.storePhys = ""
 	a.StoreDir = a.declaredStore()
 }
 
