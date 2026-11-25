@@ -70,6 +70,9 @@ const (
 	// v0.2 holds: while an older gate is bound, the runner signs the review
 	// under that gate's type too, without the newer fields.
 	TypeV03 = "https://aflock.ai/attestations/code-review/v0.3"
+	// v0.3 also carries Lineage, the requester's claim of where the round sits
+	// in its change (judge docs/design/planned/change-lineage.md): a result
+	// with either excluded or lineage is v0.3. No gate reads lineage.
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -178,6 +181,25 @@ type Excluded struct {
 	Blob string `json:"blob"`
 }
 
+// Lineage is where a round sits in its change, as the requester claims it:
+// the branch, the change id (a workplan lane), and the previous round's head
+// and signed review (the gitoid of its v0.1 statement). The worker checks
+// only the shape. It joins unpushed rounds to the pull request they become;
+// it is never evidence for admission.
+type Lineage struct {
+	Branch     string `json:"branch,omitempty"`
+	ChangeID   string `json:"changeId,omitempty"`
+	PrevHead   string `json:"prevHead,omitempty"`
+	PrevReview string `json:"prevReview,omitempty"`
+}
+
+var (
+	changeIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	// branchRe is a git branch name as check-ref-format allows its characters:
+	// no control, space, ~ ^ : ? * [ or backslash; at most 255 bytes.
+	branchRe = regexp.MustCompile(`^[^\x00-\x20\x7f~^:?*\[\\]{1,255}$`)
+)
+
 // approvalKey is the top-level member that marks a result as a person's approval.
 const approvalKey = "approval"
 
@@ -222,6 +244,9 @@ type Attestor struct {
 	// not shown. Absent means the reviewer read the whole diff; present, it
 	// lists at least one file. A person's approval never carries it.
 	Excluded []Excluded `json:"excluded,omitempty"`
+	// Lineage is v0.3's too: the requester's claim, shape-checked only. A
+	// person's approval never carries it.
+	Lineage *Lineage `json:"lineage,omitempty"`
 	// TimeVerified is FinishedAt as RFC 3339: the signed time a gate orders
 	// attestations for one head by (the newest decides; attestation/policy
 	// external_latest.go reads predicate.timeVerified). It is derived from
@@ -310,7 +335,7 @@ func (a *Attestor) Name() string { return Name }
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
-	if a.Excluded != nil {
+	if a.Excluded != nil || a.Lineage != nil {
 		return TypeV03
 	}
 	if a.Authors != nil || a.NeedsHuman != nil {
@@ -527,13 +552,21 @@ func (a *Attestor) workerV02(raw []byte, r *Attestor) error {
 	return r.v02Shape()
 }
 
-// workerV03 is a worker result's v0.3 check: an excluded list given as null
-// would decode as absent and select an older type, v0.3 must be enabled, and
-// the list must name at least one file, each once, by a clean repository path
-// and the 40-hex blob the head holds there.
+// workerV03 is a worker result's v0.3 check: an excluded list or lineage given
+// as null would decode as absent and select an older type, v0.3 must be
+// enabled, and the list must name at least one file, each once, by a clean
+// repository path and the 40-hex blob the head holds there.
 func (a *Attestor) workerV03(raw []byte, r *Attestor) error {
-	if err := nullFields(raw, "excluded"); err != nil {
+	if err := nullFields(raw, "excluded", "lineage"); err != nil {
 		return err
+	}
+	if r.Lineage != nil {
+		if !a.v03 {
+			return errors.New("lineage is a v0.3 field; v0.3 is not enabled (--attestor-code-review-v03)")
+		}
+		if err := r.Lineage.shape(); err != nil {
+			return err
+		}
 	}
 	if r.Excluded == nil {
 		return nil
@@ -555,6 +588,28 @@ func (a *Attestor) workerV03(raw []byte, r *Attestor) error {
 		seen[e.Path] = true
 		if !shaRe.MatchString(e.Blob) {
 			return fmt.Errorf("excluded[%d].blob is not a 40-hex object id (%s for a file the head deleted)", i, zeroBlob)
+		}
+	}
+	return nil
+}
+
+// shape refuses a lineage that names nothing or names it malformed. A previous
+// review without its head could not be checked against the chain.
+func (l *Lineage) shape() error {
+	checks := []struct {
+		bad bool
+		msg string
+	}{
+		{*l == Lineage{}, "lineage is empty: omit it when the requester sent none"},
+		{l.Branch != "" && !branchRe.MatchString(l.Branch), "lineage.branch is not a branch name"},
+		{l.ChangeID != "" && !changeIDRe.MatchString(l.ChangeID), "lineage.changeId is not a lowercase v4 UUID"},
+		{l.PrevHead != "" && !shaRe.MatchString(l.PrevHead), "lineage.prevHead is not a 40-hex commit"},
+		{l.PrevReview != "" && !digestRe.MatchString(l.PrevReview), "lineage.prevReview is not a 64-hex gitoid"},
+		{l.PrevReview != "" && l.PrevHead == "", "lineage.prevReview needs lineage.prevHead"},
+	}
+	for _, c := range checks {
+		if c.bad {
+			return errors.New(c.msg)
 		}
 	}
 	return nil
