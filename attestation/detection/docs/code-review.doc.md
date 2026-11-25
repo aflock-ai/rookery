@@ -20,6 +20,7 @@ The predicate is the runner's result field for field. A field the attestor does 
 - With `--attestor-code-review-v02`: `authors` (`id`, `kind` `agent` or `human`, `source`, `commit`) and `needsHuman` (`required`, `reason`). A result carrying either is signed as `https://aflock.ai/attestations/code-review/v0.2`; one carrying neither stays v0.1.
 - With `--attestor-code-review-v03`: `excluded`, the files of base..head the reviewer was not shown, each as `path` (a clean repository path) and `blob` (the 40-hex blob the head holds there, all zeros for a file the head deleted). A result that lists any is signed as `https://aflock.ai/attestations/code-review/v0.3`; the list is never empty, and a person's approval never carries it.
 - With `--attestor-code-review-v03`, scope `carry`: a validity review, not a code review. It says a person's approval of an earlier head still holds on this rebased head, and carries `carriedFrom` (`head` and `base` the person approved, `approval`: the sha256 gitoid of that signed approval), `interdiffDigest` (sha256 of the interdiff the validator read) and `mechanical` (`eligible`, `ruleVersion`, `rangeDiffDigest`: the mechanical carry gate's verdict). The four come together, only as v0.3, never beside `excluded`, and an `APPROVED` carry only over an eligible gate. A gate that admits code reviews reads scope `full`, so a carry never satisfies one.
+- With `--attestor-code-review-v04`: `decisions`, the signed residual decisions the reviewer's prompt carried, each as `id` (`RD-NNNN`) and `gitoid` (the 64-hex gitoid of the design sign-off that signs the record). A result that lists any is signed as `https://aflock.ai/attestations/code-review/v0.4`; the list is never empty, each id and gitoid appears once, and a person's approval never carries it.
 
 A person's approval is the second form the result can take. It has an `approval` block (`kind`: `review` or `bypass`, plus a non-blank `reason`) and only `head`, `base`, `verdict` (`APPROVED` or `CHANGES_REQUESTED`), `severity`, `scope`, `startedAt`, `finishedAt` and, under v0.2, `authors`. It has no `config`, `execution`, `reviewer` or `requester`; the signer's certificate says who the person is.
 
@@ -40,6 +41,7 @@ cilock attest --step code-review -a code-review --attestor-code-review-result re
 - `--attestor-code-review-result <path>`: the runner's result JSON. Default: `$CODE_REVIEW_RESULT`.
 - `--attestor-code-review-v02`: accept a result carrying `authors` or `needsHuman` and sign it as v0.2. Default: `false`.
 - `--attestor-code-review-v03`: accept a result carrying `excluded` and sign it as v0.3. Default: `false`.
+- `--attestor-code-review-v04`: accept a result carrying `decisions` and sign it as v0.4. Default: `false`.
 
 ## How a verifier consumes this
 

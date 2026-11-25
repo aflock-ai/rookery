@@ -73,6 +73,11 @@ const (
 	// v0.3 also carries Lineage, the requester's claim of where the round sits
 	// in its change (judge docs/design/planned/change-lineage.md): a result
 	// with either excluded or lineage is v0.3. No gate reads lineage.
+	// TypeV04 is v0.3 plus the signed residual decisions the reviewer was given
+	// (Decisions; judge docs/design/planned/review-residual-decisions.md). The
+	// runner signs it BEFORE the statement the bound gate reads, so a review that
+	// relied on a decision is never admitted without this record.
+	TypeV04 = "https://aflock.ai/attestations/code-review/v0.4"
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -98,6 +103,7 @@ var (
 	_ attestation.Exporter  = &Attestor{}
 
 	shaRe    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	rdIDRe   = regexp.MustCompile(`^RD-[0-9]{4}$`)
 	digestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// zeroBlob is git's object id for a side that has no file.
 	zeroBlob = strings.Repeat("0", 40)
@@ -185,6 +191,13 @@ type Excluded struct {
 	Blob string `json:"blob"`
 }
 
+// Decision is one signed residual decision the reviewer was given: the
+// record's id and the gitoid of the design sign-off that signs it.
+type Decision struct {
+	ID     string `json:"id"`
+	Gitoid string `json:"gitoid"`
+}
+
 // Lineage is where a round sits in its change, as the requester claims it:
 // the branch, the change id (a workplan lane), and the previous round's head
 // and signed review (the gitoid of its v0.1 statement). The worker checks
@@ -235,6 +248,7 @@ type Attestor struct {
 	resultFlag string
 	v02        bool
 	v03        bool
+	v04        bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -265,6 +279,10 @@ type Attestor struct {
 	// not shown. Absent means the reviewer read the whole diff; present, it
 	// lists at least one file. A person's approval never carries it.
 	Excluded []Excluded `json:"excluded,omitempty"`
+	// Decisions is v0.4's (TypeV04): the verified residual decisions the
+	// reviewer's prompt carried. Absent means none; present, at least one. A
+	// person's approval never carries it.
+	Decisions []Decision `json:"decisions,omitempty"`
 	// Lineage is v0.3's too: the requester's claim, shape-checked only. A
 	// person's approval never carries it.
 	Lineage *Lineage `json:"lineage,omitempty"`
@@ -295,6 +313,9 @@ func WithV02() Option { return func(a *Attestor) { a.v02 = true } }
 // gate bound to an older type.
 func WithV03() Option { return func(a *Attestor) { a.v03 = true } }
 
+// WithV04 lets a result carry v0.4's decisions and be signed as TypeV04.
+func WithV04() Option { return func(a *Attestor) { a.v04 = true } }
+
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
 
@@ -310,6 +331,7 @@ func init() {
 	detection.Register(Name, detectorYAML)
 	defer attestation.RegisterLegacyAlias(TypeV02, Type)
 	defer attestation.RegisterLegacyAlias(TypeV03, Type)
+	defer attestation.RegisterLegacyAlias(TypeV04, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -352,16 +374,32 @@ func init() {
 				return att, nil
 			},
 		),
+		registry.BoolConfigOption(
+			"v04",
+			"Allow a result carrying predicate v0.4's decisions, signed as "+TypeV04+". The runner signs it before the statement the bound gate reads.",
+			false,
+			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.v04 = val
+				return att, nil
+			},
+		),
 	)
 }
 
 func (a *Attestor) Name() string { return Name }
 
-// Type is v0.3 for a result that lists excluded files, v0.2 for one that
-// carries v0.2's fields, v0.1 otherwise.
+// Type is v0.4 for a result that carries decisions, v0.3 for one that lists
+// excluded files, v0.2 for one that carries v0.2's fields, v0.1 otherwise.
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
+	if a.Decisions != nil {
+		return TypeV04
+	}
 	if a.Excluded != nil || a.Lineage != nil || a.CarriedFrom != nil || a.Scope == ScopeCarry {
 		return TypeV03
 	}
@@ -421,13 +459,16 @@ func (a *Attestor) Load(raw []byte) error {
 	if err := a.workerV03(raw, &r); err != nil {
 		return err
 	}
+	if err := a.workerV04(raw, &r); err != nil {
+		return err
+	}
 	if err := a.workerCarry(raw, &r); err != nil {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03 := a.resultFlag, a.v02, a.v03
+	flag, v02, v03, v04 := a.resultFlag, a.v02, a.v03, a.v04
 	*a = r
-	a.resultFlag, a.v02, a.v03 = flag, v02, v03
+	a.resultFlag, a.v02, a.v03, a.v04 = flag, v02, v03, v04
 	return nil
 }
 
@@ -479,9 +520,9 @@ func (a *Attestor) loadApproval(raw []byte) error {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03 := a.resultFlag, a.v02, a.v03
+	flag, v02, v03, v04 := a.resultFlag, a.v02, a.v03, a.v04
 	*a = r
-	a.resultFlag, a.v02, a.v03 = flag, v02, v03
+	a.resultFlag, a.v02, a.v03, a.v04 = flag, v02, v03, v04
 	return nil
 }
 
@@ -620,6 +661,40 @@ func (a *Attestor) workerV03(raw []byte, r *Attestor) error {
 		if !shaRe.MatchString(e.Blob) {
 			return fmt.Errorf("excluded[%d].blob is not a 40-hex object id (%s for a file the head deleted)", i, zeroBlob)
 		}
+	}
+	return nil
+}
+
+// workerV04 is a worker result's v0.4 check: a decisions list given as null
+// would decode as absent and select an older type, v0.4 must be enabled, and
+// the list names at least one decision, each id and gitoid once.
+func (a *Attestor) workerV04(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "decisions"); err != nil {
+		return err
+	}
+	if r.Decisions == nil {
+		return nil
+	}
+	if !a.v04 {
+		return errors.New("decisions is a v0.4 field; v0.4 is not enabled (--attestor-code-review-v04)")
+	}
+	if len(r.Decisions) == 0 {
+		return errors.New("decisions is empty: omit it when the reviewer was given none")
+	}
+	if r.Scope == ScopeCarry {
+		return errors.New("decisions is not for scope carry: a carry review is signed only as v0.3")
+	}
+	seen := map[string]bool{}
+	for i, d := range r.Decisions {
+		switch {
+		case !rdIDRe.MatchString(d.ID):
+			return fmt.Errorf("decisions[%d].id %q is not RD-NNNN", i, d.ID)
+		case !digestRe.MatchString(d.Gitoid):
+			return fmt.Errorf("decisions[%d].gitoid is not a 64-hex gitoid", i)
+		case seen["id:"+d.ID] || seen["g:"+d.Gitoid]:
+			return fmt.Errorf("decisions[%d] is listed twice", i)
+		}
+		seen["id:"+d.ID], seen["g:"+d.Gitoid] = true, true
 	}
 	return nil
 }
