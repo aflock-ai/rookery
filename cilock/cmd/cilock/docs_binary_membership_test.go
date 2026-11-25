@@ -123,6 +123,14 @@ var membershipRules = []membershipRule{
 	},
 }
 
+// stagedAttestors are attestor directories that exist ahead of the change that links them. They are
+// not in the default binary and are not yet claimed to be, so the "every attestor" rule does not
+// count them as missing. An entry is removed in the change that imports the attestor from main.go;
+// TestStagedAttestorsAreNotLinked fails while one is still listed after that.
+var stagedAttestors = map[string]string{
+	"nix": "staged, not linked until the registration change",
+}
+
 // linkedPlugins reads what the release links: main.go's blank imports of
 // rookery attestor and signer plugins. An attestor directory main.go does not
 // import is not in the default binary.
@@ -143,6 +151,9 @@ func linkedPlugins(t *testing.T) linkedSet {
 			// Linked also when another linked package imports it (platform is
 			// registered by cilock itself, not by a blank import in main.go).
 			_, registered := attestation.FactoryByName(e.Name())
+			if _, staged := stagedAttestors[e.Name()]; staged && !registered {
+				continue
+			}
 			l.attestors[e.Name()] = registered
 		}
 	}
@@ -216,6 +227,26 @@ func TestDocsClaimsAboutTheDefaultBinaryMatchWhatItLinks(t *testing.T) {
 	for _, r := range []string{"attestor page marked Default binary? No", "default binary's signers listed"} {
 		if matched[r] == 0 {
 			t.Errorf("rule %q matched no line in the docs; it no longer reads the claims it was written for", r)
+		}
+	}
+}
+
+// A staged attestor that main.go links is no longer staged: the exception is removed with the import.
+func TestStagedAttestorsAreNotLinked(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const attestors = "github.com/aflock-ai/rookery/plugins/attestors/"
+	for _, imp := range f.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		if why, staged := stagedAttestors[strings.TrimPrefix(path, attestors)]; staged && strings.HasPrefix(path, attestors) {
+			t.Errorf("main.go links %s, which is still listed as %q; remove it from stagedAttestors", path, why)
+		}
+	}
+	for name, why := range stagedAttestors {
+		if _, linked := attestation.FactoryByName(name); linked {
+			t.Errorf("%s registers in this binary but is still listed as %q; remove it from stagedAttestors", name, why)
 		}
 	}
 }

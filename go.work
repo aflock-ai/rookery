@@ -65,6 +65,7 @@ use (
 	./plugins/attestors/network-flows
 	./plugins/attestors/maven
 	./plugins/attestors/oci
+	./plugins/attestors/nix
 	./plugins/attestors/omnitrail
 	./plugins/attestors/oscap
 	./plugins/attestors/pip-install

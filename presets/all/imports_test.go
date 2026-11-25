@@ -41,6 +41,8 @@ var notPresetAttestors = map[string]string{
 		"the follow-up that adds it to this preset with its catalog entries and output contract " +
 		"removes this line.",
 	"network-flows": "in cilock since its first PR (docs/design/planned/network-flows-attestor.md); the follow-up that adds it to this preset with its catalog entries and output contract removes this line.",
+	"nix": "staged: the module lands ahead of the change that registers it in cilock, this preset and the " +
+		"catalog; that change removes this line.",
 	"platform": "a library, not a self-registering plugin: it has no init(). The cilock " +
 		"adapter (cilock/internal/attestors/platform) supplies the session binding and " +
 		"registers the name, and cilock/internal cannot be imported from here, so " +
