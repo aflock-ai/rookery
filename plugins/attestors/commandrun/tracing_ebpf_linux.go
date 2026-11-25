@@ -602,12 +602,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					}
 					return nil
 				}
-				resolvedPaths := resolveSecurityFds(secEv, func(fd int32) string {
-					if oe := openAt(fd); oe != nil {
-						return oe.Path
-					}
-					return ""
-				})
+				resolvedPaths := resolveSecurityFds(secEv, openAt, openByInode)
 				switch secEv.SyscallNr {
 				case ebpf.SecWritePerm:
 					recordEBPFWritePermission(pctx, secEv, openByInode[ebpfInode{dev: secEv.Dev, ino: secEv.Args[3], gen: secEv.Gen}])
@@ -619,7 +614,6 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					recordEBPFReadOrder(pctx, secEv)
 				case ebpfSecMmap:
 					recordEBPFMappedWrite(pctx, secEv)
-					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
 					recordEBPFSecurity(pctx, secEv, resolvedPaths)
 				default:
 					recordEBPFSecurity(pctx, secEv, resolvedPaths)
@@ -2193,63 +2187,62 @@ func mmapPath(ev *ebpf.SecurityEvent, openAt func(fd int32) *ebpf.OpenatEvent, b
 		return ""
 	}
 	fd := int32(ev.Args[2]) //nolint:gosec // G115: the low 32 bits are the fd the BPF side read
-	id := ebpfInode{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}
+	return pathOfFile(fd, ebpfInode{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}, openAt, byInode)
+}
+
+// pathOfFile names the file id that descriptor fd held: the fd's last open
+// when it opened that inode lifetime, else an open of it in byInode (nil for
+// none), else nothing. A zero inode (the BPF side could not read the file) names nothing.
+func pathOfFile(fd int32, id ebpfInode, openAt func(fd int32) *ebpf.OpenatEvent, byInode map[ebpfInode]string) string {
+	if id.ino == 0 {
+		return ""
+	}
 	if oe := openAt(fd); oe != nil && oe.Ino == id.ino && oe.Dev == id.dev && oe.Gen == id.gen {
 		return oe.Path
 	}
 	return byInode[id]
 }
 
-// resolveSecurityFds looks up the file paths the security event's fd
-// args reference. The lookup closure is supplied by the dispatcher
-// (which holds openPaths in scope); done at dispatch time because
-// the fd may be closed by the time recordEBPFSecurity runs.
+// resolveSecurityFds names the files a security event's descriptors
+// referenced: the mmap target (mmapPath), and both sides of a two-fd
+// transfer. A transfer side is named only when the descriptor's own last
+// recorded open is the file the BPF side sampled behind it (Src, Dst);
+// otherwise it stays unnamed, never filled from the trace's open of that
+// inode elsewhere, because an inherited descriptor has no recorded open to
+// confirm the sample (#17125). Done at dispatch time, while openAt still
+// holds the opens the descriptors may refer to.
+//
+// Remaining bound, the one #17092 accepts for writes (emit_write): the
+// identities are sampled at syscall entry, before the kernel's fdget, so a
+// dup2 from another thread in that window can make the fd's last open and
+// the sample agree on a file the transfer did not use. That is strictly
+// narrower than main, which named each side by the fd's last open with no
+// identity check at all.
 func resolveSecurityFds(
 	ev *ebpf.SecurityEvent,
-	lookup func(fd int32) string,
+	openAt func(fd int32) *ebpf.OpenatEvent,
+	byInode map[ebpfInode]string,
 ) fdResolvedPaths {
-	if ev == nil || lookup == nil {
+	if ev == nil || openAt == nil {
 		return fdResolvedPaths{}
 	}
-	const (
-		secCopyFileRange = 113
-		secSplice        = 114
-		secSendfile      = 115
-		secMmap          = 116
-	)
+	name := func(arg uint64, f ebpf.FileIdentity) string {
+		fd := int32(arg) //nolint:gosec // G115: the low 32 bits are the fd
+		return pathOfFile(fd, ebpfInode{dev: f.Dev, ino: f.Ino, gen: f.Gen}, openAt, nil)
+	}
 	switch ev.SyscallNr {
-	case secMmap:
-		// Args layout: a0=prot, a1=flags, a2=fd
-		if len(ev.Args) >= 3 {
-			return fdResolvedPaths{Primary: lookup(int32(ev.Args[2]))}
-		}
-	case secCopyFileRange:
-		// copy_file_range(fd_in, off_in, fd_out, off_out, len, flags):
-		// a0=fd_in, a1=off_in (a pointer), a2=fd_out. Reading fd_out from a1
+	case ebpfSecMmap:
+		return fdResolvedPaths{Primary: mmapPath(ev, openAt, byInode)}
+	case ebpf.SecCopyFileRange, ebpf.SecSplice:
+		// copy_file_range(fd_in, off_in, fd_out, off_out, len, flags) and
+		// splice(fd_in, off_in, fd_out, off_out, len, flags): a0=fd_in,
+		// a1=off_in (a pointer), a2=fd_out. Reading fd_out from a1
 		// resolved the offset pointer as a descriptor, so every record
 		// named no destination.
-		if len(ev.Args) >= 3 {
-			return fdResolvedPaths{
-				Primary:   lookup(int32(ev.Args[0])),
-				Secondary: lookup(int32(ev.Args[2])),
-			}
-		}
-	case secSplice:
-		// Args: a0=fd_in, a2=fd_out
-		if len(ev.Args) >= 3 {
-			return fdResolvedPaths{
-				Primary:   lookup(int32(ev.Args[0])),
-				Secondary: lookup(int32(ev.Args[2])),
-			}
-		}
-	case secSendfile:
-		// Args: a0=out_fd, a1=in_fd (kernel API order)
-		if len(ev.Args) >= 2 {
-			return fdResolvedPaths{
-				Primary:   lookup(int32(ev.Args[1])), // source (in_fd)
-				Secondary: lookup(int32(ev.Args[0])), // destination (out_fd)
-			}
-		}
+		return fdResolvedPaths{Primary: name(ev.Args[0], ev.Src), Secondary: name(ev.Args[2], ev.Dst)}
+	case ebpf.SecSendfile:
+		// sendfile(out_fd, in_fd, offset, count): kernel API order.
+		return fdResolvedPaths{Primary: name(ev.Args[1], ev.Src), Secondary: name(ev.Args[0], ev.Dst)}
 	}
 	return fdResolvedPaths{}
 }

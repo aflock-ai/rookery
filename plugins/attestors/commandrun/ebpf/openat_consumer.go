@@ -167,6 +167,9 @@ const (
 	// security_event: hdr(56) + comm(16) + syscall_nr(4) + pad(4)
 	//               + args[4*8] = 112
 	securityEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 32
+	// security_xfer_event: security_event + src and dst xfer_ident
+	// (ino(8) + dev(4) + gen(4) each) = 144
+	securityXferEventSize = securityEventSize + 2*16
 
 	// write_event: hdr(56) + comm(16) + fd(4) + pad(4) + bytes(8) = 88
 	writeEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 8 + 8 + 4 + 4
@@ -496,7 +499,30 @@ type SecurityEvent struct {
 	Gen                uint32
 	IdentityUnverified bool
 	Args               [4]uint64
+	// Src and Dst are the files a copy_file_range, splice or sendfile
+	// event's source and destination descriptors held at the syscall's
+	// entry (SecCopyFileRange, SecSplice, SecSendfile); zero on every other
+	// event, and for a descriptor whose file the BPF side could not read.
+	Src, Dst FileIdentity
 }
+
+// FileIdentity is a file's inode lifetime as an eBPF event read it: st_dev
+// (converted at decode), inode number and inode generation. A zero Ino means
+// the kernel side could not read the file.
+type FileIdentity struct {
+	Dev uint64
+	Ino uint64
+	Gen uint32
+}
+
+// The two-descriptor transfer tags (CILOCK_SEC_* in openat_kprobe.bpf.c). Their
+// records are security_xfer_event: a security_event followed by the source and
+// destination files.
+const (
+	SecCopyFileRange = 113
+	SecSplice        = 114
+	SecSendfile      = 115
+)
 
 // bpfObjBytes is the committed object for this GOARCH: bpf_object_amd64.go
 // embeds bpf/openat_kprobe_x86.bpf.o, bpf_object_other.go the arm64 one.
@@ -2724,6 +2750,16 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 		// read the identity from the struct file the kernel is checking.
 		ev.Gen = uint32(ev.Args[1] >> 32)
 		ev.Args[1] &= 0xffffffff
+	}
+	if (ev.SyscallNr == SecCopyFileRange || ev.SyscallNr == SecSplice || ev.SyscallNr == SecSendfile) && len(raw) >= securityXferEventSize {
+		ident := func(off int) FileIdentity {
+			return FileIdentity{
+				Ino: binary.LittleEndian.Uint64(raw[off:]),
+				Dev: userDev(binary.LittleEndian.Uint32(raw[off+8:])),
+				Gen: binary.LittleEndian.Uint32(raw[off+12:]),
+			}
+		}
+		ev.Src, ev.Dst = ident(securityEventSize), ident(securityEventSize+16)
 	}
 	if ev.SyscallNr == secMmap {
 		// prot and flags are 32-bit; the BPF side packs the identity flag

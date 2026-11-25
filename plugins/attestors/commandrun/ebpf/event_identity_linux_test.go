@@ -805,3 +805,42 @@ func smallXFS(t *testing.T) string {
 	t.Cleanup(func() { _ = exec.Command("umount", mnt).Run() })
 	return mnt
 }
+
+// A transfer event (copy_file_range, splice, sendfile) is a security event
+// followed by the source and destination files its descriptors held; decode
+// reads both and leaves the syscall's own arguments. A record without them
+// (any other security event) leaves both zero.
+func TestDecodeTransferSecurityEventReadsBothFiles(t *testing.T) {
+	raw := make([]byte, securityXferEventSize)
+	const syscallOff = cilockHdrSize + taskCommLen
+	binary.LittleEndian.PutUint32(raw[syscallOff:], SecSendfile)
+	binary.LittleEndian.PutUint64(raw[syscallOff+8:], 15)
+	binary.LittleEndian.PutUint64(raw[syscallOff+16:], 9)
+	binary.LittleEndian.PutUint64(raw[syscallOff+32:], 4096)
+	binary.LittleEndian.PutUint64(raw[securityEventSize:], 300)
+	binary.LittleEndian.PutUint32(raw[securityEventSize+8:], 259<<20|3)
+	binary.LittleEndian.PutUint32(raw[securityEventSize+12:], 0xdeadbeef)
+	binary.LittleEndian.PutUint64(raw[securityEventSize+16:], 400)
+	binary.LittleEndian.PutUint32(raw[securityEventSize+24:], 8<<20|1)
+	binary.LittleEndian.PutUint32(raw[securityEventSize+28:], 7)
+	ev, err := decodeSecurityEvent(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Args != [4]uint64{15, 9, 0, 4096} {
+		t.Fatalf("args %v", ev.Args)
+	}
+	if want := (FileIdentity{Dev: unix.Mkdev(259, 3), Ino: 300, Gen: 0xdeadbeef}); ev.Src != want {
+		t.Fatalf("src %+v, want %+v", ev.Src, want)
+	}
+	if want := (FileIdentity{Dev: unix.Mkdev(8, 1), Ino: 400, Gen: 7}); ev.Dst != want {
+		t.Fatalf("dst %+v, want %+v", ev.Dst, want)
+	}
+	short, err := decodeSecurityEvent(raw[:securityEventSize])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if short.Src != (FileIdentity{}) || short.Dst != (FileIdentity{}) {
+		t.Fatalf("a record without the files decoded src %+v dst %+v", short.Src, short.Dst)
+	}
+}

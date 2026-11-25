@@ -42,6 +42,7 @@ func TestCommittedObjectsEventSizesMatchDecoder(t *testing.T) {
 				{"openat_event", openatEventSize, true},
 				{"file_mutation_event", fileMutationEventSize, true},
 				{"security_event", securityEventSize, false},
+				{"security_xfer_event", securityXferEventSize, false},
 				{"write_event", writeEventSize, false},
 				{"net_event", netEventSize, false},
 				{"send_event", sendEventSize, false},

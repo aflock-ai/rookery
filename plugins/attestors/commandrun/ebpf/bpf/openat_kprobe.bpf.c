@@ -284,6 +284,30 @@ struct security_event {
     __u64 args[4];         // syscall args 0..3 (mmap: prot, flags, fd, ino)
 };
 
+// The file a descriptor held: inode number, the kernel's s_dev (userspace
+// converts, as for openat) and the inode generation; all zero when the
+// descriptor table could not be read.
+struct xfer_ident {
+    __u64 ino;
+    __u32 dev;
+    __u32 gen;
+};
+
+// A two-descriptor transfer (copy_file_range, splice, sendfile): the
+// security_event fields, then the files its source and destination
+// descriptors held at the syscall's entry, so userspace names each side by
+// the file, not by the (pid, fd) pair's last open (#17125).
+// Total: 112 + 16 + 16 = 144 bytes.
+struct security_xfer_event {
+    struct cilock_evt_hdr hdr;
+    char  comm[TASK_COMM_LEN];
+    __u32 syscall_nr;
+    __u32 _pad;
+    __u64 args[4];
+    struct xfer_ident src;
+    struct xfer_ident dst;
+};
+
 // Read-chunk event. Carries up to READ_CHUNK_BYTES of file bytes the
 // kernel copied to the tracee on a single vfs_read return. Userspace
 // feeds these into a per-(pid, fd) streaming SHA-256. The kernel side
@@ -3870,6 +3894,52 @@ emit_security(__u32 syscall_nr,
 #define CILOCK_SEC_WRITE_PERM      117
 #define CILOCK_SEC_WROTE           118
 
+// xfer_ident_of reads the file the current task's descriptor fd holds.
+static __always_inline void
+xfer_ident_of(struct xfer_ident *id, __s64 fd)
+{
+    if (fd < 0 || fd > 0x7fffffff) return;
+    struct file *file = current_fd_file(bpf_get_current_task_btf(), (int)fd);
+    if (!file) return;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode) return;
+    id->ino = (__u64)BPF_CORE_READ(inode, i_ino);
+    id->dev = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
+    id->gen = (__u32)BPF_CORE_READ(inode, i_generation);
+}
+
+// emit_security_xfer emits a transfer's security_xfer_event.
+//
+// Known residual race (accepted, same bound as emit_write, #17092): both
+// descriptors are sampled here, at syscall entry, before the kernel's own
+// fdget takes its file references. A concurrent dup2 from another thread in
+// that window can replace a descriptor, and the transfer is then attributed
+// to the file sampled here instead of the one the kernel used. This is
+// strictly narrower than naming each side by the (pid, fd) pair's last open,
+// which any earlier close, dup2 or inheritance misnames. Capturing the
+// identities from the kernel's own references (security_file_permission plus
+// a stash emitted at return) is the follow-up.
+static __always_inline void
+emit_security_xfer(__u32 syscall_nr, __u64 arg0, __u64 arg1, __u64 arg2,
+                   __u64 arg3, __s64 fd_in, __s64 fd_out)
+{
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
+
+    struct security_xfer_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
+    ev.syscall_nr = syscall_nr;
+    ev.args[0] = arg0;
+    ev.args[1] = arg1;
+    ev.args[2] = arg2;
+    ev.args[3] = arg3;
+    xfer_ident_of(&ev.src, fd_in);
+    xfer_ident_of(&ev.dst, fd_out);
+    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_OTHER);
+}
+
 // Note: PT_REGS_PARMn_CORE_SYSCALL reads syscall args 1-based; the
 // emit_security helper takes arg0..arg3 in 0-based order.
 #define DEFINE_SECURITY_KPROBE(name, sym, syscall_nr)                          \
@@ -3881,6 +3951,22 @@ emit_security(__u32 syscall_nr,
         __u64 a2 = (__u64)PT_REGS_PARM3_CORE_SYSCALL(regs);                    \
         __u64 a3 = (__u64)PT_REGS_PARM4_CORE_SYSCALL(regs);                    \
         emit_security(syscall_nr, a0, a1, a2, a3);                             \
+        return 0;                                                              \
+    }
+
+// A transfer names its source and destination descriptors among a0..a3:
+// copy_file_range and splice are (fd_in, off_in, fd_out, off_out), sendfile
+// is (out_fd, in_fd, offset, count).
+#define DEFINE_XFER_KPROBE(name, sym, syscall_nr, fd_in, fd_out)               \
+    SEC("kprobe/" sym)                                                         \
+    int BPF_KPROBE(kprobe_##name, struct pt_regs *regs)                        \
+    {                                                                          \
+        __u64 a0 = (__u64)PT_REGS_PARM1_CORE_SYSCALL(regs);                    \
+        __u64 a1 = (__u64)PT_REGS_PARM2_CORE_SYSCALL(regs);                    \
+        __u64 a2 = (__u64)PT_REGS_PARM3_CORE_SYSCALL(regs);                    \
+        __u64 a3 = (__u64)PT_REGS_PARM4_CORE_SYSCALL(regs);                    \
+        emit_security_xfer(syscall_nr, a0, a1, a2, a3,                        \
+                           (__s64)(int)(fd_in), (__s64)(int)(fd_out));         \
         return 0;                                                              \
     }
 
@@ -3915,10 +4001,10 @@ DEFINE_SECURITY_KPROBE(finit_module_arm64, "__arm64_sys_finit_module", CILOCK_SE
 DEFINE_SECURITY_KPROBE(clone_arm64,        "__arm64_sys_clone",        CILOCK_SEC_CLONE)
 DEFINE_SECURITY_KPROBE(clone3_arm64,       "__arm64_sys_clone3",       CILOCK_SEC_CLONE3)
 DEFINE_SECURITY_KPROBE(dup3_arm64,         "__arm64_sys_dup3",         CILOCK_SEC_DUP3)
-DEFINE_SECURITY_KPROBE(copy_file_range_arm64, "__arm64_sys_copy_file_range", CILOCK_SEC_COPY_FILE_RANGE)
-DEFINE_SECURITY_KPROBE(splice_arm64,       "__arm64_sys_splice",       CILOCK_SEC_SPLICE)
-DEFINE_SECURITY_KPROBE(sendfile_arm64,     "__arm64_sys_sendfile",     CILOCK_SEC_SENDFILE)
-DEFINE_SECURITY_KPROBE(sendfile64_arm64,   "__arm64_sys_sendfile64",   CILOCK_SEC_SENDFILE)
+DEFINE_XFER_KPROBE(copy_file_range_arm64, "__arm64_sys_copy_file_range", CILOCK_SEC_COPY_FILE_RANGE, a0, a2)
+DEFINE_XFER_KPROBE(splice_arm64, "__arm64_sys_splice", CILOCK_SEC_SPLICE, a0, a2)
+DEFINE_XFER_KPROBE(sendfile_arm64, "__arm64_sys_sendfile", CILOCK_SEC_SENDFILE, a1, a0)
+DEFINE_XFER_KPROBE(sendfile64_arm64, "__arm64_sys_sendfile64", CILOCK_SEC_SENDFILE, a1, a0)
 
 // mmap(addr, length, prot, flags, fd, offset) — 6 args, the macro
 // only reads 4 PARM slots so we hand-roll. Only flag file-backed
@@ -4945,10 +5031,10 @@ DEFINE_SECURITY_KPROBE(clone_x64,        "__x64_sys_clone",        CILOCK_SEC_CL
 DEFINE_SECURITY_KPROBE(clone3_x64,       "__x64_sys_clone3",       CILOCK_SEC_CLONE3)
 DEFINE_SECURITY_KPROBE(dup2_x64,         "__x64_sys_dup2",         CILOCK_SEC_DUP2)
 DEFINE_SECURITY_KPROBE(dup3_x64,         "__x64_sys_dup3",         CILOCK_SEC_DUP3)
-DEFINE_SECURITY_KPROBE(copy_file_range_x64, "__x64_sys_copy_file_range", CILOCK_SEC_COPY_FILE_RANGE)
-DEFINE_SECURITY_KPROBE(splice_x64,       "__x64_sys_splice",       CILOCK_SEC_SPLICE)
-DEFINE_SECURITY_KPROBE(sendfile_x64,     "__x64_sys_sendfile",     CILOCK_SEC_SENDFILE)
-DEFINE_SECURITY_KPROBE(sendfile64_x64,   "__x64_sys_sendfile64",   CILOCK_SEC_SENDFILE)
+DEFINE_XFER_KPROBE(copy_file_range_x64, "__x64_sys_copy_file_range", CILOCK_SEC_COPY_FILE_RANGE, a0, a2)
+DEFINE_XFER_KPROBE(splice_x64, "__x64_sys_splice", CILOCK_SEC_SPLICE, a0, a2)
+DEFINE_XFER_KPROBE(sendfile_x64, "__x64_sys_sendfile", CILOCK_SEC_SENDFILE, a1, a0)
+DEFINE_XFER_KPROBE(sendfile64_x64, "__x64_sys_sendfile64", CILOCK_SEC_SENDFILE, a1, a0)
 
 // ───── write / pwrite64 ────────────────────────────────────────────
 // write(fd, buf, count) — emit (fd, bytes). High-volume; userspace
