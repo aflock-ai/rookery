@@ -11,7 +11,7 @@ Reads the result JSON a direct-review runner wrote (`jade review worker-run` in 
 The predicate is the runner's result field for field. A field the attestor does not know is refused, never dropped.
 
 - `head`, `base`: the 40-hex commits of the reviewed diff.
-- `verdict`: `APPROVED`, `CHANGES_REQUESTED` or `INCOMPLETE`. `severity`, `scope` (`full` or `partial`).
+- `verdict`: `APPROVED`, `CHANGES_REQUESTED` or `INCOMPLETE`. `severity`, `scope` (`full`, `partial`, or under v0.3 `carry`).
 - `config`: `source` (always `default-branch`), `mainSha`, `promptDigest`, `rubricDigest`, `model`, `effort`, `threatModel`, `threatModelDigest`, `requestedModel`, `servedModel`, `servedModelSource`.
 - `execution`: `shellTool`, `sandbox`, `diffInline`, `checkout`.
 - `reviewer` (`account`, `session`) and `requester` (`agent`, `session`).
@@ -19,10 +19,11 @@ The predicate is the runner's result field for field. A field the attestor does 
 - `timeVerified`: `finishedAt` as RFC 3339, the signed time a policy orders reviews of one head by.
 - With `--attestor-code-review-v02`: `authors` (`id`, `kind` `agent` or `human`, `source`, `commit`) and `needsHuman` (`required`, `reason`). A result carrying either is signed as `https://aflock.ai/attestations/code-review/v0.2`; one carrying neither stays v0.1.
 - With `--attestor-code-review-v03`: `excluded`, the files of base..head the reviewer was not shown, each as `path` (a clean repository path) and `blob` (the 40-hex blob the head holds there, all zeros for a file the head deleted). A result that lists any is signed as `https://aflock.ai/attestations/code-review/v0.3`; the list is never empty, and a person's approval never carries it.
+- With `--attestor-code-review-v03`, scope `carry`: a validity review, not a code review. It says a person's approval of an earlier head still holds on this rebased head, and carries `carriedFrom` (`head` and `base` the person approved, `approval`: the sha256 gitoid of that signed approval), `interdiffDigest` (sha256 of the interdiff the validator read) and `mechanical` (`eligible`, `ruleVersion`, `rangeDiffDigest`: the mechanical carry gate's verdict). The four come together, only as v0.3, never beside `excluded`, and an `APPROVED` carry only over an eligible gate. A gate that admits code reviews reads scope `full`, so a carry never satisfies one.
 
 A person's approval is the second form the result can take. It has an `approval` block (`kind`: `review` or `bypass`, plus a non-blank `reason`) and only `head`, `base`, `verdict` (`APPROVED` or `CHANGES_REQUESTED`), `severity`, `scope`, `startedAt`, `finishedAt` and, under v0.2, `authors`. It has no `config`, `execution`, `reviewer` or `requester`; the signer's certificate says who the person is.
 
-One subject: `https://aflock.ai/attestations/code-review/v0.1/commithash:<head>` with digest `sha1=<head>`. Base and main are not subjects, so a digest search never finds the review as evidence about another commit.
+One subject: `<predicate type>/commithash:<head>` (for example `https://aflock.ai/attestations/code-review/v0.1/commithash:<head>`; a carry is always v0.3) with digest `sha1=<head>`. Base and main are not subjects, so a digest search never finds the review as evidence about another commit.
 
 The attestor records every verdict as it is. It does not decide whether a push is admitted; write that rule in policy.
 

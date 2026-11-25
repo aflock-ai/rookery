@@ -85,7 +85,11 @@ const (
 	VerdictIncomplete       = "INCOMPLETE"
 	ScopeFull               = "full"
 	ScopePartial            = "partial"
-	SourceDefaultBranch     = "default-branch"
+	// ScopeCarry is a validity review, not a code review: it says a person's
+	// approval of an earlier head (CarriedFrom) still holds on this rebased head.
+	// It is v0.3 only, and a gate that admits code reviews reads scope full.
+	ScopeCarry          = "carry"
+	SourceDefaultBranch = "default-branch"
 )
 
 var (
@@ -200,6 +204,23 @@ var (
 	branchRe = regexp.MustCompile(`^[^\x00-\x20\x7f~^:?*\[\\]{1,255}$`)
 )
 
+// CarriedFrom is the approval a carry review is about: the head and base a
+// person approved, and the Archivista gitoid of that signed approval.
+type CarriedFrom struct {
+	Head     string `json:"head"`
+	Base     string `json:"base"`
+	Approval string `json:"approval"`
+}
+
+// Mechanical is the mechanical carry gate's verdict the validator ran beside
+// (judge jade/internal/approvalcarry): authoritative, so an APPROVED carry is
+// only ever signed over an eligible one.
+type Mechanical struct {
+	Eligible        bool   `json:"eligible"`
+	RuleVersion     string `json:"ruleVersion"`
+	RangeDiffDigest string `json:"rangeDiffDigest"`
+}
+
 // approvalKey is the top-level member that marks a result as a person's approval.
 const approvalKey = "approval"
 
@@ -247,6 +268,12 @@ type Attestor struct {
 	// Lineage is v0.3's too: the requester's claim, shape-checked only. A
 	// person's approval never carries it.
 	Lineage *Lineage `json:"lineage,omitempty"`
+	// CarriedFrom, InterdiffDigest and Mechanical are v0.3's carry (scope
+	// carry): which approval the review is about, the sha256 of the interdiff
+	// the validator read, and the mechanical gate's verdict. All or none.
+	CarriedFrom     *CarriedFrom `json:"carriedFrom,omitempty"`
+	InterdiffDigest string       `json:"interdiffDigest,omitempty"`
+	Mechanical      *Mechanical  `json:"mechanical,omitempty"`
 	// TimeVerified is FinishedAt as RFC 3339: the signed time a gate orders
 	// attestations for one head by (the newest decides; attestation/policy
 	// external_latest.go reads predicate.timeVerified). It is derived from
@@ -335,7 +362,7 @@ func (a *Attestor) Name() string { return Name }
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
-	if a.Excluded != nil || a.Lineage != nil {
+	if a.Excluded != nil || a.Lineage != nil || a.CarriedFrom != nil || a.Scope == ScopeCarry {
 		return TypeV03
 	}
 	if a.Authors != nil || a.NeedsHuman != nil {
@@ -392,6 +419,9 @@ func (a *Attestor) Load(raw []byte) error {
 		return err
 	}
 	if err := a.workerV03(raw, &r); err != nil {
+		return err
+	}
+	if err := a.workerCarry(raw, &r); err != nil {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
@@ -506,6 +536,7 @@ func (r *Attestor) approvalShape() error {
 		{r.Approval.Kind != ApprovalReview && r.Approval.Kind != ApprovalBypass,
 			fmt.Sprintf("approval.kind %q is not review or bypass", r.Approval.Kind)},
 		{strings.TrimSpace(r.Approval.Reason) == "", "approval.reason is blank"},
+		{r.Scope == ScopeCarry, "an approval's scope may not be carry: a person approves a head, a validity review carries it"},
 		{r.FinishedAt <= 0, "finishedAt is not a unix time"},
 	}
 	for _, c := range checks {
@@ -615,6 +646,72 @@ func (l *Lineage) shape() error {
 	return nil
 }
 
+// workerCarry is a worker result's carry check: scope carry and the three
+// carry members come together, only under v0.3, never beside an excluded list
+// (the validator reads the whole interdiff), and an APPROVED carry only over an
+// eligible mechanical gate.
+func (a *Attestor) workerCarry(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "carriedFrom", "mechanical", "interdiffDigest"); err != nil {
+		return err
+	}
+	if r.Scope != ScopeCarry {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			return fmt.Errorf("result is not an object: %w", err)
+		}
+		_, hasDigest := keys["interdiffDigest"]
+		// The key by its exact spelling, or any spelling the decoder matched.
+		if r.CarriedFrom != nil || r.Mechanical != nil || hasDigest || r.InterdiffDigest != "" {
+			return errors.New("carriedFrom, interdiffDigest and mechanical are only for scope carry")
+		}
+		return nil
+	}
+	if !a.v03 {
+		return errors.New("scope carry is a v0.3 field; v0.3 is not enabled (--attestor-code-review-v03)")
+	}
+	return r.carryShape(raw)
+}
+
+// carryShape is a scope-carry result's members: which approval, what was read,
+// the gate's verdict.
+func (r *Attestor) carryShape(raw []byte) error {
+	checks := []struct {
+		bad bool
+		msg string
+	}{
+		{r.CarriedFrom == nil, "scope carry needs carriedFrom"},
+		{r.CarriedFrom != nil && !shaRe.MatchString(r.CarriedFrom.Head), "carriedFrom.head is not a 40-hex commit"},
+		{r.CarriedFrom != nil && r.CarriedFrom.Head == r.Head, "carriedFrom.head is the reviewed head: a carry is from an earlier head"},
+		{r.CarriedFrom != nil && !shaRe.MatchString(r.CarriedFrom.Base), "carriedFrom.base is not a 40-hex commit"},
+		{r.CarriedFrom != nil && !digestRe.MatchString(r.CarriedFrom.Approval), "carriedFrom.approval is not a sha256 gitoid"},
+		{!digestRe.MatchString(r.InterdiffDigest), "interdiffDigest must be sha256 hex"},
+		{r.Mechanical == nil, "scope carry needs mechanical, the gate's verdict"},
+		{len(r.Excluded) > 0, "a carry review reads the whole interdiff: it never lists excluded files"},
+	}
+	for _, c := range checks {
+		if c.bad {
+			return errors.New(c.msg)
+		}
+	}
+	return r.carryMechanical(raw)
+}
+
+// carryMechanical checks the mechanical gate's verdict a carry was signed over.
+func (r *Attestor) carryMechanical(raw []byte) error {
+	if err := requireBool(raw, "mechanical", "eligible"); err != nil {
+		return err
+	}
+	switch {
+	case strings.TrimSpace(r.Mechanical.RuleVersion) == "":
+		return errors.New("mechanical.ruleVersion is empty")
+	case !digestRe.MatchString(r.Mechanical.RangeDiffDigest):
+		return errors.New("mechanical.rangeDiffDigest must be sha256 hex")
+	case r.Verdict == VerdictApproved && !r.Mechanical.Eligible:
+		return errors.New("an APPROVED carry over a mechanical gate refused it: the validator may veto the gate, never override it")
+	}
+	return nil
+}
+
 // cleanRepoPath is a path as git names a tracked file: relative, already
 // clean, no parent or current element, no control character.
 func cleanRepoPath(p string) bool {
@@ -671,7 +768,7 @@ func (r *Attestor) shape() error {
 		{!shaRe.MatchString(r.Config.MainSha), "config.mainSha is not a 40-hex commit"},
 		{r.Verdict != VerdictApproved && r.Verdict != VerdictChangesRequested && r.Verdict != VerdictIncomplete,
 			fmt.Sprintf("verdict %q is not APPROVED, CHANGES_REQUESTED or INCOMPLETE", r.Verdict)},
-		{r.Scope != ScopeFull && r.Scope != ScopePartial, fmt.Sprintf("scope %q is not full or partial", r.Scope)},
+		{r.Scope != ScopeFull && r.Scope != ScopePartial && r.Scope != ScopeCarry, fmt.Sprintf("scope %q is not full, partial or carry", r.Scope)},
 		{r.Config.Source != SourceDefaultBranch,
 			fmt.Sprintf("config.source %q is not default-branch: the reviewer configuration must come from the default branch", r.Config.Source)},
 		{!digestRe.MatchString(r.Config.PromptDigest) || !digestRe.MatchString(r.Config.RubricDigest),
@@ -680,7 +777,7 @@ func (r *Attestor) shape() error {
 		{!digestRe.MatchString(r.TranscriptDigest) || !digestRe.MatchString(r.FindingsDigest),
 			"transcriptDigest and findingsDigest must be sha256 hex"},
 		{r.Reviewer.Account == "" || r.Reviewer.Session == "", "reviewer.account and reviewer.session are required"},
-		{r.Verdict == VerdictApproved && r.Scope != ScopeFull,
+		{r.Verdict == VerdictApproved && r.Scope == ScopePartial,
 			"an APPROVED verdict over a partial scope is not a review result the runner produces"},
 		{r.FinishedAt <= 0, "finishedAt is not a unix time"},
 	}
