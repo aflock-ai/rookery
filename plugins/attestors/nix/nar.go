@@ -64,6 +64,8 @@ type narOptions struct {
 	// afterList, when set, runs after a directory's names are read and before its children are opened.
 	// Tests use it to change the tree mid-walk.
 	afterList func(dir string)
+	// beforeOpen, when set, runs after a regular file is statted by name and before it is opened.
+	beforeOpen func(path string)
 }
 
 // narWriter writes NAR tokens to w and remembers the first error and the count.
@@ -157,7 +159,7 @@ func (nw *narWriter) node(dir *os.Root, name, path string, listed fs.FileMode, o
 		nw.str(target)
 		nw.str(")")
 	case fi.Mode().IsRegular():
-		return nw.regular(dir, name, path, fi)
+		return nw.regular(dir, name, path, fi, opt)
 	case fi.IsDir():
 		return nw.directory(dir, name, path, fi, opt)
 	default:
@@ -166,8 +168,13 @@ func (nw *narWriter) node(dir *os.Root, name, path string, listed fs.FileMode, o
 	return nw.err
 }
 
-func (nw *narWriter) regular(dir *os.Root, name, path string, lfi os.FileInfo) error {
-	f, err := dir.Open(name)
+func (nw *narWriter) regular(dir *os.Root, name, path string, lfi os.FileInfo, opt narOptions) error {
+	if opt.beforeOpen != nil {
+		opt.beforeOpen(path)
+	}
+	// The name was a regular file when it was statted, and may be anything now: a FIFO opened for reading
+	// waits for a writer. O_NONBLOCK opens it at once, and the type is judged from the descriptor.
+	f, err := dir.OpenFile(name, os.O_RDONLY|openNonBlock, 0)
 	if err != nil {
 		return err
 	}

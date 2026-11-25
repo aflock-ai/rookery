@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -114,4 +115,41 @@ func TestNARWalkFailsWhenADirectoryIsSwappedForALink(t *testing.T) {
 		_, _, err := narHash(root, narOptions{afterList: func(string) {}})
 		require.NoError(t, err)
 	})
+}
+
+// A file swapped for a FIFO between its Lstat and its open must fail the walk, not block it: nobody
+// writes to the FIFO, so an open that waits for a writer waits forever.
+func TestNARWalkFailsFastWhenAFileIsSwappedForAFIFO(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "out")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	victim := filepath.Join(root, "f")
+	require.NoError(t, os.WriteFile(victim, []byte("data"), 0o644))
+
+	// The hook runs on the walking goroutine, so a failed swap is handed back, never raised from there.
+	var swapErr error
+	opt := narOptions{beforeOpen: func(path string) {
+		if path != victim {
+			return
+		}
+		if swapErr = os.Remove(victim); swapErr == nil {
+			swapErr = syscall.Mkfifo(victim, 0o644)
+		}
+	}}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := narHash(root, opt)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, swapErr, "the file was not swapped for a FIFO")
+		require.ErrorContains(t, err, "changed while it was being read")
+	case <-time.After(5 * time.Second):
+		// Free the stuck open so the goroutine does not outlive the test.
+		w, _ := os.OpenFile(victim, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if w != nil {
+			_ = w.Close()
+		}
+		t.Fatal("the walk blocked on a FIFO that replaced a regular file")
+	}
 }
