@@ -77,6 +77,18 @@ type policyPublishOpts struct {
 	description string
 	platformURL string
 	datatype    string
+	asHuman     bool
+}
+
+// publishHumanSignIn is --as-human's identity: a fresh browser sign-in the
+// person approves now, held in memory for this command and never stored. The
+// stored login is never read on this path. A terminal is no proof that a
+// person is present (an agent can allocate a pseudoterminal); an approval on
+// the platform's own page is, so the contract's rule against using a human
+// session headless (pushgate-agent-policy-contract.md, "Credential and key
+// boundaries") holds. A var so tests do not open a browser.
+var publishHumanSignIn = func(platformURL string) (*auth.Credential, error) {
+	return auth.BrowserLogin(platformURL, auth.LoginParams{Purpose: "publish a policy"})
 }
 
 // policyPublishApproval mirrors the platform's struct field for field. It is
@@ -147,7 +159,9 @@ func PolicyPublishCmd() *cobra.Command {
 With an enrolled agent on this machine, the agent asks with its own
 credential instead: it opens a review on the platform, prints the approve URL
 and the policy digest for its human, and waits. It never signs and never
-falls back to a human login.
+falls back to a human login. A person on that machine passes --as-human
+instead: they approve a fresh sign-in in their browser (held in memory, never
+stored), then the ceremony below runs as them.
 
 Otherwise it hydrates the hand-authored source against the platform, then starts a
 sign-in whose approval names the exact hydrated document. A person opens the
@@ -159,8 +173,17 @@ The caller holds no key, and the approver runs no second command. The
 release is created Off; turning it on for a repository stays a separate act on
 Pushgate.`,
 		Example: `  # Publish v1 of judge-gates from a hand-authored source
-  cilock policy publish -f deploy/pushgate/judge-gates.policy.json -d judge-gates -t v1`,
-		RunE: func(cmd *cobra.Command, _ []string) error { return runPolicyPublish(cmd, o) },
+  cilock policy publish -f deploy/pushgate/judge-gates.policy.json -d judge-gates -t v1
+
+  # The same, by a person at their terminal on a machine with an enrolled agent
+  cilock policy publish -f deploy/pushgate/judge-gates.policy.json -d judge-gates -t v1 --as-human`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Past flag parsing, a failure is a refusal, not a usage error:
+			// printing the flag table first buried the one line that said
+			// what to do. A missing flag still prints usage.
+			cmd.SilenceUsage = true
+			return runPolicyPublish(cmd, o)
+		},
 	}
 	f := cmd.Flags()
 	f.StringVarP(&o.file, "file", "f", "", "Path to the hand-authored policy source (required)")
@@ -168,6 +191,7 @@ Pushgate.`,
 	f.StringVarP(&o.tag, "tag", "t", "", "Release tag, e.g. v1 (required)")
 	f.StringVar(&o.description, "description", "", "Description used only when the ceremony creates a new PolicyDefinition")
 	f.StringVar(&o.platformURL, "platform-url", "", "TestifySec platform URL (default: the logged-in platform)")
+	f.BoolVar(&o.asHuman, "as-human", false, "Run the ceremony with your own cilock login even though an agent is enrolled here (you approve a fresh sign-in in your browser first)")
 	f.StringVar(&o.datatype, datatypeFlag, policy.PolicyPredicate, "Policy payload type (unset: "+policy.PolicyPredicateV02+" when a step declares about)")
 	_ = cmd.MarkFlagRequired("file")
 	_ = cmd.MarkFlagRequired("definition")
@@ -180,26 +204,18 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	ctx := cmdContext(cmd)
 
 	// An enrolled agent asks with its own credential; the login is never
-	// its fallback (docs/design/agent-requested-policy-publish.md §7).
+	// its fallback (docs/design/agent-requested-policy-publish.md §7). A
+	// person says otherwise with --as-human, chosen before anything is asked
+	// and proven by a sign-in they approve now, never by a stored session
+	// (docs/design/planned/policy-terminal-ux.md, B1).
 	platformURL := resolvePolicyPlatformURL(o.platformURL)
-	agent, err := selectPublishAgent(platformURL)
+	sess, source, agent, err := selectPublishIdentity(cmd, &o, platformURL)
 	if err != nil {
 		return err
 	}
 	if agent != nil {
 		return runAgentPolicyPublish(cmd, o, platformURL, agent)
 	}
-
-	// The platform resolved once: the agent check and the login use the same one.
-	sess, err := resolvePolicySession(platformURL)
-	if err != nil {
-		return err
-	}
-	source, datatype, err := readTypedPolicySource(cmd, o.file, o.datatype)
-	if err != nil {
-		return err
-	}
-	o.datatype = datatype
 
 	// 1. HYDRATE — the same call `policy draft` makes, so what the human
 	// approves is the document the platform itself completed, and the summary
@@ -272,6 +288,58 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 
 	printPublishResult(out, res, sess.platformURL)
 	return nil
+}
+
+// selectPublishIdentity is who publishes: --as-human's fresh sign-in, else an
+// enrolled agent (returned, and the caller takes the agent path), else the
+// stored login.
+func selectPublishIdentity(cmd *cobra.Command, o *policyPublishOpts, platformURL string) (*policySession, string, *auth.AgentCredential, error) {
+	if o.asHuman {
+		sess, source, err := humanPublishSession(cmd, o, platformURL)
+		return sess, source, nil, err
+	}
+	agent, err := selectPublishAgent(platformURL)
+	if err != nil || agent != nil {
+		return nil, "", agent, err
+	}
+	sess, source, err := loginPublishSession(cmd, o, platformURL)
+	return sess, source, nil, err
+}
+
+// humanPublishSession is --as-human: the source first, so a typo in -f does
+// not cost the person an approval, then a fresh sign-in they approve now.
+func humanPublishSession(cmd *cobra.Command, o *policyPublishOpts, platformURL string) (*policySession, string, error) {
+	source, datatype, err := readTypedPolicySource(cmd, o.file, o.datatype)
+	if err != nil {
+		return nil, "", err
+	}
+	o.datatype = datatype
+	if agent, _ := storedAgent(platformURL); agent != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Publishing as you, not as the enrolled agent %s: approve the sign-in in your browser first.\n", agent.AgentID)
+	}
+	cred, err := publishHumanSignIn(platformURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("--as-human: the sign-in was not approved: %w", err)
+	}
+	if cred == nil || cred.Token == "" || cred.TenantID == "" {
+		return nil, "", fmt.Errorf("--as-human: the sign-in returned no session with a tenant; nothing was published")
+	}
+	return &policySession{platformURL: platformURL, cred: cred}, source, nil
+}
+
+// loginPublishSession is the path with no enrolled agent: the stored login.
+func loginPublishSession(cmd *cobra.Command, o *policyPublishOpts, platformURL string) (*policySession, string, error) {
+	// The platform resolved once: the agent check and the login use the same one.
+	sess, err := resolvePolicySession(platformURL)
+	if err != nil {
+		return nil, "", err
+	}
+	source, datatype, err := readTypedPolicySource(cmd, o.file, o.datatype)
+	if err != nil {
+		return nil, "", err
+	}
+	o.datatype = datatype
+	return sess, source, nil
 }
 
 // writePublishApprovalPrompt is what publish prints while the approval is
