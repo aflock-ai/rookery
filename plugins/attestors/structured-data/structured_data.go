@@ -37,8 +37,13 @@ import (
 )
 
 const (
-	Name    = "structured-data"
-	Type    = "https://aflock.ai/attestations/structured-data/v0.1"
+	Name = "structured-data"
+	Type = "https://aflock.ai/attestations/structured-data/v0.1"
+	// TypeV02 is v0.1 plus a top-level signed timeVerified, the time the data was collected (RFC 3339). It is
+	// what rookery's nested "latest decides" external reads (attestation/policy/external_latest.go), so a policy
+	// can make the newest record of a subject decide instead of any passing one. A run signs v0.2 only when
+	// asked (time-verified), so a gate bound to v0.1 keeps matching every run that does not.
+	TypeV02 = "https://aflock.ai/attestations/structured-data/v0.2"
 	RunType = attestation.PostProductRunType
 )
 
@@ -50,75 +55,24 @@ var (
 	_ attestation.Exporter   = &Attestor{}
 )
 
+// init registers both versions: a v0.2 envelope decodes into this attestor too, and the catalog lists both.
 func init() {
-	attestation.RegisterAttestation(Name, Type, RunType,
+	attestation.RegisterAttestationWithTypes(Name, []string{Type, TypeV02}, RunType,
 		func() attestation.Attestor { return New() },
-		registry.StringConfigOption(
-			"data-file",
+		registry.StringConfigOption("data-file",
 			"Path of the JSON product to attest over. If empty, the first JSON product in the attestation context is selected.",
-			"",
-			func(a attestation.Attestor, val string) (attestation.Attestor, error) {
-				attestor, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				if val == "" {
-					return attestor, nil
-				}
-				WithDataFile(val)(attestor)
-				return attestor, nil
-			},
-		),
-		registry.StringConfigOption(
-			"subject-query",
+			"", setString(WithDataFile)),
+		// An empty subject-query is fine at SetDefaultVals time; Attest rejects it with the required-flag error.
+		registry.StringConfigOption("subject-query",
 			"RFC 9535 JSONPath subset selecting subject identity values from the data. Required at Attest time.",
-			"",
-			func(a attestation.Attestor, val string) (attestation.Attestor, error) {
-				attestor, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				if val == "" {
-					// Empty default is OK at SetDefaultVals time; Attest will
-					// reject it with the required-flag error.
-					return attestor, nil
-				}
-				WithSubjectQuery(val)(attestor)
-				return attestor, nil
-			},
-		),
-		registry.StringConfigOption(
-			"subject-prefix",
+			"", setString(WithSubjectQuery)),
+		registry.StringConfigOption("subject-prefix",
 			"Optional string prepended to each in-toto subject key (e.g. \"kratos:identity:\").",
-			"",
-			func(a attestation.Attestor, val string) (attestation.Attestor, error) {
-				attestor, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				if val == "" {
-					return attestor, nil
-				}
-				WithSubjectPrefix(val)(attestor)
-				return attestor, nil
-			},
-		),
-		registry.StringConfigOption(
-			"data-type",
+			"", setString(WithSubjectPrefix)),
+		registry.StringConfigOption("data-type",
 			"Free-form label describing the data source, copied into the predicate's dataType field.",
-			"",
-			func(a attestation.Attestor, val string) (attestation.Attestor, error) {
-				attestor, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				if val == "" {
-					return attestor, nil
-				}
-				WithDataType(val)(attestor)
-				return attestor, nil
-			},
-		),
+			"", setString(WithDataType)),
+		timeVerifiedOption(),
 		registry.BoolConfigOption(
 			"embed-data",
 			"Embed the canonicalized JSON data in the predicate. Defaults to false; verifiers typically only need the digest.",
@@ -132,6 +86,37 @@ func init() {
 				return attestor, nil
 			},
 		),
+	)
+}
+
+// setString is a string option's setter: it applies with when the value is set and leaves the default otherwise.
+func setString(with func(string) func(*Attestor)) func(attestation.Attestor, string) (attestation.Attestor, error) {
+	return func(a attestation.Attestor, val string) (attestation.Attestor, error) {
+		attestor, ok := a.(*Attestor)
+		if !ok {
+			return a, fmt.Errorf("invalid attestor type: %T", a)
+		}
+		if val != "" {
+			with(val)(attestor)
+		}
+		return attestor, nil
+	}
+}
+
+// timeVerifiedOption is the time-verified flag: sign v0.2 with a top-level timeVerified.
+func timeVerifiedOption() registry.Configurer {
+	return registry.BoolConfigOption(
+		"time-verified",
+		"Sign the predicate as structured-data/v0.2 with a top-level timeVerified (the collection time), so a policy external can let the newest record decide. Defaults to false (v0.1).",
+		false,
+		func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
+			attestor, ok := a.(*Attestor)
+			if !ok {
+				return a, fmt.Errorf("invalid attestor type: %T", a)
+			}
+			WithTimeVerified(val)(attestor)
+			return attestor, nil
+		},
 	)
 }
 
@@ -159,6 +144,9 @@ type Predicate struct {
 type Attestor struct {
 	// Predicate ends up in the signed DSSE statement.
 	Predicate Predicate `json:"predicate"`
+	// TimeVerified is v0.2's (TypeV02): the collection time, RFC 3339 in UTC to the second, beside the predicate
+	// so it is the statement's predicate.timeVerified. Empty, and so absent, in v0.1.
+	TimeVerified string `json:"timeVerified,omitempty"`
 
 	// Configuration set by recipes via the registry ConfigOption system.
 	dataFile      string
@@ -166,6 +154,7 @@ type Attestor struct {
 	subjectPrefix string
 	dataType      string
 	embedData     bool
+	timeVerified  bool
 
 	// Cached subject map for the Subjects() interface — populated by Attest.
 	subjects map[string]cryptoutil.DigestSet
@@ -177,8 +166,14 @@ func New() *Attestor {
 	}
 }
 
-func (a *Attestor) Name() string                 { return Name }
-func (a *Attestor) Type() string                 { return Type }
+func (a *Attestor) Name() string { return Name }
+func (a *Attestor) Type() string {
+	// A decoded v0.2 predicate carries TimeVerified though its option is unset.
+	if a.timeVerified || a.TimeVerified != "" {
+		return TypeV02
+	}
+	return Type
+}
 func (a *Attestor) RunType() attestation.RunType { return RunType }
 func (a *Attestor) Schema() *jsonschema.Schema   { return jsonschema.Reflect(&a) }
 
@@ -278,10 +273,11 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		subjectDigests[key] = hex.EncodeToString(sum[:])
 	}
 
+	collected := time.Now().UTC()
 	a.subjects = subjects
 	a.Predicate = Predicate{
 		DataType:       a.dataType,
-		CollectedAt:    time.Now().UTC(),
+		CollectedAt:    collected,
 		SubjectQuery:   a.subjectQuery,
 		SubjectPrefix:  a.subjectPrefix,
 		SubjectCount:   len(subjects),
@@ -292,6 +288,12 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	}
 	if a.embedData {
 		a.Predicate.Data = canonBytes
+	}
+	a.TimeVerified = ""
+	if a.timeVerified {
+		// To the second, never after the signature that follows: the nested external refuses a timeVerified
+		// later than its own RFC3161 time.
+		a.TimeVerified = collected.Truncate(time.Second).Format(time.RFC3339)
 	}
 
 	return nil
@@ -351,6 +353,7 @@ func WithSubjectQuery(q string) func(*Attestor)  { return func(a *Attestor) { a.
 func WithSubjectPrefix(p string) func(*Attestor) { return func(a *Attestor) { a.subjectPrefix = p } }
 func WithDataType(t string) func(*Attestor)      { return func(a *Attestor) { a.dataType = t } }
 func WithEmbedData(b bool) func(*Attestor)       { return func(a *Attestor) { a.embedData = b } }
+func WithTimeVerified(b bool) func(*Attestor)    { return func(a *Attestor) { a.timeVerified = b } }
 
 // stringifyIdentity coerces a JSONPath-selected value into a stable string
 // suitable for use as an in-toto subject identity. Returns "" for non-scalar

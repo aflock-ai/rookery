@@ -56,6 +56,11 @@ Each option is a `cilock run` flag (listed under `cilock run --help-advanced`) a
 | `--attestor-structured-data-subject-prefix` | `WithSubjectPrefix(prefix)` | No | String prepended to each subject key. |
 | `--attestor-structured-data-data-type` | `WithDataType(label)` | No | Free-form label written into `dataType`. |
 | `--attestor-structured-data-embed-data` | `WithEmbedData(bool)` | No | When true, include the canonical bytes in `predicate.data`. Default false, so only the digest is recorded. |
+| `--attestor-structured-data-time-verified` | `WithTimeVerified(bool)` | No | When true, sign as `https://aflock.ai/attestations/structured-data/v0.2`: v0.1 plus a top-level `timeVerified` (the collection time, RFC 3339 to the second). Default false (v0.1, byte for byte as before). |
+
+### Newest record decides (v0.2)
+
+A policy external admits any passing envelope of its predicate type by default, so an older passing record can stand in for a newer failing one about the same subject. A v0.2 envelope carries `timeVerified` beside `predicate`, the field the policy engine's nested mode reads: give the external a `timestampConstraint` (for example `{"notBefore": "<floor>"}`) and only the records at the newest signed `timeVerified` decide. The engine still refuses a `timeVerified` later than the envelope's own RFC3161 time, so a record cannot claim to be newer than its signature.
 
 ## Output shape
 

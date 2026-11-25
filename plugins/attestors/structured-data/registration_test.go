@@ -31,7 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRegistration_ListsAllOptions verifies the attestor exposes all five
+// TestRegistration_ListsAllOptions verifies the attestor exposes all six
 // expected configuration options through the registry. This is the data
 // powering `cilock attestors info structured-data`.
 func TestRegistration_ListsAllOptions(t *testing.T) {
@@ -47,6 +47,7 @@ func TestRegistration_ListsAllOptions(t *testing.T) {
 		"subject-prefix",
 		"data-type",
 		"embed-data",
+		"time-verified",
 	}
 	for _, name := range wantNames {
 		require.Truef(t, got[name], "option %q not registered; have %v", name, got)
