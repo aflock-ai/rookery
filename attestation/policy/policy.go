@@ -592,6 +592,9 @@ func (p Policy) Validate() error { //nolint:gocognit,gocyclo
 	if err := p.validateSubjectFrom(); err != nil {
 		return err
 	}
+	if err := p.validateSignersFrom(); err != nil {
+		return err
+	}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		warnURIGlobMissingRef(fmt.Sprintf("external attestation %q", name), p.ExternalAttestations[name].Functionaries)
 	}
@@ -796,7 +799,7 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	// feed the externals' additional subjects back into the policy's
 	// running seed set. This keeps Collection-graph semantics independent
 	// from external-verification semantics (see issue #39 non-goals).
-	externalResults, err := p.verifyExternalAttestations(ctx, vo, trustBundles)
+	externalResults, err := p.verifyExternalAttestations(ctx, vo, trustBundles, nil)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return false, nil, externalResults, ctxErr
 	}
@@ -820,6 +823,20 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	// step, so no verdict above was judged on a collection this drops.
 	if err := p.applySubjectFrom(ctx, vo, trustBundles, stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
+	}
+	// Externals that read the steps' signers are decided now, over the steps
+	// as they stand after subjectFrom (external_signers_from.go).
+	if p.hasSignersFrom() {
+		late, err := p.verifyExternalAttestations(ctx, vo, trustBundles, stepResults)
+		for name, er := range late {
+			externalResults[name] = er
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, stepResults, externalResults, ctxErr
+		}
+		if err != nil {
+			return false, stepResults, externalResults, err
+		}
 	}
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
@@ -1918,7 +1935,10 @@ func writeFramed(buf io.Writer, b []byte) {
 // A non-required external with zero matches is marked Skipped and passes.
 // Individual envelope failures are recorded in Rejected; the external as a
 // whole passes iff at least one Passed envelope is accumulated (or Skipped).
-func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle) (map[string]ExternalResult, error) { //nolint:gocognit,gocyclo,funlen // per-envelope verification has irreducible branching (functionary match / rego / ai / success); each branch produces a distinct rejection path
+//
+// steps nil decides every external but the signersFrom ones, before the
+// steps; steps non-nil decides only the signersFrom ones, reading those steps.
+func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, steps map[string]StepResult) (map[string]ExternalResult, error) { //nolint:gocognit,gocyclo,funlen // per-envelope verification has irreducible branching (functionary match / rego / ai / success); each branch produces a distinct rejection path
 	results := make(map[string]ExternalResult, len(p.ExternalAttestations))
 	if len(p.ExternalAttestations) == 0 {
 		return results, nil
@@ -1942,6 +1962,10 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 		ext := p.ExternalAttestations[name]
 		if ext.SubjectFrom != nil {
 			// Keyed by evidence: decided after the steps (applySubjectFrom).
+			continue
+		}
+		if (len(ext.SignersFrom) > 0) != (steps != nil) {
+			// A signersFrom external is decided after the steps, alone.
 			continue
 		}
 		er := ExternalResult{Name: name}
@@ -2072,7 +2096,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 				continue
 			}
 
-			if err := EvaluateRegoPolicyForPredicateType(env.Attestor, env.Statement.PredicateType, ext.RegoPolicies, externalSignerContext(ext, validFunctionaries)); err != nil {
+			if err := EvaluateRegoPolicyForPredicateType(env.Attestor, env.Statement.PredicateType, ext.RegoPolicies, externalSignerContext(ext, validFunctionaries, steps)); err != nil {
 				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				mark(false)
 				continue

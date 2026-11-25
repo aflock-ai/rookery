@@ -212,6 +212,15 @@ type ExternalAttestation struct {
 	// subjects: it is evaluated after the steps, once per passed collection
 	// of SubjectFrom.Step, and a collection whose recorded digest no
 	// candidate admits is rejected (external_subject_from.go).
+	// SignersFrom hands this external's Rego, beside its own signers, the
+	// verified signers of every passed collection of each named step, as
+	// input.stepSigners.<step> (signerFacts of the collection's
+	// functionary-matched verifiers). It needs SignerInput, and the external
+	// is decided after the steps, so no step may read it (ExternalFrom). A
+	// rule can then refuse a review signed by whoever signed a step, which
+	// no predicate field can prove (external_signers_from.go).
+	SignersFrom []string `json:"signersFrom,omitempty" jsonschema:"title=Signers From,description=Step names whose passed collections' verified signers this external's Rego reads as input.stepSigners.<step>; requires signerInput, and the external is decided after the steps"`
+
 	SubjectFrom *SubjectFrom `json:"subjectFrom,omitempty" jsonschema:"title=Subject From,description=Key this external by a sha256 each passed collection of a step recorded; a collection with no admitting build is rejected"`
 }
 

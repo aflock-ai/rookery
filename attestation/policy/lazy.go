@@ -94,9 +94,12 @@ func WithLazyStepSatisfaction(enabled bool) VerifyOption {
 func (p Policy) lazyWitnessEligible(vo *verifyOptions) bool {
 	// A SubjectFrom external drops passed collections after the steps, so a
 	// step that stopped at its first pass could lose its only witness while
-	// an unexamined collection would have held.
+	// an unexamined collection would have held. A SignersFrom external reads
+	// the signers of every passed collection, so a step that stopped early
+	// would hide the signers of the ones it never read.
 	return vo.lazyStepSatisfaction &&
 		!p.hasSubjectFrom() &&
+		!p.hasSignersFrom() &&
 		p.searchExpansionIsMonotone() &&
 		sourceHasCanonicalOrder(vo.verifiedSource)
 }

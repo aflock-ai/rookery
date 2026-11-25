@@ -75,7 +75,10 @@ appears anywhere in a rule's input, except in an external attestation that sets
 "signerInput": true: its input is {attestation, signers}, where input.attestation is the
 bare predicate and input.signers lists {keyid, x509, emails, uris, assurance} for each
 functionary-matched signer, read from the verified certificate (assurance is aal1, aal2,
-aal3 or ""). attestation/policy/external_signer_input.go.`
+aal3 or ""). attestation/policy/external_signer_input.go. One that also sets
+"signersFrom": [<step>] reads input.stepSigners.<step>: the same facts for the signers of
+every passed collection of that step, and is decided after the steps
+(attestation/policy/external_signers_from.go).`
 
 type inputStatement struct {
 	Subject []struct {

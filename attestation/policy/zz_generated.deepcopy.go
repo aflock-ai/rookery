@@ -317,6 +317,11 @@ func (in *ExternalAttestation) DeepCopyInto(out *ExternalAttestation) {
 		*out = new(TimestampConstraint)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.SignersFrom != nil {
+		in, out := &in.SignersFrom, &out.SignersFrom
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.SubjectFrom != nil {
 		in, out := &in.SubjectFrom, &out.SubjectFrom
 		*out = new(SubjectFrom)

@@ -350,6 +350,11 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 		// An external's own input: the predicate and the verified signers,
 		// nothing else. Engine-owned, so a predicate key cannot stand in.
 		in := map[string]interface{}{regoAttestationKey: attestorData, "signers": signers}
+		// A signersFrom external also reads the verified signers of the
+		// steps it names (external_signers_from.go). Engine-owned.
+		if stepSigners, ok := stepContext[0][stepSignersContextKey]; ok {
+			in["stepSigners"] = stepSigners
+		}
 		// A subjectFrom external's rego also reads the collection it is
 		// asked about and the verifier's served-main answer
 		// (external_subject_from.go).
@@ -397,7 +402,7 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			}
 			continue
 		}
-		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey {
+		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey || k == stepSignersContextKey {
 			continue
 		}
 		if k == externalAttestationsContextKey {

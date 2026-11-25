@@ -1,8 +1,8 @@
 -- cite: attestation/policy/step.go:1241-1435 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
--- cite: attestation/policy/policy.go:1945-2097 sha256:e4e1990e80ea08f56ee7095a4c2cea689d25b9615e06f1fb6d423ec0669ef5a3
+-- cite: attestation/policy/policy.go:1990-2142 sha256:cb0fc2d8fe5450ea88012cdb7621c6a2e2df9ba7ccaa50c1442825f49a453436
 -- cite: attestation/policy/policy.go:2111-2152 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:742-882 sha256:7167fcb07d8691c5ae01fd267669efb5e973808d94d2366e4f96dd94f92d4386
+-- cite: attestation/policy/policy.go:749-903 sha256:23035a6953d5fd5f4b49d446f3ee0ae9238b929f5cd111b81b98410700bf19d7
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1918-2177 sha256:f91694e5dc92ae4781d86dc50091e3127cff82ff7ccfb5716014484a73390d05
+-- cite: attestation/policy/policy.go:1935-2201 sha256:c29354f0d21ba2ad305e2e025e6dffcf405206a08283819b512964c5bcf0ab88
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
@@ -323,7 +323,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:742-882 sha256:7167fcb07d8691c5ae01fd267669efb5e973808d94d2366e4f96dd94f92d4386
+-- cite: attestation/policy/policy.go:749-903 sha256:23035a6953d5fd5f4b49d446f3ee0ae9238b929f5cd111b81b98410700bf19d7
 /-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
@@ -368,7 +368,7 @@ def extRefused : ExtOutcome → Bool
 `Validate`, `checkStepAbout`, trust bundles (policy.go). -/
 def verify (policyOk : Bool) (steps : List StepSummary) (exts : List ExtOutcome) : VerifyOutcome :=
   if !policyOk then .failed false
-  -- cite: attestation/policy/policy.go:713-719 sha256:7b1b49f34a123318a43cca7eb3be5635269f821434f706cafbf4c1ca7bc6113f
+  -- cite: attestation/policy/policy.go:802-808 sha256:5d8b4f80eedf5aca5d0917f04c714b3e185bd27e0a9705fedddf1d91a3206cfe
   else if exts.any isExtErr then .failed false                                   -- policy.go
   else if steps.any (fun s => !s.hasPassed && s.refusal) || exts.any extRefused
     -- cite: attestation/policy/policy.go:732-734 sha256:933f639fffb9e3fe1432919165b72b194ac14b5f681f816c01cd4f471a7e76ed

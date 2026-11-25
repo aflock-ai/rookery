@@ -26,16 +26,24 @@ const signersContextKey = "__signers__"
 
 // externalSignerContext is the Rego context for an external: nil (the bare
 // predicate) unless the external sets SignerInput.
-func externalSignerContext(ext ExternalAttestation, functionaries []cryptoutil.Verifier) map[string]interface{} {
+func externalSignerContext(ext ExternalAttestation, functionaries []cryptoutil.Verifier, steps map[string]StepResult) map[string]interface{} {
 	if !ext.SignerInput {
 		return nil
 	}
-	facts := signerFacts(functionaries)
+	ctx := map[string]interface{}{signersContextKey: factList(functionaries)}
+	if len(ext.SignersFrom) > 0 {
+		ctx[stepSignersContextKey] = stepSignerFacts(ext.SignersFrom, steps)
+	}
+	return ctx
+}
+
+func factList(verifiers []cryptoutil.Verifier) []interface{} {
+	facts := signerFacts(verifiers)
 	list := make([]interface{}, 0, len(facts))
 	for _, f := range facts {
 		list = append(list, f)
 	}
-	return map[string]interface{}{signersContextKey: list}
+	return list
 }
 
 // signerFacts reads what a rule may know about each signer from the verifier

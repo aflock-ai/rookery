@@ -424,7 +424,7 @@ func (p Policy) admittingCandidates(ctx context.Context, vo *verifyOptions, ext 
 // of the build's commit. It returns the candidate's rejection, or an error
 // for a question it could not answer (a rego deadline, a reachability error).
 func (p Policy) subjectFromAdmits(ctx context.Context, vo *verifyOptions, ext ExternalAttestation, c sfBuildCandidate, input map[string]interface{}, reach sfAnswers) (rejection, refusal error) {
-	regoInput := externalSignerContext(ext, c.signers)
+	regoInput := externalSignerContext(ext, c.signers, nil)
 	if regoInput == nil {
 		regoInput = map[string]interface{}{}
 	}

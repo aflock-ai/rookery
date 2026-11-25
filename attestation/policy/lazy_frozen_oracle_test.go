@@ -83,7 +83,7 @@ func frozenEagerVerifyWithExternals(p Policy, ctx context.Context, opts ...Verif
 	// feed the externals' additional subjects back into the policy's
 	// running seed set. This keeps Collection-graph semantics independent
 	// from external-verification semantics (see issue #39 non-goals).
-	externalResults, err := p.verifyExternalAttestations(ctx, vo, trustBundles)
+	externalResults, err := p.verifyExternalAttestations(ctx, vo, trustBundles, nil)
 	if err != nil {
 		return false, nil, externalResults, err
 	}

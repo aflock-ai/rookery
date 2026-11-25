@@ -87,7 +87,7 @@ func TestExternalRequired_MissingEnvelopeFailsClosed(t *testing.T) {
 		verifiedSource: &mockVerifiedSource{}, // SearchByPredicateType returns 0 envelopes
 		subjectDigests: []string{"sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
 	}
-	_, err := p.verifyExternalAttestations(context.Background(), vo, nil)
+	_, err := p.verifyExternalAttestations(context.Background(), vo, nil, nil)
 	require.Error(t, err,
 		"a required-by-default external with no matching envelope must fail closed, not pass")
 	var missing ErrMissingExternalAttestation
