@@ -131,6 +131,8 @@ type confReader struct {
 	storeSet   bool
 	// includes and total count, across the whole read, the include directives followed and the bytes read.
 	includes, total int
+	// spent is set when the byte budget ran out: no further file is opened.
+	spent bool
 }
 
 func newConfReader() *confReader {
@@ -158,13 +160,12 @@ func (c *confReader) clean(name, val string) string {
 
 // applyStoreSel folds one store assignment into the effective selector.
 func (c *confReader) applyStoreSel(extra bool, val string) {
-	if !extra {
-		c.storeSel, c.storeSet = val, true
+	if extra {
+		// store is a scalar setting; Nix has no extra-store and refuses the line.
+		c.fail("extra-store is not a setting Nix accepts: store is a single value and cannot be appended to")
 		return
 	}
-	if c.storeSet || val != "" {
-		c.storeSel, c.storeSet = strings.TrimSpace(c.storeSel+" "+val), true
-	}
+	c.storeSel, c.storeSet = val, true
 }
 
 func (c *confReader) applyLines(content, dir, source string, depth, idx int) {
@@ -208,12 +209,14 @@ func (c *confReader) include(fields []string, dir, where string, depth int) bool
 
 // assign records one "name = value" line: the store selector, and the line itself when it is trust-relevant.
 func (c *confReader) assign(line, where string, idx int) {
-	name, val, ok := strings.Cut(line, "=")
-	if !ok {
-		c.fail("%s is not a setting (expected name = value)", where)
+	// Nix reads a setting as words, split on ASCII space, tab and line breaks only: the name, a word that is
+	// exactly "=", then the value's words joined by one space.
+	words := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\r' })
+	if len(words) < 2 || words[1] != "=" {
+		c.fail("%s is not a setting (expected name = value, with the equals sign a word of its own)", where)
 		return
 	}
-	name, val = strings.TrimSpace(name), strings.TrimSpace(val)
+	name, val := words[0], strings.Join(words[2:], " ")
 	if strings.TrimPrefix(name, "extra-") == storeKey {
 		c.applyStoreSel(strings.HasPrefix(name, "extra-"), val)
 	}
@@ -234,6 +237,9 @@ func (c *confReader) applyFile(path string, optional bool, depth int) {
 		c.fail("includes nest deeper than %d at %s", maxConfInclude, path)
 		return
 	}
+	if c.spent {
+		return
+	}
 	f, err := os.Open(path) //nolint:gosec // G304: a Nix configuration file path
 	if err != nil {
 		switch {
@@ -247,17 +253,23 @@ func (c *confReader) applyFile(path string, optional bool, depth int) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, maxConfBytes+1))
+	// No file is read past what is left of the budget.
+	room := min(maxConfBytes, maxConfTotalBytes-c.total)
+	b, err := io.ReadAll(io.LimitReader(f, int64(room)+1))
 	if err != nil {
 		c.fail("%s could not be read: %v", path, err)
 		return
 	}
-	if len(b) > maxConfBytes {
-		c.fail("%s could not be read within %d bytes", path, maxConfBytes)
-		return
-	}
-	if c.total += len(b); c.total > maxConfTotalBytes {
+	// Every byte read is charged, a file that is then refused included: naming one oversized file again and
+	// again cannot read more than the budget.
+	c.total += len(b)
+	switch {
+	case len(b) > room && room < maxConfBytes:
+		c.spent = true
 		c.fail("configuration read budget of %d bytes exceeded at %s", maxConfTotalBytes, path)
+		return
+	case len(b) > maxConfBytes:
+		c.fail("%s could not be read within %d bytes", path, maxConfBytes)
 		return
 	}
 	sum := sha256.Sum256(b)
@@ -281,7 +293,7 @@ type lookupFunc func(string) (string, bool)
 // determined. NIX_USER_CONF_FILES, when set, is the whole list, and set to nothing it is an empty one.
 func userConfFiles(lookup lookupFunc) ([]string, string) {
 	if v, set := lookup("NIX_USER_CONF_FILES"); set {
-		return filepath.SplitList(v), ""
+		return nonEmpty(filepath.SplitList(v)), ""
 	}
 	var user []string
 	cfg, set := lookup("XDG_CONFIG_HOME")
@@ -290,9 +302,12 @@ func userConfFiles(lookup lookupFunc) ([]string, string) {
 		// What Nix does with an empty XDG_CONFIG_HOME is not something to guess at.
 		return nil, "XDG_CONFIG_HOME is set to nothing, so where Nix looks for the user configuration is not determined"
 	case !set:
-		if home, _ := lookup("HOME"); home != "" {
-			cfg = filepath.Join(home, ".config")
+		home, _ := lookup("HOME")
+		if home == "" {
+			// Nix would take the account's home directory from the password database.
+			return nil, "neither XDG_CONFIG_HOME nor HOME is set, so where Nix looks for the user configuration is not determined"
 		}
+		cfg = filepath.Join(home, ".config")
 	}
 	if cfg != "" {
 		user = append(user, filepath.Join(cfg, "nix", "nix.conf"))
@@ -301,10 +316,21 @@ func userConfFiles(lookup lookupFunc) ([]string, string) {
 	if !set {
 		dirs = "/etc/xdg"
 	}
-	for _, d := range filepath.SplitList(dirs) {
+	for _, d := range nonEmpty(filepath.SplitList(dirs)) {
 		user = append(user, filepath.Join(d, "nix", "nix.conf"))
 	}
 	return user, ""
+}
+
+// nonEmpty drops the empty entries of a list of paths, as Nix does: "/etc/xdg:" is one directory.
+func nonEmpty(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		if e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // redirecting are the variables that change which configuration is read. NIX_REMOTE selects the store.

@@ -30,7 +30,7 @@ import (
 //nolint:misspell // Nix's own word
 func TestReadTrustSystemFile(t *testing.T) {
 	sys := t.TempDir()
-	conf := "# a comment\nsubstituters = https://cache.example.org   # trailing comment\nsandbox = true\nmax-jobs=8\ntrusted-users=root @wheel\n"
+	conf := "# a comment\nsubstituters = https://cache.example.org   # trailing comment\nsandbox = true\nmax-jobs = 8\ntrusted-users = root @wheel\n"
 	writeConf(t, filepath.Join(sys, "nix.conf"), conf)
 	tr, gaps := trustAt(t, sys, nil)
 	require.Empty(t, gaps)
@@ -109,7 +109,6 @@ func TestSourcesRecordTrustLinesAsWritten(t *testing.T) {
 		"require-sigs = true\n" +
 		"trusted-users = root @builders\n" +
 		"store = auto\n" +
-		"extra-store = local\n" +
 		"plugin-files = /opt/p.so\n" +
 		"substituters =\n" +
 		"include more.conf\n"
@@ -139,7 +138,6 @@ func TestSourcesRecordTrustLinesAsWritten(t *testing.T) {
 		{"require-sigs", "true"},
 		{"trusted-users", "root @builders"},
 		{"store", "auto"},
-		{"extra-store", "local"},
 		{"plugin-files", "/opt/p.so"},
 		{"substituters", ""},
 	}, linesOf(tr, s.Path), "as written, in order, duplicates and the explicit empty one kept; unrelated keys left out")

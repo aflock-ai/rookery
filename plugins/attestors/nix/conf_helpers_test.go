@@ -77,3 +77,9 @@ func trustAt(t *testing.T, sys string, extra map[string]string) (Trust, []string
 	t.Helper()
 	return readTrust(quietEnv(t, extra), sys, t.TempDir())
 }
+
+// trustAtWD is trustAt with the step's working directory named.
+func trustAtWD(t *testing.T, sys, wd string, extra map[string]string) (Trust, []string) {
+	t.Helper()
+	return readTrust(quietEnv(t, extra), sys, wd)
+}
