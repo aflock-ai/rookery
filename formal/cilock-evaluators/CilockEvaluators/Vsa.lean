@@ -1,4 +1,4 @@
--- cite: plugins/attestors/policyverify/policyverify.go:387-696 sha256:a218c67465f0117d2bad9f2714f91f3986fe872ad4cbb8f2f14c39ecd51e68b4
+-- cite: plugins/attestors/policyverify/policyverify.go:407-720 sha256:a211db44a9637594b79896bd441aa6303a259002e033bdcba31802a992daf2ac
 -- cite: attestation/workflow/verify.go:364-410 sha256:1dc08b00cc78bb320ddf48c22fb446b01690a28576e18f5e7680d5cba7f39f71
 -- cite: plugins/attestors/vsa/vsa.go:38 sha256:ea4b5f26d671802f212f2452002bcb25afa9797036154c0f16af56a2abc26f6f
 -- cite: plugins/attestors/vsa/vsa.go:121-133 sha256:a2eb3e2dba50cd06617a6a7dfeba23ae9cd575f715bb008749c71eb5ae7f92dc

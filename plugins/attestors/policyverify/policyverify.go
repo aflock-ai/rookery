@@ -523,12 +523,16 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 // logExternalRejections says which external was refused and why when the
 // verify failed without an error naming it. A rejected external the policy
 // does not require fails no verify by itself; the step that reads it does.
+//
+// A warning, not an error: a rejection is a verdict about the evidence, and
+// the error level is kept for a verifier that could not answer. At error it
+// was every error line judge-api wrote in an hour of prod (2026-11-26).
 func logExternalRejections(policyErr error, accepted bool, results map[string]policy.ExternalResult) {
 	if policyErr != nil || accepted {
 		return
 	}
 	for _, line := range externalRejectionLines(results) {
-		log.Error(line)
+		log.Warn(line)
 	}
 }
 
