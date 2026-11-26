@@ -20,7 +20,6 @@
 import Lean.Data.Json
 import InlineLeaves.Hex
 import InlineLeaves.Sha256
-import InlineLeaves.Root
 
 namespace InlineLeaves.Vectors
 open Lean InlineLeaves.Sha256
@@ -263,10 +262,22 @@ def confusionCases : List Case :=
 
 /-! ### The captured fixtures -/
 
-def fixturePath (f : String) : System.FilePath := project_root% / "fixtures" / f
+/-- The project directory, found when the gate runs: the working directory,
+which is where `lake exe` and `jade check formal` start it. It is never fixed
+when the module is compiled: a worker's Lake cache copies a build from one
+checkout into the next, and a compiled-in path would name the old checkout.
+It refuses any directory that does not hold this project's lakefile. -/
+def projectRoot : IO System.FilePath := do
+  let dir ← IO.currentDir
+  let lakefile := dir / "lakefile.toml"
+  unless ← lakefile.pathExists do
+    throw <| IO.userError s!"run stale-gate from formal/inline-leaves: {lakefile} does not exist"
+  unless (← IO.FS.readFile lakefile).startsWith "name = \"inline-leaves\"" do
+    throw <| IO.userError s!"run stale-gate from formal/inline-leaves: {lakefile} is not its lakefile"
+  pure dir
 
 def readFixture (f : String) : IO (String × List StrLeaf) := do
-  let txt ← IO.FS.readFile (fixturePath f)
+  let txt ← IO.FS.readFile ((← projectRoot) / "fixtures" / f)
   let j ← IO.ofExcept (Json.parse txt)
   let root ← IO.ofExcept (j.getObjValAs? String "merkleRoot")
   let arr ← IO.ofExcept (j.getObjValAs? (Array Json) "leaves")
@@ -339,7 +350,7 @@ def vectorsJson : IO String := do
 /-- Staleness gate: the committed vectors must be exactly this model's. Run
     by `lake exe stale-gate`, which `jade check formal` runs after the build. -/
 def staleGate : IO Unit := do
-  let path : System.FilePath := project_root% / "vectors" / "inline-leaves.json"
+  let path := (← projectRoot) / "vectors" / "inline-leaves.json"
   let committed ← IO.FS.readFile path
   let fresh ← vectorsJson
   unless committed == fresh do
