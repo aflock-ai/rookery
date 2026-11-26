@@ -18,6 +18,7 @@ import (
 	"crypto"
 	_ "embed"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -184,12 +185,18 @@ func (a *Attestor) searchInDirectory(root, dir string, patterns []string) error 
 		}
 		for _, match := range matches {
 			name := match
-			if !filepath.IsAbs(dir) {
-				if rel, err := filepath.Rel(root, match); err == nil {
-					name = rel
-				}
+			rel, relErr := filepath.Rel(root, match)
+			if !filepath.IsAbs(dir) && relErr == nil {
+				name = rel
 			}
-			if err := a.addLockfile(match, name); err != nil {
+			// A match under the working tree, however its search directory
+			// was spelled, is read inside the tree. A directory the operator
+			// named outside it bounds the read at the lockfile's own directory.
+			boundary := filepath.Dir(match)
+			if relErr == nil && filepath.IsLocal(rel) {
+				boundary = root
+			}
+			if err := a.addLockfile(boundary, match, name); err != nil {
 				return err
 			}
 		}
@@ -244,7 +251,7 @@ func (a *Attestor) searchRecursive(root string, patterns []string) error {
 			return fmt.Errorf("error relativizing %s: %w", path, err)
 		}
 		if m.match(info.Name(), rel) {
-			return a.addLockfile(path, rel)
+			return a.addLockfile(root, path, rel)
 		}
 		return nil
 	})
@@ -284,9 +291,9 @@ func (m patternMatcher) match(base, rel string) bool {
 }
 
 // addLockfile reads the lockfile at path, computes its digest, and appends it
-// to the attestor under name.
-func (a *Attestor) addLockfile(path, name string) error {
-	content, err := os.ReadFile(path) //nolint:gosec // G304: lockfile path from attestation context
+// to the attestor under name. The read never leaves boundary.
+func (a *Attestor) addLockfile(boundary, path, name string) error {
+	content, err := readInside(boundary, path)
 	if err != nil {
 		return fmt.Errorf("error reading %s: %w", path, err)
 	}
@@ -304,6 +311,42 @@ func (a *Attestor) addLockfile(path, name string) error {
 		Digest:   digest,
 	})
 	return nil
+}
+
+// readInside reads path, which lies under boundary, through an os.Root opened
+// at boundary. The attestor signs the full content of every lockfile, so a
+// lockfile committed as a symlink out of the tree (to a runner credential, to
+// /proc/self/environ) would otherwise copy that file into a signed, often
+// published, attestation under a lockfile's name. os.Root refuses any
+// component that resolves outside boundary at open time, so a swap between
+// the glob and the read cannot redirect it either. In-tree symlinks are still
+// followed when their target is relative (os.Root refuses an absolute
+// target even when it points inside boundary). Only a regular file is read:
+// a device or FIFO is no lockfile and may never end, and the open itself does
+// not block on a FIFO (openNonBlocking).
+func readInside(boundary, path string) ([]byte, error) {
+	rel, err := filepath.Rel(boundary, path)
+	if err != nil {
+		return nil, err
+	}
+	r, err := os.OpenRoot(boundary)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	f, err := r.OpenFile(rel, os.O_RDONLY|openNonBlocking, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open inside %s: %w", boundary, err)
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file (%s)", st.Mode().Type())
+	}
+	return io.ReadAll(f)
 }
 
 // RunType implements attestation.Attestor.

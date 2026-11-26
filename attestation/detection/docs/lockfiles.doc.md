@@ -72,6 +72,7 @@ None. Configuration is via the `WITNESS_LOCKFILES_SEARCH_PATHS` environment vari
 - Basenames are matched exactly via `filepath.Glob(dir/<name>)`; non-standard names (e.g. `dev-requirements.txt`) are not detected.
 - Recursive mode skips a fixed ignore list and every dotted directory; lockfiles inside those trees are invisible to the attestor.
 - The full file content is embedded in the attestation. Lockfiles that contain sensitive index URLs or credentials will be captured verbatim.
+- A lockfile that is a symlink is followed only while it stays inside the working directory (or, for a search directory outside it, inside that lockfile's own directory). One that resolves elsewhere, or is not a regular file, fails the attestation rather than copying the target's content into it. A symlink with an absolute target is refused even when the target is inside the tree; use a relative target.
 
 ## CLI example
 
