@@ -8,6 +8,7 @@ package buildinputs
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -338,5 +339,82 @@ func TestMatchGlobIsNotExponential(t *testing.T) {
 	}
 	if !MatchGlob(pat, name+"/z") {
 		t.Fatal("did not match the path that ends in z")
+	}
+}
+
+// The committed blob's sha256 is folded into the digest when a target's
+// regular files carry it (v3), spelled out byte for byte; changing one moves the
+// digest, and some-but-not-all is refused.
+func TestTreeSHA256IsPartOfTheDigest(t *testing.T) {
+	p, tree := vectorPolicy()
+	base, err := Digests(repoA, p, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := slices.Clone(tree)
+	for i := range with {
+		with[i].SHA256 = sum(with[i].Path)
+	}
+	got, err := Digests(repoA, p, with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := sum("cilock-build-inputs/v3\nrepository " + repoA + "\ntarget lib\ninputs 1\nlib/*.go\n" +
+		"command 2\nmake\nlib\nproduct dist/lib.a\n" +
+		"files 1\nlib/a.go\x00100644 " + blob3 + " " + sum("lib/a.go") + "\ndepends 0\n")
+	if got["lib"].Sum != lib {
+		t.Errorf("lib v3 = %s, want %s", got["lib"].Sum, lib)
+	}
+	if got["lib"].Sum == base["lib"].Sum || got["app"].Sum == base["app"].Sum {
+		t.Error("supplying sha256 left a digest where v2 had it")
+	}
+	moved := slices.Clone(with)
+	for i := range moved {
+		if moved[i].Path == "lib/a.go" {
+			moved[i].SHA256 = sum("other bytes")
+		}
+	}
+	other, err := Digests(repoA, p, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other["lib"].Sum == got["lib"].Sum {
+		t.Error("another sha256 for a covered file did not move the digest")
+	}
+	// An uncovered file's sha256 is not part of any digest.
+	moved2 := slices.Clone(with)
+	for i := range moved2 {
+		if moved2[i].Path == "README.md" {
+			moved2[i].SHA256 = ""
+		}
+	}
+	if d, err := Digests(repoA, p, moved2); err != nil || d["lib"] != got["lib"] || d["app"] != got["app"] {
+		t.Errorf("an uncovered file's missing sha256 moved a digest or failed: %v %+v", err, d)
+	}
+	mixed := slices.Clone(with)
+	for i := range mixed {
+		if mixed[i].Path == "go.mod" { // app binds go.mod and cmd/main.go
+			mixed[i].SHA256 = ""
+		}
+	}
+	if _, err := Digests(repoA, p, mixed); err == nil {
+		t.Error("a target with only some of its regular files hashed was accepted")
+	}
+}
+
+func TestValidateTreeSHA256(t *testing.T) {
+	ok := TreeFile{Path: "a.go", Mode: "100644", Blob: blob1, SHA256: sum("a")}
+	if err := ValidateTree([]TreeFile{ok}); err != nil {
+		t.Fatalf("a regular file with a sha256: %v", err)
+	}
+	for name, f := range map[string]TreeFile{
+		"upper case": {Path: "a", Mode: "100644", Blob: blob1, SHA256: strings.ToUpper(sum("a"))},
+		"too short":  {Path: "a", Mode: "100644", Blob: blob1, SHA256: "ab"},
+		"a symlink":  {Path: "a", Mode: "120000", Blob: blob1, SHA256: sum("a")},
+		"a gitlink":  {Path: "a", Mode: "160000", Blob: blob1, SHA256: sum("a")},
+	} {
+		if err := ValidateTree([]TreeFile{f}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

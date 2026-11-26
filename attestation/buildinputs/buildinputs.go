@@ -29,6 +29,9 @@ const (
 	// DigestVersion versions the digest construction. A v1 digest (the
 	// prototype's, which bound no repository) never equals a v2 one.
 	DigestVersion = "cilock-build-inputs/v2"
+	// DigestVersionCommitted is the construction when each regular file also
+	// carries the sha256 of its committed bytes (TreeFile.SHA256).
+	DigestVersionCommitted = "cilock-build-inputs/v3"
 
 	// MaxTargets, MaxInputs and MaxTreeFiles bound one policy and one tree,
 	// so a single evaluation cannot be made unbounded.
@@ -44,7 +47,8 @@ var (
 	repositoryRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	// A blob is a git object id (SHA-1 or SHA-256): a file's blob, a
 	// symlink's target blob, or the commit a submodule gitlink pins.
-	blobRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	blobRe   = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // treeModes are the git tree entry modes a tracked file can have. The mode
@@ -79,6 +83,15 @@ type TreeFile struct {
 	Path string `json:"path"`
 	Mode string `json:"mode"`
 	Blob string `json:"blob"`
+	// SHA256 is the sha256 of the committed blob's bytes, hex, for a regular
+	// file; "" when the client did not supply it. It is the one value a trace's
+	// read digests (sha256) can be compared with, since a blob id is a sha1 or
+	// sha256 over a header and the bytes. When a target's regular files carry it
+	// the input digest folds it in (v3), so the signer of a trace vouches for it
+	// and a request's tree cannot substitute another: the trace would no longer
+	// be found. The client read the bytes through an object store it verified
+	// against the blob id.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // Step is the collection step the target's traced build records under.
@@ -324,6 +337,12 @@ func ValidateTree(tree []TreeFile) error {
 		if !treeModes[f.Mode] {
 			return fmt.Errorf("tree path %q: mode %q is not a git file, symlink or gitlink mode", f.Path, f.Mode)
 		}
+		if f.SHA256 != "" && !sha256Re.MatchString(f.SHA256) {
+			return fmt.Errorf("tree path %q: sha256 %q is not a lowercase hex sha256", f.Path, f.SHA256)
+		}
+		if f.SHA256 != "" && f.Mode != "100644" && f.Mode != "100755" {
+			return fmt.Errorf("tree path %q: only a regular file carries a sha256", f.Path)
+		}
 	}
 	return nil
 }
@@ -358,7 +377,11 @@ func Digests(repository string, p Policy, tree []TreeFile) (map[string]Digest, e
 		for _, d := range t.Depends {
 			deps[d] = out[d].Sum
 		}
-		out[t.Name] = digest(repository, t, sorted, deps)
+		d, err := digest(repository, t, sorted, deps)
+		if err != nil {
+			return nil, err
+		}
+		out[t.Name] = d
 	}
 	return out, nil
 }
@@ -367,15 +390,36 @@ func Digests(repository string, p Policy, tree []TreeFile) (map[string]Digest, e
 // covered files and dependencies. Every variable-length section is preceded by its
 // count and every record ends in a byte its fields cannot carry, so two
 // different inputs never write the same bytes.
-func digest(repository string, t Target, sortedTree []TreeFile, deps map[string]string) Digest {
+//
+// When the target's regular files carry the sha256 of their committed bytes
+// the digest is v3 and folds each in, so a trace signed under it vouches for
+// those hashes and a requester cannot change one without losing the trace; with
+// none it is the v2 construction, unchanged. Some but not all is refused: the
+// digest would not say which comparison the signer committed to.
+func digest(repository string, t Target, sortedTree []TreeFile, deps map[string]string) (Digest, error) {
 	var files []TreeFile
+	regular, hashed := 0, 0
 	for _, f := range sortedTree {
-		if t.Binds(f) {
-			files = append(files, f)
+		if !t.Binds(f) {
+			continue
+		}
+		files = append(files, f)
+		if f.Mode == "100644" || f.Mode == "100755" {
+			regular++
+			if f.SHA256 != "" {
+				hashed++
+			}
 		}
 	}
+	if hashed != 0 && hashed != regular {
+		return Digest{}, fmt.Errorf("target %s: %d of its %d regular files carry a sha256; give every one or none", t.Name, hashed, regular)
+	}
+	version := DigestVersion
+	if hashed > 0 {
+		version = DigestVersionCommitted
+	}
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s\nrepository %s\ntarget %s\ninputs %d\n", DigestVersion, repository, t.Name, len(t.Inputs))
+	_, _ = fmt.Fprintf(h, "%s\nrepository %s\ntarget %s\ninputs %d\n", version, repository, t.Name, len(t.Inputs))
 	for _, g := range t.Inputs {
 		_, _ = fmt.Fprintf(h, "%s\n", g)
 	}
@@ -389,11 +433,15 @@ func digest(repository string, t Target, sortedTree []TreeFile, deps map[string]
 	_, _ = fmt.Fprintf(h, "product %s\n", t.Product)
 	_, _ = fmt.Fprintf(h, "files %d\n", len(files))
 	for _, f := range files {
+		if f.SHA256 != "" {
+			_, _ = fmt.Fprintf(h, "%s\x00%s %s %s\n", f.Path, f.Mode, f.Blob, f.SHA256)
+			continue
+		}
 		_, _ = fmt.Fprintf(h, "%s\x00%s %s\n", f.Path, f.Mode, f.Blob)
 	}
 	_, _ = fmt.Fprintf(h, "depends %d\n", len(deps))
 	for _, n := range slices.Sorted(maps.Keys(deps)) {
 		_, _ = fmt.Fprintf(h, "%s\x00%s\n", n, deps[n])
 	}
-	return Digest{Sum: hex.EncodeToString(h.Sum(nil)), Files: len(files)}
+	return Digest{Sum: hex.EncodeToString(h.Sum(nil)), Files: len(files)}, nil
 }
