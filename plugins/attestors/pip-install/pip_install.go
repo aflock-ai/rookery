@@ -764,6 +764,11 @@ func analyzeInstalledFiles() *InstalledFileAnalysis {
 	return analysis
 }
 
+// maxInitLine bounds one line of an __init__.py. Generated and vendored
+// modules carry lines far past bufio's 64 KiB default; a longer one stops
+// the scan, and scanInitFile records that rather than reporting a clean file.
+const maxInitLine = 16 << 20
+
 // scanInitFile reads an __init__.py and checks for suspicious patterns.
 func scanInitFile(path string, suspiciousPatterns, subprocessPatterns, networkPatterns []string, analysis *InstalledFileAnalysis) {
 	f, err := os.Open(path) //nolint:gosec
@@ -773,6 +778,7 @@ func scanInitFile(path string, suspiciousPatterns, subprocessPatterns, networkPa
 	defer func() { _ = f.Close() }()
 
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxInitLine)
 	for scanner.Scan() {
 		line := scanner.Text()
 
@@ -791,6 +797,9 @@ func scanInitFile(path string, suspiciousPatterns, subprocessPatterns, networkPa
 				analysis.NetworkInInit = append(analysis.NetworkInInit, fmt.Sprintf("%s: %s", path, pat))
 			}
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		analysis.SuspiciousImports = append(analysis.SuspiciousImports, fmt.Sprintf("%s: not fully scanned: %v", path, err))
 	}
 }
 
