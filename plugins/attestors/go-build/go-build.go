@@ -35,7 +35,7 @@
 // immediately after the build completes (PostProductRunType), before
 // any release-stage packaging step gets a chance to mutate them. At
 // that point the binary is guaranteed to still carry its BuildInfo.
-// We extract it via debug/buildinfo.ReadFile (which works on any
+// We extract it via debug/buildinfo.Read (which works on any
 // path, unlike runtime/debug.ReadBuildInfo which is process-local)
 // and serialize it next to the binary. The sidecar JSON then gets
 // hashed by the product attestor on a subsequent run, or carried
@@ -57,6 +57,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -201,32 +202,50 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	}
 
 	workingDir := ctx.WorkingDir()
+
+	// Phase 1 reads and verifies every product before anything is
+	// written. A stale <binary>.gobuild.json recorded as a product would
+	// otherwise be overwritten by this attestor before the loop reached
+	// it, and then refused as changed because of that write.
+	type goBinary struct {
+		path   string
+		info   BinaryInfo
+		digest cryptoutil.DigestSet
+	}
+	var found []goBinary
 	for _, path := range attestation.SortedProductPaths(products) {
 		abs := absPathIn(workingDir, path)
 
-		info, err := readGoBinary(abs)
-		if err != nil {
-			if errors.Is(err, errNotGo) {
-				a.SkippedNonGo = append(a.SkippedNonGo, path)
-				continue
-			}
-			// Genuine read error (file disappeared, perms). Log and
-			// keep going — one bad binary shouldn't kill the rest.
-			log.Debugf("(attestation/go-build) reading %s: %v", path, err)
+		// The verdict (Go or not) and the binary: digest come from one
+		// private snapshot whose digest must equal the one the product
+		// attestor signed; otherwise either could describe a revision of
+		// the file the product subject does not. A product recorded
+		// without a digest has nothing to compare.
+		info, digest, err := readGoBinary(abs, ctx.Hashes(), products[path].Digest)
+		if errors.Is(err, errNotGo) {
 			a.SkippedNonGo = append(a.SkippedNonGo, path)
 			continue
 		}
+		if err != nil {
+			// A product this attestor cannot read, or whose bytes changed
+			// since the product attestor recorded them, was not shown to
+			// be anything; listing it in SkippedNonGo would sign a claim
+			// that it is not a Go binary.
+			return fmt.Errorf("go-build: product %s: %w", path, err)
+		}
 		info.Path = path
+		found = append(found, goBinary{path: path, info: info, digest: digest})
+	}
+
+	// Phase 2 records subjects and writes the sidecars.
+	for _, b := range found {
+		path, info := b.path, b.info
 
 		// Record the binary's own digest under `binary:<path>`. This
 		// is the subject `cilock verify --artifactfile <binary>`
 		// resolves against — without it, the natural verify flow
 		// fails with a cryptic "no collections found." See #219.
-		if d, derr := digestFile(abs, ctx.Hashes()); derr == nil {
-			a.subjects["binary:"+path] = d
-		} else {
-			log.Debugf("(attestation/go-build) digesting binary %s: %v", path, derr)
-		}
+		a.subjects["binary:"+path] = b.digest
 
 		sidecarPath := path + SidecarExt
 		sidecarAbs := absPathIn(workingDir, sidecarPath)
@@ -251,18 +270,63 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	return nil
 }
 
-// errNotGo signals that buildinfo.ReadFile correctly identified the
+// errNotGo signals that buildinfo.Read correctly identified the
 // file as something other than a Go binary (or a Go binary with the
 // buildinfo section already stripped). Distinct from a generic
 // read-error so the caller can decide whether to log loudly or quietly.
 var errNotGo = errors.New("not a Go binary or buildinfo missing")
 
-// readGoBinary attempts to read BuildInfo from the file at abs.
-// Returns errNotGo when the file isn't a Go binary or its buildinfo
-// section is missing (stripped already, non-Go ELF, text file, etc.).
-func readGoBinary(abs string) (BinaryInfo, error) {
-	bi, err := buildinfo.ReadFile(abs)
+// errProductChanged is returned when a product's bytes no longer match the
+// digest the product attestor recorded.
+var errProductChanged = errors.New("changed after the product attestor recorded it")
+
+// readGoBinary copies the file at abs into a private temporary snapshot while
+// digesting it, checks that digest against recorded (when recorded is
+// non-empty), and only then reads BuildInfo from the snapshot. A writer that
+// still holds the product open cannot make the parsed metadata and the
+// digest describe different revisions, nor get a truncated Go binary
+// classified as non-Go: both decisions read the verified snapshot. Returns
+// errNotGo when the snapshot isn't a Go binary or its buildinfo section is
+// missing (stripped already, non-Go ELF, text file, etc.); an open or read
+// failure, or a digest mismatch, is a different error, never errNotGo.
+func readGoBinary(abs string, hashes []cryptoutil.DigestValue, recorded cryptoutil.DigestSet) (BinaryInfo, cryptoutil.DigestSet, error) {
+	src, err := os.Open(abs) //nolint:gosec // G304: path comes from the product attestor
 	if err != nil {
+		return BinaryInfo{}, nil, err
+	}
+	defer func() { _ = src.Close() }()
+	snap, err := os.CreateTemp("", "go-build-snapshot-*")
+	if err != nil {
+		return BinaryInfo{}, nil, fmt.Errorf("snapshot: %w", err)
+	}
+	defer func() {
+		_ = snap.Close()
+		_ = os.Remove(snap.Name())
+	}()
+	digest, err := cryptoutil.CalculateDigestSet(io.TeeReader(src, snap), hashes)
+	if err != nil {
+		return BinaryInfo{}, nil, err
+	}
+	if len(recorded) > 0 && !digest.Equal(recorded) {
+		return BinaryInfo{}, nil, errProductChanged
+	}
+	info, err := parseBuildInfo(snap)
+	if err != nil {
+		return BinaryInfo{}, nil, err
+	}
+	return info, digest, nil
+}
+
+// parseBuildInfo reads BuildInfo from r. A format error is errNotGo; a read
+// of r that failed with anything but io.EOF is returned as itself, so an I/O
+// failure is never signed as "not a Go binary".
+func parseBuildInfo(r io.ReaderAt) (BinaryInfo, error) {
+	tr := &readErrAt{r: r}
+	bi, err := buildinfo.Read(tr)
+	if err != nil {
+		if tr.err != nil {
+			return BinaryInfo{}, fmt.Errorf("reading snapshot: %w", tr.err)
+		}
 		// debug/buildinfo distinguishes "I don't know this file
 		// format" from "I know it but the buildinfo section is
 		// missing/corrupt" by error message text, not error type.
@@ -271,6 +335,22 @@ func readGoBinary(abs string) (BinaryInfo, error) {
 		return BinaryInfo{}, fmt.Errorf("%w: %v", errNotGo, err)
 	}
 	return convertBuildInfo(bi), nil
+}
+
+// readErrAt remembers the first error other than io.EOF its ReaderAt
+// returned. buildinfo.Read folds read failures into its format errors, and
+// io.EOF and io.ErrUnexpectedEOF are how a short (non-Go) file ends.
+type readErrAt struct {
+	r   io.ReaderAt
+	err error
+}
+
+func (t *readErrAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := t.r.ReadAt(p, off)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && t.err == nil {
+		t.err = err
+	}
+	return n, err
 }
 
 // convertBuildInfo turns debug/buildinfo.BuildInfo into our wire

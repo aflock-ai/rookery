@@ -8,7 +8,7 @@ Reads the build information the Go toolchain embeds in every binary it compiles,
 
 ## What it captures
 
-The attestor runs after products are recorded. For each product it calls Go's `debug/buildinfo.ReadFile`. A file that is not a Go binary, or whose build information was already stripped, goes to `skipped_non_go`. For each Go binary it writes `<binary>.gobuild.json` (temp file, then rename) and digests the binary and the sidecar.
+The attestor runs after products are recorded. For each product it copies the file into a private temporary snapshot while digesting it, refuses the product if that digest no longer matches the one the product attestor recorded, and only then calls Go's `debug/buildinfo.Read` on the snapshot. A file that is not a Go binary, or whose build information was already stripped, goes to `skipped_non_go`. A product it cannot read, or one that changed since the product attestor recorded it, fails the attestation instead. For each Go binary it records the snapshot's digest as the `binary:` subject, writes `<binary>.gobuild.json` (temp file, then rename) and digests the sidecar.
 
 Fields (the `json` tags on `Attestor` and `BinaryInfo`):
 
@@ -20,7 +20,7 @@ Fields (the `json` tags on `Attestor` and `BinaryInfo`):
   - `main_module`: `path`, `version`, `sum`, `replace` of the main module.
   - `deps[]`: every dependency module the toolchain recorded, same shape.
   - `settings`: the build settings as a map, e.g. `-trimpath`, `-ldflags`, `CGO_ENABLED`, `GOOS`, `GOARCH`, `vcs.revision`, `vcs.time`, `vcs.modified`.
-- `skipped_non_go[]`: product paths that were not readable as Go binaries.
+- `skipped_non_go[]`: product paths that were read and are not Go binaries (or carry no build information).
 
 ## When to use
 
