@@ -32,8 +32,12 @@ type Round struct {
 	// Verdict and Scope: only a completed full review (APPROVED or
 	// CHANGES_REQUESTED, scope full) stands; an incomplete one never consumes
 	// the priors it carried.
-	Verdict         string
-	Scope           string
+	Verdict string
+	Scope   string
+	// Partial: the review left files out of its diff (a non-empty excluded
+	// list). It reviewed part of the change, so it never stands, and the
+	// priors it carried stay owed by the next review.
+	Partial         bool
 	At              time.Time
 	StatementDigest string
 }
@@ -54,7 +58,7 @@ func (r Round) before(o Round) bool {
 // leaves of the change's history. Sibling reviews that raced from one
 // predecessor are all leaves, so the next review carries their union and a
 // critical from either holds (Cole, 2026-11-26). A round stands when it is a
-// completed full review and is not below critical on a head an earlier round
+// completed full review of the whole diff (not Partial) and is not below critical on a head an earlier round
 // found critical: that round was refused, and counting it would let it stand
 // in for the critical. A round is carried only by a later standing round. Sorted by
 // (head, findingsDigest); nil when there is none. The lane uses it to choose
@@ -100,7 +104,7 @@ func RequiredPriors(history []Round, self Round) []Prior {
 }
 
 func (r Round) complete() bool {
-	return (r.Verdict == VerdictApproved || r.Verdict == VerdictChangesRequested) && r.Scope == ScopeFull
+	return (r.Verdict == VerdictApproved || r.Verdict == VerdictChangesRequested) && r.Scope == ScopeFull && !r.Partial
 }
 
 // lowersCritical reports whether r is below critical on a head that an earlier

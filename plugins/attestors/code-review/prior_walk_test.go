@@ -155,3 +155,15 @@ func TestRequiredPriorsIgnoresAnIncompleteReview(t *testing.T) {
 	partial.Scope = ScopePartial
 	assert.Equal(t, ids(a), RequiredPriors([]Round{a, partial}, rv("c", "3", 9, "clean")))
 }
+
+// A review that left files out (Partial) read part of the change: it never
+// stands, so the critical it carried stays owed by the next review, and a
+// later review cannot discharge it by carrying only the partial one.
+func TestRequiredPriorsAPartialReviewRetiresNothing(t *testing.T) {
+	a := rv("a", "1", 1, "critical")
+	b := rv("b", "2", 2, "suggestion", a)
+	b.Partial = true
+	assert.Equal(t, ids(a), RequiredPriors([]Round{a, b}, rv("c", "3", 9, "clean")))
+	assert.Error(t, HeldToPrior([]Round{a, b}, rv("c", "3", 9, "clean", b)), "carrying only the partial review")
+	assert.NoError(t, HeldToPrior([]Round{a, b}, rv("c", "3", 9, "clean", a)))
+}
