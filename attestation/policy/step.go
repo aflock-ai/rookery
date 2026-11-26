@@ -144,6 +144,12 @@ type Step struct {
 	// Requires policy predicate type PolicyPredicateV03; see applies_to.go for
 	// the refusals.
 	AppliesTo *StepAppliesTo `json:"appliesTo,omitempty" jsonschema:"title=Applies To,description=Requires this step only when the change touches the named review class. Requires policy predicate type https://aflock.ai/policy/v0.3."`
+
+	// Optional makes the step evidence an external may read, never a
+	// requirement: its collections are verified like any step's, but a
+	// missing or failing optional step does not fail the policy. Only an
+	// external's AttestationsFrom may read it (external_attestations_from.go).
+	Optional bool `json:"optional,omitempty" jsonschema:"title=Optional,description=Never required: the step's passed collections are evidence for an external that names it in attestationsFrom; its absence or failure does not fail the policy"`
 }
 
 // ExternalAttestation describes a bare-predicate DSSE envelope (non-Collection)
@@ -219,6 +225,13 @@ type ExternalAttestation struct {
 	// is decided after the steps, so no step may read it (ExternalFrom). A
 	// rule can then refuse a review signed by whoever signed a step, which
 	// no predicate field can prove (external_signers_from.go).
+	// AttestationsFrom hands this external's Rego the attestations of every
+	// passed collection of each named step, as input.steps.<step>.collections
+	// (the shape a step's own AttestationsFrom builds). Like SignersFrom it
+	// needs SignerInput and the external is decided after the steps
+	// (external_attestations_from.go).
+	AttestationsFrom []string `json:"attestationsFrom,omitempty" jsonschema:"title=Attestations From,description=Step names whose passed collections' attestations this external's Rego reads as input.steps.<step>.collections; requires signerInput, and the external is decided after the steps"`
+
 	SignersFrom []string `json:"signersFrom,omitempty" jsonschema:"title=Signers From,description=Step names whose passed collections' verified signers this external's Rego reads as input.stepSigners.<step>; requires signerInput, and the external is decided after the steps"`
 
 	SubjectFrom *SubjectFrom `json:"subjectFrom,omitempty" jsonschema:"title=Subject From,description=Key this external by a sha256 each passed collection of a step recorded; a collection with no admitting build is rejected"`

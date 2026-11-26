@@ -829,7 +829,7 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	}
 	// Externals that read the steps' signers are decided now, over the steps
 	// as they stand after subjectFrom (external_signers_from.go).
-	if p.hasSignersFrom() {
+	if p.hasLateExternal() {
 		late, err := p.verifyExternalAttestations(ctx, vo, trustBundles, stepResults)
 		for name, er := range late {
 			externalResults[name] = er
@@ -853,8 +853,19 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	// (GHSA-rgp5-33mp-jhfm). The no-steps-and-no-externals case is already
 	// rejected with an error in verifySteps.
 	pass := true
-	verifiedSomething := len(p.Steps) > 0
-	for _, result := range stepResults {
+	// An optional step is no obligation, so it verifies nothing by itself.
+	verifiedSomething := false
+	for _, step := range p.Steps {
+		if !step.Optional {
+			verifiedSomething = true
+		}
+	}
+	for name, result := range stepResults {
+		// An optional step is evidence an external reads, never a
+		// requirement (external_attestations_from.go).
+		if p.Steps[name].Optional {
+			continue
+		}
 		if !result.Analyze() {
 			pass = false
 		}
@@ -1683,6 +1694,9 @@ func (p Policy) allStepsSatisfied(ctx context.Context, vo *verifyOptions, result
 	// Cheap pre-check: a step with no adjudicated evidence at all can never be
 	// settled, and this skips the clone for the common not-yet-satisfied case.
 	for _, step := range p.Steps {
+		if step.Optional {
+			continue
+		}
 		result, ok := resultsByStep[step.Name]
 		if !ok || !result.Analyze() {
 			return false
@@ -1693,7 +1707,7 @@ func (p Policy) allStepsSatisfied(ctx context.Context, vo *verifyOptions, result
 	p.convergeArtifactPruning(ctx, vo, p.sortedStepNames(), pruned)
 
 	for _, step := range p.Steps {
-		if len(pruned[step.Name].Passed) == 0 {
+		if !step.Optional && len(pruned[step.Name].Passed) == 0 {
 			return false
 		}
 	}
@@ -1970,8 +1984,9 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			// Keyed by evidence: decided after the steps (applySubjectFrom).
 			continue
 		}
-		if (len(ext.SignersFrom) > 0) != (steps != nil) {
-			// A signersFrom external is decided after the steps, alone.
+		if ext.decidedAfterSteps() != (steps != nil) {
+			// A signersFrom or attestationsFrom external is decided after
+			// the steps, alone.
 			continue
 		}
 		er := ExternalResult{Name: name}
@@ -2103,6 +2118,11 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 
 			regoCtx := externalSignerContext(ext, validFunctionaries, steps)
+			if err := stepAttestationsInto(ext, steps, regoCtx); err != nil {
+				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+				mark(false)
+				continue
+			}
 			if ext.Related != nil {
 				if err := related.into(ctx, vo, name, ext, env, envelopes, trustBundles, regoCtx); err != nil {
 					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})

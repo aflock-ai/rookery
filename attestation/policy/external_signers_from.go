@@ -37,15 +37,6 @@ import (
 // verifyExternalAttestations to buildRegoInput. Not a valid step name.
 const stepSignersContextKey = "__step_signers__"
 
-func (p Policy) hasSignersFrom() bool {
-	for _, ext := range p.ExternalAttestations {
-		if len(ext.SignersFrom) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // stepSignerFacts is input.stepSigners: for each named step, the signer facts
 // of every passed collection's functionary-matched verifiers. A step with no
 // passed collection, or none in steps (the class scope dropped it), is an
@@ -63,38 +54,52 @@ func stepSignerFacts(names []string, steps map[string]StepResult) map[string]int
 }
 
 // validateSignersFrom refuses a signersFrom external the engine cannot decide
-// after the steps: one without signerInput (its Rego has no input.stepSigners),
-// one naming an unknown or repeated step, one that is also keyed by evidence,
-// and one a step reads through externalFrom.
+// after the steps (validateLateExternal), then the attestationsFrom externals
+// and optional steps (external_attestations_from.go).
 func (p Policy) validateSignersFrom() error {
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		ext := p.ExternalAttestations[name]
-		if len(ext.SignersFrom) == 0 {
-			continue
+		if err := p.validateLateExternal(name, ext, "signersFrom", ext.SignersFrom, "input.stepSigners"); err != nil {
+			return err
 		}
-		bad := func(format string, args ...any) error {
-			return fmt.Errorf("external attestation %q: signersFrom: %s", name, fmt.Sprintf(format, args...))
+		if err := p.validateLateExternal(name, ext, "attestationsFrom", ext.AttestationsFrom, "input.steps"); err != nil {
+			return err
 		}
-		switch {
-		case !ext.SignerInput:
-			return bad("needs signerInput: the signers are read as input.stepSigners")
-		case ext.SubjectFrom != nil:
-			return bad("does not combine with subjectFrom")
-		case len(ext.AiPolicies) > 0:
-			return bad("AI policies are not supported")
+	}
+	return p.validateOptionalSteps()
+}
+
+// validateLateExternal refuses an external that reads steps through field
+// (signersFrom, attestationsFrom) when the engine cannot decide it after the
+// steps: one without signerInput (its Rego has no reads), one naming an
+// unknown or repeated step, one that is also keyed by evidence or carries AI
+// policies, and one a step reads through externalFrom.
+func (p Policy) validateLateExternal(name string, ext ExternalAttestation, field string, steps []string, reads string) error {
+	if len(steps) == 0 {
+		return nil
+	}
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("external attestation %q: %s: %s", name, field, fmt.Sprintf(format, args...))
+	}
+	switch {
+	case !ext.SignerInput:
+		return bad("needs signerInput: the steps are read as %s", reads)
+	case ext.SubjectFrom != nil:
+		return bad("does not combine with subjectFrom")
+	case len(ext.AiPolicies) > 0:
+		return bad("AI policies are not supported")
+	}
+	for i, step := range steps {
+		if _, ok := p.Steps[step]; !ok {
+			return bad("unknown step %q", step)
 		}
-		for i, step := range ext.SignersFrom {
-			if _, ok := p.Steps[step]; !ok {
-				return bad("unknown step %q", step)
-			}
-			if slices.Contains(ext.SignersFrom[:i], step) {
-				return bad("step %q is named twice", step)
-			}
+		if slices.Contains(steps[:i], step) {
+			return bad("step %q is named twice", step)
 		}
-		for _, stepName := range sortedNames(p.Steps) {
-			if slices.Contains(p.Steps[stepName].ExternalFrom, name) {
-				return bad("step %q reads it through externalFrom, but it is decided after the steps", stepName)
-			}
+	}
+	for _, stepName := range sortedNames(p.Steps) {
+		if slices.Contains(p.Steps[stepName].ExternalFrom, name) {
+			return bad("step %q reads it through externalFrom, but it is decided after the steps", stepName)
 		}
 	}
 	return nil

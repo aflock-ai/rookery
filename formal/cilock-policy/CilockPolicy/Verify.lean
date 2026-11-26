@@ -19,7 +19,10 @@
   * Rego and AI are one opaque predicate per required attestation (`Rego`).
   * The search is the whole evidence list; the source's own filtering can only
     drop candidates and is re-checked by VerifiedSource (`verified.go`).
-  -- cite: attestation/policy/policy.go:752-875 sha256:443a499165fea822e5201a1fa7a50ad3e12596828061de68639bfc6c5007edf9
+  * Every step is required: an optional step (`Step.optional`, read only by an
+    external's attestationsFrom, `external_attestations_from.go`) is outside
+    the model, as is that external.
+  -- cite: attestation/policy/policy.go:752-886 sha256:14aa687fc4feebc1bcae5a752050df40933c5ec1a338667f860f03463353fb46
   -- cite: attestation/policy/policy.go:1116 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
@@ -374,7 +377,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:1938-2215 sha256:fe67ec5f7f61cc1eaf78fe3c748ceeff2400daf16af964fc5d2be44108a1abf0
+  -- cite: attestation/policy/policy.go:1952-2235 sha256:a2f0ea592f12cb70d696d2c3355700e0e308eb364b09df3ec964ca12061b5882
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard
@@ -457,7 +460,7 @@ def admissible (p : Policy) (o : Options) : Bool :=
 
 /-- Verdict over final step results (`policy.go`): every step has a
     surviving collection, every external passes, and SOMETHING was verified.
-    -- cite: attestation/policy/policy.go:743-762 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
+    -- cite: attestation/policy/policy.go:743-762 sha256:84a7dbf5546cac74352d8efc8f8e938012eee1d3c83bd1557759df0219a83bdc
     -/
 def verdictOn (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (F : State) : Bool :=

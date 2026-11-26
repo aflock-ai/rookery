@@ -99,7 +99,7 @@ func (p Policy) lazyWitnessEligible(vo *verifyOptions) bool {
 	// would hide the signers of the ones it never read.
 	return vo.lazyStepSatisfaction &&
 		!p.hasSubjectFrom() &&
-		!p.hasSignersFrom() &&
+		!p.hasLateExternal() &&
 		p.searchExpansionIsMonotone() &&
 		sourceHasCanonicalOrder(vo.verifiedSource)
 }

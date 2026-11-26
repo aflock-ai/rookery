@@ -1,8 +1,8 @@
 -- cite: attestation/policy/step.go:1241-1435 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
--- cite: attestation/policy/policy.go:1996-2156 sha256:4647478775ec04077d8336cf4d2b21d06b253664736a652bd3af9e3361fd7983
+-- cite: attestation/policy/policy.go:2011-2176 sha256:587a8db2a4ad107b9ac95120185f325ee8e9c874c25adde7590bfc6722b0f1a0
 -- cite: attestation/policy/policy.go:2111-2152 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:752-906 sha256:23035a6953d5fd5f4b49d446f3ee0ae9238b929f5cd111b81b98410700bf19d7
+-- cite: attestation/policy/policy.go:752-917 sha256:7a042d6bf2af120245582681199ca3578981e853cc19c139a749230dd36c5414
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1938-2215 sha256:fe67ec5f7f61cc1eaf78fe3c748ceeff2400daf16af964fc5d2be44108a1abf0
+-- cite: attestation/policy/policy.go:1952-2235 sha256:a2f0ea592f12cb70d696d2c3355700e0e308eb364b09df3ec964ca12061b5882
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
@@ -323,7 +323,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:752-906 sha256:23035a6953d5fd5f4b49d446f3ee0ae9238b929f5cd111b81b98410700bf19d7
+-- cite: attestation/policy/policy.go:752-917 sha256:7a042d6bf2af120245582681199ca3578981e853cc19c139a749230dd36c5414
 /-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
@@ -376,10 +376,10 @@ def verify (policyOk : Bool) (steps : List StepSummary) (exts : List ExtOutcome)
     -- cite: attestation/policy/regorefusal.go:32-44 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
     then .failed true                                                            -- policy.go
   else .accepted (steps.all StepSummary.analyze && exts.all extAnalyze &&
-      -- cite: attestation/policy/policy.go:743-762 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
+      -- cite: attestation/policy/policy.go:743-762 sha256:84a7dbf5546cac74352d8efc8f8e938012eee1d3c83bd1557759df0219a83bdc
       (!steps.isEmpty || exts.any extVerified))                                  -- policy.go
 
--- cite: attestation/policy/policy.go:743-762 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
+-- cite: attestation/policy/policy.go:743-762 sha256:84a7dbf5546cac74352d8efc8f8e938012eee1d3c83bd1557759df0219a83bdc
 /-- A completed passing verdict needs every step to analyze true, every
 external to analyze true, and at least one real obligation (no vacuous pass,
 GHSA-rgp5-33mp-jhfm, policy.go). -/
