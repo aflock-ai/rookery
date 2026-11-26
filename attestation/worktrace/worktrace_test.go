@@ -39,6 +39,14 @@ func mustLookup[T any](t *testing.T, name, field string, table map[string]T, key
 	return v
 }
 
+// fields are the model's input names (AgentProvenance.Gen.fields), in order.
+var fields = []string{
+	"sessionPresent", "sessionSigner", "custody", "tier", "promptNamesTicket", "named",
+	"snapshotPresent", "snapshotSigner", "snapshotLabel", "approvedByPerson", "assignedToAgent",
+	"workAuth", "veto", "minBasis", "minSnapshot", "minCapture", "requireBoundKey", "mode",
+	"hopVerified", "assignedByPerson",
+}
+
 var (
 	bools    = map[string]bool{"true": true, "false": false}
 	signers  = map[string]Signer{"agent": Agent, "node": Node, "platform": Platform, "human": Human}
@@ -102,20 +110,38 @@ func decode(t *testing.T, v vector) (Policy, Evidence, Outcome) {
 // TestConformance runs every model-generated vector against Decide.
 func TestConformance(t *testing.T) {
 	var doc struct {
-		Cases []vector `json:"cases"`
+		Base  vector `json:"base"`
+		Cases []struct {
+			Name   string `json:"name"`
+			Set    vector `json:"set"`
+			Expect string `json:"expect"`
+		} `json:"cases"`
 	}
 	if err := json.Unmarshal(vectorsJSON, &doc); err != nil {
 		t.Fatalf("parse vectors: %v", err)
+	}
+	if len(doc.Base) != len(fields) {
+		t.Fatalf("base has %d fields, the model has %d", len(doc.Base), len(fields))
 	}
 	// The model proves cases.length = 677 (AgentProvenance.Gen.cases_length).
 	if len(doc.Cases) != 677 {
 		t.Fatalf("got %d vectors, the model proves 677", len(doc.Cases))
 	}
 	seen := map[Outcome]int{}
-	for _, v := range doc.Cases {
+	for _, c := range doc.Cases {
+		v := vector{"name": c.Name, "expect": c.Expect}
+		for k, val := range doc.Base {
+			v[k] = val
+		}
+		for k, val := range c.Set {
+			if _, ok := doc.Base[k]; !ok {
+				t.Fatalf("%s sets %q, which the base does not name", c.Name, k)
+			}
+			v[k] = val
+		}
 		p, e, want := decode(t, v)
 		seen[want]++
-		t.Run(v["name"], func(t *testing.T) {
+		t.Run(c.Name, func(t *testing.T) {
 			if got := Decide(p, e); got != want {
 				t.Errorf("Decide = %s, model says %s", got, want)
 			}
