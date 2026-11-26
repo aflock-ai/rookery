@@ -20,8 +20,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -327,21 +325,9 @@ func readAndDigest(path string, ctx *attestation.AttestationContext) ([]byte, cr
 	if !ok {
 		return nil, nil, fmt.Errorf("structured-data: product %s not in context", path)
 	}
-	digestSet, err := cryptoutil.CalculateDigestSetFromFile(ctx.ResolvePath(path), ctx.Hashes())
+	bytesIn, digestSet, err := attestation.ReadVerifiedProduct(ctx.ResolvePath(path), product.Digest, ctx.Hashes())
 	if err != nil {
-		return nil, nil, fmt.Errorf("structured-data: re-digest %s: %w", path, err)
-	}
-	if !digestSet.Equal(product.Digest) {
-		return nil, nil, fmt.Errorf("structured-data: file %s digest mismatch — concurrent write?", path)
-	}
-	f, err := os.Open(ctx.ResolvePath(path)) //nolint:gosec // G304: path from attestation context products
-	if err != nil {
-		return nil, nil, fmt.Errorf("structured-data: open %s: %w", path, err)
-	}
-	defer func() { _ = f.Close() }()
-	bytesIn, err := io.ReadAll(f)
-	if err != nil {
-		return nil, nil, fmt.Errorf("structured-data: read %s: %w", path, err)
+		return nil, nil, fmt.Errorf("structured-data: %s: %w", path, err)
 	}
 	return bytesIn, digestSet, nil
 }

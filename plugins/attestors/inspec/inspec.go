@@ -19,8 +19,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -177,31 +175,9 @@ func isAcceptedMimeType(mime string) bool {
 
 func (a *Attestor) tryParseReport(ctx *attestation.AttestationContext, path string, product attestation.Product) (inspecReport, error) {
 	resolved := ctx.ResolvePath(path)
-	newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
+	reportBytes, _, err := attestation.ReadVerifiedProduct(resolved, product.Digest, ctx.Hashes())
 	if err != nil {
-		log.Debugf("(attestation/inspec) error calculating digest set from file %s: %v", path, err)
-		return inspecReport{}, err
-	}
-	if newDigestSet == nil {
-		log.Debugf("(attestation/inspec) nil digest set for file %s", path)
-		return inspecReport{}, fmt.Errorf("nil digest set for file %s", path)
-	}
-
-	if !newDigestSet.Equal(product.Digest) {
-		log.Debugf("(attestation/inspec) integrity error for %s: product digest does not match", path)
-		return inspecReport{}, fmt.Errorf("digest mismatch")
-	}
-
-	f, err := os.Open(resolved) //nolint:gosec // G304: path from attestation context products
-	if err != nil {
-		log.Debugf("(attestation/inspec) error opening file %s: %v", path, err)
-		return inspecReport{}, err
-	}
-	defer func() { _ = f.Close() }()
-
-	reportBytes, err := io.ReadAll(f)
-	if err != nil {
-		log.Debugf("(attestation/inspec) error reading file %s: %v", path, err)
+		log.Debugf("(attestation/inspec) refusing %s: %v", path, err)
 		return inspecReport{}, err
 	}
 

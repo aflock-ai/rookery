@@ -21,8 +21,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -340,25 +338,9 @@ func readVerifiedProduct(
 	path string,
 	p attestation.Product,
 ) (cryptoutil.DigestSet, []byte, bool) {
-	resolved := ctx.ResolvePath(path)
-	newDigest, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
+	body, newDigest, err := attestation.ReadVerifiedProduct(ctx.ResolvePath(path), p.Digest, ctx.Hashes())
 	if err != nil {
-		log.Debugf("(attestation/steampipe) digest %s: %v", path, err)
-		return nil, nil, false
-	}
-	if !newDigest.Equal(p.Digest) {
-		log.Debugf("(attestation/steampipe) digest mismatch for %s — concurrent write?", path)
-		return nil, nil, false
-	}
-	f, err := os.Open(resolved) //nolint:gosec // G304: path from attestation context products
-	if err != nil {
-		log.Debugf("(attestation/steampipe) open %s: %v", path, err)
-		return nil, nil, false
-	}
-	body, err := io.ReadAll(f)
-	_ = f.Close()
-	if err != nil {
-		log.Debugf("(attestation/steampipe) read %s: %v", path, err)
+		log.Debugf("(attestation/steampipe) refusing %s: %v", path, err)
 		return nil, nil, false
 	}
 	return newDigest, body, true
