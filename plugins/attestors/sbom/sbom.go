@@ -595,6 +595,24 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
+		// The document is signed under file:<path> with the digest the
+		// product attestor recorded, so the bytes read here must be those
+		// bytes. A product rewritten since would otherwise be signed as
+		// the content of a file whose digest says otherwise. The check
+		// runs only once the document is recognized as the SBOM to sign,
+		// so an unrelated JSON product that changed earlier in path order
+		// does not fail the run. A product recorded without a digest has
+		// nothing to compare.
+		if len(product.Digest) > 0 {
+			readDigest, err := cryptoutil.CalculateDigestSetFromBytes(sbomBytes, ctx.Hashes())
+			if err != nil {
+				return fmt.Errorf("sbom: digest %s: %w", path, err)
+			}
+			if !readDigest.Equal(product.Digest) {
+				return fmt.Errorf("sbom: product %s changed after the product attestor recorded it", path)
+			}
+		}
+
 		// Store the document as raw JSON — byte-preserving, avoids
 		// re-encoding normalization. Downstream verifiers see the input.
 		a.SBOMDocument = json.RawMessage(sbomBytes)
