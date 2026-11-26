@@ -61,7 +61,7 @@ func Doctor(h Host) []Check {
 	} else {
 		checks = append(checks, Check{"tpm", statusPass, "/dev/tpmrm0"})
 	}
-	return append(checks, tpmAccessCheck(h), ruleLoadedCheck(h), ruleScopedCheck(h), transientCheck(h), sameUIDViewCheck(h))
+	return append(checks, tpmAccessCheck(h), ruleLoadedCheck(h), ruleScopedCheck(h), transientCheck(h), sameUIDViewCheck(h), agentSetIDCheck(h))
 }
 
 // procViewWhy says why a cilockd whose /proc view is the key cannot answer
