@@ -54,6 +54,11 @@ const (
 	// their events outnumber the 65,536 userspace could hold.
 	nestedPidnsDefaultN = 20000
 	nestedPidnsParallel = 64
+	// nestedPidnsTraceBound is the inner trace's bound: above its 8.5-minute
+	// worst case on the matrix, under the kernel matrix pass's 15-minute
+	// TestTimeout (jade/internal/kernelmatrix/selection.go), so a trace that
+	// is really stuck still fails with its stacks before the pass is killed.
+	nestedPidnsTraceBound = 12 * time.Minute
 )
 
 type nestedPidnsProc struct {
@@ -265,6 +270,13 @@ func nestedPidnsInner(t *testing.T, out string) {
 	require.NoError(t, os.WriteFile(helper, []byte(nestedPidnsSilentForker), 0o644))
 	argv := []string{python, helper, strconv.Itoa(res.N), strconv.Itoa(nestedPidnsParallel), res.Probe}
 
+	// This trace is the matrix's longest: 20,000 traced processes took 5 to
+	// 8.5 minutes on 4 vCPU guests (#17172, #18266). The shared 5-minute
+	// bound (#22800) is for a stuck BPF link, not a long workload, and failed
+	// this run at exactly 300s on ubuntu2604 every night since it landed.
+	// This inner process traces nothing else, so raising the bound here
+	// moves no other test's.
+	ebpfTraceBound = nestedPidnsTraceBound
 	start := time.Now()
 	rc := runUnderEBPFRun(t, argv)
 	res.WallNs = time.Since(start).Nanoseconds()
@@ -330,3 +342,19 @@ while running:
     running -= 1
 os._exit(0)
 `
+
+// The inner trace's bound must cover the workload and still fire before the
+// kernel matrix pass's 15-minute TestTimeout.
+func TestNestedPidnsTraceBoundFitsTheWorkloadAndThePass(t *testing.T) {
+	const worstObserved = 8*time.Minute + 30*time.Second
+	const passTimeout = 15 * time.Minute
+	if nestedPidnsTraceBound <= worstObserved {
+		t.Errorf("nestedPidnsTraceBound %v does not cover the %v this trace took on 4 vCPU", nestedPidnsTraceBound, worstObserved)
+	}
+	if nestedPidnsTraceBound >= passTimeout {
+		t.Errorf("nestedPidnsTraceBound %v is not under the pass's %v TestTimeout, so a stuck trace would die without its stacks", nestedPidnsTraceBound, passTimeout)
+	}
+	if nestedPidnsTraceBound <= ebpfTraceBound {
+		t.Errorf("nestedPidnsTraceBound %v is not above the shared %v bound that failed this trace at 300s", nestedPidnsTraceBound, ebpfTraceBound)
+	}
+}
