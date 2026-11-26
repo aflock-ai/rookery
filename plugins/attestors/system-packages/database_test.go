@@ -17,6 +17,7 @@
 package systempackages
 
 import (
+	"bufio"
 	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,6 +60,16 @@ func TestDebianListsInstalledPackagesOnly(t *testing.T) {
 	ps, err := b.GatherPackages()
 	require.NoError(t, err)
 	require.Equal(t, []Package{{Name: "dash", Version: "0.5.12-2"}, {Name: "held", Version: "3.0"}, {Name: "reinst", Version: "4.0"}}, ps)
+}
+
+// A dpkg-query line past bufio.MaxScanTokenSize used to end the scan silently, so the attestation listed only the
+// packages before it as the whole installed set. The list is refused instead, as the rpm backend refuses it.
+func TestDebianRefusesAnUnscannableLine(t *testing.T) {
+	out := "ii \tdash\t0.5.12-2\nii \tlong\t" + strings.Repeat("9", 70*1024) + "\nii \tafter\t1.0\n"
+	b := &DebianBackend{execCommand: printing(out)}
+	ps, err := b.GatherPackages()
+	require.ErrorIs(t, err, bufio.ErrTooLong, "partial list %v returned as complete", ps)
+	require.Nil(t, ps)
 }
 
 // The query reads the very database the digest is of: dpkg-query is pinned to that admin directory, so an

@@ -119,5 +119,9 @@ func (b *DebianBackend) GatherPackages() ([]Package, error) {
 		}
 	}
 
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+
 	return packages, nil
 }
