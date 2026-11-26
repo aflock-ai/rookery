@@ -47,6 +47,9 @@ type Trust struct {
 	// precedence (the last assignment wins, extra- appends). It decides whether the queried store is this
 	// host's, and is not recorded.
 	storeSel string
+	// storeSet is true when some input assigned the store setting, even to nothing: it then replaces what
+	// NIX_REMOTE says, which is only the setting's default.
+	storeSet bool
 	// complete is true when every configuration input Nix would read was read in full. When it is not, the
 	// effective settings, the store selector included, cannot be known.
 	complete bool
@@ -386,7 +389,7 @@ func readTrust(lookup lookupFunc, defaultConfDir, wd string) (Trust, []string) {
 		c.applyEnv(env)
 	}
 
-	t := Trust{Sources: c.files, Lines: c.lines, Redirects: redirectsOf(lookup), storeSel: c.storeSel, complete: c.complete}
+	t := Trust{Sources: c.files, Lines: c.lines, Redirects: redirectsOf(lookup), storeSel: c.storeSel, storeSet: c.storeSet, complete: c.complete}
 	if t.Sources == nil {
 		t.Sources = []ConfFile{}
 	}

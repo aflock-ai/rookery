@@ -36,8 +36,9 @@ func TestSchemaAndDetector(t *testing.T) {
 	detectiontest.AssertPreGateFiresOnFile(t, Name, detectorYAML, "flake.lock")
 }
 
-// Every predicate the attestor can emit must validate against the schema it
-// publishes.
+// Mint failure: every predicate the attestor can emit must validate against
+// the schema it publishes. A field the encoder leaves out when empty must not
+// be required by the schema.
 //
 //nolint:misspell // Nix's own word
 func TestPredicatesValidateAgainstTheirOwnSchema(t *testing.T) {
@@ -48,21 +49,35 @@ func TestPredicatesValidateAgainstTheirOwnSchema(t *testing.T) {
 		testkit.AssertPredicateMatchesSchema(t, name, a.Schema(), b)
 	}
 
-	// No Nix at all: only the configuration is recorded.
+	// No Nix at all: only the flake lock and configuration are recorded.
+	work := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(work, "flake.lock"), []byte(`{"nodes":{"root":{}},"root":"root","version":7}`), 0o644))
 	a := New()
 	a.getenv = quietEnv(t, map[string]string{"NIX_REMOTE": "ssh://h.example.org"})
 	a.confDir = t.TempDir()
-	attest(t, a, t.TempDir())
-	check("configuration only", a)
+	a.nixStoreBin = func() (string, error) { return "", os.ErrNotExist }
+	attest(t, a, work)
+	check("no closure, daemon unknown", a)
 
-	// A flake lock, configuration lines, redactions and a gap.
-	work := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(work, "flake.lock"), []byte(`{"nodes":{"root":{}},"root":"root","version":7}`), 0o644))
-	b := New()
-	b.getenv = quietEnv(t, nil)
-	b.confDir = t.TempDir()
+	// A full record: closure, daemon settings, explicit empty list, redactions, sources.
+	f := newFakeStore(t)
+	root := f.obj("profile", "p")
+	f.reqs[root] = nil
+	f.claimTruth(root)
+	b := withStore(f, nil)
+	b.profileFlag = root
 	writeConf(t, filepath.Join(b.confDir, "nix.conf"), "substituters =\ntrusted-users = root @b\nextra-trusted-substituters = https://u:p@c.example.org?x=1\nrequire-sigs = true\n")
 	attest(t, b, work)
-	require.NotEmpty(t, b.Conf.Redactions)
-	check("with a flake lock and configuration", b)
+	require.NotEmpty(t, b.Conf.Sources)
+	require.NotEmpty(t, b.Conf.Redactions, "the optional redactions field is present in the record that is validated")
+	require.NotEmpty(t, b.ClosureDigest, "and so is the closure")
+	check("full", b)
+
+	// The conf alone, unset everything.
+	c := New()
+	c.getenv = quietEnv(t, nil)
+	c.confDir = t.TempDir()
+	c.nixStoreBin = func() (string, error) { return "", os.ErrNotExist }
+	attest(t, c, t.TempDir())
+	check("empty conf", c)
 }

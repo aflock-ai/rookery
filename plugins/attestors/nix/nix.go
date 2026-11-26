@@ -290,7 +290,11 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		// selector among them, are unknown: nothing is asked of a store that may not be this host's.
 		a.gap("the Nix configuration was not read completely, so no closure is claimed")
 	default:
-		a.readClosure(ctx, roots)
+		if why := a.storeUntied(); why != "" {
+			a.gap("%s", why)
+		} else {
+			a.readClosure(ctx, roots)
+		}
 	}
 
 	a.buildSubjects()

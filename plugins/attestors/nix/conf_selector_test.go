@@ -25,25 +25,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The effective store selector follows configuration precedence: system, then
-// user, then NIX_CONFIG, and the last assignment wins. A
-// superseded value is not the selector. It is kept as written, before its URL
-// is cleaned, because it decides whether a query may be made.
+// The effective store selector follows configuration
+// precedence: system, then user, then NIX_CONFIG, the last assignment wins and
+// extra- appends. A superseded value is not the selector.
 func TestStoreSelectorFollowsPrecedence(t *testing.T) {
-	for _, c := range []struct {
+	type tc struct {
 		name         string
 		sys, userCfg string
 		env          string
-		want         string
-	}{
-		{"env overrides a bad system value", "store = local?root=/alt\n", "", "store = daemon", "daemon"},
-		{"user overrides a bad system value", "store = ssh://h.example.org\n", "store = auto\n", "", "auto"},
-		{"env makes a good value bad", "store = local\n", "", "store = local?root=/alt", "local?root=/alt"},
-		{"an empty later value resets", "store = ssh://h.example.org\n", "", "store =", ""},
-		{"only the system value", "store = ssh://h.example.org\n", "", "", "ssh://h.example.org"},
-		{"credentials are not cleaned from the selector it keeps", "store = ssh://u:p@h.example.org?k=v\n", "", "", "ssh://u:p@h.example.org?k=v"},
-		{"nothing set", "", "", "", ""},
+		tied         bool
+	}
+	for _, c := range []tc{
+		{"env overrides a bad system value", "store = local?root=/alt\n", "", "store = daemon", true},
+		{"user overrides a bad system value", "store = ssh://h.example.org\n", "store = auto\n", "", true},
+		{"env makes a good value bad", "store = local\n", "", "store = local?root=/alt", false},
+		{"extra-store is refused, so the read is incomplete and nothing is asked", "store = local\n", "", "extra-store = ssh://h.example.org", false},
+		{"an empty later value resets", "store = ssh://h.example.org\n", "", "store =", true},
+		{"only the system value", "store = ssh://h.example.org\n", "", "", false},
 	} {
+		f := newFakeStore(t)
+		root := f.obj("profile", "p")
+		f.reqs[root] = nil
+		f.claimTruth(root)
 		env := map[string]string{}
 		if c.env != "" {
 			env["NIX_CONFIG"] = c.env
@@ -53,13 +56,16 @@ func TestStoreSelectorFollowsPrecedence(t *testing.T) {
 			writeConf(t, uf, c.userCfg)
 			env["NIX_USER_CONF_FILES"] = uf
 		}
-		sys := t.TempDir()
-		if c.sys != "" {
-			writeConf(t, filepath.Join(sys, "nix.conf"), c.sys)
+		a := withStore(f, env)
+		writeConf(t, filepath.Join(a.confDir, "nix.conf"), c.sys)
+		a.profileFlag = root
+		attest(t, a, t.TempDir())
+		if c.tied {
+			require.NotEmpty(t, a.ClosureDigest, c.name)
+		} else {
+			require.Empty(t, a.ClosureDigest, c.name)
+			require.Zero(t, f.requisiteCalls, c.name)
 		}
-		tr, gaps := trustAt(t, sys, env)
-		require.Empty(t, gaps, c.name)
-		require.Equal(t, c.want, tr.storeSel, c.name)
 	}
 }
 

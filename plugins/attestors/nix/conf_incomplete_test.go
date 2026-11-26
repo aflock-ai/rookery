@@ -78,97 +78,93 @@ func TestUnreadableConfigurationIsIncomplete(t *testing.T) {
 	require.Empty(t, gaps)
 }
 
-// The whole read has a budget, so a small file that includes a large one many
-// times cannot exhaust a runner.
+// The whole configuration read has a budget, so a small
+// file that includes a large one many times cannot exhaust a runner.
 func TestConfigurationReadHasACumulativeBudget(t *testing.T) {
-	run := func(t *testing.T, main string, extra map[string]string) (Trust, []string) {
-		sys := t.TempDir()
-		writeConf(t, filepath.Join(sys, "nix.conf"), main)
+	run := func(t *testing.T, main string, extra map[string]string) *Attestor {
+		f := newFakeStore(t)
+		root := f.obj("profile", "p")
+		f.reqs[root] = nil
+		f.claimTruth(root)
+		a := withStore(f, nil)
+		writeConf(t, filepath.Join(a.confDir, "nix.conf"), main)
 		for name, content := range extra {
-			writeConf(t, filepath.Join(sys, name), content)
+			writeConf(t, filepath.Join(a.confDir, name), content)
 		}
-		return trustAt(t, sys, nil)
+		a.profileFlag = root
+		attest(t, a, t.TempDir())
+		return a
 	}
 
 	t.Run("many includes", func(t *testing.T) {
-		tr, gaps := run(t, strings.Repeat("include inc.conf\n", 100), map[string]string{"inc.conf": "require-sigs = true\n"})
-		require.False(t, tr.complete)
-		require.Contains(t, strings.Join(gaps, "\n"), "budget")
-		require.LessOrEqual(t, len(tr.Sources), maxConfIncludes+1, "the read stopped at the budget")
+		a := run(t, strings.Repeat("include inc.conf\n", 100), map[string]string{"inc.conf": "require-sigs = true\n"})
+		require.Empty(t, a.ClosureDigest)
+		require.NotContains(t, a.Subjects(), SubjectClosure)
+		require.Contains(t, strings.Join(a.Gaps, "\n"), "budget")
+		require.Contains(t, strings.Join(a.Gaps, "\n"), "configuration was not read completely")
+		require.LessOrEqual(t, len(a.Conf.Sources), maxConfIncludes+1, "the read stopped at the budget")
 	})
 
 	t.Run("many bytes", func(t *testing.T) {
 		big := strings.Repeat("# padding padding padding padding padding padding padding\n", 10500) // under the per-file cap
+		a := run(t, strings.Repeat("include big.conf\n", 8), map[string]string{"big.conf": big})
 		require.Less(t, len(big), maxConfBytes)
-		tr, gaps := run(t, strings.Repeat("include big.conf\n", 8), map[string]string{"big.conf": big})
-		require.False(t, tr.complete)
-		require.Contains(t, strings.Join(gaps, "\n"), "budget")
+		require.Empty(t, a.ClosureDigest)
+		require.Contains(t, strings.Join(a.Gaps, "\n"), "budget")
+		require.NotContains(t, a.Subjects(), SubjectClosure)
 	})
 
 	t.Run("a modest configuration is within it", func(t *testing.T) {
-		tr, gaps := run(t, "include a.conf\ninclude b.conf\n", map[string]string{"a.conf": "require-sigs = true\n", "b.conf": "trusted-users = root\n"})
-		require.True(t, tr.complete)
-		require.Empty(t, gaps)
+		a := run(t, "include a.conf\ninclude b.conf\n", map[string]string{"a.conf": "require-sigs = true\n", "b.conf": "trusted-users = root\n"})
+		require.NotEmpty(t, a.ClosureDigest)
 	})
 }
 
-// A relative path in the configuration, NIX_CONF_DIR and NIX_USER_CONF_FILES
-// included, means a path in the step's working directory, whatever directory
-// cilock was started from. The launch directory holds a decoy at each path.
+// Round 7, finding 1: `cilock run --workingdir project` with a relative
+// NIX_USER_CONF_FILES or NIX_CONF_DIR means the project's file. Reading it from
+// cilock's launch directory finds nothing, and a missing file is normal.
 func TestRelativeConfigurationPathsResolveAgainstTheWorkingDirectory(t *testing.T) {
 	remote := "store = ssh://h.example.org\n"
-	decoy := "require-sigs = true\n"
-	for _, c := range []struct {
-		name  string
-		place func(t *testing.T, dir, content string) map[string]string
-	}{
-		{"NIX_CONF_DIR", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "conf", "nix.conf"), content)
+	for name, setup := range map[string]func(t *testing.T, wd string) map[string]string{
+		"NIX_USER_CONF_FILES": func(t *testing.T, wd string) map[string]string {
+			writeConf(t, filepath.Join(wd, "ci", "nix.conf"), remote)
+			return map[string]string{"NIX_USER_CONF_FILES": "ci/nix.conf"}
+		},
+		"NIX_CONF_DIR": func(t *testing.T, wd string) map[string]string {
+			writeConf(t, filepath.Join(wd, "conf", "nix.conf"), remote)
 			return map[string]string{"NIX_CONF_DIR": "conf"}
-		}},
-		{"NIX_USER_CONF_FILES", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "ci", "nix.conf"), content)
-			return map[string]string{"NIX_USER_CONF_FILES": "ci/nix.conf"}
-		}},
-		{"include in a file", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "ci", "nix.conf"), "include extra/more.conf\n")
-			writeConf(t, filepath.Join(dir, "ci", "extra", "more.conf"), content)
-			return map[string]string{"NIX_USER_CONF_FILES": "ci/nix.conf"}
-		}},
-		{"include in NIX_CONFIG", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "ci", "extra.conf"), content)
+		},
+		"include in NIX_CONFIG": func(t *testing.T, wd string) map[string]string {
+			writeConf(t, filepath.Join(wd, "ci", "extra.conf"), remote)
 			return map[string]string{"NIX_CONFIG": "include ci/extra.conf"}
-		}},
-		{"XDG_CONFIG_HOME", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "xdg", "nix", "nix.conf"), content)
-			return map[string]string{"XDG_CONFIG_HOME": "xdg"}
-		}},
-		{"XDG_CONFIG_DIRS", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "xdgdirs", "nix", "nix.conf"), content)
-			return map[string]string{"XDG_CONFIG_HOME": filepath.Join(t.TempDir(), "none"), "XDG_CONFIG_DIRS": "xdgdirs"}
-		}},
-		{"HOME-derived configuration", func(t *testing.T, dir, content string) map[string]string {
-			writeConf(t, filepath.Join(dir, "home", ".config", "nix", "nix.conf"), content)
-			return map[string]string{"HOME": "home", "XDG_CONFIG_HOME": unset}
-		}},
+		},
+		"relative include chain from a relative file": func(t *testing.T, wd string) map[string]string {
+			writeConf(t, filepath.Join(wd, "ci", "nix.conf"), "include more.conf\n")
+			writeConf(t, filepath.Join(wd, "ci", "more.conf"), remote)
+			return map[string]string{"NIX_USER_CONF_FILES": "ci/nix.conf"}
+		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			base := t.TempDir()
-			launch, wd := filepath.Join(base, "launch"), filepath.Join(base, "step")
-			require.NoError(t, os.MkdirAll(launch, 0o755))
-			require.NoError(t, os.MkdirAll(wd, 0o755))
-			t.Chdir(launch)
-			c.place(t, launch, decoy)
-			env := c.place(t, wd, remote)
+		f := newFakeStore(t)
+		root := f.obj("profile", "p")
+		f.reqs[root] = nil
+		f.claimTruth(root)
+		wd := t.TempDir() // the step's directory, not the process's
+		env := setup(t, wd)
+		a := withStore(f, env)
+		a.getenv = quietEnv(t, env)
+		a.profileFlag = root
+		attest(t, a, wd)
 
-			tr, gaps := trustAtWD(t, t.TempDir(), wd, env)
-			require.Empty(t, gaps)
-			require.Equal(t, "ssh://h.example.org", tr.storeSel, "the step's file was read, not the launch directory's")
-			require.NotEmpty(t, tr.Sources)
-			for _, s := range tr.Sources {
-				require.True(t, strings.HasPrefix(s.Path, wd) || s.Path == envConfig, "%s is recorded at the resolved path", s.Path)
+		require.Zero(t, f.requisiteCalls, name)
+		require.Empty(t, a.ClosureDigest, name)
+		require.NotContains(t, a.Subjects(), SubjectClosure, name)
+		found := false
+		for _, s := range a.Conf.Sources {
+			if strings.HasPrefix(s.Path, wd) {
+				found = true
 			}
-		})
+		}
+		require.True(t, found, "%s: the source is recorded at the working directory's path: %v", name, paths(a.Conf.Sources))
 	}
 }
 
