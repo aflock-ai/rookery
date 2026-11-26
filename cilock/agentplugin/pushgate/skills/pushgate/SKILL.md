@@ -64,9 +64,10 @@ cilock is older than this skill. Tell the human; do not improvise a substitute.
      exit, not cilock's, so a failed step looks like success; use
      `set -o pipefail` or no pipe. A step whose command fails is still signed
      and uploaded, and the gate refuses it.
-   - cilock has no `nix` attestor yet (`cilock attestors list` has no `nix`
-     row). If a refusal or policy asks for `nix` evidence, stop and tell your
-     human. [references/nix.md](references/nix.md) describes the planned wiring.
+   - If a refusal or policy asks for `nix` evidence, see
+     [references/nix.md](references/nix.md). A cilock whose
+     `cilock attestors list` has no `nix` row is too old to record it: stop and
+     tell your human.
    - `command exit: 127` (or 126; `command exit 127` in the one-line CI summary) means the shell could not run the command:
      the tool or the project's dependencies are not installed. Fix that
      before recording the step again.

@@ -78,6 +78,7 @@ var (
 		"github.com/aflock-ai/rookery/plugins/attestors/link",
 		"github.com/aflock-ai/rookery/plugins/attestors/lockfiles",
 		"github.com/aflock-ai/rookery/plugins/attestors/maven",
+		"github.com/aflock-ai/rookery/plugins/attestors/nix",
 		"github.com/aflock-ai/rookery/plugins/attestors/oci",
 		"github.com/aflock-ai/rookery/plugins/attestors/omnitrail",
 		"github.com/aflock-ai/rookery/plugins/attestors/oscap",

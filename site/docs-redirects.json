@@ -43,6 +43,7 @@
   "/attestors/maven": "/docs/cilock/attestors/maven",
   "/attestors/network-flows": "/docs/cilock/attestors/network-flows",
   "/attestors/oci": "/docs/cilock/attestors/oci",
+  "/attestors/nix": "/docs/cilock/attestors/nix",
   "/attestors/omnitrail": "/docs/cilock/attestors/omnitrail",
   "/attestors/oscap": "/docs/cilock/attestors/oscap",
   "/attestors/pip-install": "/docs/cilock/attestors/pip-install",

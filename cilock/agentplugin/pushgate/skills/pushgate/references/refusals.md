@@ -49,8 +49,8 @@ everything after `pushgate-challenge: ` on that line and parse it as JSON.
   [the nix wiring](nix.md), and push the same commit. If the lock itself must
   change, that is a new commit, and approving the new closure is the policy
   owner's act. If you cannot bring the host to the lock, stop and tell your
-  human which paths differ (`--attestor-nix-full-closure` lists them). Do not
-  edit `flake.lock` to match the host, switch to a profile because its closure
+  human which paths differ (the `closure` list in the `nix` evidence names
+  them). Do not edit `flake.lock` to match the host, switch to a profile because its closure
   passes, override inputs or run `--impure` to steer the result, remove `nix`
   from the attestor list, or reuse another machine's evidence. Each of those
   makes the rule pass without making the claim true.

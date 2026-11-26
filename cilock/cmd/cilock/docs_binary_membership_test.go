@@ -127,9 +127,7 @@ var membershipRules = []membershipRule{
 // not in the default binary and are not yet claimed to be, so the "every attestor" rule does not
 // count them as missing. An entry is removed in the change that imports the attestor from main.go;
 // TestStagedAttestorsAreNotLinked fails while one is still listed after that.
-var stagedAttestors = map[string]string{
-	"nix": "staged, not linked until the registration change",
-}
+var stagedAttestors = map[string]string{}
 
 // linkedPlugins reads what the release links: main.go's blank imports of
 // rookery attestor and signer plugins. An attestor directory main.go does not
@@ -248,5 +246,17 @@ func TestStagedAttestorsAreNotLinked(t *testing.T) {
 		if _, linked := attestation.FactoryByName(name); linked {
 			t.Errorf("%s registers in this binary but is still listed as %q; remove it from stagedAttestors", name, why)
 		}
+	}
+}
+
+// nix was staged until it was linked; it is linked now, so the exception for it is gone and the
+// docs' "every attestor" claims are held to it like any other.
+func TestNixIsLinkedAndNoLongerStaged(t *testing.T) {
+	if _, staged := stagedAttestors["nix"]; staged {
+		t.Fatal("nix is still listed in stagedAttestors")
+	}
+	l := linkedPlugins(t)
+	if !l.attestors["nix"] {
+		t.Fatal("nix is not linked by the default binary")
 	}
 }

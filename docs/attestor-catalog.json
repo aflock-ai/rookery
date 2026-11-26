@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 167,
+  "attestor_count": 168,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -785,6 +785,57 @@
             },
             {
               "file_exists": "pom.xml"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "nix",
+      "predicate_type": "https://aflock.ai/attestations/nix/v0.1",
+      "run_type": "prematerial",
+      "category": [
+        "build"
+      ],
+      "tier": "extended",
+      "upstream": {
+        "name": "Nix",
+        "source": "https://nixos.org/",
+        "license": "LGPL-2.1-or-later",
+        "vendor": "The Nix contributors"
+      },
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "nix:closure",
+          "description": "one subject, nix:closure, digested by closureDigest: the sha256 of every closure path and its recomputed narHash, sorted by path. Absent when any path could not be hashed.",
+          "digest_algs": [
+            "sha256"
+          ]
+        },
+        {
+          "prefix": "nix:flake-lock",
+          "description": "one subject, nix:flake-lock, digested by the sha256 of the working directory's flake.lock bytes. Absent when there is no flake.lock.",
+          "digest_algs": [
+            "sha256"
+          ]
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "pre": "any_of(env_set:IN_NIX_SHELL, env_set:NIX_PROFILES, file_exists:flake.lock)"
+      },
+      "detection": {
+        "pre": {
+          "any_of": [
+            {
+              "env_set": "IN_NIX_SHELL"
+            },
+            {
+              "env_set": "NIX_PROFILES"
+            },
+            {
+              "file_exists": "flake.lock"
             }
           ]
         }

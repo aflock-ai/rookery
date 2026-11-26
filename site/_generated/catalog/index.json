@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools list, tools show <name> and tools test-plan (--format json)",
-  "count": 170,
-  "withDoc": 73,
+  "count": 171,
+  "withDoc": 74,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -1511,6 +1511,19 @@
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/network-flows/v0.2",
       "runType": "postproduct",
+      "hasDoc": true
+    },
+    {
+      "name": "nix",
+      "source": "attestor-backed",
+      "categories": [
+        "build"
+      ],
+      "primaryCategory": "build",
+      "description": "The cilock nix attestor records the Nix profile a step ran with, every store path in its closure with the narHash recomputed from the bytes beside the database's claim, the flake.lock sha256 and the nix.conf trust settings.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/nix/v0.1",
+      "runType": "prematerial",
       "hasDoc": true
     },
     {

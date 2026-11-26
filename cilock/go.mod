@@ -106,6 +106,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/network-flows => ../plugi
 
 replace github.com/aflock-ai/rookery/plugins/attestors/oci => ../plugins/attestors/oci
 
+replace github.com/aflock-ai/rookery/plugins/attestors/nix => ../plugins/attestors/nix
+
 replace github.com/aflock-ai/rookery/plugins/attestors/omnitrail => ../plugins/attestors/omnitrail
 
 replace github.com/aflock-ai/rookery/plugins/attestors/oscap => ../plugins/attestors/oscap
@@ -231,6 +233,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/material v0.1.0
 	github.com/aflock-ai/rookery/plugins/attestors/maven v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/network-flows v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/nix v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/oci v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/omnitrail v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/oscap v0.0.0-00010101000000-000000000000

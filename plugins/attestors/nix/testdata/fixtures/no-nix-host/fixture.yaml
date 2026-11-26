@@ -1,0 +1,30 @@
+schema_version: "0.1"
+attestor: nix
+description: >-
+  A repository with a flake.lock, run on a host with no Nix: PATH, HOME and
+  every Nix variable point at nothing, so there is no nix-store. The attestor
+  signs the flake.lock facts and a gap that says why there is no closure, and
+  emits only the nix:flake-lock subject. NO EXTERNAL TOOL: the committed
+  flake.lock IS the artifact. The closure side (NAR serialization and hashing)
+  is proven against a hand-derived archive in nar_test.go, and the attestor
+  against a scripted nix-store in nix_test.go and tool_unix_test.go. A
+  recording of a real Nix host under cilock is the next fixture to add.
+setup:
+  mode: env
+  env:
+    PATH: /nonexistent-nix-fixture
+    HOME: /nonexistent-nix-fixture
+    NIX_PROFILES: /nonexistent-nix-fixture/profile
+    NIX_CONF_DIR: /nonexistent-nix-fixture
+    NIX_USER_CONF_FILES: /nonexistent-nix-fixture/nix.conf
+    NIX_CONFIG: ""
+    XDG_CONFIG_DIRS: /nonexistent-nix-fixture
+  workdir:
+    - flake.lock
+expect:
+  predicate_type: https://aflock.ai/attestations/nix/v0.1
+  run_type: prematerial
+  subjects:
+    match: exact
+    keys:
+      - "nix:flake-lock"

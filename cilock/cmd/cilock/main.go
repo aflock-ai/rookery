@@ -62,6 +62,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/material"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/maven"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/network-flows"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/nix"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/oci"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/omnitrail"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/oscap"
