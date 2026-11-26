@@ -143,8 +143,9 @@ type Attestor struct {
 	// Predicate ends up in the signed DSSE statement.
 	Predicate Predicate `json:"predicate"`
 	// TimeVerified is v0.2's (TypeV02): the collection time, RFC 3339 in UTC to the second, beside the predicate
-	// so it is the statement's predicate.timeVerified. Empty, and so absent, in v0.1.
-	TimeVerified string `json:"timeVerified,omitempty"`
+	// so it is the statement's predicate.timeVerified. Empty, and so absent, in v0.1. Schema() pins the one
+	// spelling Attest signs (date-time, UTC, whole seconds), so a schema-checked consumer refuses any other.
+	TimeVerified string `json:"timeVerified,omitempty" jsonschema:"format=date-time,pattern=^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"`
 
 	// Configuration set by recipes via the registry ConfigOption system.
 	dataFile      string
