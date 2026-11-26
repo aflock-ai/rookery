@@ -34,13 +34,19 @@ const (
 	Verified
 )
 
+// valid reports whether l is one of the three labels. Decide refuses a value
+// outside them rather than ordering it: Label(99) is not "more than verified".
+func (l Label) valid() bool { return l >= Declared && l <= Verified }
+
 // Signer is who signed an envelope. A Node key signs launch receipts and
 // egress records, never a session. Human means a person through the AAL2
-// ceremony.
+// ceremony. The zero value is unknown, and an unknown signer signs nothing
+// that counts: an omitted signer must never read as Agent.
 type Signer int
 
 const (
-	Agent Signer = iota
+	SignerUnknown Signer = iota
+	Agent
 	Node
 	Platform
 	Human
@@ -104,6 +110,8 @@ const (
 	Assignment
 )
 
+func (b Basis) valid() bool { return b >= Claim && b <= Assignment }
+
 // Session is one agent session's capture.
 type Session struct {
 	Signer            Signer
@@ -145,6 +153,10 @@ type Evidence struct {
 	Snapshot *Snapshot
 	WorkAuth *Signer // signer of a work authorization, if one exists
 	Veto     bool    // a non-author scope review vetoed the change
+	// AuthAcksVeto: the work authorization names this change's current veto
+	// (D-13). The caller matches the veto id; an acknowledgement of an earlier
+	// veto is false here.
+	AuthAcksVeto bool
 }
 
 // Mode is what a repository does with a change that doesn't trace.
@@ -209,6 +221,12 @@ func Supported(e Evidence) Basis {
 	return Claim
 }
 
+// policyValid reports whether every minimum is a value the rule knows. An
+// out-of-range minimum refuses instead of comparing.
+func policyValid(p Policy) bool {
+	return p.MinBasis.valid() && p.MinSnapshot.valid() && p.MinCapture.valid()
+}
+
 func sessionOK(p Policy, e Evidence) bool {
 	s := e.Session
 	if s == nil || s.Signer != Agent || s.CaptureLabel() < p.MinCapture {
@@ -219,21 +237,27 @@ func sessionOK(p Policy, e Evidence) bool {
 
 func snapshotOK(p Policy, e Evidence) bool {
 	s := platformSnapshot(e)
-	return s != nil && s.Label >= p.MinSnapshot && s.ApprovedByPerson
+	return s != nil && s.Label.valid() && s.Label >= p.MinSnapshot && s.ApprovedByPerson
 }
 
 // Traced reports whether the change traces to an approved ticket at the
 // policy's minimums.
 func Traced(p Policy, e Evidence) bool {
-	return e.Named && sessionOK(p, e) && snapshotOK(p, e) && Supported(e) >= p.MinBasis
+	return policyValid(p) && e.Named && sessionOK(p, e) && snapshotOK(p, e) && Supported(e) >= p.MinBasis
 }
 
 // Authorized reports the ticketless way out: a person's work authorization.
 func Authorized(e Evidence) bool { return e.WorkAuth != nil && *e.WorkAuth == Human }
 
-// Decide returns the work-trace verdict for one change.
+// Decide returns the work-trace verdict for one change. A person's
+// authorization passes over a veto only when it names that veto (D-13).
 func Decide(p Policy, e Evidence) Outcome {
-	if (Traced(p, e) && !e.Veto) || Authorized(e) {
+	// A policy the rule cannot read is not evaluated at all, and no evidence,
+	// a person's authorization included, passes it.
+	if !policyValid(p) || (p.Mode != Warn && p.Mode != Block) {
+		return OutcomeBlock
+	}
+	if (Traced(p, e) && !e.Veto) || (Authorized(e) && (!e.Veto || e.AuthAcksVeto)) {
 		return Pass
 	}
 	if p.Mode == Block {

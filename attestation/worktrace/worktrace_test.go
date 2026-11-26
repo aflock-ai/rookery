@@ -39,17 +39,9 @@ func mustLookup[T any](t *testing.T, name, field string, table map[string]T, key
 	return v
 }
 
-// fields are the model's input names (AgentProvenance.Gen.fields), in order.
-var fields = []string{
-	"sessionPresent", "sessionSigner", "custody", "tier", "promptNamesTicket", "named",
-	"snapshotPresent", "snapshotSigner", "snapshotLabel", "approvedByPerson", "assignedToAgent",
-	"workAuth", "veto", "minBasis", "minSnapshot", "minCapture", "requireBoundKey", "mode",
-	"hopVerified", "assignedByPerson",
-}
-
 var (
 	bools    = map[string]bool{"true": true, "false": false}
-	signers  = map[string]Signer{"agent": Agent, "node": Node, "platform": Platform, "human": Human}
+	signers  = map[string]Signer{"agent": Agent, "node": Node, "platform": Platform, "human": Human, "unknown": SignerUnknown}
 	custody  = map[string]Custody{"secure_enclave": SecureEnclave, "tpm": TPM, "workload": Workload, "bearer": Bearer}
 	tiers    = map[string]Tier{"mcp": MCP, "vendor_api": VendorAPI, "launcher": Launcher, "harness": Harness, "proxy": Proxy, "remote_node": RemoteNode}
 	labels   = map[string]Label{"declared": Declared, "observed": Observed, "verified": Verified}
@@ -97,6 +89,7 @@ func decode(t *testing.T, v vector) (Policy, Evidence, Outcome) {
 		e.WorkAuth = &s
 	}
 	e.Veto = mustLookup(t, name, "veto", bools, get("veto"))
+	e.AuthAcksVeto = mustLookup(t, name, "authAcksVeto", bools, get("authAcksVeto"))
 	p := Policy{
 		MinBasis:        mustLookup(t, name, "minBasis", bases, get("minBasis")),
 		MinSnapshot:     mustLookup(t, name, "minSnapshot", labels, get("minSnapshot")),
@@ -120,12 +113,12 @@ func TestConformance(t *testing.T) {
 	if err := json.Unmarshal(vectorsJSON, &doc); err != nil {
 		t.Fatalf("parse vectors: %v", err)
 	}
-	if len(doc.Base) != len(fields) {
-		t.Fatalf("base has %d fields, the model has %d", len(doc.Base), len(fields))
+	if len(doc.Base) != 21 {
+		t.Fatalf("base has %d fields, the model has 21", len(doc.Base))
 	}
-	// The model proves cases.length = 677 (AgentProvenance.Gen.cases_length).
-	if len(doc.Cases) != 677 {
-		t.Fatalf("got %d vectors, the model proves 677", len(doc.Cases))
+	// The model proves cases.length = 828 (AgentProvenance.Gen.cases_length).
+	if len(doc.Cases) != 828 {
+		t.Fatalf("got %d vectors, the model proves 828", len(doc.Cases))
 	}
 	seen := map[Outcome]int{}
 	for _, c := range doc.Cases {
@@ -169,5 +162,40 @@ func TestUnknownFailsClosed(t *testing.T) {
 	e := Evidence{Session: &Session{Signer: Agent, Tier: Harness}, Named: true, Snapshot: snap}
 	if got := Decide(p, e); got != OutcomeBlock {
 		t.Errorf("a session with unknown custody under RequireBoundKey: Decide = %s, want block", got)
+	}
+
+	// A passing baseline, then each zero or out-of-range value on its own.
+	good := Evidence{Session: &Session{Signer: Agent, Custody: SecureEnclave, Tier: Harness, PromptNamesTicket: true},
+		Named: true, Snapshot: snap}
+	if got := Decide(p, good); got != Pass {
+		t.Fatalf("baseline: Decide = %s, want pass", got)
+	}
+	omitted := good
+	omitted.Session = &Session{Custody: SecureEnclave, Tier: Harness, PromptNamesTicket: true}
+	if got := Decide(p, omitted); got != OutcomeBlock {
+		t.Errorf("a session with no signer set: Decide = %s, want block", got)
+	}
+	badLabel := good
+	badLabel.Snapshot = &Snapshot{Signer: Platform, Label: Label(99), ApprovedByPerson: true}
+	if got := Decide(p, badLabel); got != OutcomeBlock {
+		t.Errorf("a snapshot labelled Label(99): Decide = %s, want block", got)
+	}
+	for name, bad := range map[string]Policy{
+		"MinSnapshot=99": {MinBasis: Claim, MinSnapshot: Label(99), MinCapture: Observed, Mode: Block},
+		"MinSnapshot=-1": {MinBasis: Claim, MinSnapshot: Label(-1), MinCapture: Observed, Mode: Block},
+		"MinCapture=-1":  {MinBasis: Claim, MinSnapshot: Verified, MinCapture: Label(-1), Mode: Block},
+		"MinBasis=7":     {MinBasis: Basis(7), MinSnapshot: Verified, MinCapture: Observed, Mode: Block},
+		"MinBasis=-1":    {MinBasis: Basis(-1), MinSnapshot: Verified, MinCapture: Observed, Mode: Block},
+		"Mode=5":         {MinBasis: Claim, MinSnapshot: Verified, MinCapture: Observed, Mode: Mode(5)},
+	} {
+		if got := Decide(bad, good); got != OutcomeBlock {
+			t.Errorf("policy %s: Decide = %s, want block", name, got)
+		}
+		// Not even a person's authorization passes a policy the rule cannot read.
+		human := Human
+		authorized := Evidence{WorkAuth: &human}
+		if got := Decide(bad, authorized); got != OutcomeBlock {
+			t.Errorf("policy %s with a human authorization: Decide = %s, want block", name, got)
+		}
 	}
 }
