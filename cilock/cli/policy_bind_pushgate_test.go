@@ -17,6 +17,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestBindPushgateOpensTheExactReviewAndChangesNothing(t *testing.T) {
 	stubPushgateDiscovery(t, "https://pushgate.dev", nil)
 	opened := stubReviewOpener(t)
 	var out bytes.Buffer
-	err := runBindPushgate(&out, bindPushgateOpts{release: bindTestRelease, repo: "github.com/testifysec/judge",
+	err := runBindPushgate(context.Background(), &out, bindPushgateOpts{release: bindTestRelease, repo: "github.com/testifysec/judge",
 		mode: "warn", reason: "one-day side by side", platformURL: "https://platform.testifysec.com"})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +85,7 @@ func TestBindPushgateRefusesInexactInput(t *testing.T) {
 	for name, mut := range cases {
 		o := good
 		mut(&o)
-		if err := runBindPushgate(&bytes.Buffer{}, o); err == nil {
+		if err := runBindPushgate(context.Background(), &bytes.Buffer{}, o); err == nil {
 			t.Errorf("%s: accepted %+v", name, o)
 		}
 	}
@@ -96,7 +97,7 @@ func TestBindPushgateRefusesInexactInput(t *testing.T) {
 func TestBindPushgateNeedsAnAdvertisedOrigin(t *testing.T) {
 	stubPushgateDiscovery(t, "", nil)
 	opened := stubReviewOpener(t)
-	err := runBindPushgate(&bytes.Buffer{}, bindPushgateOpts{release: bindTestRelease, repo: "github.com/testifysec/judge",
+	err := runBindPushgate(context.Background(), &bytes.Buffer{}, bindPushgateOpts{release: bindTestRelease, repo: "github.com/testifysec/judge",
 		mode: "warn", platformURL: "https://platform.testifysec.com"})
 	if err == nil || len(*opened) != 0 {
 		t.Fatalf("with no advertised Pushgate it must refuse and open nothing; err=%v opened=%v", err, *opened)

@@ -193,7 +193,7 @@
   },
   "policy bind pushgate": {
     "class": "deferred",
-    "reason": "opens a browser for a platform review (cli/policy_bind_pushgate.go:52)"
+    "reason": "opens a browser for a platform review (cli/policy_bind_pushgate.go:55)"
   },
   "policy bindings pushgate": {
     "class": "deferred",

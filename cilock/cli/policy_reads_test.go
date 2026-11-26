@@ -197,7 +197,7 @@ func TestPolicyBindingsPushgate_EmptyNamesWhatItCannotSee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "No platform policy bindings") || !strings.Contains(out, "not readable with a cilock session") {
+	if !strings.Contains(out, "No platform policy bindings") || !strings.Contains(out, "could not be read") {
 		t.Fatalf("output:\n%s", out)
 	}
 }

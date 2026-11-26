@@ -19,12 +19,14 @@ package cli
 // queries on the same session `policy bind` uses.
 //
 // What they cannot see, and say so: a publish still waiting for its human's
-// approval is not a release yet (the platform lists no pending approvals), and
-// a repository assignment made on Pushgate's Gates page lives in the Pushgate
-// edge, which no cilock credential may read
-// (docs/design/pushgate-agent-assignment-readback.md, "Decisions").
+// approval is not a release yet (the platform lists no pending approvals). A
+// repository assignment made on Pushgate's Gates page lives in the Pushgate
+// edge; `bindings pushgate` reads it there with the person's own login
+// (docs/design/planned/pushgate-cli-assignment-readback.md §3) and says so when
+// the gate cannot answer.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -58,7 +60,7 @@ const (
 
 const pendingApprovalNote = "A publish still waiting for its approval is not listed: it becomes a release only when a person approves it."
 
-const edgeAssignmentNote = "Assignments made on Pushgate's Gates page are stored by Pushgate and are not readable with a cilock session; confirm those on the page."
+const edgeAssignmentNote = "Pushgate's own assignment for this repository could not be read (%s); confirm it on the Gates page."
 
 func releaseStatus(provenance string) string {
 	if strings.HasPrefix(provenance, "approval:") || strings.HasPrefix(provenance, "ceremony:") {
@@ -218,7 +220,9 @@ A binding no person activated is not enforced at the gate. An activated one is
 enforced while it still names what was activated; that last check is the
 platform's and is not shown here.
 
-` + edgeAssignmentNote,
+Then Pushgate's own assignment of the repository, read from the gate with
+your cilock login: each release with its mode, the presets with theirs, and the
+generation. If the gate cannot answer, it says why.`,
 		Example:       `  cilock policy bindings pushgate --repo github.com/testifysec/judge`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -235,10 +239,11 @@ platform's and is not shown here.
 			if err != nil {
 				return err
 			}
+			edge := readEdgeAssignment(cmdContext(cmd), sess, repo)
 			if asJSON {
-				return writeRepositoryBindingsJSON(cmd.OutOrStdout(), repo, rows, total)
+				return writeRepositoryBindingsJSON(cmd.OutOrStdout(), repo, rows, total, edge)
 			}
-			writeRepositoryBindingsText(cmd.OutOrStdout(), repo, rows, total)
+			writeRepositoryBindingsText(cmd.OutOrStdout(), repo, rows, total, edge)
 			return nil
 		},
 	}
@@ -270,9 +275,22 @@ type repositoryBindingsJSON struct {
 	Total      int                     `json:"total"`
 	Truncated  bool                    `json:"truncated"`
 	Bindings   []repositoryBindingJSON `json:"bindings"`
-	// EdgeAssignmentsRead is always false: Pushgate's own repository
-	// assignments are not readable with this credential.
-	EdgeAssignmentsRead bool `json:"edge_assignments_read"`
+	// EdgeAssignmentsRead is true when the gate answered; EdgeAssignment is
+	// then its answer, and EdgeAssignmentError says why it is absent.
+	EdgeAssignmentsRead bool            `json:"edge_assignments_read"`
+	EdgeAssignment      *gateAssignment `json:"edge_assignment,omitempty"`
+	EdgeAssignmentError string          `json:"edge_assignment_error,omitempty"`
+}
+
+// edgeRead is the gate's answer for one repository, or why there is none.
+type edgeRead struct {
+	assignment *gateAssignment
+	err        error
+}
+
+func readEdgeAssignment(ctx context.Context, sess *policySession, repo string) edgeRead {
+	a, err := readGateAssignment(ctx, sess.platformURL, repo, sess.cred.Token)
+	return edgeRead{assignment: a, err: err}
 }
 
 func bindingScope(r options.RepositoryBindingRow) string {
@@ -282,8 +300,14 @@ func bindingScope(r options.RepositoryBindingRow) string {
 	return bindingScopeRepository
 }
 
-func writeRepositoryBindingsJSON(out io.Writer, repo string, rows []options.RepositoryBindingRow, total int) error {
+func writeRepositoryBindingsJSON(out io.Writer, repo string, rows []options.RepositoryBindingRow, total int, edge edgeRead) error {
 	doc := repositoryBindingsJSON{Repository: repo, Total: total, Truncated: total > len(rows), Bindings: []repositoryBindingJSON{}}
+	if edge.err != nil {
+		doc.EdgeAssignmentError = edge.err.Error()
+	} else {
+		// A release list the gate cannot read is not a full read.
+		doc.EdgeAssignmentsRead, doc.EdgeAssignment = !edge.assignment.ReleasesUnreadable, edge.assignment
+	}
 	for _, r := range rows {
 		doc.Bindings = append(doc.Bindings, repositoryBindingJSON{
 			BindingID: r.ID, ReleaseID: r.ReleaseID, Definition: r.Definition, Tag: r.ReleaseTag,
@@ -294,9 +318,10 @@ func writeRepositoryBindingsJSON(out io.Writer, repo string, rows []options.Repo
 	return writeJSON(out, doc)
 }
 
-func writeRepositoryBindingsText(out io.Writer, repo string, rows []options.RepositoryBindingRow, total int) {
+func writeRepositoryBindingsText(out io.Writer, repo string, rows []options.RepositoryBindingRow, total int, edge edgeRead) {
+	defer writeEdgeAssignmentText(out, edge)
 	if len(rows) == 0 {
-		_, _ = fmt.Fprintf(out, "No platform policy bindings apply to %s.\n%s\n", repo, edgeAssignmentNote)
+		_, _ = fmt.Fprintf(out, "No platform policy bindings apply to %s.\n", repo)
 		return
 	}
 	_, _ = fmt.Fprintf(out, "Platform policy bindings that apply to %s (%d, newest first):\n\n", repo, total)
@@ -314,5 +339,25 @@ func writeRepositoryBindingsText(out io.Writer, repo string, rows []options.Repo
 	if total > len(rows) {
 		_, _ = fmt.Fprintf(out, "\nShowing the newest %d of %d.\n", len(rows), total)
 	}
-	_, _ = fmt.Fprintf(out, "\n%s\n", edgeAssignmentNote)
+}
+
+func writeEdgeAssignmentText(out io.Writer, edge edgeRead) {
+	if edge.err != nil {
+		_, _ = fmt.Fprintf(out, "\n"+edgeAssignmentNote+"\n", cell(edge.err.Error()))
+		return
+	}
+	a := edge.assignment
+	_, _ = fmt.Fprintf(out, "\nPushgate assignment of %s (generation %d, read %s):\n\n", cell(a.ConnectionID), a.Generation, cell(a.ReadAt))
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "KIND\tID\tDEFINITION\tMODE")
+	if a.ReleasesUnreadable {
+		_, _ = fmt.Fprintln(tw, "release\t(the gate cannot read this repository's release list; it refuses every push)\t-\t-")
+	}
+	for _, r := range a.Releases {
+		_, _ = fmt.Fprintf(tw, "release\t%s\t%s\t%s\n", cell(r.ReleaseID), cell(r.DefinitionID), cell(r.Mode))
+	}
+	for _, p := range a.Presets {
+		_, _ = fmt.Fprintf(tw, "preset\t%s\t-\t%s\n", cell(p), cell(a.PresetModes[p]))
+	}
+	_ = tw.Flush()
 }
