@@ -1,4 +1,4 @@
--- cite: attestation/policy/rego.go:63-316 sha256:edf60d5d4e4cdfc26e5f544497fb93403d2750b18f5a31ffc8bddfeededaef34
+-- cite: attestation/policy/rego.go:63-311 sha256:c7c2e0acd457673557abcdd1471a6957bd862a54f88bc832d1e02e3d20481624
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
 -- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
@@ -46,7 +46,7 @@ namespace CilockEvaluators.Rego
 
 open CilockEvaluators
 
--- cite: attestation/policy/rego.go:219-247 sha256:f629fd993e64c26bf4d6e346f8b27f9a1346a2ee40e3e2ce50bbd6dc7ca4f41e
+-- cite: attestation/policy/rego.go:281-303 sha256:f08f2881c5a34dc3afec03adba4d0bbe0c048415a5bade1af00a93d5ddc35b24
 /-- The value OPA returns for `data.<pkg>.deny`, as the evaluator sees it
 (rego.go). -/
 inductive DenyValue where
@@ -54,7 +54,7 @@ inductive DenyValue where
   /-- No `deny` rule in the package, or a complete `deny` rule whose body did
   not fire. The query row is then missing (rego.go). -/
   | undefined
-  -- cite: attestation/policy/rego.go:212-243 sha256:dcce83b5314db62f42eb9f8046c2c65933768e78501cc5dfc542198ebb97ec8b
+  -- cite: attestation/policy/rego.go:274-299 sha256:ff94dc02096c77a1a9b086a89679bd2b11320f58ed286121bb8636441c08990d
   /-- A set (`[]interface{}`) or object (`map[string]interface{}`). `n` is its
   number of elements; element types do not matter (rego.go). -/
   | collection (n : Nat)
@@ -130,7 +130,7 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 -- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
--- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
+-- cite: attestation/policy/rego.go:306-307 sha256:0f92e079176d4b14b7181528632fcb6767c73eedd57ae533d98462809b0ea9bb
 -- cite: attestation/policy/rego.go:159-173 sha256:2ede75a1235d45a16c344e63d15ff1f3639b5e1b1bdc04d868de27b7a68e369a
 -- cite: attestation/policy/regostrict.go:82-104 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
@@ -302,7 +302,7 @@ theorem scalar_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hs; cases hs
 
--- cite: attestation/policy/rego.go:212-251 sha256:12379b4c601fbba254dbb681c638b8e45efbbec5ff4fffe4e764c86356758328
+-- cite: attestation/policy/rego.go:274-307 sha256:e932131b2de90c5d928cbf6729bf3d55d9f3e4fdfc97e36ffac0b91c4eaa1e32
 /-- Any element in any queried `deny` rejects, whatever the element is
 (`deny[42]`; rego.go). -/
 theorem nonempty_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)

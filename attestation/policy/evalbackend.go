@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 
 	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
@@ -96,6 +97,7 @@ type EvalRequest struct {
 type EvalResult struct {
 	Denied  bool
 	Deny    []string
+	Denials []Denial
 	Missing []string
 }
 
@@ -103,7 +105,7 @@ type EvalResult struct {
 // refuseUndefinedReads return today; nil when admitted.
 func (r EvalResult) Err(attestorType string) error {
 	if r.Denied {
-		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: r.Deny})
+		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: r.Deny, Denials: r.Denials})
 	}
 	if len(r.Missing) == 0 {
 		return nil
@@ -151,7 +153,7 @@ func (topdownBackend) Eval(ctx context.Context, req EvalRequest) (EvalResult, er
 	if err := evaluateRegoInput(ctx, input, req.Set.Policies, req.AttestorType, req.PredicateType, parsed...); err != nil {
 		var denied ErrPolicyDenied
 		if errors.As(err, &denied) {
-			return EvalResult{Denied: true, Deny: denied.Reasons}, nil
+			return EvalResult{Denied: true, Deny: denied.Reasons, Denials: denied.Denials}, nil
 		}
 		return EvalResult{}, err
 	}
@@ -376,6 +378,9 @@ func compareResults(a EvalResult, aerr error, b EvalResult, berr error) string {
 	}
 	if a.Denied != b.Denied || !sameStrings(a.Deny, b.Deny) {
 		return fmt.Sprintf("deny differs: %v %q vs %v %q", a.Denied, a.Deny, b.Denied, b.Deny)
+	}
+	if !reflect.DeepEqual(a.Denials, b.Denials) {
+		return fmt.Sprintf("denials differ: %+v vs %+v", a.Denials, b.Denials)
 	}
 	am, bm := append([]string(nil), a.Missing...), append([]string(nil), b.Missing...)
 	sort.Strings(am)

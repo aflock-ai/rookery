@@ -73,7 +73,7 @@ theorem h3_optional_rejected_external_fails :
     Gate.verify true [] [accept, deny] = .accepted false := by
   decide
 
--- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
+-- cite: attestation/policy/rego.go:306-307 sha256:0f92e079176d4b14b7181528632fcb6767c73eedd57ae533d98462809b0ea9bb
 /-- H4: `deny[x] { x := 42 }`: a one-element set with a non-string member.
 The test expects an error; the model predicts `deny`, which the Go code
 returns as `ErrPolicyDenied` (rego.go). -/

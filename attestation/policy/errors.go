@@ -361,6 +361,13 @@ func (e ErrRegoInvalidData) Error() string {
 
 type ErrPolicyDenied struct {
 	Reasons []string
+	// Denials are the well-formed object denies {code, params} among the deny
+	// elements, in deny order (judge docs/design/planned/pushgate-refusal-codes.md,
+	// Decided 2). Reasons still holds every element's flattened text, so a reader
+	// that never heard of Denials sees what it saw before. A Denial is the policy
+	// author's assertion, never a platform fact (Decided 4), and it never changes
+	// the decision: any non-empty deny denies.
+	Denials []Denial
 }
 
 func (e ErrPolicyDenied) Error() string {

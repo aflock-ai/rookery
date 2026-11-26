@@ -270,6 +270,7 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 	}
 
 	allDenyReasons := []string{}
+	var denials []Denial
 	// sawDenyElement is true whenever a non-empty deny list/set was returned,
 	// regardless of whether its elements serialize to strings. The deny
 	// DECISION must never depend on reason serializability: a non-string deny
@@ -285,15 +286,9 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 				if len(v) > 0 {
 					sawDenyElement = true
 				}
-				for _, reason := range v {
-					if reasonStr, ok := reason.(string); ok {
-						allDenyReasons = append(allDenyReasons, reasonStr)
-					} else {
-						// Coerce non-string elements so a genuine deny still
-						// carries a reason; never silently drop it.
-						allDenyReasons = append(allDenyReasons, fmt.Sprintf("%v", reason))
-					}
-				}
+				reasons, ds := flattenDeny(v)
+				allDenyReasons = append(allDenyReasons, reasons...)
+				denials = append(denials, ds...)
 			case map[string]interface{}:
 				// OPA returns deny[msg] as a set: {"reason1": true, "reason2": true}
 				if len(v) > 0 {
@@ -309,7 +304,7 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 	}
 
 	if len(allDenyReasons) > 0 || sawDenyElement {
-		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: allDenyReasons})
+		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: allDenyReasons, Denials: denials})
 	}
 
 	return nil

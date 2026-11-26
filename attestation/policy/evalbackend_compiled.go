@@ -180,13 +180,9 @@ func (b *compiledBackend) Eval(ctx context.Context, req EvalRequest) (EvalResult
 			if len(v) > 0 {
 				out.Denied = true
 			}
-			for _, reason := range v {
-				if s, ok := reason.(string); ok {
-					out.Deny = append(out.Deny, s)
-				} else {
-					out.Deny = append(out.Deny, fmt.Sprintf("%v", reason))
-				}
-			}
+			reasons, denials := flattenDeny(v)
+			out.Deny = append(out.Deny, reasons...)
+			out.Denials = append(out.Denials, denials...)
 		default:
 			// An object-valued deny iterates in map order in topdown; any
 			// other shape is an ErrRegoInvalidData there. Not modelled.
