@@ -19,8 +19,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"sort"
 	"strings"
 
@@ -247,27 +245,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 			}
 		}
 
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(ctx.ResolvePath(path), ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/docker-bench) error calculating digest set from file %s: %v", path, err)
-			continue
-		}
-
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/docker-bench) integrity error for %s: product digest does not match", path)
-			continue
-		}
-
-		f, err := os.Open(ctx.ResolvePath(path)) //nolint:gosec // G304: path sourced from attestation context products
+		reportBytes, _, err := attestation.ReadVerifiedProduct(ctx.ResolvePath(path), product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/docker-bench) error opening file %s: %v", path, err)
-			continue
-		}
-
-		reportBytes, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/docker-bench) error reading file %s: %v", path, err)
+			log.Debugf("(attestation/docker-bench) refusing %s: %v", path, err)
 			continue
 		}
 

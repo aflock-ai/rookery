@@ -241,25 +241,9 @@ func (a *Attestor) getCandidates(ctx *attestation.AttestationContext) error {
 		}
 
 		resolved := ctx.ResolvePath(path)
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/linkerd-check) error calculating digest set from file %s: %v", path, err)
-			continue
-		}
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/linkerd-check) integrity error for %s: product digest does not match", path)
-			continue
-		}
-
-		f, err := os.Open(resolved) //nolint:gosec // G304: path sourced from attestation context products
+		body, _, err := attestation.ReadVerifiedProduct(resolved, product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/linkerd-check) error opening file %s: %v", path, err)
-			continue
-		}
-		body, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/linkerd-check) error reading file %s: %v", path, err)
+			log.Debugf("(attestation/linkerd-check) refusing %s: %v", path, err)
 			continue
 		}
 
