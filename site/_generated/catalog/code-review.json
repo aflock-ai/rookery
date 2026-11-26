@@ -11,7 +11,6 @@
   "primaryCategory": "code-review",
   "upstream": {
     "name": "jade review worker-run (direct code review on a mint worker)",
-    "source": "https://github.com/testifysec/judge/blob/main/docs/design/direct-review-mode.md",
     "license": "Apache-2.0",
     "vendor": "TestifySec"
   },

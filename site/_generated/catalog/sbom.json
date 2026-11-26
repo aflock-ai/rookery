@@ -11,7 +11,7 @@
   "primaryCategory": "sbom-generate",
   "upstream": {
     "name": "SPDX + CycloneDX",
-    "source": "https://spdx.dev/  +  https://cyclonedx.org/",
+    "source": "https://spdx.dev/",
     "license": "CC-BY-3.0 / Apache-2.0",
     "vendor": "Linux Foundation / OWASP",
     "format_only": true

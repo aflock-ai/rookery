@@ -172,7 +172,7 @@ ENTRIES: list[tuple[str, dict]] = [
     ("yarn-audit", dict(
         desc="yarn audit — Yarn dependency vulnerability scanner.",
         categories=["vulnerability-scan"],
-        upstream=dict(name="yarn audit", source="https://yarnpkg.com/cli/audit",
+        upstream=dict(name="yarn audit", source="https://classic.yarnpkg.com/en/docs/cli/audit",
                       license="BSD-2-Clause", vendor="Yarn / Meta"),
         match=dict(argv_prefix=["yarn", "audit"]),
         on_match="yarn audit observed. --json output captures findings."

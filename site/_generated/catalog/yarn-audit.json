@@ -11,7 +11,7 @@
   "primaryCategory": "vulnerability-scan",
   "upstream": {
     "name": "yarn audit",
-    "source": "https://yarnpkg.com/cli/audit",
+    "source": "https://classic.yarnpkg.com/en/docs/cli/audit",
     "license": "BSD-2-Clause",
     "vendor": "Yarn / Meta"
   },

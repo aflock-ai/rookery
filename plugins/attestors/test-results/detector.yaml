@@ -9,7 +9,7 @@ description: "Captures JUnit XML test reports and CTRF JSON reports produced by 
 
 upstream:
   name: JUnit XML + CTRF JSON
-  source: "https://github.com/testmoapp/junitxml  +  https://ctrf.io"
+  source: "https://github.com/testmoapp/junitxml"
   license: OASIS / community
   vendor: JUnit / CTRF community
   format_only: true

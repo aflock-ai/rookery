@@ -150,7 +150,6 @@
       ],
       "upstream": {
         "name": "jade review worker-run (direct code review on a mint worker)",
-        "source": "https://github.com/testifysec/judge/blob/main/docs/design/direct-review-mode.md",
         "license": "Apache-2.0",
         "vendor": "TestifySec"
       },
@@ -2252,7 +2251,7 @@
       "tier": "recommended",
       "upstream": {
         "name": "SPDX + CycloneDX",
-        "source": "https://spdx.dev/  +  https://cyclonedx.org/",
+        "source": "https://spdx.dev/",
         "license": "CC-BY-3.0 / Apache-2.0",
         "vendor": "Linux Foundation / OWASP",
         "format_only": true
@@ -2602,7 +2601,7 @@
       "tier": "extended",
       "upstream": {
         "name": "JUnit XML + CTRF JSON",
-        "source": "https://github.com/testmoapp/junitxml  +  https://ctrf.io",
+        "source": "https://github.com/testmoapp/junitxml",
         "license": "OASIS / community",
         "vendor": "JUnit / CTRF community",
         "format_only": true
@@ -5293,7 +5292,7 @@
       ],
       "upstream": {
         "name": "yarn audit",
-        "source": "https://yarnpkg.com/cli/audit",
+        "source": "https://classic.yarnpkg.com/en/docs/cli/audit",
         "license": "BSD-2-Clause",
         "vendor": "Yarn / Meta"
       },
