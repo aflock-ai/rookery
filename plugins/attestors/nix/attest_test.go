@@ -45,7 +45,6 @@ func TestAttestRecordsTheConfigurationAndItsGaps(t *testing.T) {
 	require.Equal(t, []string{"NIX_CONFIG"}, paths(a.Conf.Sources))
 	require.Equal(t, []nv{{"extra-substituters", "https://c.example.org"}}, linesOf(a.Conf, "NIX_CONFIG"))
 	require.Empty(t, a.StoreDir, "no store directory has been established, so none is claimed")
-	require.Contains(t, strings.Join(a.Gaps, "\n"), "closure")
 	for _, g := range a.Gaps {
 		require.NotContains(t, g, "nix.conf", "the configuration was read whole: %v", a.Gaps)
 	}
@@ -73,17 +72,6 @@ func TestAttestIsRepeatable(t *testing.T) {
 	require.NotContains(t, a.Subjects(), SubjectFlakeLock)
 }
 
-// Until the closure is collected the record says so, instead of looking like a host with an empty closure.
-func TestAttestSaysTheClosureIsNotCollectedYet(t *testing.T) {
-	a := New()
-	a.getenv = quietEnv(t, nil)
-	a.confDir = t.TempDir()
-	attest(t, a, t.TempDir())
-	require.Contains(t, strings.Join(a.Gaps, "\n"), "closure")
-	require.Zero(t, a.ClosureCount)
-	require.NotContains(t, a.Subjects(), SubjectClosure)
-}
-
 // The record names the store directory only when something says which it is: NIX_STORE_DIR, as the step had
 // it. Absent that, /nix/store is an assumption, and an unverified assumption is not recorded.
 func TestStoreDirIsDeclaredNotAssumed(t *testing.T) {
@@ -105,4 +93,13 @@ func TestStoreDirIsDeclaredNotAssumed(t *testing.T) {
 	c.confDir = t.TempDir()
 	attest(t, c, t.TempDir())
 	require.Empty(t, c.StoreDir)
+}
+
+// The record names the store directory the trusted nix-store was verified to lie under, and nothing it only
+// assumed.
+func TestEstablishedStoreDirIsWhereTheVerifiedBinaryLies(t *testing.T) {
+	require.Equal(t, "/nix/store", establishedStoreDir("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix-2.24/bin/nix", "/nix/store"))
+	require.Equal(t, "/opt/nix/store", establishedStoreDir("/opt/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix/bin/nix", "/opt/nix/store"))
+	require.Empty(t, establishedStoreDir("/usr/bin/nix-store", "/nix/store"))
+	require.Empty(t, establishedStoreDir("/nix/store/", "/nix/store"))
 }

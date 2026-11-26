@@ -64,6 +64,10 @@ const (
 	// Where the profile came from.
 	SourceFlag        = "flag"
 	SourceNixProfiles = "NIX_PROFILES"
+
+	maxWorkers   = 8
+	hashBatch    = 200
+	maxGapDetail = 5
 )
 
 func init() {
@@ -161,6 +165,12 @@ type Attestor struct {
 	afterProfileResolved func()
 	// storePhys is the store directory as the filesystem has it, resolved once for the attestation.
 	storePhys string
+	tool      storeTool
+	// nixStoreBin replaces the lookup of a trusted nix-store; binCandidates replaces its fixed locations.
+	nixStoreBin   func() (string, error)
+	binCandidates []string
+	narOpt        *narOptions
+	workers       int
 }
 
 // Binary is a program the attestor ran, by where it was found and the digest of its bytes.
@@ -273,9 +283,15 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 
 	roots := a.resolveRoots(ctx.WorkingDir())
 	a.Roots = roots
-
-	// The closure of the roots is read by the next change; until then the record says so.
-	a.gap("this version of the attestor does not read the closure of the roots")
+	switch {
+	case len(roots) == 0:
+	case !conf.complete:
+		// Some configuration Nix would read is not in the record, so the effective settings, the store
+		// selector among them, are unknown: nothing is asked of a store that may not be this host's.
+		a.gap("the Nix configuration was not read completely, so no closure is claimed")
+	default:
+		a.readClosure(ctx, roots)
+	}
 
 	a.buildSubjects()
 	return nil
