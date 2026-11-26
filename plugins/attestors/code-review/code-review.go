@@ -33,7 +33,9 @@ package code_review
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +80,13 @@ const (
 	// runner signs it BEFORE the statement the bound gate reads, so a review that
 	// relied on a decision is never admitted without this record.
 	TypeV04 = "https://aflock.ai/attestations/code-review/v0.4"
+	// TypeV05 is v0.4 plus the change the reviewed head belongs to (ChangeID,
+	// the Change-Id trailer the worker read from the head commit, never the
+	// requester's word) and the prior signed review of that change the reviewer
+	// was given (Prior; judge docs/design/planned/review-severity-stability.md).
+	// A v0.5 result has a second subject, ChangeSubject, so the next review of
+	// the change can be held to this one.
+	TypeV05 = "https://aflock.ai/attestations/code-review/v0.5"
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -102,9 +111,12 @@ var (
 	_ attestation.Subjecter = &Attestor{}
 	_ attestation.Exporter  = &Attestor{}
 
-	shaRe    = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	rdIDRe   = regexp.MustCompile(`^RD-[0-9]{4}$`)
-	digestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	shaRe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	rdIDRe = regexp.MustCompile(`^RD-[0-9]{4}$`)
+	// repositoryRe is a GitHub owner/name in lower case, the one spelling a
+	// change subject is keyed by.
+	repositoryRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9._-]{1,100}$`)
+	digestRe     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// zeroBlob is git's object id for a side that has no file.
 	zeroBlob = strings.Repeat("0", 40)
 )
@@ -217,6 +229,14 @@ var (
 	branchRe = regexp.MustCompile(`^[^\x00-\x20\x7f~^:?*\[\\]{1,255}$`)
 )
 
+// Prior is the earlier signed review of the same change a reviewer was given:
+// its head and its findingsDigest (sha256 of the review message), which is
+// what a gate matches against that review's own statement.
+type Prior struct {
+	Head           string `json:"head"`
+	FindingsDigest string `json:"findingsDigest"`
+}
+
 // CarriedFrom is the approval a carry review is about: the head and base a
 // person approved, and the Archivista gitoid of that signed approval.
 type CarriedFrom struct {
@@ -249,6 +269,7 @@ type Attestor struct {
 	v02        bool
 	v03        bool
 	v04        bool
+	v05        bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -283,6 +304,22 @@ type Attestor struct {
 	// reviewer's prompt carried. Absent means none; present, at least one. A
 	// person's approval never carries it.
 	Decisions []Decision `json:"decisions,omitempty"`
+	// ChangeID and Prior are v0.5's (TypeV05). ChangeID is the change the head
+	// belongs to, read by the worker from the head commit; Prior is the earlier
+	// signed review of that change the reviewer's prompt carried, by its head
+	// and findingsDigest. Prior needs ChangeID. A person's approval carries
+	// neither.
+	ChangeID string `json:"changeId,omitempty"`
+	// Repository is the repository the change belongs to, "owner/name" in
+	// lower case, from the worker's own configuration (never the requester's).
+	// It comes with ChangeID and keys the change subject with it, so a
+	// Change-Id copied into another repository names a different change.
+	Repository string `json:"repository,omitempty"`
+	Prior      *Prior `json:"prior,omitempty"`
+	// Findings is v0.5's too: the review message itself, whose sha256 is
+	// FindingsDigest, at most MaxFindingsBytes. It lets the next review of the
+	// change be handed this one as its prior from the signed record alone.
+	Findings string `json:"findings,omitempty"`
 	// Lineage is v0.3's too: the requester's claim, shape-checked only. A
 	// person's approval never carries it.
 	Lineage *Lineage `json:"lineage,omitempty"`
@@ -316,6 +353,15 @@ func WithV03() Option { return func(a *Attestor) { a.v03 = true } }
 // WithV04 lets a result carry v0.4's decisions and be signed as TypeV04.
 func WithV04() Option { return func(a *Attestor) { a.v04 = true } }
 
+// emptySHA256 is sha256 of no bytes: the findingsDigest of an empty message.
+const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// MaxFindingsBytes bounds a v0.5 result's findings, the review message.
+const MaxFindingsBytes = 256 << 10
+
+// WithV05 lets a result carry v0.5's change and prior and be signed as TypeV05.
+func WithV05() Option { return func(a *Attestor) { a.v05 = true } }
+
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
 
@@ -332,6 +378,7 @@ func init() {
 	defer attestation.RegisterLegacyAlias(TypeV02, Type)
 	defer attestation.RegisterLegacyAlias(TypeV03, Type)
 	defer attestation.RegisterLegacyAlias(TypeV04, Type)
+	defer attestation.RegisterLegacyAlias(TypeV05, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -387,16 +434,32 @@ func init() {
 				return att, nil
 			},
 		),
+		registry.BoolConfigOption(
+			"v05",
+			"Allow a result carrying predicate v0.5's changeId and prior, signed as "+TypeV05+" with a second subject naming the change.",
+			false,
+			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.v05 = val
+				return att, nil
+			},
+		),
 	)
 }
 
 func (a *Attestor) Name() string { return Name }
 
-// Type is v0.4 for a result that carries decisions, v0.3 for one that lists
+// Type is v0.5 for a result that names its change, v0.4 for one that carries decisions, v0.3 for one that lists
 // excluded files, v0.2 for one that carries v0.2's fields, v0.1 otherwise.
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
+	if a.ChangeID != "" || a.Repository != "" || a.Prior != nil || a.Findings != "" {
+		return TypeV05
+	}
 	if a.Decisions != nil {
 		return TypeV04
 	}
@@ -462,13 +525,16 @@ func (a *Attestor) Load(raw []byte) error {
 	if err := a.workerV04(raw, &r); err != nil {
 		return err
 	}
+	if err := a.workerV05(raw, &r); err != nil {
+		return err
+	}
 	if err := a.workerCarry(raw, &r); err != nil {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03, v04 := a.resultFlag, a.v02, a.v03, a.v04
+	flag, v02, v03, v04, v05 := a.resultFlag, a.v02, a.v03, a.v04, a.v05
 	*a = r
-	a.resultFlag, a.v02, a.v03, a.v04 = flag, v02, v03, v04
+	a.resultFlag, a.v02, a.v03, a.v04, a.v05 = flag, v02, v03, v04, v05
 	return nil
 }
 
@@ -520,9 +586,9 @@ func (a *Attestor) loadApproval(raw []byte) error {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03, v04 := a.resultFlag, a.v02, a.v03, a.v04
+	flag, v02, v03, v04, v05 := a.resultFlag, a.v02, a.v03, a.v04, a.v05
 	*a = r
-	a.resultFlag, a.v02, a.v03, a.v04 = flag, v02, v03, v04
+	a.resultFlag, a.v02, a.v03, a.v04, a.v05 = flag, v02, v03, v04, v05
 	return nil
 }
 
@@ -695,6 +761,106 @@ func (a *Attestor) workerV04(raw []byte, r *Attestor) error {
 			return fmt.Errorf("decisions[%d] is listed twice", i)
 		}
 		seen["id:"+d.ID], seen["g:"+d.Gitoid] = true, true
+	}
+	return nil
+}
+
+// workerV05 is a worker result's v0.5 check: a change or prior given as null
+// would decode as absent and select an older type, v0.5 must be enabled, the
+// change is a v4 UUID, a prior needs the change and names a head by its 40-hex
+// commit (this head too: a rerun is held to the earlier review of the same
+// head) and a 64-hex findings digest, and a carry review is not v0.5.
+func (a *Attestor) workerV05(raw []byte, r *Attestor) error {
+	if err := explicitV05(raw, r); err != nil {
+		return err
+	}
+	if r.ChangeID == "" && r.Repository == "" && r.Prior == nil && r.Findings == "" {
+		return nil
+	}
+	if !a.v05 {
+		return errors.New("changeId, repository, prior and findings are v0.5 fields; v0.5 is not enabled (--attestor-code-review-v05)")
+	}
+	if r.Scope == ScopeCarry {
+		return errors.New("changeId and prior are not for scope carry: a carry review is signed only as v0.3")
+	}
+	if err := r.v05Findings(); err != nil {
+		return err
+	}
+	if err := r.v05Change(); err != nil {
+		return err
+	}
+	return r.v05Prior()
+}
+
+// explicitV05 refuses a v0.5 member given as null or as an empty string: either
+// would decode as absent and select an older type.
+func explicitV05(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "changeId", "repository", "prior", "findings"); err != nil {
+		return err
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return fmt.Errorf("result is not an object: %w", err)
+	}
+	for _, f := range []struct {
+		key, val, msg string
+	}{
+		{"changeId", r.ChangeID, "changeId is empty: omit it when the head carries no Change-Id"},
+		{"repository", r.Repository, "repository is empty: omit it with changeId"},
+		{"findings", r.Findings, "findings is empty: omit it when the review wrote no message"},
+	} {
+		if _, ok := probe[f.key]; ok && f.val == "" {
+			return errors.New(f.msg)
+		}
+	}
+	return nil
+}
+
+// v05Findings holds findings to findingsDigest and its cap.
+func (a *Attestor) v05Findings() error {
+	if a.Findings == "" {
+		return nil
+	}
+	if len(a.Findings) > MaxFindingsBytes {
+		return fmt.Errorf("findings is over %d bytes", MaxFindingsBytes)
+	}
+	if sum := sha256.Sum256([]byte(a.Findings)); hex.EncodeToString(sum[:]) != a.FindingsDigest {
+		return errors.New("findings does not hash to findingsDigest")
+	}
+	return nil
+}
+
+// v05Change checks the change: a lowercase v4 UUID with its repository, and a
+// review that names its change carries its findings. Only an empty message
+// (findingsDigest is sha256 of nothing) has nothing to carry.
+func (a *Attestor) v05Change() error {
+	switch {
+	case a.ChangeID != "" && !changeIDRe.MatchString(a.ChangeID):
+		return errors.New("changeId is not a v4 UUID in lower case")
+	case a.ChangeID != "" && a.Findings == "" && a.FindingsDigest != emptySHA256:
+		return errors.New("a review that names its change carries its findings")
+	case (a.ChangeID == "") != (a.Repository == ""):
+		return errors.New("changeId and repository come together: the change is keyed by both")
+	case a.Repository != "" && !repositoryRe.MatchString(a.Repository):
+		return errors.New("repository is not owner/name in lower case")
+	}
+	return nil
+}
+
+// v05Prior checks the prior: it needs the change, and names a head by its
+// 40-hex commit (this head too: a rerun is held to the earlier review of the
+// same head) and a 64-hex findings digest.
+func (a *Attestor) v05Prior() error {
+	if a.Prior == nil {
+		return nil
+	}
+	switch {
+	case a.ChangeID == "":
+		return errors.New("prior needs changeId: a prior is a review of the same change")
+	case !shaRe.MatchString(a.Prior.Head):
+		return errors.New("prior.head is not a 40-hex commit")
+	case !digestRe.MatchString(a.Prior.FindingsDigest):
+		return errors.New("prior.findingsDigest is not a 64-hex sha256")
 	}
 	return nil
 }
@@ -883,7 +1049,21 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	if a.Head == "" {
 		return map[string]cryptoutil.DigestSet{}
 	}
-	return map[string]cryptoutil.DigestSet{
+	subjects := map[string]cryptoutil.DigestSet{
 		headSubjectOf(a.signedAs(), a.Head): {{Hash: crypto.SHA1, GitOID: false}: a.Head},
 	}
+	if a.ChangeID != "" {
+		key := a.Repository + "/" + a.ChangeID
+		sum := sha256.Sum256([]byte(key))
+		subjects[ChangeSubject(a.Repository, a.ChangeID)] = cryptoutil.DigestSet{{Hash: crypto.SHA256, GitOID: false}: hex.EncodeToString(sum[:])}
+	}
+	return subjects
+}
+
+// ChangeSubject is a v0.5 result's second subject, with digest sha256 of
+// "<repository>/<changeId>": a gate finds every signed review of one change in
+// one repository by it. It names a change, never a commit, so a commit digest
+// search never matches it.
+func ChangeSubject(repository, changeID string) string {
+	return TypeV05 + "/changeid:" + repository + "/" + changeID
 }
