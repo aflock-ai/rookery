@@ -19,7 +19,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -205,27 +204,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 		// discovery works regardless of where cilock was invoked from.
 		resolved := resolveProductPath(ctx, path)
 
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/kube-bench) error calculating digest set from file %s: %v", resolved, err)
-			continue
-		}
-
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/kube-bench) integrity error for %s: product digest does not match", resolved)
-			continue
-		}
-
-		f, err := os.Open(resolved) //nolint:gosec // G304: path from attestation context products, resolved against working dir
+		reportBytes, _, err := attestation.ReadVerifiedProduct(resolved, product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/kube-bench) error opening file %s: %v", resolved, err)
-			continue
-		}
-
-		reportBytes, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/kube-bench) error reading file %s: %v", path, err)
+			log.Debugf("(attestation/kube-bench) refusing %s: %v", path, err)
 			continue
 		}
 

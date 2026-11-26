@@ -29,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -243,25 +242,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 		// attestor recorded — the rest of the pipeline assumes this
 		// invariant, so a mismatch means a TOCTOU and we refuse to
 		// attest the file. This mirrors the prowler/sarif pattern.
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(fullPath, ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/test-results) digest calc failed for %s: %v", path, err)
-			continue
-		}
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/test-results) integrity error for %s", path)
-			continue
-		}
-
-		f, err := os.Open(fullPath) //nolint:gosec // G304: path from attestation context products
+		reportBytes, _, err := attestation.ReadVerifiedProduct(fullPath, product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/test-results) open %s: %v", fullPath, err)
-			continue
-		}
-		reportBytes, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/test-results) read %s: %v", fullPath, err)
+			log.Debugf("(attestation/test-results) refusing %s: %v", path, err)
 			continue
 		}
 

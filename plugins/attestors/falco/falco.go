@@ -43,7 +43,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -221,25 +220,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 		}
 
 		resolved := ctx.ResolvePath(path)
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/falco) error calculating digest set from file %s: %v", path, err)
-			continue
-		}
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/falco) integrity error for %s: product digest does not match", path)
-			continue
-		}
-
-		f, err := os.Open(resolved) //nolint:gosec // G304: path sourced from attestation context products
+		reportBytes, _, err := attestation.ReadVerifiedProduct(resolved, product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/falco) error opening file %s: %v", path, err)
-			continue
-		}
-		reportBytes, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/falco) error reading file %s: %v", path, err)
+			log.Debugf("(attestation/falco) refusing %s: %v", path, err)
 			continue
 		}
 
