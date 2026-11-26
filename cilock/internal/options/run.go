@@ -528,6 +528,13 @@ type RunOptions struct {
 	// Off by default: plenty of legitimate runs produce no files.
 	RequireProducts bool
 
+	// RequireProductPaths refuses to persist or upload a collection whose
+	// product attestor recorded no artifact at, or under, each of these paths
+	// (relative to the working directory). cilock build run passes its
+	// target's declared product, so a build that exits 0 without writing it
+	// leaves no reusable trace (Codex, #18186).
+	RequireProductPaths []string
+
 	// Offline is a clear alias for --platform-url "": it runs cilock with
 	// no platform integration (no hosted Fulcio / TSA / Archivista, no
 	// session lookup). It exists so an operator signing with a local -k key
@@ -1530,6 +1537,9 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"Use on steps that exist to prove which artifact they produced: without a product "+
 			"subject the envelope still names the commit and the pipeline, so a silently empty "+
 			"product set reads as a complete record of a build that in fact proves no artifact.")
+	cmd.Flags().StringArrayVar(&ro.RequireProductPaths, "require-product-path", nil,
+		"Refuse to write or upload the attestation unless the product attestor recorded an artifact at, "+
+			"or under, this path relative to the working directory. Repeatable.")
 	AddMaxAttestationBytesFlag(cmd, &ro.MaxAttestationBytes)
 	cmd.Flags().StringSliceVar(&ro.EnvCaptureAllowlist, "env-capture-allowlist", []string{},
 		"Positive allowlist for environment capture. When set, only env keys matching one of the patterns "+

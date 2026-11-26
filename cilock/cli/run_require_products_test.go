@@ -162,3 +162,50 @@ func TestRequireProductsRefusesWhenTheProductAttestorWasDropped(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no product attestor ran")
 }
+
+// --require-product-path: a build that exits 0 without writing its declared
+// product is refused before anything is written or uploaded, even when it
+// wrote something else (Codex, #18186).
+func TestRequireProductPathsRefusesAMissingDeclaredProduct(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "out", "bin"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "build.log"), []byte("log"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "out", "bin", "app"), []byte("app"), 0o600))
+	prod := product.New()
+	ctx, err := attestation.NewContext("push-build-app", []attestation.Attestor{}, attestation.WithWorkingDir(dir))
+	require.NoError(t, err)
+	require.NoError(t, prod.Attest(ctx))
+
+	require.NoError(t, requireProductPaths([]attestation.Attestor{prod}, nil, dir))
+	require.NoError(t, requireProductPaths([]attestation.Attestor{prod}, []string{"out/bin/app"}, dir))
+	require.NoError(t, requireProductPaths([]attestation.Attestor{prod}, []string{"out"}, dir), "a directory product holds the file")
+	require.NoError(t, requireProductPaths([]attestation.Attestor{prod}, []string{"./out/bin/app"}, dir))
+	for _, missing := range []string{"out/lib.a", "ou", "dist"} {
+		err := requireProductPaths([]attestation.Attestor{prod}, []string{missing}, dir)
+		require.Error(t, err, missing)
+		require.Contains(t, err.Error(), "--require-product-path")
+	}
+	require.Error(t, requireProductPaths([]attestation.Attestor{material.New()}, []string{"out"}, dir), "no product attestor ran")
+	require.NoError(t, requireProductPaths([]attestation.Attestor{prod}, []string{"."}, dir), "the working directory holds every product")
+	err = requireProductPaths([]attestation.Attestor{prod}, []string{""}, dir)
+	require.Error(t, err, "an empty path (an unset variable) must not mean the working directory")
+	require.Contains(t, err.Error(), "empty")
+
+	// A product reached through a symlinked directory is refused before
+	// anything is published, even though a leaf names its path.
+	linked := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "app"), []byte("app"), 0o600))
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "out", "bin")))
+	require.NoError(t, os.Symlink(linked, filepath.Join(dir, "out", "bin")))
+	err = requireProductPaths([]attestation.Attestor{prod}, []string{"out/bin/app"}, dir)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "symlink")
+}
+
+// build/../dist/app cleans to dist/app and would hide a symlink at build, so a
+// .. component is refused before the path is cleaned.
+func TestRequireProductPathRefusesDotDot(t *testing.T) {
+	a := productOver(t, "*", map[string]string{"app": "x"})
+	err := requireProductPaths([]attestation.Attestor{a}, []string{"build/../app"}, t.TempDir())
+	require.ErrorContains(t, err, "..")
+}

@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -1264,6 +1265,12 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 			}
 			return err
 		}
+	}
+	if err := requireProductPaths(attestors, ro.RequireProductPaths, ro.WorkingDir); err != nil {
+		if runErr != nil {
+			return fmt.Errorf("%w; the wrapped run also failed: %w", err, runErr)
+		}
+		return err
 	}
 
 	// Capture-completeness warning. Each attestor's detector.yaml contract can
@@ -2837,6 +2844,80 @@ func warnEmptyProductBundle(attestors []attestation.Attestor) {
 	log.Warnf("command exited 0 and traced %d file write(s), but all were classified as cache or filtered out.", dropped)
 	log.Warnf("products set is empty — the signed envelope will NOT include any binary subject.")
 	log.Warnf("Check: build output path vs --workingdir, --attestor-product-include-glob, --cache-allow-pattern <pattern>")
+}
+
+// requireProductPaths refuses, for --require-product-path, a run whose
+// product attestor recorded no leaf at or under each wanted path, or whose
+// wanted path is, or is under, a symlink in workdir (the working directory
+// when empty): a dependent would get a link, not the bytes. Leaves, as in
+// requireProductSubject, are what the product subject commits to. It runs
+// before anything is written or uploaded.
+func requireProductPaths(attestors []attestation.Attestor, want []string, workdir string) error {
+	if len(want) == 0 {
+		return nil
+	}
+	if workdir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("--require-product-path: %w", err)
+		}
+		workdir = wd
+	}
+	var leaves []product.ProductLeaf
+	found := false
+	for _, a := range attestors {
+		if p, ok := a.(*product.Attestor); ok {
+			leaves, found = p.Leaves(), true
+			break
+		}
+	}
+	if !found {
+		return errors.New("--require-product-path: no product attestor ran, so no product could be recorded")
+	}
+	for _, w := range want {
+		if strings.TrimSpace(w) == "" {
+			// An unset variable ("$ARTIFACT") must not become ".", which
+			// every leaf satisfies.
+			return errors.New("--require-product-path: an empty path names no product; pass . for the working directory")
+		}
+		if slices.Contains(strings.Split(filepath.ToSlash(w), "/"), "..") {
+			// Cleaning first would fold build/../dist/app into dist/app and
+			// hide a symlink at build.
+			return fmt.Errorf("--require-product-path: %s has a .. component; name the path from the working directory", w)
+		}
+		w = path.Clean(filepath.ToSlash(w))
+		if link := symlinkOnPath(workdir, w); link != "" {
+			return fmt.Errorf("--require-product-path: %s is a symlink, so %s is not the bytes the command wrote; "+
+				"refusing to write or upload the attestation", link, w)
+		}
+		if !slices.ContainsFunc(leaves, func(l product.ProductLeaf) bool { return productLeafUnder(l.Path, w) }) {
+			return fmt.Errorf("--require-product-path: the product attestor recorded nothing at %s, so the command did not produce it; "+
+				"refusing to write or upload the attestation", w)
+		}
+	}
+	return nil
+}
+
+// symlinkOnPath is the first of workdir/rel's components, rel itself
+// included, that is a symlink, or "".
+func symlinkOnPath(workdir, rel string) string {
+	if rel == "." {
+		return ""
+	}
+	dir := workdir
+	for _, part := range strings.Split(rel, "/") {
+		dir = filepath.Join(dir, part)
+		if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return dir
+		}
+	}
+	return ""
+}
+
+// productLeafUnder reports whether leaf is want or below it ("." holds every leaf).
+func productLeafUnder(leaf, want string) bool {
+	p := path.Clean(filepath.ToSlash(leaf))
+	return want == "." || p == want || strings.HasPrefix(p, want+"/")
 }
 
 // requireProductSubject reports whether the run produced a product subject,
