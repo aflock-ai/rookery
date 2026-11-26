@@ -46,7 +46,7 @@ func v05(mut func(map[string]any)) func(map[string]any) {
 	return func(m map[string]any) {
 		m["changeId"] = v05Change
 		m["repository"] = "testifysec/judge"
-		m["prior"] = map[string]any{"head": strings.Repeat("c", 40), "findingsDigest": strings.Repeat("f", 64)}
+		m["priors"] = []any{map[string]any{"head": strings.Repeat("c", 40), "findingsDigest": strings.Repeat("f", 64)}}
 		m["findings"], m["findingsDigest"] = v05Findings, sha256hex(v05Findings)
 		if mut != nil {
 			mut(m)
@@ -65,8 +65,7 @@ func TestV05ResultIsSignedAsV05WithAChangeSubject(t *testing.T) {
 	require.NoError(t, a.Load(result(v05(nil))))
 	assert.Equal(t, TypeV05, a.Type())
 	assert.Equal(t, v05Change, a.ChangeID)
-	require.NotNil(t, a.Prior)
-	assert.Equal(t, Prior{Head: strings.Repeat("c", 40), FindingsDigest: strings.Repeat("f", 64)}, *a.Prior)
+	assert.Equal(t, []Prior{{Head: strings.Repeat("c", 40), FindingsDigest: strings.Repeat("f", 64)}}, a.Priors)
 	head := strings.Repeat("a", 40)
 	subjects := a.Subjects()
 	require.Len(t, subjects, 2, "the head, and the change a later review of it is found by")
@@ -80,17 +79,10 @@ func TestV05ResultIsSignedAsV05WithAChangeSubject(t *testing.T) {
 // so the next review can find it by the change subject.
 func TestV05ChangeWithoutPrior(t *testing.T) {
 	a := New(WithV05())
-	require.NoError(t, a.Load(result(v05(func(m map[string]any) { delete(m, "prior") }))))
+	require.NoError(t, a.Load(result(v05(func(m map[string]any) { delete(m, "priors") }))))
 	assert.Equal(t, TypeV05, a.Type())
-	assert.Nil(t, a.Prior)
+	assert.Nil(t, a.Priors)
 	assert.Len(t, a.Subjects(), 2)
-}
-
-func TestV05WithoutEitherStaysOlder(t *testing.T) {
-	a := New(WithV05())
-	require.NoError(t, a.Load(result(nil)))
-	assert.Equal(t, Type, a.Type())
-	assert.Len(t, a.Subjects(), 1)
 }
 
 // v0.5 is the newest type present, and every older field still needs its own switch.
@@ -105,8 +97,8 @@ func TestV05CarriesOlderFields(t *testing.T) {
 
 func TestV05RefusesMalformed(t *testing.T) {
 	h, d := strings.Repeat("c", 40), strings.Repeat("f", 64)
-	prior := func(head, digest string) map[string]any {
-		return map[string]any{"head": head, "findingsDigest": digest}
+	prior := func(head, digest string) []any {
+		return []any{map[string]any{"head": head, "findingsDigest": digest}}
 	}
 	cases := []struct {
 		name string
@@ -114,22 +106,26 @@ func TestV05RefusesMalformed(t *testing.T) {
 		want string
 	}{
 		{"null change", func(m map[string]any) { m["changeId"] = nil }, "changeId is null"},
-		{"null prior", func(m map[string]any) { m["prior"] = nil }, "prior is null"},
+		{"null priors", func(m map[string]any) { m["priors"] = nil }, "priors is null"},
+		{"empty priors", func(m map[string]any) { m["priors"] = []any{} }, "priors is empty"},
+		{"repeated prior", func(m map[string]any) { m["priors"] = append(prior(h, d), prior(h, d)...) }, "listed twice"},
 		{"bad change", func(m map[string]any) { m["changeId"] = "not-a-uuid" }, "changeId is not a v4 UUID"},
-		{"empty change", func(m map[string]any) { m["changeId"] = ""; delete(m, "prior") }, "changeId is empty"},
+		{"empty change", func(m map[string]any) { m["changeId"] = ""; delete(m, "priors") }, "changeId is empty"},
 		{"null repository", func(m map[string]any) { m["repository"] = nil }, "repository is null"},
 		{"empty repository", func(m map[string]any) { m["repository"] = "" }, "repository is empty"},
 		{"change without repository", func(m map[string]any) { delete(m, "repository") }, "come together"},
-		{"repository without change", func(m map[string]any) { delete(m, "changeId"); delete(m, "prior") }, "come together"},
+		{"repository without change", func(m map[string]any) { delete(m, "changeId"); delete(m, "priors") }, "come together"},
 		{"upper repository", func(m map[string]any) { m["repository"] = "TestifySec/judge" }, "owner/name in lower case"},
 		{"no owner", func(m map[string]any) { m["repository"] = "judge" }, "owner/name in lower case"},
 		{"nested path", func(m map[string]any) { m["repository"] = "a/b/c" }, "owner/name in lower case"},
 		{"upper change", func(m map[string]any) { m["changeId"] = strings.ToUpper(v05Change) }, "changeId is not a v4 UUID"},
-		{"prior without change", func(m map[string]any) { delete(m, "changeId"); delete(m, "repository") }, "prior needs changeId"},
-		{"short prior head", func(m map[string]any) { m["prior"] = prior("abc", d) }, "prior.head is not a 40-hex commit"},
-		{"short digest", func(m map[string]any) { m["prior"] = prior(h, "abc") }, "prior.findingsDigest is not a 64-hex sha256"},
-		{"upper digest", func(m map[string]any) { m["prior"] = prior(h, strings.Repeat("F", 64)) }, "prior.findingsDigest is not a 64-hex sha256"},
-		{"unknown member", func(m map[string]any) { m["prior"] = map[string]any{"head": h, "findingsDigest": d, "text": "x"} }, "unknown field"},
+		{"priors without change", func(m map[string]any) { delete(m, "changeId"); delete(m, "repository") }, "priors needs changeId"},
+		{"short prior head", func(m map[string]any) { m["priors"] = prior("abc", d) }, "priors[0].head is not a 40-hex commit"},
+		{"short digest", func(m map[string]any) { m["priors"] = prior(h, "abc") }, "priors[0].findingsDigest is not a 64-hex sha256"},
+		{"upper digest", func(m map[string]any) { m["priors"] = prior(h, strings.Repeat("F", 64)) }, "priors[0].findingsDigest is not a 64-hex sha256"},
+		{"unknown member", func(m map[string]any) {
+			m["priors"] = []any{map[string]any{"head": h, "findingsDigest": d, "text": "x"}}
+		}, "unknown field"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -150,9 +146,9 @@ func TestV05EmptyChangeRefusedWithV05Off(t *testing.T) {
 func TestV05PriorMayBeTheSameHead(t *testing.T) {
 	a := New(WithV05())
 	require.NoError(t, a.Load(result(v05(func(m map[string]any) {
-		m["prior"] = map[string]any{"head": strings.Repeat("a", 40), "findingsDigest": strings.Repeat("f", 64)}
+		m["priors"] = []any{map[string]any{"head": strings.Repeat("a", 40), "findingsDigest": strings.Repeat("f", 64)}}
 	}))))
-	assert.Equal(t, strings.Repeat("a", 40), a.Prior.Head)
+	assert.Equal(t, strings.Repeat("a", 40), a.Priors[0].Head)
 }
 
 // The same Change-Id in another repository is another change: the subject differs.
@@ -167,7 +163,7 @@ func TestV05RefusesCarry(t *testing.T) {
 
 // A change and a prior describe a worker's review; a person's approval carries neither.
 func TestV05PersonApprovalCarriesNeither(t *testing.T) {
-	for _, f := range []string{"changeId", "prior"} {
+	for _, f := range []string{"changeId", "priors"} {
 		err := New(WithV05()).Load(humanResult(func(m map[string]any) {
 			m[f] = v05Change
 		}))
@@ -185,7 +181,7 @@ func TestV05Decodes(t *testing.T) {
 	typed := factory()
 	require.NoError(t, json.Unmarshal(raw, typed))
 	assert.Equal(t, v05Change, typed.(*Attestor).ChangeID)
-	require.NotNil(t, typed.(*Attestor).Prior)
+	require.Len(t, typed.(*Attestor).Priors, 1)
 }
 
 // findings is the review message itself, so the next review's lane can hand it
@@ -242,4 +238,37 @@ func TestV05ChangeWithoutFindingsIsRefused(t *testing.T) {
 	a := New(WithV05())
 	require.NoError(t, a.Load(result(v05(func(m map[string]any) { delete(m, "findings"); m["findingsDigest"] = sha256hex("") }))),
 		"an empty message has nothing to carry")
+}
+
+// Two sibling reviews raced from one predecessor: the next review carries
+// both (Cole, 2026-11-26, the union of siblings).
+func TestV05CarriesSiblingPriors(t *testing.T) {
+	a := New(WithV05())
+	require.NoError(t, a.Load(result(v05(func(m map[string]any) {
+		m["priors"] = []any{
+			map[string]any{"head": strings.Repeat("c", 40), "findingsDigest": strings.Repeat("e", 64)},
+			map[string]any{"head": strings.Repeat("c", 40), "findingsDigest": strings.Repeat("f", 64)},
+		}
+	}))))
+	assert.Len(t, a.Priors, 2)
+}
+
+// Under v0.5 a review that names no change is still v0.5, with one subject,
+// so a gate bound to v0.5 reads it; a person's approval is v0.5 too. Without
+// the switch both keep their older types.
+func TestV05SwitchSignsEveryNonCarryResultAsV05(t *testing.T) {
+	a := New(WithV05())
+	require.NoError(t, a.Load(result(nil)))
+	assert.Equal(t, TypeV05, a.Type())
+	assert.Len(t, a.Subjects(), 1)
+	b := New(WithV02(), WithV05())
+	require.NoError(t, b.Load(humanResult(func(m map[string]any) {
+		m["authors"] = []any{map[string]any{"id": "spiffe://example/agent/1", "kind": "agent", "source": "requester"}}
+	})))
+	assert.Equal(t, TypeV05, b.Type())
+	head := strings.Repeat("a", 40)
+	assert.Contains(t, b.Subjects(), TypeV05+"/commithash:"+head)
+	c := New()
+	require.NoError(t, c.Load(result(nil)))
+	assert.Equal(t, Type, c.Type())
 }

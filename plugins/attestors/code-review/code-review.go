@@ -304,18 +304,20 @@ type Attestor struct {
 	// reviewer's prompt carried. Absent means none; present, at least one. A
 	// person's approval never carries it.
 	Decisions []Decision `json:"decisions,omitempty"`
-	// ChangeID and Prior are v0.5's (TypeV05). ChangeID is the change the head
-	// belongs to, read by the worker from the head commit; Prior is the earlier
+	// ChangeID and Priors are v0.5's (TypeV05). ChangeID is the change the head
+	// belongs to, read by the worker from the head commit; Priors are the earlier
+	// signed reviews (more than one when sibling reviews raced) of that change
+	// the reviewer's prompt carried, each by its head
 	// signed review of that change the reviewer's prompt carried, by its head
-	// and findingsDigest. Prior needs ChangeID. A person's approval carries
+	// and findingsDigest. Priors needs ChangeID. A person's approval carries
 	// neither.
 	ChangeID string `json:"changeId,omitempty"`
 	// Repository is the repository the change belongs to, "owner/name" in
 	// lower case, from the worker's own configuration (never the requester's).
 	// It comes with ChangeID and keys the change subject with it, so a
 	// Change-Id copied into another repository names a different change.
-	Repository string `json:"repository,omitempty"`
-	Prior      *Prior `json:"prior,omitempty"`
+	Repository string  `json:"repository,omitempty"`
+	Priors     []Prior `json:"priors,omitempty"`
 	// Findings is v0.5's too: the review message itself, whose sha256 is
 	// FindingsDigest, at most MaxFindingsBytes. It lets the next review of the
 	// change be handed this one as its prior from the signed record alone.
@@ -359,7 +361,8 @@ const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 // MaxFindingsBytes bounds a v0.5 result's findings, the review message.
 const MaxFindingsBytes = 256 << 10
 
-// WithV05 lets a result carry v0.5's change and prior and be signed as TypeV05.
+// WithV05 lets a result carry v0.5's change and priors, and signs every result
+// but a carry, a person's approval too, as TypeV05.
 func WithV05() Option { return func(a *Attestor) { a.v05 = true } }
 
 // WithResult names the runner's result JSON.
@@ -436,7 +439,7 @@ func init() {
 		),
 		registry.BoolConfigOption(
 			"v05",
-			"Allow a result carrying predicate v0.5's changeId and prior, signed as "+TypeV05+" with a second subject naming the change.",
+			"Allow a result carrying predicate v0.5's changeId and priors, and sign every result but a carry as "+TypeV05+"; one that names its change has a second subject naming it.",
 			false,
 			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
 				att, ok := a.(*Attestor)
@@ -457,7 +460,13 @@ func (a *Attestor) Name() string { return Name }
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
-	if a.ChangeID != "" || a.Repository != "" || a.Prior != nil || a.Findings != "" {
+	// Under v0.5 every result but a carry is v0.5, a person's approval too, so
+	// a gate bound to v0.5 reads a review that names no change and every
+	// approval. The runner signs older copies for older gates.
+	if a.v05 && a.Scope != ScopeCarry {
+		return TypeV05
+	}
+	if a.ChangeID != "" || a.Repository != "" || a.Priors != nil || a.Findings != "" {
 		return TypeV05
 	}
 	if a.Decisions != nil {
@@ -774,14 +783,14 @@ func (a *Attestor) workerV05(raw []byte, r *Attestor) error {
 	if err := explicitV05(raw, r); err != nil {
 		return err
 	}
-	if r.ChangeID == "" && r.Repository == "" && r.Prior == nil && r.Findings == "" {
+	if r.ChangeID == "" && r.Repository == "" && r.Priors == nil && r.Findings == "" {
 		return nil
 	}
 	if !a.v05 {
-		return errors.New("changeId, repository, prior and findings are v0.5 fields; v0.5 is not enabled (--attestor-code-review-v05)")
+		return errors.New("changeId, repository, priors and findings are v0.5 fields; v0.5 is not enabled (--attestor-code-review-v05)")
 	}
 	if r.Scope == ScopeCarry {
-		return errors.New("changeId and prior are not for scope carry: a carry review is signed only as v0.3")
+		return errors.New("changeId and priors are not for scope carry: a carry review is signed only as v0.3")
 	}
 	if err := r.v05Findings(); err != nil {
 		return err
@@ -789,13 +798,13 @@ func (a *Attestor) workerV05(raw []byte, r *Attestor) error {
 	if err := r.v05Change(); err != nil {
 		return err
 	}
-	return r.v05Prior()
+	return r.v05Priors()
 }
 
 // explicitV05 refuses a v0.5 member given as null or as an empty string: either
 // would decode as absent and select an older type.
 func explicitV05(raw []byte, r *Attestor) error {
-	if err := nullFields(raw, "changeId", "repository", "prior", "findings"); err != nil {
+	if err := nullFields(raw, "changeId", "repository", "priors", "findings"); err != nil {
 		return err
 	}
 	var probe map[string]json.RawMessage
@@ -847,20 +856,30 @@ func (a *Attestor) v05Change() error {
 	return nil
 }
 
-// v05Prior checks the prior: it needs the change, and names a head by its
-// 40-hex commit (this head too: a rerun is held to the earlier review of the
-// same head) and a 64-hex findings digest.
-func (a *Attestor) v05Prior() error {
-	if a.Prior == nil {
+// v05Priors checks the priors: they need the change, are listed at least once
+// each, and name a head by its 40-hex commit (this head too: a rerun is held
+// to the earlier review of the same head) and a 64-hex findings digest.
+func (a *Attestor) v05Priors() error {
+	if a.Priors == nil {
 		return nil
 	}
 	switch {
 	case a.ChangeID == "":
-		return errors.New("prior needs changeId: a prior is a review of the same change")
-	case !shaRe.MatchString(a.Prior.Head):
-		return errors.New("prior.head is not a 40-hex commit")
-	case !digestRe.MatchString(a.Prior.FindingsDigest):
-		return errors.New("prior.findingsDigest is not a 64-hex sha256")
+		return errors.New("priors needs changeId: a prior is a review of the same change")
+	case len(a.Priors) == 0:
+		return errors.New("priors is empty: omit it when the reviewer was given none")
+	}
+	seen := map[Prior]bool{}
+	for i, p := range a.Priors {
+		switch {
+		case !shaRe.MatchString(p.Head):
+			return fmt.Errorf("priors[%d].head is not a 40-hex commit", i)
+		case !digestRe.MatchString(p.FindingsDigest):
+			return fmt.Errorf("priors[%d].findingsDigest is not a 64-hex sha256", i)
+		case seen[p]:
+			return fmt.Errorf("priors[%d] is listed twice", i)
+		}
+		seen[p] = true
 	}
 	return nil
 }
