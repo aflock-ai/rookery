@@ -177,7 +177,9 @@ func TestWorkloadExchangeWithoutATokenRefusesWithoutARoundTrip(t *testing.T) {
 func TestNormalizeStoredWorkloadAgent(t *testing.T) {
 	base := AgentCredential{PlatformURL: "https://platform.example", TenantID: devTestTenant, AgentID: "a", CredentialKind: CredentialKindWorkload}
 	ok := base
-	ok.WorkloadTokenFile = "/var/run/secrets/platform/token"
+	// Absolute on the host running the test: "/var/run/..." is relative on
+	// Windows (no volume), where the nightly ring runs this package.
+	ok.WorkloadTokenFile = filepath.Join(t.TempDir(), "token")
 	_, err := normalizeStoredAgent(ok)
 	require.NoError(t, err)
 	for name, mutate := range map[string]func(c *AgentCredential){
