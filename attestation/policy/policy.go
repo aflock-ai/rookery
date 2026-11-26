@@ -595,6 +595,9 @@ func (p Policy) Validate() error { //nolint:gocognit,gocyclo
 	if err := p.validateSignersFrom(); err != nil {
 		return err
 	}
+	if err := p.validateRelated(); err != nil {
+		return err
+	}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		warnURIGlobMissingRef(fmt.Sprintf("external attestation %q", name), p.ExternalAttestations[name].Functionaries)
 	}
@@ -1956,6 +1959,9 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 	// prefix below, so one external's opt-in never reaches another.
 	commitSubjects := externalCommitSubjects(p.ExternalAttestations)
 
+	// One related search per key for the whole verify (external_related.go).
+	related := newRelatedCache()
+
 	// Name order: the first failing required external is the one reported,
 	// and a map range named a different one on every run.
 	for _, name := range sortedNames(p.ExternalAttestations) {
@@ -2096,7 +2102,15 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 				continue
 			}
 
-			if err := EvaluateRegoPolicyForPredicateType(env.Attestor, env.Statement.PredicateType, ext.RegoPolicies, externalSignerContext(ext, validFunctionaries, steps)); err != nil {
+			regoCtx := externalSignerContext(ext, validFunctionaries, steps)
+			if ext.Related != nil {
+				if err := related.into(ctx, vo, name, ext, env, envelopes, trustBundles, regoCtx); err != nil {
+					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+					mark(false)
+					continue
+				}
+			}
+			if err := EvaluateRegoPolicyForPredicateType(env.Attestor, env.Statement.PredicateType, ext.RegoPolicies, regoCtx); err != nil {
 				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				mark(false)
 				continue

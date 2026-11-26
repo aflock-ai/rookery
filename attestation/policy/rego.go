@@ -346,25 +346,8 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	// suppressed count; one line per evaluation buried every other warning.
 	log.WarnEvery(10*time.Minute, "cross-step rego input shape active; legacy modules referencing top-level input fields (e.g. input.name) will silently not match (#6266)")
 	stepsData, externalData, collectionData := splitStepAndExternalContext(stepContext[0])
-	if signers, ok := stepContext[0][signersContextKey]; ok {
-		// An external's own input: the predicate and the verified signers,
-		// nothing else. Engine-owned, so a predicate key cannot stand in.
-		in := map[string]interface{}{regoAttestationKey: attestorData, "signers": signers}
-		// A signersFrom external also reads the verified signers of the
-		// steps it names (external_signers_from.go). Engine-owned.
-		if stepSigners, ok := stepContext[0][stepSignersContextKey]; ok {
-			in["stepSigners"] = stepSigners
-		}
-		// A subjectFrom external's rego also reads the collection it is
-		// asked about and the verifier's served-main answer
-		// (external_subject_from.go).
-		if collectionData != nil {
-			in["collection"] = collectionData
-		}
-		if served, ok := stepContext[0][servedMainContextKey]; ok {
-			in["servedMain"] = served
-		}
-		return in
+	if _, ok := stepContext[0][signersContextKey]; ok {
+		return externalRegoInput(attestorData, stepContext[0], collectionData)
 	}
 	wrapped := map[string]interface{}{
 		"attestation": attestorData,
@@ -386,6 +369,28 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	return wrapped
 }
 
+// externalRegoInput is an external's own input: the predicate and the verified
+// signers, plus what its options add (signersFrom's stepSigners, subjectFrom's
+// collection and served-main answer, related's related and self). Every member
+// is engine-owned, so a predicate key cannot stand in.
+func externalRegoInput(attestorData interface{}, ctx map[string]interface{}, collectionData map[string]interface{}) map[string]interface{} {
+	in := map[string]interface{}{regoAttestationKey: attestorData, "signers": ctx[signersContextKey]}
+	if stepSigners, ok := ctx[stepSignersContextKey]; ok {
+		in["stepSigners"] = stepSigners
+	}
+	if collectionData != nil {
+		in["collection"] = collectionData
+	}
+	if served, ok := ctx[servedMainContextKey]; ok {
+		in["servedMain"] = served
+	}
+	if rel, ok := ctx[relatedContextKey]; ok {
+		in["related"] = rel
+		in["self"] = ctx[relatedSelfContextKey]
+	}
+	return in
+}
+
 // servedMainContextKey carries a subjectFrom external's served-main answer
 // into its rego input as input.servedMain.
 const servedMainContextKey = "__servedMain__"
@@ -402,7 +407,7 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			}
 			continue
 		}
-		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey || k == stepSignersContextKey {
+		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey || k == stepSignersContextKey || k == relatedContextKey || k == relatedSelfContextKey {
 			continue
 		}
 		if k == externalAttestationsContextKey {

@@ -19,7 +19,7 @@
   * Rego and AI are one opaque predicate per required attestation (`Rego`).
   * The search is the whole evidence list; the source's own filtering can only
     drop candidates and is re-checked by VerifiedSource (`verified.go`).
-  -- cite: attestation/policy/policy.go:749-872 sha256:443a499165fea822e5201a1fa7a50ad3e12596828061de68639bfc6c5007edf9
+  -- cite: attestation/policy/policy.go:752-875 sha256:443a499165fea822e5201a1fa7a50ad3e12596828061de68639bfc6c5007edf9
   -- cite: attestation/policy/policy.go:1116 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
@@ -374,7 +374,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:1935-2201 sha256:c29354f0d21ba2ad305e2e025e6dffcf405206a08283819b512964c5bcf0ab88
+  -- cite: attestation/policy/policy.go:1938-2215 sha256:fe67ec5f7f61cc1eaf78fe3c748ceeff2400daf16af964fc5d2be44108a1abf0
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard
@@ -424,7 +424,7 @@ def assignments (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (
     self-reference" for a list given in topological order. Validate also
     refuses an artifactsFrom cycle now (#9860); that check is `unionAcyclic`,
     applied by `verifyShipped`, so `validate` alone is the pre-#9860 one.
-    -- cite: attestation/policy/policy.go:564-661 sha256:34cbe3c8a1a8dfd63ee2c819e94b1443a6a2725f0bf5f0b238abdbc90121d932
+    -- cite: attestation/policy/policy.go:564-664 sha256:d6120aeb80ea03e2cd6c8ad79a2fd3e83b74d881dbf347bf31416b96ee4df041
     -- cite: attestation/policy/policy.go:993-999 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
     -- cite: attestation/policy/decode.go:170-191 sha256:d1fcd4f83fd5efc5058b9a9345422979065e7f10e017640a6489be38f0805852
     -/

@@ -222,6 +222,12 @@ type ExternalAttestation struct {
 	SignersFrom []string `json:"signersFrom,omitempty" jsonschema:"title=Signers From,description=Step names whose passed collections' verified signers this external's Rego reads as input.stepSigners.<step>; requires signerInput, and the external is decided after the steps"`
 
 	SubjectFrom *SubjectFrom `json:"subjectFrom,omitempty" jsonschema:"title=Subject From,description=Key this external by a sha256 each passed collection of a step recorded; a collection with no admitting build is rejected"`
+
+	// Related hands this external's Rego the other signed statements of its
+	// own predicate type that share a key read from the candidate's signed
+	// predicate, as input.related, and the candidate's own place as
+	// input.self (external_related.go). It needs SignerInput.
+	Related *Related `json:"related,omitempty" jsonschema:"title=Related,description=Hand the Rego the other functionary-signed statements of this type whose subject is subjectPrefix plus the key joined from paths of the candidate's predicate; requires signerInput"`
 }
 
 // UnmarshalJSON applies the documented default for Required: when the "required"
