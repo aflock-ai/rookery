@@ -15,6 +15,7 @@
 package git
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 
@@ -22,6 +23,21 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/go-git/go-git/v5"
 )
+
+// geteuid is os.Geteuid, a variable so a test can stand in for root.
+var geteuid = os.Geteuid
+
+// runningPrivileged reports whether this process is root. Root must never exec
+// git against a repository it attests: the repository's owner controls its
+// .git/config and info/attributes, and git runs commands named there
+// (core.fsmonitor, filter.<name>.clean, core.hooksPath hooks such as
+// post-index-change) during an ordinary `git status`. Per-key -c overrides
+// cannot close this, because git has no wildcard override for filter
+// drivers. jade mint's push-build wrapper runs cilock as root through sudo in
+// a worktree the ci user owns, so as root the attestor reads the repository
+// in process with go-git and execs nothing. Any euid 0 counts, with or
+// without SUDO_UID.
+func runningPrivileged() bool { return geteuid() == 0 }
 
 // GitExists checks if the git binary is available.
 // This can be used to fall back to go-git implementation.

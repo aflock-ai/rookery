@@ -107,6 +107,10 @@ type Tag struct {
 }
 
 type Attestor struct {
+	// GitTool says how Status was read. "go-git+git-bin" ran `git status
+	// --porcelain` and records that binary's path and digest; "go-git" read
+	// the worktree in process and records neither. A run as root is always
+	// "go-git", even with git on PATH (see runningPrivileged).
 	GitTool    string               `json:"gittool"`
 	GitBinPath string               `json:"gitbinpath,omitempty"`
 	GitBinHash cryptoutil.DigestSet `json:"gitbinhash,omitempty"`
@@ -581,7 +585,10 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 
 	a.TreeHash = commit.TreeHash.String()
 
-	if GitExists() { //nolint:nestif // git binary detection requires nested checks
+	// As root, the status comes from go-git even when git is on PATH: git
+	// would run the repository's own core.fsmonitor, clean filters and
+	// hooks as root (runningPrivileged).
+	if !runningPrivileged() && GitExists() { //nolint:nestif // git binary detection requires nested checks
 		a.GitTool = "go-git+git-bin"
 
 		a.GitBinPath, err = GitGetBinPath()

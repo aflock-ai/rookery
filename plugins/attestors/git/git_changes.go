@@ -261,8 +261,8 @@ func displayTarget(n plumbing.ReferenceName) string {
 // are left out, as pack-objects --thin leaves them); a head tree the walk
 // reads that is not in that list is carried. A wrong prediction fails closed
 // at verification (head_tree_missing), so it costs a re-mint, never a wrong
-// answer. Without git on PATH, or with --embed-head-trees, every head tree is
-// carried.
+// answer. Without git on PATH, as root, or with --embed-head-trees, every head
+// tree is carried.
 func (a *ChangesAttestor) treesToCarry(dir string, repo *git.Repository, c gitchanges.OID, built *gitchanges.Built) ([][]byte, error) {
 	var inPack map[string]bool
 	if !a.embedTrees {
@@ -285,6 +285,9 @@ func (a *ChangesAttestor) treesToCarry(dir string, repo *git.Repository, c gitch
 // packObjects is the set of object ids a thin push of c would send, or nil
 // when git cannot say (which carries everything).
 func packObjects(dir string, c gitchanges.OID) map[string]bool {
+	if runningPrivileged() {
+		return nil // root never execs git in the repository (runningPrivileged)
+	}
 	path, err := exec.LookPath("git")
 	if err != nil {
 		return nil

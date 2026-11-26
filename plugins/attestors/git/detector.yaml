@@ -23,7 +23,7 @@ contract:
   run_type: prematerial
   stability:
     level: best-effort
-    notes: "The commit SHA, parent hashes, tree hash, and the commit/tag dates are all deterministic for a given checkout — the dates are baked into the immutable commit/tag objects, not read from the wall clock. What actually varies is the live worktree state and host-dependent fields: per-file git status (staging/worktree codes), the discovered git binary path/hash and selected tool (go-git vs go-git+git-bin, host-dependent), and the ref/remote sets and their go-git iteration order. Subject digests for commithash/parenthash are raw SHA-1 commit IDs; the email/refname/remote subjects are SHA-256 over their UTF-8 bytes."
+    notes: "The commit SHA, parent hashes, tree hash, and the commit/tag dates are all deterministic for a given checkout — the dates are baked into the immutable commit/tag objects, not read from the wall clock. What actually varies is the live worktree state and host-dependent fields: per-file git status (staging/worktree codes), the discovered git binary path/hash and selected tool (go-git vs go-git+git-bin, host-dependent; always go-git, with no binary path/hash, when cilock runs as root, because root never execs git in a repository it attests — that go-git status compares raw worktree bytes and applies no clean filter), and the ref/remote sets and their go-git iteration order. Subject digests for commithash/parenthash are raw SHA-1 commit IDs; the email/refname/remote subjects are SHA-256 over their UTF-8 bytes."
     volatile_fields: ["Status", "GitBinPath", "GitBinHash", "GitTool", "Refs", "Remotes"]
   subjects:
     - prefix: "commithash:"
