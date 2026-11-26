@@ -17,6 +17,9 @@ recording:
   attestation: attestation.json   # the REAL recorded cilock attestation collection (the evidence)
   argv: ["trivy", "fs", "--format", "json", "--output", "trivy-results.json", "."]
   recorded_at: "2026-05-29"
+  # The recorded input, a requirements.txt of vulnerable pins, is not
+  # committed (any scan of the repository would report it): the plugin's
+  # fixtures_test.go writes it, and TestFsVulnLiveReverify re-runs trivy on it.
 expect:
   predicate_type: https://aflock.ai/attestations/trivy/v0.1
   run_type: postproduct

@@ -73,6 +73,7 @@ catalog-verify: ## Verify the attestor catalog: contracts parse + fixtures match
 catalog-verify-live: ## Re-run the REAL tools and verify the contract holds against fresh output (the un-forgeable anchor). Needs the tools installed (syft, govulncheck, gosec, trivy) + network.
 	@echo "live-verifying catalog contracts against freshly-run real tools..."
 	@(cd presets/all && go test -count=1 -tags live -run TestCatalogLiveReverify ./catalogtest/ -catalog.live.strict) || exit 1
+	@(cd plugins/attestors/trivy && go test -trimpath -gcflags=all=-dwarf=false -count=1 -run TestFsVulnLiveReverify . -args -trivy.live) || exit 1
 	@echo "catalog live-verified."
 
 catalog-record: ## Re-record a fixture from a REAL tool run. Usage: make catalog-record FIXTURE=plugins/attestors/<name>/testdata/fixtures/<case>

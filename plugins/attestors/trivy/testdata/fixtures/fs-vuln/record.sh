@@ -9,7 +9,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CILOCK="${CILOCK:-cilock}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-cp -R "$HERE/recording-input/." "$WORK/"
+# The input is a requirements.txt of known-vulnerable pins, written by the
+# plugin's test (fixtures_test.go, fsVulnRequirements) rather than committed.
+( cd "$HERE/../../.." && go test -trimpath -gcflags=all=-dwarf=false -count=1 -run '^TestFsVulnRecordingInput$' . -args -trivy.fsvuln.dir="$WORK" )
+test -s "$WORK/requirements.txt" || { echo "the test wrote no requirements.txt (renamed?)" >&2; exit 1; }
 ( cd "$WORK"
   openssl genpkey -algorithm ed25519 -out key.pem 2>/dev/null
   "$CILOCK" run --step trivy-scan --signer-file-key-path key.pem \
