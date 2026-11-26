@@ -53,8 +53,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -492,25 +490,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 		// lookup matches what sarif/sbom do. Tests pass relative paths.
 		fullPath := filepath.Join(ctx.WorkingDir(), path)
 
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(fullPath, ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/trivy) error calculating digest set from file %s: %v", fullPath, err)
-			continue
-		}
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/trivy) integrity error for %s: product digest does not match", path)
-			continue
-		}
-
-		f, err := os.Open(fullPath) //nolint:gosec // G304: path from attestation context products
+		reportBytes, _, err := attestation.ReadVerifiedProduct(fullPath, product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/trivy) error opening file %s: %v", fullPath, err)
-			continue
-		}
-		reportBytes, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/trivy) error reading file %s: %v", fullPath, err)
+			log.Debugf("(attestation/trivy) refusing %s: %v", path, err)
 			continue
 		}
 

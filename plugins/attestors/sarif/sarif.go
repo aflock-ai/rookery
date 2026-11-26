@@ -19,8 +19,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -302,27 +300,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error { //n
 		// context's WorkingDir was not the test/process cwd.
 		fullPath := filepath.Join(ctx.WorkingDir(), path)
 
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(fullPath, ctx.Hashes())
-		if newDigestSet == nil || err != nil {
-			log.Debugf("(attestation/sarif) error calculating digest set from file %s: %v", fullPath, err)
-			continue
-		}
-
-		if !newDigestSet.Equal(product.Digest) {
-			log.Debugf("(attestation/sarif) integrity error for %s: product digest does not match", path)
-			continue
-		}
-
-		f, err := os.Open(fullPath) //nolint:gosec // G304: path from attestation context products
+		reportBytes, _, err := attestation.ReadVerifiedProduct(fullPath, product.Digest, ctx.Hashes())
 		if err != nil {
-			log.Debugf("(attestation/sarif) error opening file %s: %v", fullPath, err)
-			continue
-		}
-
-		reportBytes, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			log.Debugf("(attestation/sarif) error reading file %s: %v", fullPath, err)
+			log.Debugf("(attestation/sarif) refusing %s: %v", path, err)
 			continue
 		}
 
