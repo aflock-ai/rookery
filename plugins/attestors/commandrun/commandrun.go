@@ -1816,6 +1816,10 @@ type TraceDiagnostics struct {
 	// io_uring_register calls that succeeded, under the ptrace tracer: I/O
 	// through them is not in the trace. The io-uring-untraced gap.
 	PtraceIOUringUntraced uint64 `json:"ptraceIoUringUntraced,omitempty"`
+	// PtraceOpenat2Refused counts openat2 calls the ptrace tracer refused
+	// with ENOSYS, so the build fell back to openat, whose flags it records
+	// (CILOCK_PTRACE_OPENAT2=deny, the default; #14151).
+	PtraceOpenat2Refused uint64 `json:"ptraceOpenat2Refused,omitempty"`
 	// PtraceFilesReceived counts regular files a traced process received a
 	// descriptor of under the ptrace tracer (recvmsg, recvmmsg, pidfd_getfd):
 	// each descriptor new after the call, or every call whose table could not
@@ -2880,6 +2884,8 @@ type CommandRun struct {
 	// names, from the ptrace tracer (EnvVarPtraceIOUring).
 	ptraceIOUringDenied   uint64
 	ptraceIOUringUntraced uint64
+	// ptraceOpenat2Refused: Diagnostics.PtraceOpenat2Refused (EnvVarPtraceOpenat2).
+	ptraceOpenat2Refused uint64
 	// ptraceFilesReceived: Diagnostics.PtraceFilesReceived.
 	ptraceFilesReceived uint64
 	// ptraceMemoryCrossProcess: Diagnostics.PtraceMemoryCrossProcess.
@@ -5668,6 +5674,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ClockSteppedBackMs = clockSteppedSince(r.traceStartTime, time.Now()).Milliseconds()
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
+			r.Summary.Diagnostics.PtraceOpenat2Refused = r.ptraceOpenat2Refused
 			r.Summary.Diagnostics.PtraceFilesReceived = r.ptraceFilesReceived
 			r.Summary.Diagnostics.PtraceMemoryCrossProcess = r.ptraceMemoryCrossProcess
 			r.Summary.Diagnostics.PtraceClonesUntraced = r.ptraceClonesUntraced

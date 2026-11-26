@@ -104,12 +104,13 @@ type ioTracer struct {
 }
 
 var ioTracers = []ioTracer{
-	// io_uring allowed, so the matrix measures what the tracer records of it
-	// (counted); auto-nonroot keeps the default, which refuses it.
+	// io_uring and openat2 allowed, so the matrix measures what the tracer
+	// records of them; auto-nonroot keeps the defaults, which refuse both.
 	{"ptrace", func(t *testing.T) {
 		t.Setenv(EnvVarTraceMode, "ptrace")
 		t.Setenv(EnvVarFanotify, "off")
 		t.Setenv(EnvVarPtraceIOUring, "allow")
+		t.Setenv(EnvVarPtraceOpenat2, "allow")
 	}},
 	{"ebpf", func(t *testing.T) {
 		requireRootForIOChannel(t)

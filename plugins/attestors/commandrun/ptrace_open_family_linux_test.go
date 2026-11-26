@@ -275,6 +275,8 @@ func TestEveryOpenFamilySyscallIsRecordedFromATracedProcess(t *testing.T) {
 	forceEBPFUnavailable(t)
 	t.Setenv(EnvVarTraceMode, "")
 	t.Setenv(EnvVarFanotify, "off")
+	// ptrace refuses openat2 by default (#14151); allowed, it must be recorded.
+	t.Setenv(EnvVarPtraceOpenat2, "allow")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

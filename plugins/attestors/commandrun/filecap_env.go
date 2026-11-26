@@ -59,6 +59,7 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"CILOCK_PTRACE_STATS":         refused("writes a file at a path the caller names"),
 	"CILOCK_PTRACE_ASYNC_HASH":    refused("tuning of the ptrace tracer"),
 	"CILOCK_PTRACE_IOURING":       refused("tuning of the ptrace tracer"),
+	"CILOCK_PTRACE_OPENAT2":       refused("tuning of the ptrace tracer"),
 	"CILOCK_TRACE_OVERHEAD_STATS": refused("turns on kernel-wide BPF run statistics"),
 	"CILOCK_TRACEE_USER":          refused("chooses the build's user, which needs root"),
 	// Modes: cilock's own fixed behaviours, never a program.

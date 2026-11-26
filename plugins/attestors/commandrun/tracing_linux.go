@@ -250,6 +250,12 @@ type ptraceContext struct {
 	ioUringSkipped     map[int]unix.Errno
 	ioUringDeniedCount uint64
 	ioUringUntraced    uint64
+	// denyOpenat2: openat2 is refused with ENOSYS (EnvVarPtraceOpenat2).
+	// openat2Skipped holds the tasks stopped in a refused openat2 until its
+	// exit stop; openat2RefusedCount counts the refusals.
+	denyOpenat2         bool
+	openat2Skipped      map[int]bool
+	openat2RefusedCount uint64
 	// clonesInFlight holds the tasks inside a clone or clone3, from its
 	// entry stop until its fork, vfork or clone event; clonesUntraced counts
 	// the calls that returned a child with no event (noteCloneExit).
@@ -703,6 +709,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 		fsVerityState:       r.fsVerityState,
 		cacheMatcher:        r.cacheMatcher,
 		denyIOUring:         ptraceIOUringDenied(),
+		denyOpenat2:         ptraceOpenat2Denied(),
 		fanotifyArmed:       r.fanotifySession != nil,
 		suspendBase:         r.suspendBase,
 	}
@@ -754,6 +761,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
 	r.inheritedSeeded = pctx.inheritedSeeded
 	r.ptraceIOUringDenied, r.ptraceIOUringUntraced = pctx.ioUringDeniedCount, pctx.ioUringUntraced
+	r.ptraceOpenat2Refused = pctx.openat2RefusedCount
 	if err != nil {
 		// runCmd waits on the child next. A tracee left in ptrace-stop
 		// would hold that wait forever, and a half-traced build is no
@@ -1168,7 +1176,12 @@ func (p *ptraceContext) handleSyscallStop(pid int) {
 func (p *ptraceContext) lostStop(pid int, records, inSyscall bool) {
 	if inSyscall {
 		delete(p.syscallExitRecords, pid)
-		if _, skipped := p.ioUringSkipped[pid]; !records && !skipped {
+		_, skipped := p.ioUringSkipped[pid]
+		skippedOpenat2 := p.openat2Skipped[pid]
+		// The exit of a refused openat2 is consumed here: left pending, it
+		// would turn the task's next syscall into an ENOSYS refusal.
+		delete(p.openat2Skipped, pid)
+		if !records && !skipped && !skippedOpenat2 {
 			p.syscallStopsUnneeded++
 			return
 		}
@@ -1595,7 +1608,7 @@ func exitRecords(regs unix.PtraceRegs) bool {
 }
 
 func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
-	if p.ioUringExit(pid, regs) {
+	if p.openat2Exit(pid, regs) || p.ioUringExit(pid, regs) {
 		return
 	}
 	switch getSyscallId(regs) {
@@ -2357,6 +2370,11 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 	case sysCreat:
 		return p.rememberOpen(pid, unix.AT_FDCWD, argArray[0], unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC)
 	case unix.SYS_OPENAT2:
+		// Refused by default: its flags are tracee memory a racing thread
+		// can rewrite (#14151, EnvVarPtraceOpenat2).
+		if p.openat2Entry(pid, regs) {
+			return nil
+		}
 		flags, inRoot := p.readOpenHow(pid, argArray[2], argArray[3])
 		var err error
 		if inRoot {
@@ -4355,6 +4373,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.pendingPathOps, tid)
 	delete(p.attachStopTaken, tid)
 	delete(p.ioUringSkipped, tid)
+	delete(p.openat2Skipped, tid)
 	p.resolvePassInFlight(tid)
 	p.vmTargetReaped(tid)
 }
