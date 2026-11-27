@@ -32,6 +32,18 @@ func TestDetectorPostGateFiresOnProduct(t *testing.T) {
 	detectiontest.AssertPostGateFiresOnProduct(t, Name, detectorYAML, "index.json")
 }
 
+// The pre gate's other tool forms (the argv the deleted integration file
+// checked behind a LookPath skip, which no ring ran).
+func TestDetectorPreGateFiresOnEveryToolForm(t *testing.T) {
+	for _, argv := range [][]string{
+		{"docker", "save", "alpine", "-o", "img.tar"},
+		{"skopeo", "copy", "docker://alpine", "dir:/tmp/alpine"},
+		{"crane", "manifest", "alpine"},
+	} {
+		detectiontest.AssertPreGateFiresOnArgv(t, Name, detectorYAML, argv)
+	}
+}
+
 // TestDetectorGatesCoverEveryTrustedPushForm pins detector.yaml to
 // isRegistryPushCommand: every push invocation the registry-digest parser
 // trusts must also select the oci attestor via BOTH the pre gate (argv) and

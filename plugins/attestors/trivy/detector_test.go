@@ -35,3 +35,8 @@ func TestDetectorPostGateFiresOnExec(t *testing.T) {
 func TestDetectorPostGateFiresOnProduct(t *testing.T) {
 	detectiontest.AssertPostGateFiresOnProduct(t, Name, detectorYAML, "trivy-results.json")
 }
+
+// trivy-report.json is the other conventional name the product glob takes.
+func TestDetectorPostGateFiresOnTrivyReportProduct(t *testing.T) {
+	detectiontest.AssertPostGateFiresOnProduct(t, Name, detectorYAML, "trivy-report.json")
+}
