@@ -383,12 +383,22 @@ def reviewApproved (pred : J) : Bool :=
 
 def productType : String := "https://aflock.ai/attestations/product/v0.3"
 
+def productTypeV04 : String := "https://aflock.ai/attestations/product/v0.4"
+
+/-- `product_of`: a collection's product/v0.4 attestation when the key is
+    present (a null body included, which then reads as unreadable), else its
+    product/v0.3 attestation, else null (#12498). -/
+def productOf (atts : J) : J :=
+  match atts.get productTypeV04 with
+  | some c => c
+  | none => field atts productType .null
+
 /-- `upstream_products`: per collection of the upstream step, its product
-    attestation, or null when it has none. -/
+    attestation (`productOf`), or null when it has none. -/
 def upstreamProducts (input : J) (up : String) : List J :=
   match stepOf input up with
   | some st => (st.get "collections").elim [] (fun cs =>
-      cs.elems.map (fun c => field (field c "attestations" (.obj [])) productType .null))
+      cs.elems.map (fun c => productOf (field c "attestations" (.obj []))))
   | none => []
 
 /-- A product attestation's `leaves[_]`: its leaves, or none when it has no

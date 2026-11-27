@@ -263,8 +263,12 @@ func seededStepsBase(id string) map[string]any {
 			map[string]any{"path": "app.sig", "fileDigest": seededHex64b},
 			map[string]any{"path": "notes"},
 		}
+		// One collection per product type: a chain may mix v0.3 and v0.4
+		// (#12498). Each holds one of the digests the base admits with, so an
+		// evaluator that drops either collection's leaves denies the base.
 		return map[string]any{"build": map[string]any{"collections": []any{
-			map[string]any{"attestations": map[string]any{typeProduct: map[string]any{"leaves": leaves}}},
+			map[string]any{"attestations": map[string]any{typeProduct: map[string]any{"leaves": []any{leaves[0], leaves[2]}}}},
+			map[string]any{"attestations": map[string]any{productTreeTypeV04: map[string]any{"leaves": []any{leaves[1]}}}},
 		}}}
 	}
 	return nil

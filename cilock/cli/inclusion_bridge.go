@@ -26,7 +26,10 @@ import (
 const (
 	collectionPredicateType = "https://aflock.ai/attestation-collection/v0.1"
 	productTreeType         = "https://aflock.ai/attestations/product/v0.3"
-	materialTreeType        = "https://aflock.ai/attestations/material/v0.3"
+	// productTreeTypeV04 is decoded, never produced yet (#12498): the same
+	// tree commitment plus signed digest sources, which the bridge ignores.
+	productTreeTypeV04 = "https://aflock.ai/attestations/product/v0.4"
+	materialTreeType   = "https://aflock.ai/attestations/material/v0.3"
 )
 
 // treeCommitment is a (merkleRoot, treeSize) pair pulled from a product or
@@ -132,7 +135,7 @@ func expandSubjectsWithInventoryLookup(subjects []cryptoutil.DigestSet, envelope
 			}
 			for _, a := range coll.Attestations {
 				canonicalType := attestation.ResolveLegacyType(a.Type)
-				if canonicalType != productTreeType && canonicalType != materialTreeType {
+				if canonicalType != productTreeType && canonicalType != productTreeTypeV04 && canonicalType != materialTreeType {
 					continue
 				}
 				var tree struct {

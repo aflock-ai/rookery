@@ -1087,13 +1087,21 @@ const productsFromModule = `package products_from___PKG__
 ` + predRead + `
 upstream := __UPSTREAM__
 
+# product/v0.4 is v0.3 plus signed digest sources (#12498), and a chain may
+# mix the two, so a collection answers with either: its v0.4 body when the
+# key is present (even null, which then reads as unreadable), else v0.3, else
+# null.
 product_type := "https://aflock.ai/attestations/product/v0.3"
+
+product_type_v04 := "https://aflock.ai/attestations/product/v0.4"
+
+product_of(atts) = c { c := atts[product_type_v04] } else = c { c := field(atts, product_type, null) }
 
 mine := object.get(pred, "leaves", null)
 
 upstream_products[c] {
 	col := input.steps[upstream].collections[_]
-	c := field(field(col, "attestations", {}), product_type, null)
+	c := product_of(field(col, "attestations", {}))
 }
 
 unreadable_upstream { c := upstream_products[_]; not is_array(field(c, "leaves", null)) }
