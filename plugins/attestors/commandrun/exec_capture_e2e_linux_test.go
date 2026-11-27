@@ -1,4 +1,4 @@
-// jade:ring merge-queue
+// jade:ring local
 // Copyright 2026 TestifySec, Inc.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
