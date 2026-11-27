@@ -52,6 +52,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/fleet-change => ../../plu
 
 replace github.com/aflock-ai/rookery/plugins/attestors/gcp-iit => ../../plugins/attestors/gcp-iit
 
+replace github.com/aflock-ai/rookery/plugins/attestors/agent-session => ../../plugins/attestors/agent-session
+
 replace github.com/aflock-ai/rookery/plugins/attestors/git => ../../plugins/attestors/git
 
 replace github.com/aflock-ai/rookery/plugins/attestors/github => ../../plugins/attestors/github

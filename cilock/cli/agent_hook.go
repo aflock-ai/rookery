@@ -1,0 +1,78 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cli
+
+import (
+	"fmt"
+
+	"github.com/aflock-ai/rookery/cilock/agenthook"
+	"github.com/spf13/cobra"
+)
+
+// agentHookAgents are the harnesses `agent hook` can install for. Codex
+// follows once its hooks.json shape is verified against its documentation.
+var agentHookAgents = []string{"claude-code"}
+
+// AgentHookCmd groups the repository-scoped hook installer.
+func AgentHookCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "hook",
+		Short: "Install or remove the agent-session hooks in a repository",
+		Long: `hook manages the hooks that run cilock agent event from a coding agent.
+They are repository-scoped: they go in the repository's .claude/settings.json,
+never in a home directory, and they record only what the agent's own harness
+reports (see cilock agent event).`,
+		PersistentPostRun: func(*cobra.Command, []string) {},
+	}
+	cmd.AddCommand(agentHookActionCmd("install", "Add the agent-session hooks to this repository's Claude Code settings",
+		"adds one async `cilock agent event` hook per mapped event to .claude/settings.json and leaves every other\nsetting and hook alone. Running it again changes nothing.", agenthook.Install))
+	cmd.AddCommand(agentHookActionCmd("uninstall", "Remove the agent-session hooks from this repository's Claude Code settings",
+		"removes only the hooks install added, and any event or group that leaves empty. Running it again\nchanges nothing.", agenthook.Uninstall))
+	return cmd
+}
+
+func agentHookActionCmd(name, short, long string, act func(dir, adapter string) (string, bool, error)) *cobra.Command {
+	var agent, dir string
+	cmd := &cobra.Command{
+		Use:     name,
+		Short:   short,
+		Long:    name + " " + long,
+		Example: "  cilock agent hook " + name + " --agent claude-code",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ok := false
+			for _, a := range agentHookAgents {
+				ok = ok || a == agent
+			}
+			if !ok {
+				return withExit(exitUsage, fmt.Errorf("--agent %q is not one of %v", agent, agentHookAgents))
+			}
+			path, changed, err := act(dir, agent)
+			if err != nil {
+				return err
+			}
+			if changed {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: updated\n", path)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: already up to date\n", path)
+			}
+			return err
+		},
+		PersistentPostRun: func(*cobra.Command, []string) {},
+	}
+	cmd.Flags().StringVar(&agent, "agent", "claude-code", "the coding agent to install for: claude-code")
+	cmd.Flags().StringVar(&dir, "workingdir", ".", "a directory inside the repository")
+	return cmd
+}

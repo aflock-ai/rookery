@@ -1,0 +1,442 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package agenthook installs and removes the `cilock agent event` hooks in a
+// repository's Claude Code project settings (.claude/settings.json).
+//
+// It is repo-scoped by design: it never touches a user's home settings. It
+// adds one async command hook per mapped event, leaves every other key and
+// hook alone, and is idempotent both ways
+// (docs/design/planned/agent-work-provenance.md §6). Its own entry is the
+// entry Merge writes, field for field, in a group with no matcher. A user's
+// hook running the same command under a matcher, or with its own timeout or
+// sync, is the user's, and neither Merge nor Remove counts or touches it.
+package agenthook
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+// Events are the Claude Code hook events `cilock agent event` maps.
+var Events = []string{"SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"}
+
+// Timeout is each hook's budget in seconds. Hooks run async, so the agent
+// never waits on it.
+const Timeout = 60
+
+// Command is the hook command for an adapter.
+func Command(adapter string) string { return "cilock agent event --adapter " + adapter }
+
+// SettingsPath is the project settings file under root.
+func SettingsPath(root string) string { return filepath.Join(root, ".claude", "settings.json") }
+
+// Merge adds the adapter's hooks to settings, a JSON object (empty input is an
+// empty object). It reports whether anything changed.
+func Merge(settings []byte, adapter string) ([]byte, bool, error) {
+	doc, hooks, err := load(settings)
+	if err != nil {
+		return nil, false, err
+	}
+	cmd := Command(adapter)
+	changed := false
+	for _, ev := range Events {
+		groups, err := groupsOf(hooks, ev)
+		if err != nil {
+			return nil, false, err
+		}
+		if hasCommand(groups, cmd) {
+			continue
+		}
+		groups = append(groups, map[string]any{"hooks": []any{entry(cmd)}})
+		hooks[ev] = groups
+		changed = true
+	}
+	if !changed {
+		return settings, false, nil
+	}
+	doc["hooks"] = hooks
+	out, err := render(doc)
+	return out, true, err
+}
+
+// Remove deletes the adapter's hooks, and any group or event left empty. It
+// reports whether anything changed.
+func Remove(settings []byte, adapter string) ([]byte, bool, error) {
+	doc, hooks, err := load(settings)
+	if err != nil {
+		return nil, false, err
+	}
+	cmd := Command(adapter)
+	changed := false
+	for _, ev := range Events {
+		groups, err := groupsOf(hooks, ev)
+		if err != nil {
+			return nil, false, err
+		}
+		kept, removed := prune(groups, cmd)
+		if !removed {
+			continue
+		}
+		changed = true
+		if len(kept) == 0 {
+			delete(hooks, ev)
+		} else {
+			hooks[ev] = kept
+		}
+	}
+	if !changed {
+		return settings, false, nil
+	}
+	if len(hooks) == 0 {
+		delete(doc, "hooks")
+	} else {
+		doc["hooks"] = hooks
+	}
+	out, err := render(doc)
+	return out, true, err
+}
+
+// prune drops cmd's entries from each group, and a group they leave empty.
+func prune(groups []any, cmd string) ([]any, bool) {
+	var kept []any
+	removed := false
+	for _, g := range groups {
+		gm, _ := g.(map[string]any)
+		if !managed(gm) {
+			kept = append(kept, g)
+			continue
+		}
+		entries, _ := gm["hooks"].([]any)
+		left := withoutCommand(entries, cmd)
+		if len(left) == len(entries) {
+			kept = append(kept, g)
+			continue
+		}
+		removed = true
+		if len(left) > 0 {
+			gm["hooks"] = left
+			kept = append(kept, gm)
+		}
+	}
+	return kept, removed
+}
+
+// entry is the one hook Merge writes for cmd. The timeout is a json.Number so
+// it compares equal to the same entry decoded back by load.
+func entry(cmd string) map[string]any {
+	return map[string]any{"type": "command", "command": cmd, "async": true, "timeout": json.Number(strconv.Itoa(Timeout))}
+}
+
+// own reports an entry identical to entry(cmd): every key, no others.
+func own(e any, cmd string) bool {
+	em, ok := e.(map[string]any)
+	want := entry(cmd)
+	if !ok || len(em) != len(want) {
+		return false
+	}
+	for k, v := range want {
+		if em[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func withoutCommand(entries []any, cmd string) []any {
+	var left []any
+	for _, e := range entries {
+		if own(e, cmd) {
+			continue
+		}
+		left = append(left, e)
+	}
+	return left
+}
+
+func load(settings []byte) (map[string]any, map[string]any, error) {
+	doc := map[string]any{}
+	if len(bytes.TrimSpace(settings)) > 0 {
+		// UseNumber keeps every number the user wrote exactly as written: a
+		// float64 round trip would rewrite an integer above 2^53.
+		dec := json.NewDecoder(bytes.NewReader(settings))
+		dec.UseNumber()
+		if err := dec.Decode(&doc); err != nil {
+			return nil, nil, fmt.Errorf("the settings file is not a JSON object: %w", err)
+		}
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return nil, nil, errors.New("the settings file holds more than one JSON value; refusing to overwrite it")
+		}
+		if doc == nil {
+			return nil, nil, errors.New("the settings file is JSON null, not an object; refusing to overwrite it")
+		}
+	}
+	hooks := map[string]any{}
+	if raw, ok := doc["hooks"]; ok {
+		h, ok := raw.(map[string]any)
+		if !ok {
+			return nil, nil, errors.New(`"hooks" in the settings file is not an object; refusing to overwrite it`)
+		}
+		hooks = h
+	}
+	return doc, hooks, nil
+}
+
+func groupsOf(hooks map[string]any, ev string) ([]any, error) {
+	raw, ok := hooks[ev]
+	if !ok {
+		return nil, nil
+	}
+	groups, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("hooks.%s in the settings file is not a list; refusing to overwrite it", ev)
+	}
+	for _, g := range groups {
+		gm, ok := g.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("hooks.%s holds a non-object entry; refusing to overwrite it", ev)
+		}
+		if raw, ok := gm["hooks"]; ok {
+			if _, ok := raw.([]any); !ok {
+				return nil, fmt.Errorf("hooks.%s has a group whose hooks are not a list; refusing to overwrite it", ev)
+			}
+		}
+	}
+	return groups, nil
+}
+
+// managed reports a group of the shape Merge writes: one that applies to every
+// occurrence of the event, with no matcher.
+func managed(gm map[string]any) bool {
+	_, scoped := gm["matcher"]
+	return !scoped
+}
+
+func hasCommand(groups []any, cmd string) bool {
+	for _, g := range groups {
+		gm, _ := g.(map[string]any)
+		if !managed(gm) {
+			continue
+		}
+		entries, _ := gm["hooks"].([]any)
+		for _, e := range entries {
+			if own(e, cmd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// render writes the object with two-space indentation and sorted keys.
+func render(doc map[string]any) ([]byte, error) {
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// Install merges the hooks into the settings file of the repository holding
+// dir. It returns the file path and whether it changed.
+func Install(dir, adapter string) (string, bool, error) {
+	return apply(dir, adapter, Merge)
+}
+
+// Uninstall removes them. It returns the file path and whether it changed.
+func Uninstall(dir, adapter string) (string, bool, error) {
+	return apply(dir, adapter, Remove)
+}
+
+func apply(dir, adapter string, op func([]byte, string) ([]byte, bool, error)) (string, bool, error) {
+	root, err := repoRoot(dir)
+	if err != nil {
+		return "", false, err
+	}
+	path := SettingsPath(root)
+	for _, p := range []string{filepath.Dir(path), path} {
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return path, false, fmt.Errorf("%s is a symbolic link; refusing to write through it", p)
+		}
+	}
+	if err := refuseGlobal(path); err != nil {
+		return path, false, err
+	}
+	cur, err := os.ReadFile(path) // #nosec G304 -- <repo root>/.claude/settings.json, symlinks refused above
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return path, false, err
+	}
+	out, changed, err := op(cur, adapter)
+	if err != nil || !changed {
+		return path, false, err
+	}
+	return path, true, writeAtomic(path, out)
+}
+
+// repoRoot walks up from dir to the nearest directory holding a .git entry.
+func repoRoot(dir string) (string, error) {
+	// Resolve the start first: walking up from a symlink would climb the
+	// link's own parents, not the repository it points into.
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if cur, err = filepath.EvalSymlinks(cur); err != nil {
+		return "", err
+	}
+	home, _ := os.UserHomeDir()
+	for {
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			if same, err := samePath(cur, home); home != "" && (err != nil || same) {
+				return "", fmt.Errorf("the repository holding %s is rooted at the home directory; its .claude/settings.json is the user's own settings, so the hooks would apply to every project", dir)
+			}
+			return cur, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("%s is not inside a Git repository; the hooks are repository-scoped", dir)
+		}
+		cur = parent
+	}
+}
+
+// refuseGlobal refuses a settings file that is, or sits in a directory that
+// is, a Claude Code user configuration directory: ~/.claude, and
+// $CLAUDE_CONFIG_DIR when set. A dotfiles repository whose .claude is the
+// target of either would otherwise put the hooks in every project. Without a
+// home directory it cannot rule that out, so it refuses.
+func refuseGlobal(path string) error {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return fmt.Errorf("cannot locate the home directory to rule out writing the user's own Claude Code settings: %v", err)
+	}
+	dirs := []string{filepath.Join(home, ".claude")}
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		dirs = append(dirs, d)
+	}
+	for _, d := range dirs {
+		global := filepath.Join(d, "settings.json")
+		for _, pair := range [][2]string{{filepath.Dir(path), d}, {path, global}} {
+			same, err := samePath(pair[0], pair[1])
+			if err != nil {
+				return fmt.Errorf("cannot rule out that %s is the user's own Claude Code settings (%s): %w", path, global, err)
+			}
+			if same {
+				return fmt.Errorf("%s is the user's own Claude Code settings (%s); the hooks are repository-scoped", path, global)
+			}
+		}
+	}
+	return nil
+}
+
+// samePath reports two paths naming one file or directory: the same inode
+// (a hard link) or the same canonical path, which also covers a path that
+// does not exist yet. An error means it could not tell.
+func samePath(a, b string) (bool, error) {
+	ai, errA := os.Stat(a) // #nosec G703 -- stat only, to compare identities
+	bi, errB := os.Stat(b) // #nosec G703 -- stat only, to compare identities
+	if errA == nil && errB == nil && os.SameFile(ai, bi) {
+		return true, nil
+	}
+	ca, err := canonical(a)
+	if err != nil {
+		return false, err
+	}
+	cb, err := canonical(b)
+	if err != nil {
+		return false, err
+	}
+	return ca == cb, nil
+}
+
+// maxLinks bounds the symlinks canonical follows, as the kernel bounds them.
+const maxLinks = 40
+
+// canonical is where a write to p would land: p made absolute, every symlink
+// in the part that exists resolved, a dangling symlink followed to its target,
+// and the part that does not exist appended as written.
+func canonical(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	for range maxLinks {
+		cur, rest := abs, ""
+		for {
+			if _, err := os.Lstat(cur); err == nil { // #nosec G703 -- lstat only, to find where a write would land
+				break
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return abs, nil
+			}
+			rest = filepath.Join(filepath.Base(cur), rest)
+			cur = parent
+		}
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		// cur exists but does not resolve: it is a dangling symlink, since
+		// every ancestor of an entry Lstat reached resolves. Follow it.
+		target, err := os.Readlink(cur)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cur), target)
+		}
+		abs = filepath.Join(target, rest)
+	}
+	return "", fmt.Errorf("%s: more than %d symbolic links", p, maxLinks)
+}
+
+func writeAtomic(dst string, data []byte) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".cilock-hooks-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(dst); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, dst)
+}

@@ -125,6 +125,11 @@ func skipUpdateCheckForArgs(args []string) bool {
 			// `cilock skill` only reads its embedded files and writes local
 			// ones; it promises no network I/O, so no release check either.
 			return true
+		case agentEventCommandName:
+			// `cilock agent event` runs from a coding agent's hook on every
+			// prompt; a release check there is a network call and a stderr
+			// line per hook for nothing the operator reads.
+			return true
 		}
 		sawCommandWord = true
 	}

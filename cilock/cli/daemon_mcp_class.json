@@ -3,6 +3,18 @@
     "class": "deferred",
     "reason": "redeems the agent credential and prints a bearer (cli/agent_bearer.go:61-81)"
   },
+  "agent event": {
+    "class": "deferred",
+    "reason": "reads a coding-agent hook payload on stdin and signs an agent-session checkpoint as the enrolled agent (cli/agent_event.go)"
+  },
+  "agent hook install": {
+    "class": "deferred",
+    "reason": "writes the repository's .claude/settings.json (cli/agent_hook.go)"
+  },
+  "agent hook uninstall": {
+    "class": "deferred",
+    "reason": "writes the repository's .claude/settings.json (cli/agent_hook.go)"
+  },
   "agent federation-proof": {
     "class": "deferred",
     "reason": "signs a federation proof with the agent device key and spends a platform nonce (cli/agent_federation_proof.go)"
