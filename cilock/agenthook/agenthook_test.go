@@ -146,7 +146,11 @@ func TestRefusesShapesItWouldClobber(t *testing.T) {
 }
 
 func TestInstallUninstallOnDisk(t *testing.T) {
-	root := t.TempDir()
+	// Install answers the resolved path; on macOS t.TempDir() is under /var, a symlink to /private/var.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o750); err != nil {
 		t.Fatal(err)
 	}
