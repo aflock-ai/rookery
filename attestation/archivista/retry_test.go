@@ -763,14 +763,14 @@ func TestStore_BudgetBelowRequestTimeoutYieldsNoRetry(t *testing.T) {
 // pass either way, because virtual time does not advance while a request is in
 // flight — which is precisely how the bug survived the original suite.
 func TestStore_BudgetBoundsASlowFinalAttempt(t *testing.T) {
-	const budget = 1 * time.Second
-	const requestTimeout = 2 * time.Second
+	const budget = 400 * time.Millisecond
+	const requestTimeout = 800 * time.Millisecond
 
 	release := make(chan struct{})
 	srv, calls := countingServer(t, func(attempt int, w http.ResponseWriter, r *http.Request) {
 		if attempt == 1 {
 			// Consume most of the budget, so attempt 2 starts just under it.
-			time.Sleep(700 * time.Millisecond)
+			time.Sleep(280 * time.Millisecond)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -798,7 +798,7 @@ func TestStore_BudgetBoundsASlowFinalAttempt(t *testing.T) {
 
 	require.Error(t, err)
 	require.EqualValues(t, 2, calls.Load(), "attempt 2 must have started, so it is a stalled attempt being cut")
-	require.LessOrEqual(t, elapsed, budget+600*time.Millisecond,
+	require.LessOrEqual(t, elapsed, budget+200*time.Millisecond,
 		"the retry budget must bound TOTAL runtime; an attempt in flight when it expires is cut, "+
 			"not allowed to run out its own request timeout (measured %s against a %s budget)", elapsed, budget)
 	require.ErrorIs(t, err, ErrRetryBudgetExhausted)

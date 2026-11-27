@@ -223,7 +223,17 @@ func TestPlatformFactAsksNothingItCannotSign(t *testing.T) {
 
 func TestPlatformFactTimesOut(t *testing.T) {
 	tpm, k := signingTPM(t)
-	srv, _ := selfServer(t, k, func(_ http.ResponseWriter, _ nodeevidence.NodeSelfClaims) { time.Sleep(2 * time.Second) })
+	// The handler stalls past the client's deadline, then returns as soon as
+	// the test ends. Registered after selfServer, the release runs first in
+	// cleanup's LIFO order, so srv.Close does not wait out the stall.
+	release := make(chan struct{})
+	srv, _ := selfServer(t, k, func(_ http.ResponseWriter, _ nodeevidence.NodeSelfClaims) {
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	t.Cleanup(func() { close(release) })
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	f := askPlatform(ctx, srv.URL, tpm, selfState, loadedKey)
