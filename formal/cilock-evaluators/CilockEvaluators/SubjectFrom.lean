@@ -1,4 +1,4 @@
--- cite: attestation/policy/policy.go:814-819 sha256:635b6dfd9fd83c33758af424740383b15b47032fd5ca40b5348e08246cac357c
+-- cite: attestation/policy/policy.go:824-829 sha256:635b6dfd9fd83c33758af424740383b15b47032fd5ca40b5348e08246cac357c
 /-
   CilockEvaluators.SubjectFrom: an external keyed by evidence.
 

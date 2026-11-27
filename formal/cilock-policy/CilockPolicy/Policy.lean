@@ -5,7 +5,7 @@
   RegoPolicy.checks), which verification never reads, and Step.optional with
   ExternalAttestation.attestationsFrom (external_attestations_from.go), which
   this model does not carry yet: a policy using them is outside the model.
-  -- cite: attestation/policy/policy.go:48-66 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
+  -- cite: attestation/policy/policy.go:50-68 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
   -- cite: attestation/policy/step.go:39-153 sha256:71f11db51b06602b0cef2dbcf56daa3eb6d8c640b5f45fd0226cd7d68205669a
 -/
 import CilockPolicy.Types
@@ -36,8 +36,8 @@ def CertConstraint.isSet (cc : CertConstraint) : Bool := cc != {}
 
 /-- Functionary (`step.go`). `type` is kept because the policy carries it,
     but Functionary.Validate never reads it (`step.go`).
-    -- cite: attestation/policy/step.go:203-207 sha256:251824ce2b22fae1d014c8b22c100a52ffc12333f578412ee09f2525d2c473ad
-    -- cite: attestation/policy/step.go:583-618 sha256:0be8c018de52408f0de33beca61fbfe26205cd40a30256af8907a9cef64a529c
+    -- cite: attestation/policy/step.go:269-273 sha256:251824ce2b22fae1d014c8b22c100a52ffc12333f578412ee09f2525d2c473ad
+    -- cite: attestation/policy/step.go:727-762 sha256:0be8c018de52408f0de33beca61fbfe26205cd40a30256af8907a9cef64a529c
     -/
 structure Functionary where
   type      : String := "root"
@@ -47,7 +47,7 @@ deriving DecidableEq, Repr
 
 /-- One required attestation. `gate` names the opaque Rego+AI bundle
     (`step.go`); its semantics is a model parameter.
-    -- cite: attestation/policy/step.go:301-305 sha256:e5a7ca0bacf2e8bc2d6cdb93e579d2eacd4b25db87bf0283aadde46f3de646ca
+    -- cite: attestation/policy/step.go:367-371 sha256:e5a7ca0bacf2e8bc2d6cdb93e579d2eacd4b25db87bf0283aadde46f3de646ca
     -/
 structure AttReq where
   type : String
@@ -67,8 +67,8 @@ deriving DecidableEq, Repr
   step here leaves it at 0, the any-one-functionary rule `triage` (Trust.lean)
   states; a threshold above 1 only rejects more (checkThreshold, threshold.go).
   -- cite: attestation/policy/step.go:39-153 sha256:71f11db51b06602b0cef2dbcf56daa3eb6d8c640b5f45fd0226cd7d68205669a
-  -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
-  -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
+  -- cite: cilock/internal/policy/validate.go:513-516 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
+  -- cite: attestation/policy/policy.go:572 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/
 structure Step where
   name             : String
@@ -80,7 +80,7 @@ structure Step where
   /-- Globs naming materials this step may consume without an upstream
       producer. Read only by the artifact pass (`untrackedOk`, Verify.lean),
       and only when `Options.enforceUntracked` holds (#9815).
-  -- cite: attestation/policy/step.go:82 sha256:9461a2d8c0ca10919d3d7fff039c7e47493a76f35cb49ecef582e8ca96fed3ef
+  -- cite: attestation/policy/step.go:91 sha256:9461a2d8c0ca10919d3d7fff039c7e47493a76f35cb49ecef582e8ca96fed3ef
   -/
   allowedUntracked : List String := []
   tsc              : Option TsConstraint := none
@@ -92,7 +92,7 @@ deriving DecidableEq, Repr
   where the newest admitted VSA decides; modelled in formal/cilock-evaluators
   Nested.lean). Every external here sets none of them, nor signerInput (which only adds the verified
   signers to the rego input): the stock semantics.
-  -- cite: attestation/policy/step.go:158-201 sha256:89216642d78699cc4101a11f8aeae8f0ac69358bb31c93e10e300bde51ba46ac
+  -- cite: attestation/policy/step.go:164-207 sha256:89216642d78699cc4101a11f8aeae8f0ac69358bb31c93e10e300bde51ba46ac
 -/
 structure External where
   name          : String
@@ -104,8 +104,8 @@ deriving DecidableEq, Repr
 
 /-- Policy (`policy.go`). Steps are listed in the engine's topological
     order (`policy.go`); see `stepsOrdered`.
-    -- cite: attestation/policy/policy.go:48-66 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
-    -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
+    -- cite: attestation/policy/policy.go:50-68 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
+    -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
     -/
 structure Policy where
   expires   : Time
@@ -115,7 +115,7 @@ structure Policy where
   steps     : List Step
   externals : List External := []
   /-- Decoded from a v0.2 envelope (payloadVersion, `policy.go`).
-  -- cite: attestation/policy/policy.go:65 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
+  -- cite: attestation/policy/policy.go:67 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
   -/
   v02       : Bool := false
 deriving DecidableEq, Repr
@@ -134,7 +134,7 @@ deriving DecidableEq, Repr
     evaluator model takes the combined report as an input.
     -- cite: attestation/policy/hardening.go:39-178 sha256:fdb45eddd7d927030b32c34692dbc7c4fb589dd3a01612fca5ef9b597219a654
     -- cite: cilock/cli/hardening.go:48-52 sha256:e4233a0469c9b3f9a113e0fb2284b5c6b53483100d1d3536faecca6de064b192
-    -- cite: attestation/policy/hardening.go:100-126 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
+    -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/
 structure Hardening where
   keyIdCC       : Bool   -- EnforceCertConstraintOnKeyIDMatch (R3_184)
@@ -153,7 +153,7 @@ def Hardening.le (g h : Hardening) : Prop :=
     (g.sigFresh → h.sigFresh)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:210-247 sha256:ecc63b3753d450c2d021f343ca5d19e98186dd25e7b73fcec0a2101971145a8c
+  -- cite: attestation/policy/policy.go:211-248 sha256:ecc63b3753d450c2d021f343ca5d19e98186dd25e7b73fcec0a2101971145a8c
 -/
 structure Options where
   now       : Time
@@ -171,7 +171,7 @@ structure Options where
       EnforcedHardening, which the cilock CLI and Judge install. The library
       zero value (`Hardening.warn`) has it off, and the oracle turns it off
       for a "warn" case (Main.lean).
-      -- cite: attestation/policy/hardening.go:131-141 sha256:3fe9cbf9360d47f3087c985c968d068dfd0a5e7d2a22e4e1183c9c6ee5189847
+      -- cite: attestation/policy/hardening.go:168-178 sha256:3fe9cbf9360d47f3087c985c968d068dfd0a5e7d2a22e4e1183c9c6ee5189847
       -/
   enforceUntracked : Bool := true
   /-- The engine's spelling classes, as directed pairs (attestor type, a
@@ -181,7 +181,7 @@ structure Options where
       type reads as the type it upgrades (one way). The relation is an engine
       constant; the model takes it as input so it is never hand-mirrored, and
       the differential test passes the engine's own. `[]` is the exact gate.
-      -- cite: attestation/legacy.go:153-197 sha256:58fc8f1846276e36e986b2576013a10c239cf583d2c8489fb2535a619eb63690
+      -- cite: attestation/legacy.go:160-204 sha256:58fc8f1846276e36e986b2576013a10c239cf583d2c8489fb2535a619eb63690
       -/
   typeEqv : List (String × String) := []
   /-- The SLSA provenance check (#9827, Slsa.lean) is on. The engine has no

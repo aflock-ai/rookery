@@ -473,7 +473,7 @@ theorem pathBound_complete {L : List Leaf} (hs : Sized H) (hcr : ¬ CollidesOn H
     nil: the path-to-digest map keeps the last digest. `product` and
     `material` still refuse repeated paths first, for an earlier and more
     specific error. -/
--- cite: plugins/attestors/product/product.go:1026-1032 sha256:b3f28ac8419e959e33b1f9f519d8b49abbdd83a4c26bc089ad858100167aced2
+-- cite: plugins/attestors/product/product.go:1076-1082 sha256:b3f28ac8419e959e33b1f9f519d8b49abbdd83a4c26bc089ad858100167aced2
 -- cite: plugins/attestors/material/material.go:798-804 sha256:c03df3511534bddce14306ea3f1aba1684fbb4a00ab9e02431d030d99641b6f7
 theorem dup_path_refused {L : List Leaf} (s : Option Bytes) (hd : ∀ l ∈ L, l.digest.length = 32)
     (hdup : ¬ pathsDistinct L = true) : verify H L s = .dupPath := by

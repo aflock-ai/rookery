@@ -11,15 +11,15 @@ leaves L2 and L3 to a separate assessment:
 In CI, CI/lock signs keyless with the job's ambient OIDC identity, read from
 the job environment in-process (GitHub Actions: its token endpoint; GitLab CI:
 the id_tokens it declared, attestation/cijobtoken):
--- cite: cilock/internal/auth/workflow.go:28-37 sha256:9154936aa581132410d16346e245b28f62d8fa19d3bdb70d2601a6f5528a5f61
--- cite: plugins/signers/fulcio/fulcio.go:284-297 sha256:b6572c193dc1269f2fd9f58ae02237d5c1ba130432c734eb884ce680be96af66
+-- cite: cilock/internal/auth/workflow.go:31-40 sha256:9154936aa581132410d16346e245b28f62d8fa19d3bdb70d2601a6f5528a5f61
+-- cite: plugins/signers/fulcio/fulcio.go:393-406 sha256:b6572c193dc1269f2fd9f58ae02237d5c1ba130432c734eb884ce680be96af66
 and, on GitLab CI, Buildkite and CircleCI, from the id_tokens variable or the
 vendor's token command (#9839); the GitLab variable is in the job
 environment too:
--- cite: plugins/signers/fulcio/fulcio.go:301-310 sha256:65e0e25b096b1f251676a72d48b77dcbe12af624d4dd6ba24f77a51811082054
+-- cite: plugins/signers/fulcio/fulcio.go:410-419 sha256:65e0e25b096b1f251676a72d48b77dcbe12af624d4dd6ba24f77a51811082054
 and runs the tenant's build step as a child with no `Env` set, so the child
 inherits that environment, token-request credential included:
--- cite: plugins/attestors/commandrun/commandrun.go:2642-2643 sha256:7e44ad486ef3ea87e769e144d2133f9624838d1a0ab8325427c5a3c420c75e46
+-- cite: plugins/attestors/commandrun/commandrun.go:5192-5193 sha256:7e44ad486ef3ea87e769e144d2133f9624838d1a0ab8325427c5a3c420c75e46
 Protecting the in-memory signing key does not change that: the build step
 does not need CI/lock's key when it can mint its own leaf for the same identity.
 -- cite: cilock/internal/keyguard/keyguard.go:7-13 sha256:6775c1d82f440150c325efd8cbe1d84f2331bda53dbad0ea26bac416af4eff95

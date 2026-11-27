@@ -6,8 +6,8 @@
   seed digest (`policy.go`, `policy.go`). The links that remain are
   artifactsFrom (products -> materials, by path and DigestSet.Equal) and
   attestationsFrom (Rego input). Both are proved here for the fixed semantics.
-  -- cite: attestation/policy/policy.go:299-305 sha256:622ef1746c7cbd22794ce5b31a655ad8578aa11f15a245e63b8434b4c875e82a
-  -- cite: attestation/policy/policy.go:980-985 sha256:02729af599c32c78c149bc44223b5c85ab327eaf880015995a092724246ced22
+  -- cite: attestation/policy/policy.go:363-369 sha256:622ef1746c7cbd22794ce5b31a655ad8578aa11f15a245e63b8434b4c875e82a
+  -- cite: attestation/policy/policy.go:1130-1135 sha256:02729af599c32c78c149bc44223b5c85ab327eaf880015995a092724246ced22
 -/
 import CilockPolicy.TrustProofs
 
@@ -84,7 +84,7 @@ theorem commit_bound {rego : Rego} {regoExt : RegoExt} {h : Hardening} {p : Poli
     (bare predicates are unbound, `commit_binding.go`). The model's externals
     have no `commitSubject`; #10067 lets an external that declares one bind a
     bare predicate through a signed sha1 subject, which is not modelled.
-    -- cite: attestation/policy/commit_binding.go:270-297 sha256:8c96a3dacca5b6c4d21e3161a40e10d21dc446dee8e245360a5436d716a2c115
+    -- cite: attestation/policy/commit_binding.go:271-298 sha256:8c96a3dacca5b6c4d21e3161a40e10d21dc446dee8e245360a5436d716a2c115
     -/
 theorem external_commit_bound {regoExt : RegoExt} {h : Hardening} {p : Policy} {o : Options}
     {E : List Envelope} {x : External} {k : String} (hk : o.commit = some k) {e : Envelope}

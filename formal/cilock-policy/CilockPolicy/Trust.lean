@@ -12,7 +12,7 @@ namespace CilockPolicy
 /-! ## Strings and globs -/
 
 /-- normalizeGlobValue (`constraints.go`): lower-case.
-  -- cite: attestation/policy/constraints.go:649 sha256:e9ffc453e66125cd01e13cb3a7c37349107f86c9bd3d107669e0d861826e16e6
+  -- cite: attestation/policy/constraints.go:694 sha256:e9ffc453e66125cd01e13cb3a7c37349107f86c9bd3d107669e0d861826e16e6
 -/
 def lower (s : String) : List Char := s.toList.map Char.toLower
 
@@ -187,7 +187,7 @@ def namesRef (pat : String) : Bool := pat.toList.contains '@'
 /-- normalizeSANGlobValue (`constraints.go`) against a URI ref glob: fold what
     precedes the first `@` (host, owner, repo) and keep the rest, the ref,
     exactly as given. A ref may itself contain `@`.
-    -- cite: attestation/policy/constraints.go:692-710 sha256:b924dd179e1941851fffdd516c30a39858daba3920357767a3713e7e8069cf0a
+    -- cite: attestation/policy/constraints.go:701-719 sha256:b924dd179e1941851fffdd516c30a39858daba3920357767a3713e7e8069cf0a
     -/
 def foldRef (s : String) : String :=
   let (pre, post) := s.toList.span (· != '@')
@@ -197,7 +197,7 @@ def foldRef (s : String) : String :=
     `constraints.go`). In the URI list a ref glob is matched with `@` as the
     separator, both sides folded only before their first `@`; every other
     glob is matched with no separator, both sides folded.
-    -- cite: attestation/policy/constraints.go:642-656 sha256:1430367a83f3c2d140d372291c6a569e84b58580d9fb0a927168f450c5fe6979
+    -- cite: attestation/policy/constraints.go:651-665 sha256:1430367a83f3c2d140d372291c6a569e84b58580d9fb0a927168f450c5fe6979
     -/
 def sanGlob (uri : Bool) (g v : String) : Bool :=
   if uri && namesRef g then sepGlobOn '@' (foldRef g) (foldRef v).toList
@@ -216,7 +216,7 @@ def extGlob (pat v : String) : Bool :=
 
 /-- checkCertConstraintGlob (`constraints.go`): `*` any, empty fails
     closed, glob on lower-cased values, else case-insensitive equality.
-    -- cite: attestation/policy/constraints.go:418-463 sha256:d7042a55ed81a4c0ed0d148332aa026c90b57d02a57e3085e7c7398ee750a190
+    -- cite: attestation/policy/constraints.go:446-491 sha256:d7042a55ed81a4c0ed0d148332aa026c90b57d02a57e3085e7c7398ee750a190
     -/
 def cnOk (con v : String) : Bool :=
   if con == "*" then true
@@ -226,7 +226,7 @@ def cnOk (con v : String) : Bool :=
 
 /-- The exact-constraint multiset consumption (`constraints.go`). Returns
     the values left for the globs, or `none` when an exact constraint is unmet.
-    -- cite: attestation/policy/constraints.go:536-553 sha256:727203ff7511347f81955cba90d85d5a855c80923098181b1d0dead6a66e49c3
+    -- cite: attestation/policy/constraints.go:577-594 sha256:727203ff7511347f81955cba90d85d5a855c80923098181b1d0dead6a66e49c3
     -/
 def consume : List String → List String → Option (List String)
   | [], vs => some vs
@@ -235,7 +235,7 @@ def consume : List String → List String → Option (List String)
 /-- assignValueToGlob (`constraints.go`): the first unused glob that
     matches takes the value. Greedy, exactly as the Go loop. `sanGlob` needs
     no empty-value rule here: listOk drops empty values before any reach it.
-    -- cite: attestation/policy/constraints.go:662-677 sha256:5e9f7d8ee510b6cad5d274fd50c78e276b11edcbe8f7d969938b8b0fa0a6ebeb
+    -- cite: attestation/policy/constraints.go:671-686 sha256:5e9f7d8ee510b6cad5d274fd50c78e276b11edcbe8f7d969938b8b0fa0a6ebeb
     -/
 def takeGlob (uri : Bool) : List (String × Bool) → String → Option (List (String × Bool))
   | [], _ => none
@@ -245,7 +245,7 @@ def takeGlob (uri : Bool) : List (String × Bool) → String → Option (List (S
 
 /-- matchGlobConstraints (`constraints.go`): every remaining value lands
     on a glob and every glob is used.
-    -- cite: attestation/policy/constraints.go:577-604 sha256:349460c8a5bdfb8b560ef11814f0eb7d2940cff8feb8751c6ce528ecf425deeb
+    -- cite: attestation/policy/constraints.go:618-645 sha256:349460c8a5bdfb8b560ef11814f0eb7d2940cff8feb8751c6ce528ecf425deeb
     -/
 def assignGlobs (uri : Bool) : List (String × Bool) → List String → Bool
   | gs, [] => gs.all (·.2)
@@ -254,13 +254,13 @@ def assignGlobs (uri : Bool) : List (String × Bool) → List String → Bool
     | some gs' => assignGlobs uri gs' vs
 
 /-- resolveEmptyConstraint (`constraints.go`).
-  -- cite: attestation/policy/constraints.go:493-513 sha256:2b7fff0e3870d8c267a011ced0d10b1dce0869d8995dd4b966350f43a92e384a
+  -- cite: attestation/policy/constraints.go:502-522 sha256:2b7fff0e3870d8c267a011ced0d10b1dce0869d8995dd4b966350f43a92e384a
 -/
 def emptyConstraintOk (h : Hardening) (pinned : Bool) (vals : List String) : Bool :=
   vals.isEmpty && (pinned || !h.emptyField)
 
 /-- checkSANConstraint (`constraints.go`); `uri` is the URI SAN list.
-  -- cite: attestation/policy/constraints.go:517-596 sha256:ea7f89c880f3e10419805ca17f42a8d5d1675f3b11aaa5381cb017eaefaace43
+  -- cite: attestation/policy/constraints.go:526-605 sha256:ea7f89c880f3e10419805ca17f42a8d5d1675f3b11aaa5381cb017eaefaace43
 -/
 def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String) : Bool :=
   if cons.contains "*" then true
@@ -275,8 +275,8 @@ def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String
 
 /-- checkTrustBundles (`constraints.go`). The trust bundles are exactly
     the policy's roots (`policy.go`).
-    -- cite: attestation/policy/constraints.go:274-297 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
-    -- cite: attestation/policy/policy.go:164-166 sha256:470701d7a1361929feaf507ca6bbe65458cafb4a7cada2adddeadf198d16038d
+    -- cite: attestation/policy/constraints.go:293-316 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
+    -- cite: attestation/policy/policy.go:190-192 sha256:470701d7a1361929feaf507ca6bbe65458cafb4a7cada2adddeadf198d16038d
     -/
 def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :=
   if cons.contains "*" then c.chainsTo.any policyRoots.contains
@@ -326,7 +326,7 @@ def leafRank : List String → Nat
 
 /-- checkMinAssurance: no minimum is no constraint; an unknown minimum fails
     closed; otherwise the leaf's level must be known and at least the minimum.
-    -- cite: attestation/policy/assurance.go:70-86 sha256:60323410b9da3d4dd9c279b0d5fa1b5003d837fc67b0bd06ceb6f196c69d1553
+    -- cite: attestation/policy/assurance.go:45-61 sha256:60323410b9da3d4dd9c279b0d5fa1b5003d837fc67b0bd06ceb6f196c69d1553
     -/
 def meetsMin (min : String) (acr : List String) : Bool :=
   min == "" || (minRank min != 0 && leafRank acr != 0 && decide (minRank min ≤ leafRank acr))
@@ -350,7 +350,7 @@ def ccCheck (h : Hardening) (policyRoots : List RootId) (cc : CertConstraint) (c
   cc.exts.all (extOk c) && cc.oids.all c.policyOids.contains && meetsMin cc.minAssurance c.acr
 
 /-- The x509 arm of Functionary.Validate (`step.go`).
-  -- cite: attestation/policy/step.go:604-617 sha256:66dbe257461a8ac127a3be30ead0ddef763fbaa1d1df4bf2d59f3e78004439a0
+  -- cite: attestation/policy/step.go:748-761 sha256:66dbe257461a8ac127a3be30ead0ddef763fbaa1d1df4bf2d59f3e78004439a0
 -/
 def certArm (h : Hardening) (policyRoots : List RootId) (f : Functionary) : Cred → Bool
   | .key _ => false
@@ -359,8 +359,8 @@ def certArm (h : Hardening) (policyRoots : List RootId) (f : Functionary) : Cred
 /-- Functionary.Validate (`step.go`). A key-id match short-circuits; the
     certificate constraint then runs only under EnforceCertConstraintOnKeyIDMatch
     (`step.go`). `type` is never read.
-    -- cite: attestation/policy/step.go:583-618 sha256:0be8c018de52408f0de33beca61fbfe26205cd40a30256af8907a9cef64a529c
-    -- cite: attestation/policy/step.go:589-601 sha256:81402839fa0c7643af7f7f9c1cd089da8bd0a86c993149f01c2d1b0e95c92cf3
+    -- cite: attestation/policy/step.go:727-762 sha256:0be8c018de52408f0de33beca61fbfe26205cd40a30256af8907a9cef64a529c
+    -- cite: attestation/policy/step.go:733-745 sha256:81402839fa0c7643af7f7f9c1cd089da8bd0a86c993149f01c2d1b0e95c92cf3
     -/
 def fValidate (h : Hardening) (policyRoots : List RootId) (f : Functionary) (cred : Cred) : Bool :=
   if f.keyId != "" && f.keyId == cred.keyId then
@@ -376,7 +376,7 @@ and a certificate signer's constraint carries the minimum into `ccCheck`. The
 identity arm (SAN relaxation, GHSA-mpvw-hw8p-7x27) enters as `cc`. -/
 
 /-- policyFunctionaryForVerifier + Functionary.Validate for one signer.
-    -- cite: attestation/policysig/policysig.go:256-310 sha256:736469b7c5e02b6da612c1fe9b415466393c36961712700ed1a233efc5a52a2e
+    -- cite: attestation/policysig/policysig.go:259-313 sha256:736469b7c5e02b6da612c1fe9b415466393c36961712700ed1a233efc5a52a2e
     -/
 def policySignerOk (h : Hardening) (policyRoots : List RootId) (minAssurance : String)
     (cc : CertConstraint) : Cred → Bool
@@ -410,7 +410,7 @@ def certTimes (p : Policy) (c : Cert) (s : Sig) : List Time :=
 /-- The TSA-verified times of a raw-key signature: a token that verified
     against a policy TSA (verifyRawKeyTimestamps, `verify.go`). A raw key has
     no validity window; the token's imprint covers the signature bytes.
-    -- cite: attestation/dsse/verify.go:413-430 sha256:e147b4447c4b3e27edcc440127fe792317653638788135b8572824fb34b441ed
+    -- cite: attestation/dsse/verify.go:412-429 sha256:e147b4447c4b3e27edcc440127fe792317653638788135b8572824fb34b441ed
     -/
 def keyTimes (p : Policy) (s : Sig) : List Time :=
   (s.tokens.filter fun t => t.ok && p.tsas.contains t.tsa).map (·.time)
@@ -421,7 +421,7 @@ def keyTimes (p : Policy) (s : Sig) : List Time :=
     since policyverify never enables the current-time fallback
     (`verify.go`); otherwise the chain must reach a policy root and
     some token must verify at a time the certificate was valid.
-    -- cite: attestation/dsse/verify.go:367-385 sha256:b0ad7fbb93586661e5104258c0a5de161455164383b8126c826d6c9a0b55f7cb
+    -- cite: attestation/dsse/verify.go:366-384 sha256:b0ad7fbb93586661e5104258c0a5de161455164383b8126c826d6c9a0b55f7cb
     -- cite: attestation/dsse/verify.go:249-274 sha256:16db005dff7abf4f120e4fcc563eaa04368d0e515fe2cd67c6c762f9e607c2cf
     -/
 def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
@@ -433,13 +433,13 @@ def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
 
 /-- The passing verifiers of an envelope (`verified.go`). Empty means the
     envelope failed (`verify.go`).
-    -- cite: attestation/source/verified.go:586-601 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
-    -- cite: attestation/dsse/verify.go:388-394 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
+    -- cite: attestation/source/verified.go:587-602 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
+    -- cite: attestation/dsse/verify.go:387-393 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
     -/
 def verifiers (p : Policy) (e : Envelope) : List Verifier := e.sigs.filterMap (sigVerifier p)
 
 /-! ## Timestamp constraint (`timestamp_constraint.go`)
-  -- cite: attestation/policy/timestamp_constraint.go:107-147 sha256:51e3358d09fd59549f11114317687fbf53baabed4c15845b9aec3ecab80bd2d0
+  -- cite: attestation/policy/timestamp_constraint.go:112-152 sha256:51e3358d09fd59549f11114317687fbf53baabed4c15845b9aec3ecab80bd2d0
 -/
 
 /-- maxClockSkew (`timestamp_constraint.go`): a FIXED 5 minutes. The
@@ -468,7 +468,7 @@ holder of an old envelope can re-timestamp it. With the flag on, a step whose
 timestampConstraint sets maxAge or notBefore needs a functionary-matched
 signer whose credential bounds its signing time from below. notAfter is an
 upper bound, which a token does prove, so it is not read.
-  -- cite: attestation/policy/hardening.go:100-126 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
+  -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
   -- cite: attestation/policy/hardening.go:162-178 sha256:28066bda4ec0e6ae3f479ef9616ff2374789b1fac71fa24ed46ea0c013c1f2c5
 -/
 
@@ -533,7 +533,7 @@ def signerFreshOk (h : Hardening) (p : Policy) (s : Step) (e : Envelope) (now : 
   which reads the constraint only under EnforceTimestampSignerFreshness with
   maxAge or notBefore set. With the flag off `signerFreshOk` is true and the
   check is `tscOk` alone.
-  -- cite: attestation/policy/policy.go:2303-2396 sha256:c03c43bdaec8ed8392f4d1a786d15bba196514a17035c04ce61d772b0187b266
+  -- cite: attestation/policy/policy.go:2386-2479 sha256:c03c43bdaec8ed8392f4d1a786d15bba196514a17035c04ce61d772b0187b266
   -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
 -/
 

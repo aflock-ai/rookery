@@ -102,12 +102,12 @@ def SpecValid (o : Opts) (e : Envelope) : Prop :=
 def ins (k : Key) (acc : List Key) : List Key := if k ∈ acc then acc else acc ++ [k]
 
 /-- The key a certificate signature contributes, if it passes. -/
--- cite: attestation/dsse/verify.go:216-217 sha256:77839f1e0c0abea4
+-- cite: attestation/dsse/verify.go:215-216 sha256:77839f1e0c0abea4
 -- cite: attestation/dsse/verify.go:249-256 sha256:1cc28699ade467c3
--- cite: attestation/dsse/verify.go:276-278 sha256:5046a86c8fe59934
+-- cite: attestation/dsse/verify.go:275-277 sha256:5046a86c8fe59934
 -- cite: attestation/dsse/verify.go:307-325 sha256:9403f9d04d5b74d2
--- cite: attestation/dsse/verify.go:344-350 sha256:600eebabb9690009
--- cite: attestation/dsse/verify.go:402-411 sha256:b15fcde6aaa288b5
+-- cite: attestation/dsse/verify.go:343-349 sha256:600eebabb9690009
+-- cite: attestation/dsse/verify.go:401-410 sha256:b15fcde6aaa288b5
 -- cite: attestation/cryptoutil/x509.go:65-113 sha256:4b32c08e843dc66d
 def certPasses (o : Opts) (m : Bytes) (s : EnvSig) : Option Key :=
   match s.cert with
@@ -124,7 +124,7 @@ def certPasses (o : Opts) (m : Bytes) (s : EnvSig) : Option Key :=
 /-- The raw verifier loop, run for every signature whatever the cert path did.
     It also verifies the signature's RFC3161 tokens (verifyRawKeyTimestamps);
     the times it records do not change which keys verified, the set modelled. -/
--- cite: attestation/dsse/verify.go:367-385 sha256:b0ad7fbb93586661e5104258c0a5de161455164383b8126c826d6c9a0b55f7cb
+-- cite: attestation/dsse/verify.go:366-384 sha256:b0ad7fbb93586661e5104258c0a5de161455164383b8126c826d6c9a0b55f7cb
 def rawStep (o : Opts) (m : Bytes) (acc : List Key) (s : EnvSig) : List Key :=
   o.verifiers.foldl (fun acc k => if sigVerifies k m s.sig then ins k acc else acc) acc
 
@@ -134,7 +134,7 @@ def sigStep (o : Opts) (m : Bytes) (acc : List Key) (s : EnvSig) : List Key :=
     | none => acc
   rawStep o m acc s
 
--- cite: attestation/dsse/verify.go:177-180 sha256:99797e46b3dc3fca
+-- cite: attestation/dsse/verify.go:176-179 sha256:99797e46b3dc3fca
 def verifiedIds (o : Opts) (e : Envelope) : List Key :=
   e.sigs.foldl (sigStep o (preauthEncode e.payloadType e.payload)) []
 
@@ -146,8 +146,8 @@ inductive Verdict where
   | ok (n : Nat)
 deriving DecidableEq, Repr
 
--- cite: attestation/dsse/verify.go:170-172 sha256:4bafdf7fb04492b9
--- cite: attestation/dsse/verify.go:388-399 sha256:9a4befc24a4f8d60
+-- cite: attestation/dsse/verify.go:169-171 sha256:4bafdf7fb04492b9
+-- cite: attestation/dsse/verify.go:387-398 sha256:9a4befc24a4f8d60
 def verify (o : Opts) (e : Envelope) : Verdict :=
   if o.threshold ≤ 0 then .invalidThreshold
   else if e.sigs = [] then .noSignatures

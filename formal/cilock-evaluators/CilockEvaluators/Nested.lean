@@ -1,4 +1,4 @@
--- cite: attestation/policy/external_latest.go:29-44 sha256:a87bab1cfb0ed2da4bcb0aeb76e6d7c2903b36acb4e18b80383ebb11a05fd958
+-- cite: attestation/policy/external_latest.go:28-43 sha256:a87bab1cfb0ed2da4bcb0aeb76e6d7c2903b36acb4e18b80383ebb11a05fd958
 /-
   CilockEvaluators.Nested: a parent policy over child VSAs.
 
@@ -77,14 +77,14 @@ structure External where
   maxAge : Option Nat := none
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/external_latest.go:48-51 sha256:0bf935a2dca1567548e6ad4ad47c33478d8aca2ed7c4566fef468e5edbee9c07
+-- cite: attestation/policy/external_latest.go:47-50 sha256:0bf935a2dca1567548e6ad4ad47c33478d8aca2ed7c4566fef468e5edbee9c07
 /-- latestDecides: either field set. -/
 def External.nested (x : External) : Bool := x.child.isSome || x.maxAge.isSome
 
 /-- maxClockSkew (timestamp_constraint.go): a fixed 5 minutes. -/
 def maxClockSkew : Nat := 300
 
--- cite: attestation/policy/timestamp_constraint.go:107-147 sha256:51e3358d09fd59549f11114317687fbf53baabed4c15845b9aec3ecab80bd2d0
+-- cite: attestation/policy/timestamp_constraint.go:112-152 sha256:51e3358d09fd59549f11114317687fbf53baabed4c15845b9aec3ecab80bd2d0
 /-- `TimestampConstraint.Check` with maxAge only: the EARLIEST time is judged,
 none is a rejection, a time beyond now + skew or older than maxAge fails. -/
 def windowOk (maxAge : Option Nat) (now : Timestamp) (ts : List Timestamp) : Bool :=
@@ -101,7 +101,7 @@ inductive Admission where
   | admitted (t : Timestamp)
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/external_latest.go:101-145 sha256:73ba048caa8a448f83820d7e7b1d9e960ba59191a821779e7474ce5bfa599aaf
+-- cite: attestation/policy/external_latest.go:92-136 sha256:73ba048caa8a448f83820d7e7b1d9e960ba59191a821779e7474ce5bfa599aaf
 /-- admitExternal. -/
 def admission (now : Timestamp) (x : External) (c : Candidate) : Admission :=
   if x.child.isSome && x.child != some c.policyDigest then .unbound
@@ -113,7 +113,7 @@ def admission (now : Timestamp) (x : External) (c : Candidate) : Admission :=
       else .admitted sg
     | _, _ => .rejected
 
--- cite: attestation/policy/policy.go:1945-2023 sha256:cac9b6b49e0994ae55cb6d336f29e146969b7dc3f48de34cffe033e3baaae25a
+-- cite: attestation/policy/policy.go:2014-2092 sha256:cac9b6b49e0994ae55cb6d336f29e146969b7dc3f48de34cffe033e3baaae25a
 /-- What the envelope gate decides before admission runs: signature and
 subject errors, commit unbinding, and the functionary check (policy.go). -/
 def pre (e : Gate.Envelope) : Option Gate.EnvOutcome :=
@@ -141,7 +141,7 @@ def latest (ms : List (Timestamp × Bool)) : Timestamp := ms.foldr (fun m acc =>
 def latestFailed (ms : List (Timestamp × Bool)) : Bool :=
   ms.any fun m => m.1 == latest ms && !m.2
 
--- cite: attestation/policy/external_latest.go:177-212 sha256:c0e6f84aed2703f321ca393afb603cd7cdc5fb3525b5c37095e42e0c07346228
+-- cite: attestation/policy/external_latest.go:164-199 sha256:c0e6f84aed2703f321ca393afb603cd7cdc5fb3525b5c37095e42e0c07346228
 /-- decideLatest: a pass stays a pass only at the latest time with no failure
 there; every other pass is demoted to a (non-refusal) rejection. -/
 def final (now : Timestamp) (x : External) (cs : List Candidate) (c : Candidate) : Gate.EnvOutcome :=

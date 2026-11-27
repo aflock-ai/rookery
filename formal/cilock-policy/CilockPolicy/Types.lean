@@ -81,8 +81,8 @@ def Cred.keyId : Cred → KeyId
 
 /-- One DSSE signature. `ok` is the signature check over PAE(payload) with the
     presented credential (`verify.go`, `verify.go`).
-    -- cite: attestation/dsse/verify.go:322 sha256:a0a7dd9f9396524294eabc0736a9de050a854f65d6f98b727556cf3869a34ffe
-    -- cite: attestation/dsse/verify.go:372 sha256:df1add63d18d6582fe33e436f9eec490dd9e4b98a47ae69497b428ab74dad56e
+    -- cite: attestation/dsse/verify.go:321 sha256:a0a7dd9f9396524294eabc0736a9de050a854f65d6f98b727556cf3869a34ffe
+    -- cite: attestation/dsse/verify.go:371 sha256:df1add63d18d6582fe33e436f9eec490dd9e4b98a47ae69497b428ab74dad56e
     -/
 structure Sig where
   cred   : Cred
@@ -119,7 +119,7 @@ deriving DecidableEq, Repr
 /-- One attestor inside a collection. `body` is an opaque content id: Rego and
     AI are modelled as opaque predicates over it. `commitHash` is the git
     attestor's `commithash` (`commit_binding.go`).
-    -- cite: attestation/policy/commit_binding.go:170-202 sha256:fb78a0013d65e921a57ac9385e81db0f7d84f7626ef098c85ee36faeb57543ee
+    -- cite: attestation/policy/commit_binding.go:171-203 sha256:fb78a0013d65e921a57ac9385e81db0f7d84f7626ef098c85ee36faeb57543ee
     -/
 structure Attestor where
   type       : String
@@ -145,10 +145,10 @@ structure Collection where
   collection's failure records are admissible for it: none on v0.1, and on
   v0.2 each a unique name with a fixed class (`policy.go`, `collection.go`,
   #10618).
-  -- cite: attestation/policy/policy.go:2248 sha256:32acc744c41c20007bb510aceb723618e41c7cf67bc73a21152263978af7fcbc
-  -- cite: attestation/policy/policy.go:2255-2257 sha256:d72ba5dba4f28675f9f4227f709a9efc4a731c5673b16b448ebd71fe489b6108
-  -- cite: attestation/collection.go:44-46 sha256:b36bf1121f719aef5b9b289b1719ba03c79513799cb999d5cef6b2efaa67fa3b
-  -- cite: attestation/collection.go:119-140 sha256:f28e64d8c4aa2a6965e06c09f0288fdf7e292f693d92687722e92f9b835685df
+  -- cite: attestation/policy/policy.go:2452 sha256:32acc744c41c20007bb510aceb723618e41c7cf67bc73a21152263978af7fcbc
+  -- cite: attestation/policy/policy.go:2459-2461 sha256:d72ba5dba4f28675f9f4227f709a9efc4a731c5673b16b448ebd71fe489b6108
+  -- cite: attestation/collection.go:46-48 sha256:b36bf1121f719aef5b9b289b1719ba03c79513799cb999d5cef6b2efaa67fa3b
+  -- cite: attestation/collection.go:121-142 sha256:f28e64d8c4aa2a6965e06c09f0288fdf7e292f693d92687722e92f9b835685df
   -/
   isCollection   : Bool
   predicateType  : String
@@ -163,13 +163,13 @@ structure Collection where
   /-- HasInlineMaterials: the empty material set is a signed commitment. -/
   inlineMaterials : Bool
   /-- Relationship edges (BackRefs). Recorded, never followed (`policy.go`).
-  -- cite: attestation/policy/policy.go:980-985 sha256:02729af599c32c78c149bc44223b5c85ab327eaf880015995a092724246ced22
+  -- cite: attestation/policy/policy.go:1130-1135 sha256:02729af599c32c78c149bc44223b5c85ab327eaf880015995a092724246ced22
   -/
   backRefs       : List Digest
   /-- The attestors a v0.2 collection records as attempted and failed, by
   name and fixed class (`collection.go`, #10618). Never evidence: nothing in
   the engine reads them.
-  -- cite: attestation/collection.go:157 sha256:4d352b5100ca8b62c7466452a6989d5457d94e7f0a9c33d17fe17f3fe90bdb9c
+  -- cite: attestation/collection.go:159 sha256:4d352b5100ca8b62c7466452a6989d5457d94e7f0a9c33d17fe17f3fe90bdb9c
   -/
   failed         : List FailedRecord := []
   /-- For an external candidate (a bare predicate): the builder its

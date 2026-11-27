@@ -23,11 +23,11 @@
     external's attestationsFrom, `external_attestations_from.go`) is outside
     the model, as is that external.
   -- cite: attestation/policy/policy.go:752-886 sha256:14aa687fc4feebc1bcae5a752050df40933c5ec1a338667f860f03463353fb46
-  -- cite: attestation/policy/policy.go:1116 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
-  -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
-  -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
-  -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
-  -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
+  -- cite: attestation/policy/policy.go:1169 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
+  -- cite: attestation/policy/policy.go:1328 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
+  -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
+  -- cite: cilock/internal/policy/validate.go:513-516 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
+  -- cite: attestation/policy/policy.go:572 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
   -- cite: attestation/source/verified.go:555-653 sha256:ebe732f29f7a3a25d162c67d82f70711e9e41b071151d904b08d34c852acef56
 -/
 import CilockPolicy.Slsa
@@ -35,7 +35,7 @@ import CilockPolicy.Slsa
 namespace CilockPolicy
 
 /-! ## Subjects: the anchor (`verified.go`, `digestset.go`)
-  -- cite: attestation/source/verified.go:257-280 sha256:cbfc9088b890f03b7785f713cec48446e5b339bc10388dfb7e07330072e1ca47
+  -- cite: attestation/source/verified.go:258-281 sha256:cbfc9088b890f03b7785f713cec48446e5b339bc10388dfb7e07330072e1ca47
   -- cite: attestation/cryptoutil/digestset.go:216-681 sha256:abeaf498c5237a990f7ecf8fc00a18380c745e230eb2c38ef849bdcdd758a078
 -/
 
@@ -103,7 +103,7 @@ def normSeed (seed : String) : String :=
     source normalizes every seed and keys every subject the same way
     (`verified.go`), so a value recorded under one algorithm never matches a
     seed computed under another.
-    -- cite: plugins/attestors/policyverify/policyverify.go:121-138 sha256:237f48662d314cab35a32b69eb277b293aa328896b84e717a3ce9548e4f5790b
+    -- cite: plugins/attestors/policyverify/policyverify.go:131-148 sha256:237f48662d314cab35a32b69eb277b293aa328896b84e717a3ce9548e4f5790b
     -/
 def anchorHits (seeds : List String) (c : Collection) : List String :=
   (c.subjects.filter fun s => matchable c.hardenedGit s && (seeds.map normSeed).contains (subjectKey s)).map
@@ -116,7 +116,7 @@ def anchored (seeds : List String) (c : Collection) : Bool := !(anchorHits seeds
     or `r` is a spelling the engine files `a` under (`Options.typeEqv`). The
     engine registers each attestor under every `EquivalentTypes` spelling of
     its type and looks the requirement up by its own type.
-    -- cite: attestation/policy/step.go:1124-1139 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
+    -- cite: attestation/policy/step.go:1362-1377 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
     -/
 def typeMeets (o : Options) (a r : String) : Bool :=
   a == r || o.typeEqv.contains (a, r)
@@ -144,7 +144,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:732-1442 sha256:1d435f3c540cde0f50688a5ca8116b87bcb10f1dbce1dbaff2684a65f4d24688
+  -- cite: attestation/policy/step.go:764-1474 sha256:1d435f3c540cde0f50688a5ca8116b87bcb10f1dbce1dbaff2684a65f4d24688
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -163,7 +163,7 @@ abbrev RegoExt := Nat → Collection → Bool
     requirement list, every required type present (up to `typeMeets`), and
     EVERY attestor of that type passing its gate (no last-writer-wins,
     `step.go`).
-    -- cite: attestation/policy/step.go:1294-1390 sha256:f5a9af1fb1f53dc416acd77679e178c0a6868fe2a949770448821f34175762a4
+    -- cite: attestation/policy/step.go:1333-1429 sha256:f5a9af1fb1f53dc416acd77679e178c0a6868fe2a949770448821f34175762a4
     -/
 def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : Bool :=
   c.name == s.name && commitOk o c && !s.atts.isEmpty &&
@@ -174,7 +174,7 @@ def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : B
 /-- Everything a candidate must satisfy before the gate: the search's name
     filter (`policy.go`), DSSE + the signed-subject guard
     (`verified.go`) and functionary triage.
-    -- cite: attestation/policy/policy.go:1328 sha256:48fc7d8f69112af5d78747179bd96e7fba9d32bda32b7bf300bb8db09e22a94f
+    -- cite: attestation/policy/policy.go:1498 sha256:48fc7d8f69112af5d78747179bd96e7fba9d32bda32b7bf300bb8db09e22a94f
     -- cite: attestation/source/verified.go:555-653 sha256:ebe732f29f7a3a25d162c67d82f70711e9e41b071151d904b08d34c852acef56
     -/
 def authorized (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelope) : Bool :=
@@ -229,8 +229,8 @@ def State.get (st : State) (n : String) : List Envelope := (st.lookup n).getD []
     different bodies of one type, under one spelling or several, makes the
     engine refuse verification instead (#11397, #12402); the model has one
     body per type.
-    -- cite: attestation/policy/step.go:956-1032 sha256:94abf316abc4a42aee7fe82211303b57f295b46be9963b4146cfdb0c0e6daf2c
-    -- cite: attestation/policy/step.go:1016-1032 sha256:94de83660b23bf8b9078af4cbbdac98c1957350419ca77a6de8eda9e46fe18e9
+    -- cite: attestation/policy/step.go:1081-1157 sha256:94abf316abc4a42aee7fe82211303b57f295b46be9963b4146cfdb0c0e6daf2c
+    -- cite: attestation/policy/step.go:1141-1157 sha256:94de83660b23bf8b9078af4cbbdac98c1957350419ca77a6de8eda9e46fe18e9
     -/
 def stepsCtx (s : Step) (st : State) : List (String × List Collection) :=
   if s.attestationsFrom.all fun d => !(st.get d).isEmpty then
@@ -253,7 +253,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1034-1206 sha256:489cda8dbd1e1d0659996d595442cbb06d0db0dc170f3b671996ddd2eee70ea0
+    -- cite: attestation/policy/policy.go:1086-1258 sha256:489cda8dbd1e1d0659996d595442cbb06d0db0dc170f3b671996ddd2eee70ea0
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=
@@ -266,7 +266,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2432-2902 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
+  -- cite: attestation/policy/policy.go:2504-2974 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -293,14 +293,14 @@ def dsEq (a b : DigestSet) : Bool :=
     a.all fun x => (algSize x.1).isNone || (b.lookup x.1).all (· == x.2)
 
 /-- Collection.Artifacts (`collection.go`): products override materials.
-  -- cite: attestation/collection.go:355-377 sha256:5a1a8d36eaeaaaa9b87ff7eab61197813d9feaf97f192da5449860c19a895ab1
+  -- cite: attestation/collection.go:379-401 sha256:5a1a8d36eaeaaaa9b87ff7eab61197813d9feaf97f192da5449860c19a895ab1
 -/
 def artifacts (c : Collection) : List (String × DigestSet) := c.products ++ c.materials
 
 /-- compareArtifacts (`policy.go`): shared paths must be Equal; a
     material path the upstream never produced is SKIPPED; a non-empty material
     set needs at least one shared path.
-    -- cite: attestation/policy/policy.go:2690-2733 sha256:8158138dbef9f186b5755cd96dd3b766480dac8752e26865c207a9f3c58029d0
+    -- cite: attestation/policy/policy.go:2931-2974 sha256:8158138dbef9f186b5755cd96dd3b766480dac8752e26865c207a9f3c58029d0
     -/
 def compareOk (mats arts : List (String × DigestSet)) : Bool :=
   let shared := mats.filter fun m => (arts.lookup m.1).isSome
@@ -316,7 +316,7 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
     digests (Collection.ConflictingArtifacts, #12402): the engine refuses it
     as a downstream and skips it as an upstream; a model `Collection` has one
     digest per path.
-    -- cite: attestation/policy/policy.go:2720-2854 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
+    -- cite: attestation/policy/policy.go:2792-2926 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&
@@ -366,7 +366,7 @@ def prunePass (p : Policy) (o : Options) (st : State) : State :=
 def size (st : State) : Nat := (st.map (·.2.length)).sum
 
 /-- convergeArtifactPruning (`policy.go`): fuel = total passed + 1.
-  -- cite: attestation/policy/policy.go:2387-2398 sha256:8f50b83a85041e230acea69e5bb2f10c068a469528ab0c58b97588a9b2fe2d7c
+  -- cite: attestation/policy/policy.go:2598-2609 sha256:8f50b83a85041e230acea69e5bb2f10c068a469528ab0c58b97588a9b2fe2d7c
 -/
 def pruneLoop (p : Policy) (o : Options) : Nat → State → State
   | 0, st => st
@@ -399,7 +399,7 @@ def extCandidates (p : Policy) (o : Options) (E : List Envelope) (x : External) 
 /-- Analyze plus the two error returns (`policy.go`): a required
     external needs a passed envelope; an optional one may be absent but not
     present-and-rejected.
-    -- cite: attestation/policy/policy.go:1985-2026 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
+    -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
     -/
 def externalOk (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (x : External) : Bool :=
@@ -428,7 +428,7 @@ def assignments (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (
     refuses an artifactsFrom cycle now (#9860); that check is `unionAcyclic`,
     applied by `verifyShipped`, so `validate` alone is the pre-#9860 one.
     -- cite: attestation/policy/policy.go:564-664 sha256:d6120aeb80ea03e2cd6c8ad79a2fd3e83b74d881dbf347bf31416b96ee4df041
-    -- cite: attestation/policy/policy.go:993-999 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
+    -- cite: attestation/policy/policy.go:1105-1111 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
     -- cite: attestation/policy/decode.go:170-191 sha256:d1fcd4f83fd5efc5058b9a9345422979065e7f10e017640a6489be38f0805852
     -/
 def validSteps : List String → List Step → Bool
@@ -452,8 +452,8 @@ def validate (p : Policy) : Bool :=
 /-- The preconditions of VerifyWithExternals before evidence: not expired
     (`policy.go`; expired means now > expires + skew), options valid
     (seeds non-empty, `policy.go`), and validation.
-    -- cite: attestation/policy/policy.go:684-686 sha256:7759d749f16c04962d08059b1d7e97ad861c39ce2af3c99b30e54e280139a8a3
-    -- cite: attestation/policy/policy.go:371-376 sha256:92beb6ed459be28b5782a45c9587f7216676b6c4884e7f4e05555babd9e06e63
+    -- cite: attestation/policy/policy.go:766-768 sha256:7759d749f16c04962d08059b1d7e97ad861c39ce2af3c99b30e54e280139a8a3
+    -- cite: attestation/policy/policy.go:435-440 sha256:92beb6ed459be28b5782a45c9587f7216676b6c4884e7f4e05555babd9e06e63
     -/
 def admissible (p : Policy) (o : Options) : Bool :=
   decide (o.now ≤ p.expires + o.skew) && !o.seeds.isEmpty && validate p

@@ -18,7 +18,7 @@ def one : Policy := basePolicy [step "build"]
     `gitoid:sha256` label is keyed `gitoid:sha256:<value>` and no longer
     anchors the match. Before #9863 seeds were bare values and this envelope
     verified; that was the #9816 counterexample.
-    -- cite: plugins/attestors/policyverify/policyverify.go:121-138 sha256:237f48662d314cab35a32b69eb277b293aa328896b84e717a3ce9548e4f5790b
+    -- cite: plugins/attestors/policyverify/policyverify.go:131-148 sha256:237f48662d314cab35a32b69eb277b293aa328896b84e717a3ce9548e4f5790b
     -/
 def relabelled : Envelope :=
   env "r" { coll "build" with subjects := [⟨"x", ⟨"gitoid:sha256", seedD⟩⟩] }
@@ -37,8 +37,8 @@ theorem l2_no_downgrade :
 
 /-- A collection whose only link to the seed is a BackRef is not found: the
     engine follows no relationship edge (`policy.go`, `policy.go`).
-    -- cite: attestation/policy/policy.go:299-305 sha256:622ef1746c7cbd22794ce5b31a655ad8578aa11f15a245e63b8434b4c875e82a
-    -- cite: attestation/policy/policy.go:980-985 sha256:02729af599c32c78c149bc44223b5c85ab327eaf880015995a092724246ced22
+    -- cite: attestation/policy/policy.go:363-369 sha256:622ef1746c7cbd22794ce5b31a655ad8578aa11f15a245e63b8434b4c875e82a
+    -- cite: attestation/policy/policy.go:1130-1135 sha256:02729af599c32c78c149bc44223b5c85ab327eaf880015995a092724246ced22
     -/
 def viaBackRef : Envelope :=
   env "b" { coll "build" with subjects := [⟨"x", ⟨"sha256", otherD⟩⟩], backRefs := [⟨"sha256", seedD⟩] }
@@ -50,7 +50,7 @@ theorem l4_backref_not_followed : verifyFixed rego regoExt .enforce one opts [vi
     BackRef subjects cannot change one. (Rego sees attestors and input.steps
     collections {reference, name, attestations, and the verifier-derived
     tsaTime since #10528 and signers since #13453}, `step.go`, not BackRefs.)
-    -- cite: attestation/policy/step.go:1000-1026 sha256:dd88e0c86fad8f0d368330def13dbb1e55e51157d46f845d70a101beb1cdd0dc
+    -- cite: attestation/policy/step.go:1032-1058 sha256:dd88e0c86fad8f0d368330def13dbb1e55e51157d46f845d70a101beb1cdd0dc
     -/
 theorem l4_backrefs_irrelevant (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelope)
     (rego : Rego) (ctx : Ctx) (u : Collection) (b : List Digest) :
@@ -106,9 +106,9 @@ def injected : Envelope :=
     With the flag off, the library zero value, compareArtifacts skips the
     material and the chain passes (the pre-#9862 behaviour). A glob in
     `allowedUntracked` excuses it, and `*` stays inside one path segment.
-    -- cite: attestation/policy/step.go:75-82 sha256:556edead02680ff85bcbf7b05ca1fdd18be3f2f29bd7026bf3d3f40c3615b742
+    -- cite: attestation/policy/step.go:84-91 sha256:556edead02680ff85bcbf7b05ca1fdd18be3f2f29bd7026bf3d3f40c3615b742
     -- cite: attestation/policy/allowed_untracked.go:143-162 sha256:fd50a952b4fd8d99f65804bca12b9c6b4c03b3e360e70b4691a25edfadfc9606
-    -- cite: attestation/policy/policy.go:2754-2756 sha256:93112d8f7b6e5a90b7d93151f030f13f2f75ed13bbc40f22787a289769c61b85
+    -- cite: attestation/policy/policy.go:2897-2899 sha256:93112d8f7b6e5a90b7d93151f030f13f2f75ed13bbc40f22787a289769c61b85
     -/
 def allowPol (g : String) : Policy :=
   basePolicy [srcStep, { buildStep with allowedUntracked := [g] }]
@@ -165,7 +165,7 @@ theorem requireAll_consumes {o : Options} (ho : o.requireAll = true) {c u : Coll
 /-- maxFanout = 1. A second AUTHORIZED collection on the same seed that
     carries the step's required type makes the seed a hub and demotes both
     (`policy.go` says so). Opt-in; cilock verify never sets it.
-    -- cite: attestation/policy/policy.go:1447-1464 sha256:5e9863ea9e233cf1c62b5167d761080b6703e83ca83423931b0aca24adc02a23
+    -- cite: attestation/policy/policy.go:1617-1634 sha256:5e9863ea9e233cf1c62b5167d761080b6703e83ca83423931b0aca24adc02a23
     -/
 def fanOpts : Options := { opts with maxFanout := 1 }
 def good : Envelope := env "g" (coll "build")
@@ -190,8 +190,8 @@ theorem fanout_untyped_not_counted :
     an artifactsFrom cycle before any evidence is read (`policy.go`, as
     cilock's static validator did, `validate.go`), which `verifyShipped`
     states through `unionAcyclic`.
-    -- cite: attestation/policy/policy.go:2339-2345 sha256:9866424669cd90ea2c8f3f795c82526c2dd2155673f24649448a3b4f0eaff014
-    -- cite: cilock/internal/policy/validate.go:591 sha256:d60598f26e04616b9da3fd7fc8f4bea5ba6a738a9f31fa01d1e49a500a78d4e5
+    -- cite: attestation/policy/policy.go:2550-2556 sha256:9866424669cd90ea2c8f3f795c82526c2dd2155673f24649448a3b4f0eaff014
+    -- cite: cilock/internal/policy/validate.go:608 sha256:d60598f26e04616b9da3fd7fc8f4bea5ba6a738a9f31fa01d1e49a500a78d4e5
     -/
 def aStep : Step := { step "a" with artifactsFrom := ["b"] }
 def bStep : Step := { step "b" with artifactsFrom := ["a"] }

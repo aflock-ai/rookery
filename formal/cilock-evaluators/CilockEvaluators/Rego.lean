@@ -1,11 +1,11 @@
 -- cite: attestation/policy/rego.go:63-311 sha256:c7c2e0acd457673557abcdd1471a6957bd862a54f88bc832d1e02e3d20481624
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
--- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
--- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
+-- cite: attestation/policy/rego.go:129 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
+-- cite: attestation/policy/rego.go:247-261 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 -- cite: attestation/policy/regoallow.go:24-31 sha256:44a14ab874136e53c7aa6002846fcadaf5346339eeb7e1c5e71aabc3b5cbdaa7
--- cite: attestation/policy/regostrict.go:81-104 sha256:71746e6f8ef6776ad79a7db97eef95ecdbb6f338738fae9036b7fba0f86b54b4
+-- cite: attestation/policy/regostrict.go:152-175 sha256:71746e6f8ef6776ad79a7db97eef95ecdbb6f338738fae9036b7fba0f86b54b4
 -- cite: attestation/policy/regorefusal.go:19-31 sha256:ae2c6e5a0682e8067aa4d9a57d3e7168e32ed2af2925665a18b9f287092e7bd1
--- cite: attestation/policy/regomemory.go:159-168 sha256:00dc3b6870a653d225e499d568f0d6148e1512f93a3ba964f951db1872b3d221
+-- cite: attestation/policy/regomemory.go:211-220 sha256:00dc3b6870a653d225e499d568f0d6148e1512f93a3ba964f951db1872b3d221
 /-
   Scope: this model describes the evaluation through the router with the
   compiled backend switch (CILOCK_COMPILED_REGO) OFF, the default, where
@@ -50,7 +50,7 @@ open CilockEvaluators
 /-- The value OPA returns for `data.<pkg>.deny`, as the evaluator sees it
 (rego.go). -/
 inductive DenyValue where
-  -- cite: attestation/policy/rego.go:207 sha256:4828acdaaf08996f04b4636ab0ba4537d822c7b4b5fed3237bf575bc173cc4b5
+  -- cite: attestation/policy/rego.go:268 sha256:4828acdaaf08996f04b4636ab0ba4537d822c7b4b5fed3237bf575bc173cc4b5
   /-- No `deny` rule in the package, or a complete `deny` rule whose body did
   not fire. The query row is then missing (rego.go). -/
   | undefined
@@ -58,12 +58,12 @@ inductive DenyValue where
   /-- A set (`[]interface{}`) or object (`map[string]interface{}`). `n` is its
   number of elements; element types do not matter (rego.go). -/
   | collection (n : Nat)
-  -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
+  -- cite: attestation/policy/rego.go:300-301 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
   /-- Any other JSON value: boolean, number, string, null (rego.go). -/
   | scalar
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/rego.go:144-147 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a
+-- cite: attestation/policy/rego.go:204-207 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a
 -- cite: attestation/policy/regoallow.go:58-76 sha256:da706586ccdb852b7a2a53ab964fdbe451d801b63644406ea780b1778ff40948
 /-- One module of the `regopolicies` list. `parses` abstracts
 `ast.ParseModule` (rego.go). `allowUnread` abstracts `checkAllowUsed`
@@ -77,7 +77,7 @@ structure Module where
   deriving DecidableEq, Repr
 
 -- cite: attestation/policy/regostrict.go:28-58 sha256:c5a1116b0f62cd47dfcf1f768f454db0f22277a44b0e025567054cf029cd45da
--- cite: attestation/policy/regostrict.go:106-131 sha256:cf906cf309e184603057806b08fee04e60f1547596982f4e70196d6fc1c0f164
+-- cite: attestation/policy/regostrict.go:177-202 sha256:cf906cf309e184603057806b08fee04e60f1547596982f4e70196d6fc1c0f164
 /-- What regostrict.go's missing-field probe reports. It runs only after the
 deny query admitted, against the same input and data (data.rookery.predicateType,
 regoDataStore in rego.go) and under the same deadline.
@@ -103,7 +103,7 @@ structure OpaRun where
   allow : String → Option Bool
   probe : Probe
 
--- cite: attestation/policy/rego.go:150-166 sha256:c9fab1498b4544e08727c26e727f66d6c79912a203cfa99979be0efc34ed91db
+-- cite: attestation/policy/rego.go:210-226 sha256:c9fab1498b4544e08727c26e727f66d6c79912a203cfa99979be0efc34ed91db
 /-- Two modules share a package (rego.go). -/
 def hasDupPkg : List Module → Bool
   | [] => false
@@ -123,16 +123,16 @@ def DenyValue.nonEmpty : DenyValue → Bool
 
 -- cite: attestation/policy/hardening.go:55-60 sha256:d6eedfa047d5874d20eec2f9466a069f138103e5f86f015f8f0f701826fc00f0
 -- cite: attestation/policy/rego.go:80-82 sha256:f7ad4788660ef2733252e69afa3d5557e9aa471420923b55606cc8459586b0ff
--- cite: attestation/policy/rego.go:105-109 sha256:0e64ef6b6f918c2896be460470c9a9da5a72be10c9edcc84f5330f6ba94179d1
--- cite: attestation/policy/rego.go:144-147 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a
--- cite: attestation/policy/rego.go:160-163 sha256:917cf75f3dc243cd95443572aa04b52e883a1aa7d866c34b0ea37f4026b55356
--- cite: attestation/policy/rego.go:151-154 sha256:f1124a69976cbfc14aa79c7bf72e8ee3acdadd6fa3d452edc57bd22076239638
--- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
--- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
--- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
+-- cite: attestation/policy/rego.go:114-118 sha256:0e64ef6b6f918c2896be460470c9a9da5a72be10c9edcc84f5330f6ba94179d1
+-- cite: attestation/policy/rego.go:204-207 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a
+-- cite: attestation/policy/rego.go:220-223 sha256:917cf75f3dc243cd95443572aa04b52e883a1aa7d866c34b0ea37f4026b55356
+-- cite: attestation/policy/rego.go:211-214 sha256:f1124a69976cbfc14aa79c7bf72e8ee3acdadd6fa3d452edc57bd22076239638
+-- cite: attestation/policy/rego.go:247-261 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
+-- cite: attestation/policy/rego.go:268-270 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
+-- cite: attestation/policy/rego.go:300-301 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 -- cite: attestation/policy/rego.go:306-307 sha256:0f92e079176d4b14b7181528632fcb6767c73eedd57ae533d98462809b0ea9bb
 -- cite: attestation/policy/rego.go:159-173 sha256:2ede75a1235d45a16c344e63d15ff1f3639b5e1b1bdc04d868de27b7a68e369a
--- cite: attestation/policy/regostrict.go:82-104 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
+-- cite: attestation/policy/regostrict.go:153-175 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
 (hardening.go, default false).
 
@@ -281,7 +281,7 @@ theorem parse_error_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hp; cases hp
 
--- cite: attestation/policy/rego.go:202-209 sha256:ad71a34ef52e2833d16bfb472e7b0df3e1c76b0034953ac5e77b9f11d922ce7a
+-- cite: attestation/policy/rego.go:263-270 sha256:ad71a34ef52e2833d16bfb472e7b0df3e1c76b0034953ac5e77b9f11d922ce7a
 /-- A module whose package defines no `deny` (or whose complete `deny` did not
 fire) cannot pass: the missing-deny bypass is closed (rego.go). -/
 theorem undefined_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
@@ -292,7 +292,7 @@ theorem undefined_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hu; cases hu
 
--- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
+-- cite: attestation/policy/rego.go:300-301 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 /-- A `deny` that is a boolean, number, string or null cannot pass (rego.go). -/
 theorem scalar_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
     (m : Module) (hm : m ∈ mods) (hs : run.deny m.pkg = .scalar) :
@@ -324,7 +324,7 @@ theorem probe_unclean_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · exact hne h
   · exact hp h
 
--- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
+-- cite: attestation/policy/rego.go:247-261 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 /-- A refusal comes only from the context ending: the deny query or the probe
 ran out of time or of its memory budget (rego.go, regostrict.go,
 regomemory.go). Nothing else the evaluator sees produces `refused`, and
@@ -342,8 +342,8 @@ theorem refused_only_on_deadline (rd : Bool) (mods : List Module) (run : OpaRun)
 
 /-! ## E2 for Rego: several modules combine by AND -/
 
--- cite: attestation/policy/rego.go:153 sha256:09ea9c05e2ef7098b2cdd568a6092391627da77a631ff73a26576a18aa2073ea
--- cite: attestation/policy/rego.go:184 sha256:b97b564fb367eeded2b269656dc4e00daa95b5e330a659347c06e21b34235c12
+-- cite: attestation/policy/rego.go:213 sha256:09ea9c05e2ef7098b2cdd568a6092391627da77a631ff73a26576a18aa2073ea
+-- cite: attestation/policy/rego.go:244 sha256:b97b564fb367eeded2b269656dc4e00daa95b5e330a659347c06e21b34235c12
 /-- With several modules, the result passes only if EVERY module's package
 yields an empty `deny`. The query is one conjunctive expression list
 (rego.go), so this is AND, never OR. -/
@@ -356,8 +356,8 @@ theorem modules_conjunctive (rd : Bool) (mods : List Module) (run : OpaRun)
 
 /-! ## E3: polarity is deny-only and cannot be inverted by module content -/
 
--- cite: attestation/policy/rego.go:150-154 sha256:678cbbaa4a072c5410115df5e47a5db9a30166123a8151deb1c6f64c8d4538ea
--- cite: attestation/policy/rego.go:184 sha256:b97b564fb367eeded2b269656dc4e00daa95b5e330a659347c06e21b34235c12
+-- cite: attestation/policy/rego.go:210-214 sha256:678cbbaa4a072c5410115df5e47a5db9a30166123a8151deb1c6f64c8d4538ea
+-- cite: attestation/policy/rego.go:244 sha256:b97b564fb367eeded2b269656dc4e00daa95b5e330a659347c06e21b34235c12
 /-- The verdict does not depend on the value of `allow` or of any rule other
 than `deny`: two runs that agree on `deny`, on the fault and its kind, and on
 the probe give the same verdict. The only query the evaluator builds is
@@ -390,9 +390,9 @@ theorem allow_unread_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · rw [h m hm] at ha; cases ha
 
 -- cite: attestation/policy/regolint.go:29-48 sha256:3aaece87646daabb73eaf4c32725b9083a204fde94dcb67f1cc6bcd665be1e00
--- cite: attestation/policy/rego.go:111-114 sha256:de8a8a83d5a2569f8851e25a1b8bcdcc396838ceb4f41514f3499b08bc62be53
+-- cite: attestation/policy/rego.go:120-123 sha256:de8a8a83d5a2569f8851e25a1b8bcdcc396838ceb4f41514f3499b08bc62be53
 -- cite: attestation/policy/regolint.go:45-48 sha256:db237813944a5ab2ac43ac1c3a0f4b853f964fb1fcbb52964ca9d7f8ff2304f8
--- cite: attestation/policy/regolint.go:402-409 sha256:22a5184016f5a510b13ac9cadd0078dde9e2ca9d474b3ab43a423430e906baa8
+-- cite: attestation/policy/regolint.go:407-414 sha256:22a5184016f5a510b13ac9cadd0078dde9e2ca9d474b3ab43a423430e906baa8
 -- cite: attestation/policy/regostrict.go:28-58 sha256:c5a1116b0f62cd47dfcf1f768f454db0f22277a44b0e025567054cf029cd45da
 /-! ## The deny-body hazard (regolint.go, regostrict.go)
 

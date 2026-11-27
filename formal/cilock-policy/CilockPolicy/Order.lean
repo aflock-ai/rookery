@@ -10,7 +10,7 @@
   (`step.go`); with two passed collections sharing one Reference the
   stable sort keeps arrival order, so the hypothesis also assumes References
   are unique (MemorySource refuses duplicates, `memory.go`).
-  -- cite: attestation/policy/step.go:765-769 sha256:cc962de5d14a0ed07d32878eba6935c50fce704017003ee62ffe4ecfd53a61c2
+  -- cite: attestation/policy/step.go:947-951 sha256:cc962de5d14a0ed07d32878eba6935c50fce704017003ee62ffe4ecfd53a61c2
   -- cite: attestation/source/memory.go:85-87 sha256:9c3f0ac460d94fbf85a0b217369e3809ac787a24c629bf6256c469a84042e57d
 -/
 import CilockPolicy.LinkingOptions

@@ -1,5 +1,5 @@
 -- cite: plugins/attestors/policyverify/policyverify.go:407-720 sha256:a211db44a9637594b79896bd441aa6303a259002e033bdcba31802a992daf2ac
--- cite: attestation/workflow/verify.go:364-410 sha256:1dc08b00cc78bb320ddf48c22fb446b01690a28576e18f5e7680d5cba7f39f71
+-- cite: attestation/workflow/verify.go:401-447 sha256:1dc08b00cc78bb320ddf48c22fb446b01690a28576e18f5e7680d5cba7f39f71
 -- cite: plugins/attestors/vsa/vsa.go:38 sha256:ea4b5f26d671802f212f2452002bcb25afa9797036154c0f16af56a2abc26f6f
 -- cite: plugins/attestors/vsa/vsa.go:121-133 sha256:a2eb3e2dba50cd06617a6a7dfeba23ae9cd575f715bb008749c71eb5ae7f92dc
 -- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7
@@ -40,7 +40,7 @@ inductive Result where
   deriving DecidableEq, Repr
 
 -- cite: plugins/attestors/vsa/vsa.go:71-86 sha256:8f58e9f53744613ec81e012aedc704faf607f0dc0b76dd1ec9b19b16dca5cac2
--- cite: plugins/attestors/policyverify/policyverify.go:198-229 sha256:6454cfeb699a2220bfc81d2d8ba9f4d611e205dc80cc34a2ef518ab540aac117
+-- cite: plugins/attestors/policyverify/policyverify.go:345-376 sha256:6454cfeb699a2220bfc81d2d8ba9f4d611e205dc80cc34a2ef518ab540aac117
 /-- The predicate (attestation/slsa/verificationsummary.go; vsa.go) plus the
 statement subjects (policyverify.go). The stepResults extension a VSA may
 carry is read in Verdict.lean (`SummaryView`); a VSA without it is this.
@@ -62,10 +62,10 @@ structure Run where
   /-- The exact decoded DSSE payload bytes of the policy. -/
   policyPayload : String
   policyUri : String
-  -- cite: plugins/attestors/policyverify/policyverify.go:234-236 sha256:c230b8950d74bf5783bd434f704317ee37284315367b906a68407c99177c937a
+  -- cite: plugins/attestors/policyverify/policyverify.go:408-410 sha256:c230b8950d74bf5783bd434f704317ee37284315367b906a68407c99177c937a
   /-- `policysig.VerifyPolicySignature` (policyverify.go). -/
   policySigOk : Bool
-  -- cite: plugins/attestors/policyverify/policyverify.go:242-246 sha256:a524815bd4f3ac2bc1929a3fee8fe8d5d1c2e45b12153d6b18fa6c4cd6e0b0ce
+  -- cite: plugins/attestors/policyverify/policyverify.go:416-420 sha256:a524815bd4f3ac2bc1929a3fee8fe8d5d1c2e45b12153d6b18fa6c4cd6e0b0ce
   /-- `policy.DecodePolicyEnvelope` (policyverify.go). -/
   decodeOk : Bool
   seeds : List Subject
@@ -99,13 +99,13 @@ theorem verdict_true_iff (r : Run) : verdict r = some true ↔ r.outcome = .acce
   | accepted b => cases b <;> simp
   | failed b => cases b <;> cases r.externalUnmet <;> simp
 
--- cite: plugins/attestors/policyverify/policyverify.go:234-246 sha256:abcc70a2863fac22524181ed79e94f76e7fff149c29fa316b2b55108f2911946
--- cite: plugins/attestors/policyverify/policyverify.go:315-322 sha256:455bff5ba8567f5bc2e9ad9ece62692d00ea6b1192a457e241c451eba41f4b9c
--- cite: plugins/attestors/policyverify/policyverify.go:484-487 sha256:6eb71cb8138ef3a45489c5b202f940a7db63391745ee1f3272531c5fb557a2db
--- cite: plugins/attestors/policyverify/policyverify.go:479 sha256:02839719c4e110bd96207a38909ffa2888e7722a322a8371f623ce1e38378b65
--- cite: plugins/attestors/policyverify/policyverify.go:490-492 sha256:ed4ebc950ea16f6f8afc3e555966e8039c03baf1656fbfcfaf2d5d53af0faf55
--- cite: plugins/attestors/policyverify/policyverify.go:451-477 sha256:92a13498dd9b9d65b66f2f0af09ab4e837a490041d8ac95ef16a3c6fd9328f23
--- cite: plugins/attestors/policyverify/policyverify.go:198-229 sha256:6454cfeb699a2220bfc81d2d8ba9f4d611e205dc80cc34a2ef518ab540aac117
+-- cite: plugins/attestors/policyverify/policyverify.go:408-420 sha256:abcc70a2863fac22524181ed79e94f76e7fff149c29fa316b2b55108f2911946
+-- cite: plugins/attestors/policyverify/policyverify.go:494-501 sha256:455bff5ba8567f5bc2e9ad9ece62692d00ea6b1192a457e241c451eba41f4b9c
+-- cite: plugins/attestors/policyverify/policyverify.go:701-704 sha256:6eb71cb8138ef3a45489c5b202f940a7db63391745ee1f3272531c5fb557a2db
+-- cite: plugins/attestors/policyverify/policyverify.go:696 sha256:02839719c4e110bd96207a38909ffa2888e7722a322a8371f623ce1e38378b65
+-- cite: plugins/attestors/policyverify/policyverify.go:707-709 sha256:ed4ebc950ea16f6f8afc3e555966e8039c03baf1656fbfcfaf2d5d53af0faf55
+-- cite: plugins/attestors/policyverify/policyverify.go:668-694 sha256:92a13498dd9b9d65b66f2f0af09ab4e837a490041d8ac95ef16a3c6fd9328f23
+-- cite: plugins/attestors/policyverify/policyverify.go:345-376 sha256:6454cfeb699a2220bfc81d2d8ba9f4d611e205dc80cc34a2ef518ab540aac117
 /-- `Attest` + `verificationSummaryFromResults`. `hash` is the digest function
 over exact bytes.
 * policy signature or decode failure: no VSA (policyverify.go);
@@ -183,7 +183,7 @@ theorem emit_sound (hash : String → Digest) (r : Run) (v : Vsa) (h : emit hash
       · rw [← verdict_true_iff, hout]; cases b <;> simp
       · rw [hout]; cases b <;> simp
 
--- cite: plugins/attestors/policyverify/policyverify.go:407-447 sha256:01607f0dd65467b21b554d11386ce9b873ba22c7da4af0eb899d1cf30fef7581
+-- cite: plugins/attestors/policyverify/policyverify.go:624-664 sha256:01607f0dd65467b21b554d11386ce9b873ba22c7da4af0eb899d1cf30fef7581
 /-- A VSA names the external evidence that decided it: every passed external
 envelope by its payload digest, and on a FAILED verdict every rejected one.
 A PASSED VSA names no rejected external, as for collections. -/
@@ -205,7 +205,7 @@ theorem emit_names_externals (hash : String → Digest) (r : Run) (v : Vsa) (h :
 
 /-! ## Consumption -/
 
--- cite: attestation/policy/policy.go:1830 sha256:a66860576a2118541df86481df475f9f83f3a31cc93666bfcc6fd6cba3e4cc33
+-- cite: attestation/policy/policy.go:2020 sha256:a66860576a2118541df86481df475f9f83f3a31cc93666bfcc6fd6cba3e4cc33
 /-- A candidate VSA envelope in a downstream verify. `sigOk`: its DSSE
 signature verified against the downstream policy's roots/keys, naming
 `signer` (source/verified.go; policy.go). -/
@@ -215,9 +215,9 @@ structure Candidate where
   sigOk : Bool
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/policy.go:1830-1841 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
--- cite: attestation/policy/step.go:195-200 sha256:e5068a82df70415b14e303359949503199d0613bfe205f26dfcbd0ec092fd22c
--- cite: attestation/policy/policy.go:2052-2056 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
+-- cite: attestation/policy/policy.go:2020-2031 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
+-- cite: attestation/policy/step.go:201-206 sha256:e5068a82df70415b14e303359949503199d0613bfe205f26dfcbd0ec092fd22c
+-- cite: attestation/policy/policy.go:2114-2118 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
 -- cite: attestation/policy/vsa_verdict.go:27-35 sha256:80099323d9cfd1c48eb64b359fd806844f2e68cf3aff90b36229592b1b0d63e2
 -- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7
 /-- The consumer's view of a candidate as a `Gate.Envelope`: signature errors
@@ -472,7 +472,7 @@ theorem vsa_default_non_amplification (hash : String → Digest) (W : World)
   vsa_non_amplification_core hash W allowed A false consumer expected now window hfresh (Or.inl rfl)
     requested c hp h
 
--- cite: plugins/attestors/policyverify/policyverify.go:213-215 sha256:672211eddcc08ff32c400251d051e025b4f9e2ff9b792f734e5e2c7db682ec8a
+-- cite: plugins/attestors/policyverify/policyverify.go:360-362 sha256:672211eddcc08ff32c400251d051e025b4f9e2ff9b792f734e5e2c7db682ec8a
 /-- The policy subject: every VSA of a policy names that policy's digest as a
 subject (policyverify.go), so a verify seeded with a POLICY digest binds
 to every VSA of that policy, whatever artifact it was about. The subject

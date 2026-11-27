@@ -79,11 +79,11 @@ def Ess.identifiesSigner : Ess → Bool
 
 /-- As built now (both fixes): the ESS attribute must name the signer, and
     the signer's keyUsage, when present, must permit signing. -/
--- cite: attestation/timestamp/tsp.go:358-386 sha256:e8c158c268bc68cd
--- cite: attestation/timestamp/tsp.go:305-341 sha256:c20af25cd73b9869
--- cite: attestation/timestamp/tsp.go:407-409 sha256:d19295fa2e418a39
--- cite: attestation/timestamp/tsp.go:431-454 sha256:03d2f29ca3058550
--- cite: attestation/timestamp/tsp.go:457-479 sha256:9c0e7cd843e8b125
+-- cite: attestation/timestamp/tsp.go:401-429 sha256:e8c158c268bc68cd
+-- cite: attestation/timestamp/tsp.go:348-384 sha256:c20af25cd73b9869
+-- cite: attestation/timestamp/tsp.go:450-452 sha256:d19295fa2e418a39
+-- cite: attestation/timestamp/tsp.go:474-497 sha256:03d2f29ca3058550
+-- cite: attestation/timestamp/tsp.go:500-522 sha256:9c0e7cd843e8b125
 -- cite: attestation/timestamp/ess.go:81-184 sha256:55587e9d92d7a389
 -- cite: attestation/cryptoutil/x509_keyusage.go:27-54 sha256:8c93d0ffdb62bcf4
 def tspVerifyReq (anchors : List Nat) (tok : Token) (now : Time) : Option Time :=
@@ -155,7 +155,7 @@ theorem tspVerifyReq_iff (A : List Nat) (tok : Token) (now : Time) :
     CT, #10124, which `verifyX509Time` passes the configured CT roots to) at
     the time the TSA verified. -/
 -- cite: attestation/dsse/verify.go:307-325 sha256:9403f9d04d5b74d2
--- cite: attestation/dsse/verify.go:402-411 sha256:b15fcde6aaa288b5
+-- cite: attestation/dsse/verify.go:401-410 sha256:b15fcde6aaa288b5
 def dsseCertOk (tsaAnchors : List Nat) (tok : Token) (signer : Path) (ct : Ct) (now : Time) : Bool :=
   match tspVerify tsaAnchors tok now with
   | none => false

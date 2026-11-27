@@ -79,7 +79,7 @@ def firstDeniedAny : List ErrTree → Option (List String)
     | none => firstDeniedAny es
 end
 
--- cite: cilock/cli/verify_verdict.go:410-415 sha256:b5a6db351c122bf6fe62d1162dd0b0946baeadde40f557f6db5bfdea749148f5
+-- cite: cilock/cli/verify_verdict.go:683-688 sha256:b5a6db351c122bf6fe62d1162dd0b0946baeadde40f557f6db5bfdea749148f5
 /-- The exit code of `cilock verify -p`: 0 pass, 1 denial, 2 no verdict. A
 failed verify always carries an error. -/
 def exitCode : Option ErrTree → Nat

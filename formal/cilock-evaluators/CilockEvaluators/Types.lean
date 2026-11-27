@@ -15,7 +15,7 @@ structure Digest where
   val : String
   deriving DecidableEq, Repr
 
--- cite: plugins/attestors/policyverify/policyverify.go:479 sha256:02839719c4e110bd96207a38909ffa2888e7722a322a8371f623ce1e38378b65
+-- cite: plugins/attestors/policyverify/policyverify.go:696 sha256:02839719c4e110bd96207a38909ffa2888e7722a322a8371f623ce1e38378b65
 /-- The digest of the exact decoded policy DSSE payload bytes
 (`policyverify.go`, `cryptoutil.CalculateDigestSetFromBytes(policyEnvelope.Payload, …)`). -/
 abbrev PolicyDigest := Digest
@@ -36,7 +36,7 @@ structure VerifierIdentity where
 abbrev Timestamp := Nat
 
 -- cite: attestation/policy/ai_jev.go:35-45 sha256:fa89c682b1b70931f3ec4609129ace3190a81aaa4ca9640609dda9f266197b8a
--- cite: attestation/policy/policy.go:765-794 sha256:cfee072d06f1ff6ddf0165b79bb2d570d5a311aadd37c14c29a8bb7bfb4800cf
+-- cite: attestation/policy/policy.go:888-917 sha256:cfee072d06f1ff6ddf0165b79bb2d570d5a311aadd37c14c29a8bb7bfb4800cf
 -- cite: attestation/policy/regorefusal.go:19-45 sha256:f8bb3424483e432a1a37e6d8400a26c745538d28865e2e04e8ec3f4890c0569a
 /-- The outcome of one evaluator run.
 
