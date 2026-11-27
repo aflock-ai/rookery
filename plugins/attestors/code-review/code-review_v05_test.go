@@ -272,3 +272,23 @@ func TestV05SwitchSignsEveryNonCarryResultAsV05(t *testing.T) {
 	require.NoError(t, c.Load(result(nil)))
 	assert.Equal(t, Type, c.Type())
 }
+
+// A v0.5 review that left generated files out keeps the list in the signed
+// predicate, so a gate bound to v0.5 can see it read part of the change
+// (judge-reviewed-push v6 refuses a non-empty list). The list still needs the
+// v0.3 switch, and without it the review is not signed at all.
+func TestV05KeepsTheExcludedList(t *testing.T) {
+	raw := result(v03(v05(nil)))
+	assert.ErrorContains(t, New(WithV05()).Load(raw), "v0.3 is not enabled")
+	a := New(WithV03(), WithV05())
+	require.NoError(t, a.Load(raw))
+	assert.Equal(t, TypeV05, a.Type())
+	out, err := json.Marshal(a)
+	require.NoError(t, err)
+	var pred struct {
+		Excluded []Excluded `json:"excluded"`
+	}
+	require.NoError(t, json.Unmarshal(out, &pred))
+	require.Len(t, pred.Excluded, 2)
+	assert.Equal(t, Excluded{Path: "formal/landing-rules/generated/vectors.v2.json", Blob: strings.Repeat("e", 40)}, pred.Excluded[0])
+}
