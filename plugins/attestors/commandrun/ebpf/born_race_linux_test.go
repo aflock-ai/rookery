@@ -738,6 +738,10 @@ func TestBornLedger_AWriteThroughAKeptDescriptorAfterTheUnlinkLeavesADeadNote(t 
 	outsider.ask(t, "release")
 }
 
+// deadNumberRounds bounds the poison-and-race rounds the dead-number test runs
+// before it concludes the filesystem never handed a dead number back.
+const deadNumberRounds = 4
+
 // End to end: numbers an outsider touched and then let die (opened for write,
 // unlinked, written through the kept descriptor) come back as the build's own
 // creations, raced by a build task only. A bit the dead inode left must not be
@@ -752,43 +756,58 @@ func TestBornLedger_ABuildRaceOnAnOutsidersDeadNumberIsUnknown(t *testing.T) {
 	if !touchObserved(t, c) {
 		return
 	}
-	d := mkSub(t, dir, "poisoned")
-	reply := outsider.ask(t, "poison", d, "48")
-	if !strings.HasPrefix(reply, "ok ") {
-		t.Fatalf("poisoning: %s", reply)
-	}
+	// Whether a birth reuses a dead number is the filesystem's choice: Debian
+	// 12's 6.1 kernel reused none in 150 births on one night (#23742) and some
+	// on others. So poison and race again, in a fresh directory, until a birth
+	// lands on a dead number, at most deadNumberRounds times. The ledger's
+	// events cover every round, so each round reads the verdicts of all the
+	// births so far (raceVerdicts matches every event to a birth) and checks
+	// only the round's own.
 	poisoned := map[uint64]bool{}
-	for _, f := range strings.Split(strings.TrimPrefix(reply, "ok "), ",") {
-		n, err := strconv.ParseUint(f, 10, 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		poisoned[n] = true
-	}
-	births := raceBirths(t, dir, "poisoned", racePinned, build, []*bornReuseHelper{racer}, 150)
-	verdicts, _ := raceVerdicts(t, c, births)
+	var births []raceBirth
 	onDead, onFresh := 0, 0
-	for i, b := range births {
-		if verdicts[i] == "" {
-			continue
+	for round := 0; round < deadNumberRounds && onDead == 0; round++ {
+		tag := "poisoned" + strconv.Itoa(round)
+		reply := outsider.ask(t, "poison", mkSub(t, dir, tag), "48")
+		if !strings.HasPrefix(reply, "ok ") {
+			t.Fatalf("poisoning: %s", reply)
 		}
-		var st unix.Stat_t
-		if err := unix.Stat(b.path, &st); err != nil {
-			t.Fatal(err)
+		for _, f := range strings.Split(strings.TrimPrefix(reply, "ok "), ",") {
+			n, err := strconv.ParseUint(f, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			poisoned[n] = true
 		}
-		switch {
-		case poisoned[st.Ino] && verdicts[i] != RacersUnknown:
-			t.Errorf("%s: raced on inode %d, an outsider's dead number, and is %q, want unknown", b.path, st.Ino, verdicts[i])
-		case poisoned[st.Ino]:
-			onDead++
-		case verdicts[i] != RacersBuild:
-			t.Errorf("%s: raced on inode %d, a number nobody touched, and is %q, want build", b.path, st.Ino, verdicts[i])
-		default:
-			onFresh++
+		from := len(births)
+		births = append(births, raceBirths(t, dir, tag, racePinned, build, []*bornReuseHelper{racer}, 150)...)
+		verdicts, _ := raceVerdicts(t, c, births)
+		for i := from; i < len(births); i++ {
+			b := births[i]
+			if verdicts[i] == "" {
+				continue
+			}
+			var st unix.Stat_t
+			if err := unix.Stat(b.path, &st); err != nil {
+				t.Fatal(err)
+			}
+			// A race on a dead number ends the rounds whatever its verdict: a
+			// wrong one is the regression, already reported, not a missing reuse.
+			switch {
+			case poisoned[st.Ino]:
+				onDead++
+				if verdicts[i] != RacersUnknown {
+					t.Errorf("%s: raced on inode %d, an outsider's dead number, and is %q, want unknown", b.path, st.Ino, verdicts[i])
+				}
+			case verdicts[i] != RacersBuild:
+				t.Errorf("%s: raced on inode %d, a number nobody touched, and is %q, want build", b.path, st.Ino, verdicts[i])
+			default:
+				onFresh++
+			}
 		}
 	}
 	if onDead == 0 {
-		t.Fatalf("no creation raced on a number the outsider had killed in %d births: the run proved nothing", len(births))
+		t.Fatalf("no creation raced on a number the outsider had killed in %d births over %d rounds: the run proved nothing", len(births), deadNumberRounds)
 	}
 	t.Logf("raced on a dead number: %d (unknown); raced on a fresh one: %d (build)", onDead, onFresh)
 }
