@@ -122,6 +122,11 @@ const (
 	// ptrace tracer, whose reads, writes and opens it cannot record (#15627),
 	// and, under eBPF, the opens the witness saw run on an io-wq worker.
 	GapIOUringUntraced = "io-uring-untraced"
+	// GapOpenModeUnproven: openat2 calls the ptrace tracer let run
+	// (CILOCK_PTRACE_OPENAT2=allow) that opened read-only or failed: their O_CREAT and
+	// O_TRUNC came from tracee memory a racing thread can rewrite, so a file
+	// one of them created or truncated may be missing from the writes (#14151).
+	GapOpenModeUnproven = "open-mode-unproven"
 	// GapPathResolvedAtEntry: rename and unlink names the ptrace tracer
 	// resolved through a symlink or `..` at the entry stop, bound to the
 	// filesystem as it was then.
@@ -783,6 +788,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"io_uring rings set up, mapped or inherited open, and io_uring_enter and io_uring_register calls that ran: the files read and written "+
 					"through them are not in the materials or products (CILOCK_PTRACE_IOURING=deny refuses io_uring instead). I/O a process "+
 					"outside the trace performs for the build is beyond any tracer: docs/design/planned/io-channel-matrix.md, the untraced-collaborator limit")
+			addCount(GapOpenModeUnproven, d.PtraceOpenat2Unproven,
+				"openat2 calls that ran (CILOCK_PTRACE_OPENAT2=allow) and opened read-only, whose mode could not be read, or that "+
+					"failed or never returned (either can still have created its file): their "+
+					"O_CREAT and O_TRUNC were read from tracee memory a racing thread can rewrite, so a file one of them created or "+
+					"truncated may be missing from the writes and the products (the default, deny, refuses openat2 instead)")
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
 				"syscall stops whose registers or arguments could not be read (process killed while stopped)")
 			addCount(GapPathResolvedAtEntry, d.PtracePathsResolvedAtEntry,

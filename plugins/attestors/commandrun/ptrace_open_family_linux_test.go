@@ -252,15 +252,120 @@ func TestAnOpenat2OnAChurnedDescriptorIsCountedNotNamed(t *testing.T) {
 }
 
 // O_CREAT and O_TRUNC leave no trace on the open file, so for openat2 they
-// come only from open_how, which a racing thread can rewrite. Nothing at the
-// exit stop proves a truncation or creation absent, so every ptrace receipt's
-// coverage must say so rather than imply the writes are complete.
-func TestThePtraceCoverageGapNamesOpenat2Truncation(t *testing.T) {
-	for _, want := range []string{"openat2", "O_CREAT", "O_TRUNC"} {
-		if !strings.Contains(ptraceUntracedSyscalls, want) {
-			t.Errorf("the ptrace coverage gap does not name %s: %q", want, ptraceUntracedSyscalls)
+// come only from open_how, which a racing thread can rewrite. The allow mode
+// counts each read-only openat2 in its own gap, open-mode-unproven, so the
+// fixed syscalls-untraced text no longer carries the caveat
+// (openat2-open-mode-proof.md plan step 3): it names the switch and the gap.
+func TestThePtraceCoverageGapNoLongerCarriesTheOpenat2Caveat(t *testing.T) {
+	for _, gone := range []string{"O_CREAT", "O_TRUNC"} {
+		if strings.Contains(ptraceUntracedSyscalls, gone) {
+			t.Errorf("syscalls-untraced still states the openat2 %s caveat: %q", gone, ptraceUntracedSyscalls)
 		}
 	}
+	for _, want := range []string{"CILOCK_PTRACE_OPENAT2", GapOpenModeUnproven} {
+		if !strings.Contains(ptraceUntracedSyscalls, want) {
+			t.Errorf("syscalls-untraced does not name %s: %q", want, ptraceUntracedSyscalls)
+		}
+	}
+}
+
+// Allowed (CILOCK_PTRACE_OPENAT2=allow), an openat2 that ran and that the
+// kernel opened read-only without O_PATH is counted: its O_CREAT and O_TRUNC
+// came from tracee memory, so nothing proves it created or truncated nothing
+// (openat2-open-mode-proof.md D1). The mode is the descriptor's, from fdinfo,
+// never open_how's: open_how here says O_RDWR for every case. An open that
+// can write is recorded as a write already, and an O_PATH one opens no
+// content, so neither is counted.
+func TestAnAllowedReadOnlyOpenat2IsCountedOpenModeUnproven(t *testing.T) {
+	pid := os.Getpid()
+	for _, c := range []struct {
+		name   string
+		fdMode int
+		want   uint64
+	}{
+		{"read-only", unix.O_RDONLY, 1},
+		{"write-only", unix.O_WRONLY, 0},
+		{"read-write", unix.O_RDWR, 0},
+		{"O_PATH", unix.O_PATH, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path, n := openFamilyFile(t, "mode", c.fdMode)
+			buf := make([]byte, MAX_PATH_LEN+1)
+			copy(buf, path)
+			var how [24]byte
+			binary.LittleEndian.PutUint64(how[0:], uint64(unix.O_RDWR))
+			p := newDigestTestContext(t) // denyOpenat2 false: the allow mode
+			if err := p.handleSyscall(pid, openFamilyRegs(unix.SYS_OPENAT2, []uint64{regATFDCWD, uint64(uintptr(unsafe.Pointer(&buf[0]))), uint64(uintptr(unsafe.Pointer(&how[0]))), 24})); err != nil {
+				t.Fatal(err)
+			}
+			p.handleSyscallExit(pid, openFamilyExitRegs(unix.SYS_OPENAT2, n))
+			if p.openat2UnprovenCount != c.want {
+				t.Errorf("openat2UnprovenCount = %d, want %d", p.openat2UnprovenCount, c.want)
+			}
+		})
+	}
+}
+
+// What cannot be read is counted, never assumed safe: a descriptor whose
+// fdinfo is gone, and one a sibling sharing the descriptor table could have
+// replaced (its mode would be the replacement's). A failed openat2 is
+// counted too: it can fail after it created its file (an O_CREAT|O_DIRECT
+// open the filesystem rejects returns EINVAL and leaves the new entry), and
+// so is one that never reaches its exit stop (its task killed inside it).
+func TestAnAllowedOpenat2WhoseModeCannotBeReadIsCounted(t *testing.T) {
+	pid := os.Getpid()
+	const sib = 1<<22 + 17
+	open := func(t *testing.T, p *ptraceContext, path string) {
+		t.Helper()
+		buf := make([]byte, MAX_PATH_LEN+1)
+		copy(buf, path)
+		var how [24]byte // O_RDONLY
+		if err := p.handleSyscall(pid, openFamilyRegs(unix.SYS_OPENAT2, []uint64{regATFDCWD, uint64(uintptr(unsafe.Pointer(&buf[0]))), uint64(uintptr(unsafe.Pointer(&how[0]))), 24})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("fdinfo unreadable", func(t *testing.T) {
+		path, _ := openFamilyFile(t, "gone", unix.O_RDONLY)
+		p := newDigestTestContext(t)
+		open(t, p, path)
+		p.handleSyscallExit(pid, openFamilyExitRegs(unix.SYS_OPENAT2, 1<<20)) // no such descriptor
+		if p.openat2UnprovenCount != 1 {
+			t.Errorf("openat2UnprovenCount = %d, want 1", p.openat2UnprovenCount)
+		}
+	})
+	t.Run("descriptor churned", func(t *testing.T) {
+		path, n := openFamilyFile(t, "churned", unix.O_WRONLY)
+		p := newDigestTestContext(t)
+		p.threadGroup = map[int]int{pid: pid, sib: pid}
+		open(t, p, path)
+		if err := p.handleSyscall(sib, openFamilyRegs(unix.SYS_DUP3, []uint64{0, n, 0})); err != nil {
+			t.Fatal(err)
+		}
+		p.handleSyscallExit(sib, openFamilyExitRegs(unix.SYS_DUP3, n))
+		p.handleSyscallExit(pid, openFamilyExitRegs(unix.SYS_OPENAT2, n))
+		if p.openat2UnprovenCount != 1 {
+			t.Errorf("openat2UnprovenCount = %d, want 1 (a write-only replacement must not hide it)", p.openat2UnprovenCount)
+		}
+	})
+	t.Run("no exit stop", func(t *testing.T) {
+		// Killed or reaped inside the call, or still in it at the trace's
+		// end: the filesystem may have created the file all the same.
+		path, _ := openFamilyFile(t, "noexit", unix.O_RDONLY)
+		p := newDigestTestContext(t)
+		open(t, p, path)
+		if p.openat2UnprovenCount != 1 {
+			t.Errorf("openat2UnprovenCount = %d for an openat2 with no exit stop, want 1", p.openat2UnprovenCount)
+		}
+	})
+	t.Run("failed", func(t *testing.T) {
+		path, _ := openFamilyFile(t, "failed", unix.O_RDONLY)
+		p := newDigestTestContext(t)
+		open(t, p, path)
+		p.handleSyscallExit(pid, openFamilyExitRegs(unix.SYS_OPENAT2, ^uint64(21))) // -EINVAL
+		if p.openat2UnprovenCount != 1 {
+			t.Errorf("openat2UnprovenCount = %d for a failed openat2, want 1 (a failed open can still have created its file)", p.openat2UnprovenCount)
+		}
+	})
 }
 
 // A real traced process makes each open-family syscall itself; every file it

@@ -1820,6 +1820,14 @@ type TraceDiagnostics struct {
 	// with ENOSYS, so the build fell back to openat, whose flags it records
 	// (CILOCK_PTRACE_OPENAT2=deny, the default; #14151).
 	PtraceOpenat2Refused uint64 `json:"ptraceOpenat2Refused,omitempty"`
+	// PtraceOpenat2Unproven counts openat2 calls that ran under
+	// CILOCK_PTRACE_OPENAT2=allow and that the kernel opened read-only
+	// without O_PATH, whose mode could not be read, that failed (a failed
+	// open can still have created its file) or that never reached its exit
+	// stop: their O_CREAT and O_TRUNC were
+	// read from tracee memory, so a creation or truncation may be missing
+	// from the writes. The open-mode-unproven gap.
+	PtraceOpenat2Unproven uint64 `json:"ptraceOpenat2Unproven,omitempty"`
 	// PtraceFilesReceived counts regular files a traced process received a
 	// descriptor of under the ptrace tracer (recvmsg, recvmmsg, pidfd_getfd):
 	// each descriptor new after the call, or every call whose table could not
@@ -2886,6 +2894,8 @@ type CommandRun struct {
 	ptraceIOUringUntraced uint64
 	// ptraceOpenat2Refused: Diagnostics.PtraceOpenat2Refused (EnvVarPtraceOpenat2).
 	ptraceOpenat2Refused uint64
+	// ptraceOpenat2Unproven: Diagnostics.PtraceOpenat2Unproven.
+	ptraceOpenat2Unproven uint64
 	// ptraceFilesReceived: Diagnostics.PtraceFilesReceived.
 	ptraceFilesReceived uint64
 	// ptraceMemoryCrossProcess: Diagnostics.PtraceMemoryCrossProcess.
@@ -5675,6 +5685,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
 			r.Summary.Diagnostics.PtraceOpenat2Refused = r.ptraceOpenat2Refused
+			r.Summary.Diagnostics.PtraceOpenat2Unproven = r.ptraceOpenat2Unproven
 			r.Summary.Diagnostics.PtraceFilesReceived = r.ptraceFilesReceived
 			r.Summary.Diagnostics.PtraceMemoryCrossProcess = r.ptraceMemoryCrossProcess
 			r.Summary.Diagnostics.PtraceClonesUntraced = r.ptraceClonesUntraced

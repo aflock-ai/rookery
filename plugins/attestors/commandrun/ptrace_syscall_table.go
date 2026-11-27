@@ -80,8 +80,7 @@ func ptraceUntracedDetail() string {
 		"open_by_handle_at and the network/file-op syscalls it has handlers for; io_uring is refused (CILOCK_PTRACE_IOURING), " +
 		"or, allowed, its file access is not recorded and is counted in io-uring-untraced; an " +
 		"execveat through a descriptor or relative path is recorded without its program path; openat2 is refused " +
-		"(CILOCK_PTRACE_OPENAT2), or, allowed, its O_CREAT and O_TRUNC are read from tracee memory, so a creation or " +
-		"truncation by a read-only openat2 may be missing from the writes; " +
+		"(CILOCK_PTRACE_OPENAT2), or, allowed, counted in open-mode-unproven when it opens read-only; " +
 		"these mutations have no handler and are not recorded:")
 	for i, m := range ptraceUnrecordedMutations {
 		if i > 0 {

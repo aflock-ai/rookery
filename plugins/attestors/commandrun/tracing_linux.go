@@ -253,9 +253,12 @@ type ptraceContext struct {
 	// denyOpenat2: openat2 is refused with ENOSYS (EnvVarPtraceOpenat2).
 	// openat2Skipped holds the tasks stopped in a refused openat2 until its
 	// exit stop; openat2RefusedCount counts the refusals.
-	denyOpenat2         bool
-	openat2Skipped      map[int]bool
-	openat2RefusedCount uint64
+	// openat2UnprovenCount counts the allowed openat2 calls whose O_CREAT
+	// and O_TRUNC nothing proves (resolveOpenat2Mode, open-mode-unproven).
+	denyOpenat2          bool
+	openat2Skipped       map[int]bool
+	openat2RefusedCount  uint64
+	openat2UnprovenCount uint64
 	// clonesInFlight holds the tasks inside a clone or clone3, from its
 	// entry stop until its fork, vfork or clone event; clonesUntraced counts
 	// the calls that returned a child with no event (noteCloneExit).
@@ -762,6 +765,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	r.inheritedSeeded = pctx.inheritedSeeded
 	r.ptraceIOUringDenied, r.ptraceIOUringUntraced = pctx.ioUringDeniedCount, pctx.ioUringUntraced
 	r.ptraceOpenat2Refused = pctx.openat2RefusedCount
+	r.ptraceOpenat2Unproven = pctx.openat2UnprovenCount
 	if err != nil {
 		// runCmd waits on the child next. A tracee left in ptrace-stop
 		// would hold that wait forever, and a half-traced build is no
@@ -1654,14 +1658,31 @@ type pendingOpen struct {
 // is recorded as both a read and a write. The other bits (O_CREAT, O_TRUNC)
 // are not kept on the open file and stay as read at entry, from tracee
 // memory a racing thread can rewrite: a truncation or creation by a
-// read-only openat2 cannot be proven either way, and the coverage gap
-// (ptraceUntracedSyscalls) says so.
+// read-only openat2 cannot be proven either way, and the open-mode-unproven
+// gap counts it (resolveOpenat2Mode).
 func fdOpenFlags(fdinfo string, entry int) int {
+	f, _ := fdinfoMode(fdinfo, entry)
+	return f
+}
+
+// fdinfoMode is fdOpenFlags, also reporting whether fdinfo was read (false:
+// the mode was taken as O_RDWR).
+func fdinfoMode(fdinfo string, entry int) (int, bool) {
 	const mode = unix.O_ACCMODE | unix.O_PATH
 	rest := entry &^ mode
+	f, ok := fdinfoFlags(fdinfo)
+	if !ok {
+		return rest | unix.O_RDWR, false
+	}
+	return rest | f&mode, true
+}
+
+// fdinfoFlags reads the open file's flags from fdinfo (the "flags:" line,
+// octal). ok is false when the entry or its flags line cannot be read.
+func fdinfoFlags(fdinfo string) (int, bool) {
 	b, err := procReadFdinfo(fdinfo)
 	if err != nil {
-		return rest | unix.O_RDWR
+		return 0, false
 	}
 	for _, line := range strings.Split(string(b), "\n") {
 		v, ok := strings.CutPrefix(line, "flags:")
@@ -1670,11 +1691,11 @@ func fdOpenFlags(fdinfo string, entry int) int {
 		}
 		f, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32)
 		if err != nil {
-			break
+			return 0, false
 		}
-		return rest | int(f)&mode //nolint:gosec // parsed with a 32-bit bound
+		return int(f), true //nolint:gosec // parsed with a 32-bit bound
 	}
-	return rest | unix.O_RDWR
+	return 0, false
 }
 
 // rememberOpen keeps an open's arguments from its entry stop. pathAddr is
@@ -1739,7 +1760,13 @@ func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
 	delete(p.pendingOpens, pid)
 	ret := getSyscallReturn(regs)
 	if ret < 0 {
+		// A failed allowed openat2 stays counted (openat2Allowed): it can
+		// fail after it created its file (an O_CREAT|O_DIRECT open the
+		// filesystem rejects returns EINVAL and leaves the new entry).
 		return
+	}
+	if po.flagsFromFD {
+		po = p.resolveOpenat2Mode(pid, po, ret)
 	}
 	p.recordOpenAt(pid, po, ret)
 }
@@ -1801,11 +1828,10 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 			return // churned: counted unproven, and nothing names it
 		}
 	}
-	if po.flagsFromFD {
-		// Not churned: openName names no churned open, so the descriptor
-		// is still this open's and its mode is the one the kernel set.
-		po.flags = fdOpenFlags(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, ret), po.flags)
-	}
+	// An openat2's mode was read from its descriptor once, at this exit
+	// stop, by resolveOpenat2Mode. Not churned here: openName names no
+	// churned open, so the descriptor is still this open's and its mode is
+	// the one the kernel set.
 	procInfo := p.getProcInfo(pid)
 	// One number per open stop, shared by its write record and read event:
 	// a replacing write and a read of the same open are not "after" each other.
@@ -2375,6 +2401,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		if p.openat2Entry(pid, regs) {
 			return nil
 		}
+		p.openat2Allowed()
 		flags, inRoot := p.readOpenHow(pid, argArray[2], argArray[3])
 		var err error
 		if inRoot {

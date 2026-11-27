@@ -101,6 +101,9 @@ func TestPtraceOpenat2IsRefusedByDefault(t *testing.T) {
 		if d := rc.Summary.Diagnostics; d.PtraceOpenat2Refused != 1 {
 			t.Errorf("ptraceOpenat2Refused = %d, want 1", d.PtraceOpenat2Refused)
 		}
+		if g, ok := openModeUnprovenGap(rc); ok || rc.Summary.Diagnostics.PtraceOpenat2Unproven != 0 {
+			t.Errorf("deny: %s = %+v (present %v), ptraceOpenat2Unproven = %d; want neither", GapOpenModeUnproven, g, ok, rc.Summary.Diagnostics.PtraceOpenat2Unproven)
+		}
 		// The fallback openat carried O_TRUNC in a register: the truncation
 		// is a recorded write.
 		if !anyProcessWrote(rc.Processes, target) {
@@ -122,7 +125,27 @@ func TestPtraceOpenat2IsRefusedByDefault(t *testing.T) {
 		if d := rc.Summary.Diagnostics; d.PtraceOpenat2Refused != 0 {
 			t.Errorf("ptraceOpenat2Refused = %d under allow, want 0", d.PtraceOpenat2Refused)
 		}
+		// It ran read-only with O_TRUNC read from tracee memory: nothing
+		// proves the truncation, so the run counts it and is incomplete.
+		if d := rc.Summary.Diagnostics; d.PtraceOpenat2Unproven != 1 {
+			t.Errorf("ptraceOpenat2Unproven = %d under allow, want 1", d.PtraceOpenat2Unproven)
+		}
+		if g, ok := openModeUnprovenGap(rc); !ok || g.Count != 1 || rc.Summary.Coverage.Complete {
+			t.Errorf("%s = %+v (present %v), complete=%v: want count 1 and incomplete", GapOpenModeUnproven, g, ok, rc.Summary.Coverage.Complete)
+		}
 	})
+}
+
+func openModeUnprovenGap(rc *CommandRun) (TraceGap, bool) {
+	if rc.Summary == nil || rc.Summary.Coverage == nil {
+		return TraceGap{}, false
+	}
+	for _, g := range rc.Summary.Coverage.Gaps {
+		if g.Kind == GapOpenModeUnproven {
+			return g, true
+		}
+	}
+	return TraceGap{}, false
 }
 
 // Only "allow" lets openat2 run; anything else, a typo included, refuses it.

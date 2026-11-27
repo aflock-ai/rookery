@@ -120,6 +120,11 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	// io_uring reads, writes and connects all bypass the syscall hooks.
 	GapIOUringUntraced: {[]string{DimensionFiles, DimensionNetwork, DimensionProducts}, "io_uring file and socket I/O is not recorded"},
 
+	// A creation or truncation the tracer could not prove is a write it may
+	// have missed: the read itself is recorded and hashed through the
+	// descriptor, so only the products are in question.
+	GapOpenModeUnproven: {dimsProducts, "a read-only openat2's creation or truncation is unproven"},
+
 	GapExecCmdlinesUnread:     {dimsExec, "an exec's argv was not delivered"},
 	GapExecCmdlinesTruncated:  {dimsExec, "an exec's argv was truncated"},
 	GapExecSuccessUnconfirmed: {dimsExec, "an exec's success is not confirmed"},

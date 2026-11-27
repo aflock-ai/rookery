@@ -91,6 +91,9 @@
 "file-reads-rate-exceeded": [
 "files"
 ],
+"open-mode-unproven": [
+"products"
+],
 "io-uring-untraced": [
 "files",
 "network"

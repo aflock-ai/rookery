@@ -17,6 +17,7 @@
 package commandrun
 
 import (
+	"fmt"
 	"os"
 	"strings"
 
@@ -35,9 +36,11 @@ import (
 //	                a program falls back to openat, whose flags are a
 //	                register the tracer records. Each refusal is counted in
 //	                diagnostics.ptraceOpenat2Refused.
-//	allow           openat2 runs and is recorded as before, with the
-//	                creation and truncation caveat the syscalls-untraced
-//	                gap states.
+//	allow           openat2 runs and is recorded as before; each one the
+//	                kernel opened read-only without O_PATH is counted in
+//	                the open-mode-unproven gap, and so is each that never
+//	                showed a proven mode at its exit stop (openat2Allowed):
+//	                nothing proves it created or truncated nothing.
 const EnvVarPtraceOpenat2 = "CILOCK_PTRACE_OPENAT2"
 
 // ptraceOpenat2Denied reads EnvVarPtraceOpenat2: true unless it says allow.
@@ -99,4 +102,31 @@ func (p *ptraceContext) openat2Exit(pid int, regs unix.PtraceRegs) bool {
 	}
 	p.openat2RefusedCount++
 	return true
+}
+
+// openat2Allowed counts an allowed openat2 at its entry stop, before it
+// runs, in open-mode-unproven: nothing proves yet that it created or
+// truncated nothing. Only its exit stop can take the count back
+// (resolveOpenat2Mode), so every openat2 that never shows a proven mode stays
+// counted: one that failed (it can fail after creating its file), one whose
+// task was killed or reaped inside it or still sat in it when the trace
+// ended, and one whose arguments could not be read.
+func (p *ptraceContext) openat2Allowed() { p.openat2UnprovenCount++ }
+
+// resolveOpenat2Mode reads a successful allowed openat2's mode from
+// descriptor ret, once, at its exit stop, and returns po with its access
+// mode and O_PATH replaced by the kernel's (fdinfoMode: never the open_how
+// read at entry, D1). It takes back the entry's open-mode-unproven count
+// only when the kernel's mode proves the open needs none: it can write (it
+// is recorded as a write already) or it is O_PATH (it reaches no content).
+// A read-only open stays counted, and so does one whose mode cannot be
+// proven: fdinfo unreadable, or a descriptor a task sharing the table could
+// have replaced, whose mode would be the replacement's.
+func (p *ptraceContext) resolveOpenat2Mode(pid int, po pendingOpen, ret int64) pendingOpen {
+	flags, read := fdinfoMode(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, ret), po.flags)
+	po.flags = flags
+	if read && !po.fdChurned(ret) && (flags&unix.O_ACCMODE != unix.O_RDONLY || flags&unix.O_PATH != 0) && p.openat2UnprovenCount > 0 {
+		p.openat2UnprovenCount--
+	}
+	return po
 }
