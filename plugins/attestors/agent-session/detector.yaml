@@ -1,0 +1,36 @@
+apiVersion: cilock.detection/v0.1
+name: agent-session
+description: "Records one checkpoint of a coding-agent session (start, input-bound, waiting, resumed, dispatch, joined, done-claimed, end), supplied by the agent's own harness hook. Agent-written attribution, never authenticated identity or policy evidence."
+
+category: [ci-context]
+
+# Explicit only. A checkpoint is a deliberate call from a harness hook with
+# required inputs (`cilock agent event`), never auto-detected from the tree.
+pre:
+  match:
+    env_set: CILOCK_AGENT_SESSION
+
+llm_hints:
+  on_match: "Agent-session checkpoint requested. It records what the session said about itself; treat it as Observed (harness) at best, never as proof of what the agent did or as satisfying a policy."
+
+contract:
+  tier: recommended
+  predicate_type: https://aflock.ai/attestations/agent-session/v0.1
+  run_type: prematerial
+  stability:
+    level: best-effort
+    notes: >-
+      Every value comes from the caller, so the record is byte-stable for the
+      same inputs except observedAt. The shape and the honesty contract are
+      what is stable: the checkpoint, tier and via are closed sets, every
+      session id is a lowercase UUID, inputs are references in the
+      work-intent grammar, prompts are 64-hex salted digests and never text,
+      and the caveat is emitted on every record.
+    volatile_fields: ["observedAt"]
+  # Deliberately NO subjects, backrefs, materials, products, or exports: every
+  # field is written by the agent's own harness, so it must never contribute to
+  # what a policy resolves or verifies. The type is in the platform's
+  # "satisfies nothing" family (agentObservationKeys), and the interface tests
+  # in agent_session_test.go pin the same decision in code.
+  schema_required: true
+  credentials: []

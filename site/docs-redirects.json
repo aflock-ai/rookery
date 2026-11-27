@@ -1,5 +1,6 @@
 {
   "/attestors": "/docs/cilock/attestors",
+  "/attestors/agent-session": "/docs/cilock/attestors/agent-session",
   "/attestors/alps-evidence": "/docs/cilock/attestors/alps-evidence",
   "/attestors/asff": "/docs/cilock/attestors/asff",
   "/attestors/aws": "/docs/cilock/attestors/aws",

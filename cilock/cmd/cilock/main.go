@@ -18,6 +18,7 @@ import (
 
 	// Attestor plugins. The AWS attestors are in aws_attestors.go, behind
 	// -tags aws_attestors.
+	_ "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/alps-evidence"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/asff"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/base-ancestry"

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools list, tools show <name> and tools test-plan (--format json)",
-  "count": 171,
-  "withDoc": 74,
+  "count": 172,
+  "withDoc": 75,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -56,6 +56,19 @@
     ]
   },
   "tools": [
+    {
+      "name": "agent-session",
+      "source": "attestor-backed",
+      "categories": [
+        "ci-context"
+      ],
+      "primaryCategory": "ci-context",
+      "description": "Record one checkpoint of a coding-agent session, from the agent's own harness hook, as agent-written attribution that satisfies no policy requirement by itself.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/agent-session/v0.1",
+      "runType": "prematerial",
+      "hasDoc": true
+    },
     {
       "name": "alps-evidence",
       "source": "attestor-backed",

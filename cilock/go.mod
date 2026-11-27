@@ -38,6 +38,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/change-approval => ../plu
 
 replace github.com/aflock-ai/rookery/plugins/attestors/compliance-evidence => ../plugins/attestors/compliance-evidence
 
+replace github.com/aflock-ai/rookery/plugins/attestors/agent-session => ../plugins/attestors/agent-session
+
 replace github.com/aflock-ai/rookery/plugins/attestors/design-signoff => ../plugins/attestors/design-signoff
 
 replace github.com/aflock-ai/rookery/plugins/attestors/docker => ../plugins/attestors/docker
@@ -186,6 +188,7 @@ replace github.com/sigstore/sigstore-go => ../security-patches/sigstore-go-slim
 require (
 	github.com/aflock-ai/rookery/attestation v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/platformauth v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/agent-session v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/alps-evidence v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/asff v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/aws-codebuild v0.0.0-00010101000000-000000000000
