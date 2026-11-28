@@ -105,14 +105,21 @@ func shouldAutoDetect(attestationsSet, workloadSet bool, workload string) bool {
 //
 // Names returned are merged with --attestations by the caller via dedupe;
 // an operator's explicit choice is never silently dropped.
-func detectCatalogAttestors(argv []string, workdir string) []string {
-	return DetectCatalogAttestorsIn(argv, workdir, envSliceToMap(os.Environ()))
+//
+// traced is the run's --trace flag, which the traced predicate reads: a
+// traced run attaches content-facts by default (its detector.yaml).
+func detectCatalogAttestors(argv []string, workdir string, traced bool) []string {
+	return detectCatalogAttestorsIn(argv, workdir, envSliceToMap(os.Environ()), traced)
 }
 
-// DetectCatalogAttestorsIn is detectCatalogAttestors over an explicit
-// environment, so a test can run the real detectors against a GitHub job's
-// and a GitLab job's environment side by side.
+// DetectCatalogAttestorsIn is detectCatalogAttestors for an untraced run over
+// an explicit environment, so a test can run the real detectors against a
+// GitHub job's and a GitLab job's environment side by side.
 func DetectCatalogAttestorsIn(argv []string, workdir string, env map[string]string) []string {
+	return detectCatalogAttestorsIn(argv, workdir, env, false)
+}
+
+func detectCatalogAttestorsIn(argv []string, workdir string, env map[string]string, traced bool) []string {
 	if len(argv) == 0 {
 		return nil
 	}
@@ -122,9 +129,10 @@ func DetectCatalogAttestorsIn(argv []string, workdir string, env map[string]stri
 		}
 	}
 	plan := detection.RunPrePlan(detection.PrePlan{
-		Argv: argv,
-		Env:  env,
-		Cwd:  workdir,
+		Argv:   argv,
+		Env:    env,
+		Cwd:    workdir,
+		Traced: traced,
 	})
 	return resolveDetectedAttestors(plan, registeredAttestorNames(), detection.Default())
 }
@@ -806,7 +814,7 @@ Exit-code policy (finding #221):
 			o.AttestationsDefaulted = !cmd.Flags().Changed(flagAttestations)
 			var detectedNames []string
 			if autoDetect {
-				probed := detectCatalogAttestors(args, o.WorkingDir)
+				probed := detectCatalogAttestors(args, o.WorkingDir, o.Tracing)
 				var merged []string
 				merged, detectedNames = mergeAttestorNames(o.Attestations, probed)
 				o.Attestations = merged
@@ -1291,7 +1299,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		// which attestors fired in this run. Verifiers may inspect the
 		// sidecar to see what cilock *would* have auto-selected. Errors
 		// are non-fatal: the signed attestation is the real artifact.
-		if err := emitDetectionSidecar(ro.OutFilePath, args); err != nil {
+		if err := emitDetectionSidecar(ro.OutFilePath, args, ro.Tracing); err != nil {
 			log.Debugf("detection sidecar emit failed (non-fatal): %v", err)
 		}
 	}
@@ -2666,7 +2674,7 @@ func classifyAttestorRunError(runErr error) error {
 // the existing run. Verifiers and LLM consumers can read it; ignore-
 // it-completely is also fine. Once cilock run --auto lands, the
 // same plan will drive which attestors actually fire.
-func emitDetectionSidecar(outfile string, args []string) error {
+func emitDetectionSidecar(outfile string, args []string, traced bool) error {
 	if len(args) == 0 {
 		// Plan-without-command is meaningless; nothing to evaluate.
 		return nil
@@ -2684,9 +2692,10 @@ func emitDetectionSidecar(outfile string, args []string) error {
 		env[kv[:eq]] = kv[eq+1:]
 	}
 	plan := detection.RunPrePlan(detection.PrePlan{
-		Argv: args,
-		Env:  env,
-		Cwd:  cwd,
+		Argv:   args,
+		Env:    env,
+		Cwd:    cwd,
+		Traced: traced,
 	})
 	rec := detection.RecommendTrace(detection.Default(), plan)
 	envelope := map[string]any{

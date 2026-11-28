@@ -221,6 +221,7 @@ func newPreEvalContext(p PrePlan) *EvalContext {
 	ctx.Env = p.Env
 	ctx.Cwd = p.Cwd
 	ctx.BinaryDigests = p.BinaryDigests
+	ctx.Traced = p.Traced
 	// Pre-gate context never has trace data. Setting TraceMode to
 	// "off" rather than "unsupported" because pre-gate doesn't ask
 	// the question — the post-gate context decides which it is.
@@ -233,6 +234,7 @@ func inputSnapshotFromPre(p PrePlan) InputSnapshot {
 		Argv:          append([]string{}, p.Argv...),
 		BinaryDigests: cloneStringMap(p.BinaryDigests),
 		TraceMode:     TraceOff,
+		Traced:        p.Traced,
 	}
 }
 

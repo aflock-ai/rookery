@@ -79,6 +79,8 @@ func summarizePreGateLeaf(p *detection.Predicate) string {
 		return fmt.Sprintf("azure_metadata_reachable:%t", *p.AzureMetadataReachable)
 	case p.SocketListening != nil:
 		return fmt.Sprintf("socket_listening:%d", *p.SocketListening)
+	case p.Traced != nil:
+		return fmt.Sprintf("traced:%t", *p.Traced)
 	default:
 		return ""
 	}
@@ -150,6 +152,7 @@ func convertPredicate(p *detection.Predicate) *PredicateNode {
 		GCPMetadata:     p.GCPMetadataReachable,
 		AzureMetadata:   p.AzureMetadataReachable,
 		SocketListen:    p.SocketListening,
+		Traced:          p.Traced,
 		ProductGlob:     p.ProductGlob,
 		ProductMime:     p.ProductMime,
 		MaterialChanged: p.MaterialChanged,

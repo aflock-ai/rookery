@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -55,6 +56,7 @@ const (
 	triggerFileExists      = "file_exists"
 	triggerFileGlob        = "file_glob"
 	triggerProbe           = "probe"
+	triggerTraced          = "traced"
 	triggerProductGlob     = "product_glob"
 	triggerProductMime     = "product_mime"
 	triggerMaterialChanged = "material_changed"
@@ -416,6 +418,8 @@ func predicateTriggers(gate string, p *detection.Predicate) []toolTrigger {
 		out = append(out, toolTrigger{Gate: gate, Kind: triggerProbe, Value: fmt.Sprintf("azure_metadata_reachable=%v", *p.AzureMetadataReachable)})
 	case p.SocketListening != nil:
 		out = append(out, toolTrigger{Gate: gate, Kind: triggerProbe, Value: fmt.Sprintf("socket_listening=%d", *p.SocketListening)})
+	case p.Traced != nil:
+		out = append(out, toolTrigger{Gate: gate, Kind: triggerTraced, Value: fmt.Sprintf("%v", *p.Traced)})
 	case p.ExecObserved != nil:
 		// exec_observed nests a pre-gate-style predicate against
 		// observed child execs. Surface the nested triggers as
@@ -602,6 +606,13 @@ func describePositive(detector string, t toolTrigger) (setup, assertion, command
 	case triggerProbe:
 		setup = fmt.Sprintf("Probe must return: %s. Run on the actual cloud (EC2/GCE/Azure); unit-test via detection.InjectProbeResult.", t.Value)
 		command = "(real cloud only) cilock plan --format=json -- echo hi"
+	case triggerTraced:
+		setup = "Run cilock run without --trace"
+		command = "cilock run --validate-only --step s -- echo hi"
+		if on, _ := strconv.ParseBool(t.Value); on {
+			setup = "Run cilock run with --trace"
+			command = "cilock run --trace --validate-only --step s -- echo hi"
+		}
 	case triggerExecObservedPrefix + triggerArgvPrefix:
 		setup = fmt.Sprintf("Run cilock as a wrapper that observes the child exec %q via the eBPF trace", t.Value)
 		command = fmt.Sprintf("cilock run --tracing -- make build  # where make invokes %q internally", strings.Split(t.Value, " ")[0])

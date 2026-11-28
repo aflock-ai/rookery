@@ -61,8 +61,13 @@ import (
 )
 
 // ScannerVersion names the rule set; the engine accepts facts only from scanner
-// versions it implements.
-const ScannerVersion = "contentfacts/v0.3"
+// versions it implements. v0.4 is v0.3's rules and limits, recording class and
+// size only for the data and text-config files the scan searches for: the
+// engine drops nothing on another class and reads a missing class as unknown,
+// so the facts decide the same, and a traced build's thousands of code and
+// unknown reads no longer double its collection (2.7 MB of a 5.3 MB statement
+// on a traced jade build).
+const ScannerVersion = "contentfacts/v0.4"
 
 // ContentClass is what SniffClass says a file's bytes are.
 type ContentClass string
@@ -83,8 +88,9 @@ const MinNeedle = 16
 
 const maxSniffBytes = 8 << 20 // a read file larger than this is not classed
 
-// ContentFacts: the class of each read file, and whether its bytes occur in a
-// product member. Keys are the hex sha256. The first six fields are the
+// ContentFacts: the class of each data or text-config read file, and whether its
+// bytes occur in a product member. Keys are the hex sha256. A read with no class
+// is code, unknown, or was not classed. The first six fields are the
 // engine's ContentFacts, field for field.
 type ContentFacts struct {
 	Class map[string]ContentClass `json:"class"`
@@ -824,25 +830,30 @@ func zipDirectoryStart(b []byte) int64 {
 }
 
 // loadNeedles classes each read file whose bytes on disk still hash to the
-// traced digest, and holds the data and config files of at least MinNeedle
-// bytes for the search. over: holding one more would pass MaxNeedleBytes (it is
-// classed, never held).
+// traced digest, records the data and config files, and holds those of at least
+// MinNeedle bytes for the search. over: holding one more would pass
+// MaxNeedleBytes (it is classed, never held).
 func loadNeedles(reads []ReadFile, lim ScanLimits, f *ContentFacts) (map[string][]byte, bool) {
 	needles := map[string][]byte{}
+	classed := map[string]bool{}
 	var held int64
 	over := false
 	for _, r := range reads {
 		k := hex.EncodeToString(r.Hash[:])
-		if _, seen := f.Class[k]; seen {
+		if classed[k] {
 			continue
 		}
 		b := readTraced(r)
 		if b == nil {
 			continue // the bytes on disk are not the bytes the trace saw: say nothing about them
 		}
+		classed[k] = true
 		c := SniffClass(b)
+		if c != ClassData && c != ClassText {
+			continue // recorded as nothing: the engine reads a missing class as unknown
+		}
 		f.Class[k], f.Size[k] = c, len(b)
-		if (c != ClassData && c != ClassText) || len(b) < MinNeedle {
+		if len(b) < MinNeedle {
 			continue
 		}
 		if held+int64(len(b)) > lim.MaxNeedleBytes {

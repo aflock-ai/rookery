@@ -19,6 +19,11 @@
       "gate": "pre",
       "kind": "env_set",
       "value": "CILOCK_CONTENT_FACTS"
+    },
+    {
+      "gate": "pre",
+      "kind": "traced",
+      "value": "true"
     }
   ],
   "emitsFormats": [],
@@ -43,7 +48,7 @@
     {
       "slug": "what-it-captures",
       "title": "What it captures",
-      "markdown": "## What it captures\n\nThe attestor runs after command-run and product. Its inputs are the sha256 of every file in each traced process's `openedfiles` and `versionReads`, and the leaves of the product tree. For each read file whose bytes on disk still hash to the recorded digest (8 MiB or less), it records a class:\n\n- `data`: TZif (zoneinfo), a glibc locale category file, a gettext `.mo`, `ld.so.cache`, `locale-archive`, `gconv-modules.cache`;\n- `text-config`: UTF-8 INI text with at least one `[section]` and only comments, sections and `key = value` lines;\n- `code`: ELF, Mach-O, PE, `#!` scripts, wasm, JVM class, Lua bytecode, CPython `.pyc`, `ar`, zip;\n- `unknown`: anything else.\n\nEach `data` or `text-config` file of at least 16 bytes is then searched for, with `bytes.Contains`, in every product file. Gzip, zip (stored and deflated) and tar are expanded, nested to depth 4, so an npm `.tgz`, a wheel and a container image tar are searched member by member. Only plain zips are read: no prefix other than a launcher script (a Python zipapp, an executable jar), unique entry names, store or deflate, every byte accounted for by the listed entries and the central directory; any other zip shape makes the scan incomplete. A pre-POSIX tar is found by its header checksum, and GNU sparse entries are read reconstructed. A product is scanned only when its bytes on disk hash to the digest in the product tree.\n\nPredicate fields, all keyed by hex sha256:\n\n- `class`, `size`: per read file.\n- `checked`, `inProduct`: per searched file; `inProduct` means the bytes were found.\n- `complete`, `reason`: `false` with a reason when any product could not be searched completely. Then `checked` and `inProduct` are empty.\n- `productDigests`: sorted digests of the products scanned.\n- `scanner`: the rule set, `contentfacts/v0.3`."
+      "markdown": "## What it captures\n\nThe attestor runs after command-run and product. Its inputs are the sha256 of every file in each traced process's `openedfiles` and `versionReads`, and the leaves of the product tree. For each read file whose bytes on disk still hash to the recorded digest (8 MiB or less), it sniffs a class, and records it only when it is `data` or `text-config`:\n\n- `data`: TZif (zoneinfo), a glibc locale category file, a gettext `.mo`, `ld.so.cache`, `locale-archive`, `gconv-modules.cache`;\n- `text-config`: UTF-8 INI text with at least one `[section]` and only comments, sections and `key = value` lines;\n- `code`: ELF, Mach-O, PE, `#!` scripts, wasm, JVM class, Lua bytecode, CPython `.pyc`, `ar`, zip;\n- `unknown`: anything else.\n\nEach `data` or `text-config` file of at least 16 bytes is then searched for, with `bytes.Contains`, in every product file. Gzip, zip (stored and deflated) and tar are expanded, nested to depth 4, so an npm `.tgz`, a wheel and a container image tar are searched member by member. Only plain zips are read: no prefix other than a launcher script (a Python zipapp, an executable jar), unique entry names, store or deflate, every byte accounted for by the listed entries and the central directory; any other zip shape makes the scan incomplete. A pre-POSIX tar is found by its header checksum, and GNU sparse entries are read reconstructed. A product is scanned only when its bytes on disk hash to the digest in the product tree.\n\nPredicate fields, all keyed by hex sha256:\n\n- `class`, `size`: per `data` or `text-config` read file, the only classes searched. A read with no `class` is `code`, `unknown`, or changed since the trace hashed it.\n- `checked`, `inProduct`: per searched file; `inProduct` means the bytes were found.\n- `complete`, `reason`: `false` with a reason when any product could not be searched completely. Then `checked` and `inProduct` are empty.\n- `productDigests`: sorted digests of the products scanned.\n- `scanner`: the rule set, `contentfacts/v0.4` (v0.3's rules, recording only the searched classes; v0.3 also recorded `code` and `unknown`, which on a traced build of jade was 2.7 MB of a 5.3 MB statement)."
     },
     {
       "slug": "why-this-shape",
@@ -53,7 +58,7 @@
     {
       "slug": "validate-it-locally",
       "title": "Validate it locally",
-      "markdown": "## Validate it locally\n\n```bash\ncilock run --step build --trace -a content-facts -o build.att.json -- go build -o app .\njq '.payload | @base64d | fromjson | .predicate.attestations[] | select(.type | contains(\"content-facts\")) | .attestation' build.att.json\n```\n\nA Go binary that imports `time/tzdata` shows its zoneinfo reads with `inProduct: true`."
+      "markdown": "## Validate it locally\n\n```bash\ncilock run --step build --trace -o build.att.json -- go build -o app .\njq '.payload | @base64d | fromjson | .predicate.attestations[] | select(.type | contains(\"content-facts\")) | .attestation' build.att.json\n```\n\nA Go binary that imports `time/tzdata` shows its zoneinfo reads with `inProduct: true`."
     },
     {
       "slug": "how-a-verifier-consumes-this",
@@ -63,7 +68,7 @@
     {
       "slug": "notes",
       "title": "Notes",
-      "markdown": "## Notes\n\n- Opt-in: pass `-a content-facts` with `--trace`, or set `CILOCK_CONTENT_FACTS` when cilock auto-detects attestors. Without a traced command-run, or without products, it records `complete: false`.\n- It never fails the build. An error records `complete: false` with the reason.\n- Cost: one read of each product and each expanded member, and one `bytes.Contains` per member per data file still unfound. Bounded at 2 GiB per product, 8 GiB expanded, 1 GiB per member, 64 GiB of total search work, 256 MiB of data files held for the search, and 512 MiB for a product plus the expanded buffers alive at once (Go may hold up to about twice that before a collection); over a bound the scan is incomplete."
+      "markdown": "## Notes\n\n- On by default for a traced run: `cilock run --trace` without `-a` attaches it through auto-detection, beside the attestors cilock detects anyway, and changes no other attestor. An explicit `-a` list is exact and runs no detection, so name it there (`-a content-facts`). An untraced run attaches it only with `-a content-facts` or `CILOCK_CONTENT_FACTS` set, and `--workload manual` turns detection off. Without a traced command-run, or without products, it records `complete: false`.\n- cilock-action builds its own attestor list and runs no auto-detection: add `content-facts` to `attestations` with `trace: true`.\n- It never fails the build. An error records `complete: false` with the reason.\n- Cost: one read of each product and each expanded member, and one `bytes.Contains` per member per data file still unfound. Bounded at 2 GiB per product, 8 GiB expanded, 1 GiB per member, 64 GiB of total search work, 256 MiB of data files held for the search, and 512 MiB for a product plus the expanded buffers alive at once (Go may hold up to about twice that before a collection); over a bound the scan is incomplete."
     },
     {
       "slug": "gotchas",

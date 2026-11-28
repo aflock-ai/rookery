@@ -39,6 +39,7 @@ const (
 	tagGCPMetadataReachable   = "gcp_metadata_reachable"
 	tagAzureMetadataReachable = "azure_metadata_reachable"
 	tagSocketListening        = "socket_listening"
+	tagTraced                 = "traced"
 	tagExecObserved           = "exec_observed"
 	tagProductGlob            = "product_glob"
 	tagProductMime            = "product_mime"
@@ -59,11 +60,12 @@ type EvalContext struct {
 	// parse time (defense in depth: the leaf evaluators also check).
 	Gate Gate
 
-	// Argv, Env, Cwd, BinaryDigests mirror PrePlan fields.
+	// Argv, Env, Cwd, BinaryDigests, Traced mirror PrePlan fields.
 	Argv          []string
 	Env           map[string]string
 	Cwd           string
 	BinaryDigests map[string]string
+	Traced        bool
 
 	// ExecTrace, TraceMode, Products, MaterialsDiff, ExitCode mirror
 	// PostPlan fields. Empty/nil on pre-gate evaluation.
@@ -149,7 +151,7 @@ type EvalResult struct {
 // Complexity is inherent to dispatching over the fixed predicate
 // vocabulary; an abstraction layer here would obscure more than help.
 //
-//nolint:gocyclo
+//nolint:gocyclo,funlen
 func Evaluate(p *Predicate, ctx *EvalContext) EvalResult {
 	if p == nil {
 		return EvalResult{State: StateNoMatch, Rule: "<nil>"}
@@ -191,6 +193,8 @@ func Evaluate(p *Predicate, ctx *EvalContext) EvalResult {
 		return evalAzureMetadataReachable(*p.AzureMetadataReachable, ctx)
 	case tagSocketListening:
 		return evalSocketListening(*p.SocketListening, ctx)
+	case tagTraced:
+		return evalTraced(*p.Traced, ctx)
 	case tagExecObserved:
 		return evalExecObserved(p.ExecObserved, ctx)
 	case tagProductGlob:

@@ -220,6 +220,7 @@ type PredicateNode struct {
 	GCPMetadata    *bool    `json:"gcp_metadata_reachable,omitempty"`
 	AzureMetadata  *bool    `json:"azure_metadata_reachable,omitempty"`
 	SocketListen   *int     `json:"socket_listening,omitempty"`
+	Traced         *bool    `json:"traced,omitempty"`
 
 	ExecObserved    *PredicateNode `json:"exec_observed,omitempty"`
 	ProductGlob     []string       `json:"product_glob,omitempty"`

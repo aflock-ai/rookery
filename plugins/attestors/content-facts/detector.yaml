@@ -6,13 +6,17 @@ description: "Records, for every file a traced build read, what its bytes are (z
 # read (the same family as go-build and haskell-build).
 category: [build]
 
-# Opt-in: -a content-facts, or detection when CILOCK_CONTENT_FACTS is set, so
-# the attestor never fires on its own (it reads every product into memory).
-# It needs a traced command-run and the product attestor; without either it
-# records complete=false.
+# On by default for a traced run (cilock run --trace without -a): auto-detection
+# attaches it beside the other detected attestors. It needs a traced
+# command-run and the product attestor; without either it records
+# complete=false, so an untraced run attaches it only when asked (-a
+# content-facts, or CILOCK_CONTENT_FACTS set). An explicit -a list is exact and
+# runs no detection, so it gets content-facts only by naming it.
 pre:
   match:
-    env_set: CILOCK_CONTENT_FACTS
+    any_of:
+      - env_set: CILOCK_CONTENT_FACTS
+      - traced: true
 recommended_trace: full
 
 llm_hints:

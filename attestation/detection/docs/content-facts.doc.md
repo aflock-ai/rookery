@@ -8,7 +8,7 @@ Records two facts about every file the traced build read, computed at attest tim
 
 ## What it captures
 
-The attestor runs after command-run and product. Its inputs are the sha256 of every file in each traced process's `openedfiles` and `versionReads`, and the leaves of the product tree. For each read file whose bytes on disk still hash to the recorded digest (8 MiB or less), it records a class:
+The attestor runs after command-run and product. Its inputs are the sha256 of every file in each traced process's `openedfiles` and `versionReads`, and the leaves of the product tree. For each read file whose bytes on disk still hash to the recorded digest (8 MiB or less), it sniffs a class, and records it only when it is `data` or `text-config`:
 
 - `data`: TZif (zoneinfo), a glibc locale category file, a gettext `.mo`, `ld.so.cache`, `locale-archive`, `gconv-modules.cache`;
 - `text-config`: UTF-8 INI text with at least one `[section]` and only comments, sections and `key = value` lines;
@@ -19,11 +19,11 @@ Each `data` or `text-config` file of at least 16 bytes is then searched for, wit
 
 Predicate fields, all keyed by hex sha256:
 
-- `class`, `size`: per read file.
+- `class`, `size`: per `data` or `text-config` read file, the only classes searched. A read with no `class` is `code`, `unknown`, or changed since the trace hashed it.
 - `checked`, `inProduct`: per searched file; `inProduct` means the bytes were found.
 - `complete`, `reason`: `false` with a reason when any product could not be searched completely. Then `checked` and `inProduct` are empty.
 - `productDigests`: sorted digests of the products scanned.
-- `scanner`: the rule set, `contentfacts/v0.3`.
+- `scanner`: the rule set, `contentfacts/v0.4` (v0.3's rules, recording only the searched classes; v0.3 also recorded `code` and `unknown`, which on a traced build of jade was 2.7 MB of a 5.3 MB statement).
 
 ## Why this shape
 
@@ -32,7 +32,7 @@ The predicate carries facts about bytes, never a verdict about a package. Whethe
 ## Validate it locally
 
 ```bash
-cilock run --step build --trace -a content-facts -o build.att.json -- go build -o app .
+cilock run --step build --trace -o build.att.json -- go build -o app .
 jq '.payload | @base64d | fromjson | .predicate.attestations[] | select(.type | contains("content-facts")) | .attestation' build.att.json
 ```
 
@@ -44,7 +44,8 @@ Use the facts only when `complete` is true and `productDigests` equals the set o
 
 ## Notes
 
-- Opt-in: pass `-a content-facts` with `--trace`, or set `CILOCK_CONTENT_FACTS` when cilock auto-detects attestors. Without a traced command-run, or without products, it records `complete: false`.
+- On by default for a traced run: `cilock run --trace` without `-a` attaches it through auto-detection, beside the attestors cilock detects anyway, and changes no other attestor. An explicit `-a` list is exact and runs no detection, so name it there (`-a content-facts`). An untraced run attaches it only with `-a content-facts` or `CILOCK_CONTENT_FACTS` set, and `--workload manual` turns detection off. Without a traced command-run, or without products, it records `complete: false`.
+- cilock-action builds its own attestor list and runs no auto-detection: add `content-facts` to `attestations` with `trace: true`.
 - It never fails the build. An error records `complete: false` with the reason.
 - Cost: one read of each product and each expanded member, and one `bytes.Contains` per member per data file still unfound. Bounded at 2 GiB per product, 8 GiB expanded, 1 GiB per member, 64 GiB of total search work, 256 MiB of data files held for the search, and 512 MiB for a product plus the expanded buffers alive at once (Go may hold up to about twice that before a collection); over a bound the scan is incomplete.
 

@@ -133,6 +133,11 @@ type PrePlan struct {
 	// argv[0] might resolve to. Populated by the caller when available; if
 	// nil, binary_digest_in predicates evaluate to no-match.
 	BinaryDigests map[string]string
+
+	// Traced is whether the run asking for the plan traces its command
+	// (cilock run --trace). Read only by the traced predicate. Callers that
+	// are not a run (cilock plan, step inference) leave it false.
+	Traced bool
 }
 
 // PostPlan is the input to RunPostPlan. It always carries the PrePlan
@@ -304,6 +309,7 @@ type InputSnapshot struct {
 	NamedProbes      map[string]bool   `json:"named_probes,omitempty"`
 	BinaryDigests    map[string]string `json:"binary_digests,omitempty"`
 	TraceMode        TraceMode         `json:"trace_mode,omitempty"`
+	Traced           bool              `json:"traced,omitempty"`
 	ExecCount        int               `json:"exec_count,omitempty"`
 	ProductCount     int               `json:"product_count,omitempty"`
 	MaterialsChanged int               `json:"materials_changed,omitempty"`

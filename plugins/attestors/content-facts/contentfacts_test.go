@@ -313,3 +313,45 @@ func TestAttestFindsCommandRunAndProducts(t *testing.T) {
 		t.Errorf("complete=%v (%s) inProduct=%v productDigests=%v", cf.Complete, cf.Reason, cf.InProduct, cf.ProductDigests)
 	}
 }
+
+// Scanner v0.4 records class and size only for the files it searches for (data
+// and text-config): a code or unknown read leaves no fact, and every
+// searched file is checked.
+func TestOnlySearchedClassesAreRecorded(t *testing.T) {
+	wd := t.TempDir()
+	zone := scTZif()
+	code := append([]byte("\x7fELF"), make([]byte, 64)...)
+	unknown := []byte("package main\n\nfunc main() {}\n")
+	cnf := []byte("[openssl_init]\nproviders = provider_sect\n")
+	app := []byte("a product holding none of the reads")
+	reads := map[string][]byte{"zone": zone, "code": code, "main.go": unknown, "openssl.cnf": cnf}
+	for p, b := range reads {
+		write(t, filepath.Join(wd, p), b)
+	}
+	write(t, filepath.Join(wd, "app"), app)
+	f := run(t, wd, reads, map[string][]byte{"app": app})
+	if !f.Complete || f.Scanner != "contentfacts/v0.4" {
+		t.Fatalf("complete=%v (%s) scanner=%q", f.Complete, f.Reason, f.Scanner)
+	}
+	for name, b := range map[string][]byte{"code": code, "main.go": unknown} {
+		if _, ok := f.Class[hexOf(b)]; ok {
+			t.Errorf("%s: class recorded for a file the scan never searches for", name)
+		}
+		if _, ok := f.Size[hexOf(b)]; ok || f.Checked[hexOf(b)] {
+			t.Errorf("%s: size or checked recorded", name)
+		}
+	}
+	for name, c := range map[string]struct {
+		b     []byte
+		class ContentClass
+		check bool
+	}{"zone": {zone, ClassData, true}, "openssl.cnf": {cnf, ClassText, true}} {
+		k := hexOf(c.b)
+		if f.Class[k] != c.class || f.Size[k] != len(c.b) || f.Checked[k] != c.check {
+			t.Errorf("%s: class %q size %d checked %v, want %q %d %v", name, f.Class[k], f.Size[k], f.Checked[k], c.class, len(c.b), c.check)
+		}
+	}
+	if len(f.Class) != 2 || len(f.Size) != 2 {
+		t.Errorf("class %v size %v: want exactly the data and config reads", f.Class, f.Size)
+	}
+}

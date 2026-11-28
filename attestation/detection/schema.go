@@ -285,6 +285,9 @@ type Predicate struct {
 	GCPMetadataReachable   *bool          `yaml:"gcp_metadata_reachable,omitempty"`
 	AzureMetadataReachable *bool          `yaml:"azure_metadata_reachable,omitempty"`
 	SocketListening        *int           `yaml:"socket_listening,omitempty"`
+	// Traced matches the run's own trace flag (cilock run --trace), from
+	// PrePlan.Traced; argv and env cannot set it.
+	Traced *bool `yaml:"traced,omitempty"`
 
 	// Post-gate leaves
 	ExecObserved    *Predicate    `yaml:"exec_observed,omitempty"`
@@ -547,6 +550,11 @@ func validateTaggedPredicate(p *Predicate, tag string, gate Gate, path string) e
 				return err
 			}
 		}
+	case tagTraced:
+		// Only a pre-gate plan carries the run's trace flag.
+		if gate != GatePre {
+			return fmt.Errorf("%s: predicate %s is only allowed in pre-gate", path, tag)
+		}
 	case tagEnvEquals:
 		if p.EnvEquals.Var == "" {
 			return fmt.Errorf("%s.env_equals.var is required", path)
@@ -719,6 +727,9 @@ func predicateTags(p *Predicate) []string {
 	}
 	if p.SocketListening != nil {
 		out = append(out, tagSocketListening)
+	}
+	if p.Traced != nil {
+		out = append(out, tagTraced)
 	}
 	if p.ExecObserved != nil {
 		out = append(out, tagExecObserved)

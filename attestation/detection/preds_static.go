@@ -132,6 +132,14 @@ func evalEnvSet(name string, ctx *EvalContext) EvalResult {
 	return EvalResult{State: StateNoMatch, Rule: "env_set:" + name + ":miss"}
 }
 
+// evalTraced matches when the run's trace flag equals want.
+func evalTraced(want bool, ctx *EvalContext) EvalResult {
+	if ctx.Traced == want {
+		return EvalResult{State: StateMatch, Rule: fmt.Sprintf("traced:%t", want)}
+	}
+	return EvalResult{State: StateNoMatch, Rule: fmt.Sprintf("traced:%t:miss", want)}
+}
+
 // evalEnvEquals matches if the named env var has the given value.
 func evalEnvEquals(leaf *EnvEqualsLeaf, ctx *EvalContext) EvalResult {
 	if leaf == nil || leaf.Var == "" {

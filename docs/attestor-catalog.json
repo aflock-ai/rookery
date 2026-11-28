@@ -1166,11 +1166,18 @@
       "registered": true,
       "has_contract": false,
       "applies_when": {
-        "pre": "env_set:CILOCK_CONTENT_FACTS"
+        "pre": "any_of(env_set:CILOCK_CONTENT_FACTS, traced:true)"
       },
       "detection": {
         "pre": {
-          "env_set": "CILOCK_CONTENT_FACTS"
+          "any_of": [
+            {
+              "env_set": "CILOCK_CONTENT_FACTS"
+            },
+            {
+              "traced": true
+            }
+          ]
         }
       }
     },
