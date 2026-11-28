@@ -641,6 +641,9 @@ var anchorPrefixDenylist = []string{
 	// githubwebhook workflow_job subjects name a job, its run and the commit
 	// GitHub says it ran on; like pullrequestheadsha: they are claims, never anchors.
 	"workflowjobheadsha:", "workflowjob:", "workflowrun:",
+	// check_suite subjects name a suite and the commit GitHub says it ran on
+	// (#11896): claims, never anchors.
+	"checksuiteheadsha:", "checksuite:",
 	// oci imagemanifest: is a pinned manifest the step wrote, lookup only
 	// (docs/design/planned/image-manifest-subject.md): it proves a file equal to a
 	// registry manifest, not that the step built or pushed the image.

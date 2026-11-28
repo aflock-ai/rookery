@@ -121,7 +121,7 @@ func TestAnchorClosedListsGolden(t *testing.T) {
 		"manifestdigest:", "tardigest:", "name:", "version:", "trivy:", "tree:", "remote:", "refnameshort:",
 		"authoremail:", "committeremail:", "reponame:", "repourl:", "repo:", "pr:", "reviewer:", "actionref:",
 		"sender:", "event:", "layerdiffid", "materialdigest:", "materialuri:", "runimagedigest:", "artifact:",
-		"policy:", "inventory:", "workflowjobheadsha:", "workflowjob:", "workflowrun:", "imagemanifest:", "command-run-trace",
+		"policy:", "inventory:", "workflowjobheadsha:", "workflowjob:", "workflowrun:", "checksuiteheadsha:", "checksuite:", "imagemanifest:", "command-run-trace",
 	}, AnchorPrefixDenylist())
 
 	seeds := SeedDenylist()
@@ -1009,7 +1009,7 @@ var subjectKeyClasses = map[string]struct {
 	"github":              {"github", map[string]string{"pipelineurl:": "vouches", "projecturl:": "vouches"}},
 	"github-review":       {"github-review", map[string]string{"commitsha:": "vouches", "repo:": "vouches", "pr:": "vouches", "reviewer:": "vouches"}},
 	"githubaction":        {"github-action", map[string]string{"actionref:": "vouches"}},
-	"githubwebhook":       {"githubwebhook", map[string]string{"event:": "vouches", "reponame:": "vouches", "repourl:": "vouches", "sender:": "vouches", "githubwebhook": "vouches", "push": "vouches", "pull_request": "vouches", "pull_request_review": "vouches", "workflow_job": "vouches"}},
+	"githubwebhook":       {"githubwebhook", map[string]string{"event:": "vouches", "reponame:": "vouches", "repourl:": "vouches", "sender:": "vouches", "githubwebhook": "vouches", "push": "vouches", "pull_request": "vouches", "pull_request_review": "vouches", "workflow_job": "vouches", "check_suite": "vouches"}},
 	"gitlab":              {"gitlab", map[string]string{"pipelineurl:": "vouches", "joburl:": "vouches", "projecturl:": "vouches"}},
 	"gitlab-review":       {"gitlab-review", map[string]string{"commitsha:": "vouches", "project:": "vouches", "mrhead:": "vouches", "mergerequest:": "vouches", "approver:": "vouches"}},
 	"govulncheck":         {"govulncheck", map[string]string{"go:": "vouches"}},

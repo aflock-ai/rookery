@@ -10,6 +10,7 @@ const (
 	EventPullRequestReview = "pull_request_review"
 	EventPullRequest       = "pull_request"
 	EventWorkflowJob       = "workflow_job"
+	EventCheckSuite        = "check_suite"
 )
 
 // Repository contains the repository specific information found within the webhook's payload.
@@ -260,4 +261,47 @@ func jsonInteger(v any) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatInt(int64(f), 10), true
+}
+
+// CheckSuite identifies the check suite a check_suite delivery describes and
+// the commit it ran on. The id is the number's decimal text, as for
+// WorkflowJob; status, conclusion and app stay in the signed payload as read.
+type CheckSuite struct {
+	ID      string `json:"id"`
+	HeadSha string `json:"head_sha"`
+}
+
+func CheckSuiteFromPayload(payload map[string]any) (CheckSuite, error) {
+	suite := CheckSuite{}
+	suiteData, ok := payload["check_suite"].(map[string]any)
+	if !ok {
+		return suite, fmt.Errorf("check suite data not found in payload")
+	}
+
+	id, ok := jsonInteger(suiteData["id"])
+	if !ok {
+		return suite, fmt.Errorf("id not in check suite data")
+	}
+	suite.ID = id
+
+	sha, ok := suiteData["head_sha"].(string)
+	if !ok || !isGitSHA1(sha) {
+		return suite, fmt.Errorf("head_sha in check suite data is not a 40-character lowercase hex object name")
+	}
+	suite.HeadSha = sha
+	return suite, nil
+}
+
+// isGitSHA1 reports whether s is a full lowercase hex SHA-1 object name, the
+// form GitHub sends. Anything else could not be matched to a commit subject.
+func isGitSHA1(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

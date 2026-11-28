@@ -20,7 +20,7 @@ Verifies a GitHub webhook payload's HMAC-SHA256 signature against a configured s
 The attestor struct has two JSON-tagged fields written into the predicate:
 
 - `payload` (`map[string]interface{}`) — the full webhook body parsed as JSON.
-- `event` (`string`) — the GitHub event name (`push`, `pull_request`, `pull_request_review`, `workflow_job`, or any other delivered event).
+- `event` (`string`) — the GitHub event name (`push`, `pull_request`, `pull_request_review`, `workflow_job`, `check_suite`, or any other delivered event).
 
 For known events, the attestor also derives subjects and back-references from the parsed payload:
 
@@ -28,6 +28,7 @@ For known events, the attestor also derives subjects and back-references from th
 - `push`: one `commit:<sha>` subject per entry in `commits[]`, plus author username/email hashes.
 - `pull_request` / `pull_request_review`: `pullrequest:<html_url>`, `pullrequestheadref:`, `pullrequestheadsha:<sha>`, and (when set) `mergecommitsha:<sha>`. Head SHA and merge SHA are also emitted as back-refs so the webhook attestation can be chained to downstream git/build attestations.
 - `workflow_job`: `workflowjob:<id>`, `workflowrun:<run_id>` (hashed) and `workflowjobheadsha:<sha>`. No back-refs.
+- `check_suite`: `checksuite:<id>` (hashed) and `checksuiteheadsha:<sha>`, only when the suite id is an exact integer and the head SHA a full lowercase hex object name. No back-refs.
 
 Neither the raw body bytes nor the received HMAC signature are written into the predicate — they are consumed only to validate the delivery.
 
