@@ -23,6 +23,7 @@ import (
 	"runtime/pprof"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/cilock/internal/keyguard"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
@@ -82,6 +83,7 @@ The directory is credential state, not a general filesystem or network sandbox.`
 		DisableAutoGenTag: true,
 		SilenceErrors:     true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			setArchivistaUserAgent(cmd)
 			if daemonTools {
 				return daemonToolPreRun(cmd, logger)
 			}
@@ -399,4 +401,12 @@ func closeOutfile(f *os.File) {
 	if err := f.Close(); err != nil {
 		log.Errorf("failed to write result to disk: %v", err)
 	}
+}
+
+// setArchivistaUserAgent names this run on every Archivista request it makes
+// (PDB-41): "cilock/<version> (<subcommand path>)". It reads the command path
+// only, never args or flags.
+func setArchivistaUserAgent(cmd *cobra.Command) {
+	sub := strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name())
+	archivista.SetProcessUserAgent(archivista.UserAgent("cilock", Version, sub))
 }

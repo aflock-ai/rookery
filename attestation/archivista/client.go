@@ -677,6 +677,10 @@ func (c *Client) applyHeaders(req *http.Request) error {
 			req.Header.Add(key, v)
 		}
 	}
+	// The process's User-Agent (useragent.go); one the caller set wins.
+	if ua := ProcessUserAgent(); ua != "" && req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", ua)
+	}
 	// Static Authorization (WithHeaders) wins; the token source is only
 	// consulted when none is set — see WithAuthTokenSource.
 	if c.tokenSource != nil && req.Header.Get("Authorization") == "" {
