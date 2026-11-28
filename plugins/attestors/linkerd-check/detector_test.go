@@ -17,6 +17,7 @@ package linkerdcheck
 import (
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/detection/detectiontest"
 )
 
@@ -34,4 +35,21 @@ func TestDetectorPostGateFiresOnExec(t *testing.T) {
 
 func TestDetectorPostGateFiresOnProduct(t *testing.T) {
 	detectiontest.AssertPostGateFiresOnProduct(t, Name, detectorYAML, "linkerd-check*.json")
+}
+
+// Only `linkerd check` is this attestor's run; `linkerd version` must not
+// fire it. (Moved from the integration-tagged file, which no ring ran and
+// which skipped without a linkerd binary the assertion never needed.)
+func TestDetectorRequiresCheckSubcommand(t *testing.T) {
+	reg := detection.NewRegistry()
+	reg.Register(Name, detectorYAML)
+	res := detection.RunPrePlanWith(reg, detection.PrePlan{
+		Argv: []string{"linkerd", "version"},
+		Cwd:  t.TempDir(),
+	})
+	for _, f := range res.Fire {
+		if f.Attestor == Name {
+			t.Fatalf("linkerd-check fired on `linkerd version`: %+v", res)
+		}
+	}
 }
