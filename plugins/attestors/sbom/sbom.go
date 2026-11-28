@@ -22,6 +22,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -488,7 +490,7 @@ func (a *SBOMAttestor) UnmarshalJSON(data []byte) error {
 	} else if isSyftJSON(data) {
 		a.predicateType = SyftPredicateType
 	} else {
-		log.Warn("Unknown sbom predicate type")
+		log.Warnf("Unknown sbom predicate type (%d bytes, top-level keys: %s)", len(data), topLevelKeys(data))
 	}
 
 	if err := json.Unmarshal(data, &a.SBOMDocument); err != nil {
@@ -655,4 +657,43 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 			"it does not generate one itself. Configure your build command " +
 			"to emit a *.cdx.json / *.spdx.json file alongside your products.",
 	)
+}
+
+// maxLoggedKeys bounds the keys named in the unknown-type warning, and
+// maxLoggedKeyLen each key's length.
+const (
+	maxLoggedKeys   = 8
+	maxLoggedKeyLen = 40
+)
+
+// topLevelKeys names a JSON object's first keys in sorted order, so the
+// unknown-type warning says what the document looked like: it said nothing,
+// and 33 such lines in 8 sampled hours could not be traced to a producer
+// (PRODLOG-30). Keys only, never values; each key is quoted (control
+// characters escaped) and cut, because the document is untrusted input.
+func topLevelKeys(data []byte) string {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
+		return "not a JSON object"
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return "none"
+	}
+	sort.Strings(keys)
+	more := ""
+	if len(keys) > maxLoggedKeys {
+		more = fmt.Sprintf(" and %d more", len(keys)-maxLoggedKeys)
+		keys = keys[:maxLoggedKeys]
+	}
+	for i, k := range keys {
+		if r := []rune(k); len(r) > maxLoggedKeyLen {
+			k = string(r[:maxLoggedKeyLen]) + "..."
+		}
+		keys[i] = strconv.Quote(k)
+	}
+	return strings.Join(keys, ", ") + more
 }
