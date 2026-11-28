@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -87,5 +88,13 @@ func TestWildcardWarning_ConstrainedOptionsStillDoNotWarn(t *testing.T) {
 	_ = VerifyPolicySignature(context.Background(), dsse.Envelope{}, vo)
 	if got := w.matching("all-wildcard"); len(got) != 0 {
 		t.Fatalf("constrained options must not warn, got %q", got)
+	}
+}
+
+// The advisory repeats hourly per process, not every 10 minutes
+// (PRODLOG-19).
+func TestWildcardWarning_RepeatsHourly(t *testing.T) {
+	if wildcardWarnInterval != time.Hour {
+		t.Fatalf("wildcardWarnInterval = %s, want 1h", wildcardWarnInterval)
 	}
 }

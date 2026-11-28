@@ -337,9 +337,10 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	// which modules still use the old shape is hard; warn loudly whenever the
 	// wrap activates (warn-first; enforcement deferred) so the shape change is
 	// visible. Behavior is unchanged. It fires on every evaluation, so it is
-	// logged once per process and then at most every 10 minutes with a
-	// suppressed count; one line per evaluation buried every other warning.
-	log.WarnEvery(10*time.Minute, "cross-step rego input shape active; legacy modules referencing top-level input fields (e.g. input.name) will silently not match (#6266)")
+	// logged once per process and then at most once per
+	// crossStepShapeWarnInterval with a suppressed count; one line per
+	// evaluation buried every other warning.
+	log.WarnEvery(crossStepShapeWarnInterval, "cross-step rego input shape active; legacy modules referencing top-level input fields (e.g. input.name) will silently not match (#6266)")
 	stepsData, externalData, collectionData := splitStepAndExternalContext(stepContext[0])
 	if _, ok := stepContext[0][signersContextKey]; ok {
 		return externalRegoInput(attestorData, stepContext[0], collectionData)
@@ -437,3 +438,8 @@ func warnLegacyStepsShape(moduleName, module string) {
 		return
 	}
 }
+
+// crossStepShapeWarnInterval: an hour, not 10 minutes. The text never changes
+// and at 10 minutes it was still ~70 warn lines per 8 sampled hours across the
+// pods (PRODLOG-19); hourly keeps it in every hour of logs.
+const crossStepShapeWarnInterval = time.Hour

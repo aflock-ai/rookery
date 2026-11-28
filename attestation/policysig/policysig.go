@@ -183,11 +183,18 @@ func allWildcard(vo *VerifyPolicySignatureOptions) bool {
 		isWildSlice(vo.policyURIs)
 }
 
+// wildcardWarnInterval bounds the all-wildcard advisory to once an hour per
+// process after the first. At every 10 minutes it was still ~130 identical
+// warn lines per 8 sampled hours across the pods (PRODLOG-19); an hour keeps
+// it in every hour of logs, with the count of verifications it stands for.
+const wildcardWarnInterval = time.Hour
+
 func VerifyPolicySignature(ctx context.Context, envelope dsse.Envelope, vo *VerifyPolicySignatureOptions) error {
 	if allWildcard(vo) {
-		// Once per process, then at most every 10 minutes with a suppressed
-		// count: it fired on every verification. The condition is unchanged.
-		log.WarnEvery(10*time.Minute, "policy signature verification is using all-wildcard certificate constraints; any certificate from a trusted CA will be accepted as a policy signer — use VerifyWithPolicyCertConstraints to restrict")
+		// Once per process, then at most once per wildcardWarnInterval with a
+		// suppressed count: it fired on every verification. The condition is
+		// unchanged.
+		log.WarnEvery(wildcardWarnInterval, "policy signature verification is using all-wildcard certificate constraints; any certificate from a trusted CA will be accepted as a policy signer — use VerifyWithPolicyCertConstraints to restrict")
 	}
 	passedPolicyVerifiers, err := envelope.Verify(dsse.VerifyWithVerifiers(vo.policyVerifiers...), dsse.VerifyWithTimestampVerifiers(vo.policyTimestampAuthorities...), dsse.VerifyWithRoots(vo.policyCARoots...), dsse.VerifyWithIntermediates(vo.policyCAIntermediates...))
 	if err != nil {
