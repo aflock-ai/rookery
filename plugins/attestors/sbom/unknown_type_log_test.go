@@ -35,8 +35,8 @@ func (w *warnCapture) Warnf(format string, args ...interface{}) {
 
 func (w *warnCapture) Warn(args ...interface{}) { w.lines = append(w.lines, fmt.Sprint(args...)) }
 
-// An SBOM of no known format says what it looked like: its size and its
-// top-level keys, never values (PRODLOG-30).
+// An SBOM of no known format says what it looked like: its size, the
+// format keys it has and a count of the rest, never values (PRODLOG-30).
 func TestUnknownSBOMTypeNamesItsShape(t *testing.T) {
 	prev := log.GetLogger()
 	w := &warnCapture{}
@@ -44,17 +44,42 @@ func TestUnknownSBOMTypeNamesItsShape(t *testing.T) {
 	t.Cleanup(func() { log.SetLogger(prev) })
 
 	var a SBOMAttestor
-	_ = a.UnmarshalJSON([]byte(`{"zeta":1,"alpha":{"secret":"x"}}`))
+	_ = a.UnmarshalJSON([]byte(`{"zeta":1,"components":{"secret":"x"},"metadata":{}}`))
 
 	if len(w.lines) != 1 {
 		t.Fatalf("want one warning, got %q", w.lines)
 	}
 	got := w.lines[0]
-	if !strings.HasPrefix(got, "Unknown sbom predicate type") || !strings.Contains(got, `top-level keys: "alpha", "zeta"`) {
+	if !strings.HasPrefix(got, "Unknown sbom predicate type") || !strings.Contains(got, `top-level keys: "components", "metadata" and 1 other`) {
 		t.Fatalf("warning does not name the shape: %q", got)
 	}
-	if strings.Contains(got, "secret") {
-		t.Fatalf("warning must not carry values: %q", got)
+	if strings.Contains(got, "secret") || strings.Contains(got, "zeta") {
+		t.Fatalf("warning must not carry values or unrecognised keys: %q", got)
+	}
+}
+
+// An object keyed by user data must not put that data in the log: an email
+// address as a key reached Loki verbatim before.
+func TestUnknownSBOMTypeDoesNotLogEmailKeys(t *testing.T) {
+	prev := log.GetLogger()
+	w := &warnCapture{}
+	log.SetLogger(w)
+	t.Cleanup(func() { log.SetLogger(prev) })
+
+	var a SBOMAttestor
+	_ = a.UnmarshalJSON([]byte(`{"alice@example.com":{"role":"admin"},"bob.smith@corp.example":1}`))
+
+	if len(w.lines) != 1 {
+		t.Fatalf("want one warning, got %q", w.lines)
+	}
+	got := w.lines[0]
+	for _, leak := range []string{"alice", "bob", "@", "example"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("warning leaks a key %q: %q", leak, got)
+		}
+	}
+	if !strings.Contains(got, "no recognised keys, 2 other") {
+		t.Fatalf("warning does not count the unrecognised keys: %q", got)
 	}
 }
 
@@ -68,22 +93,25 @@ func TestTopLevelKeysBounds(t *testing.T) {
 	if got := topLevelKeys([]byte(`{}`)); got != "none" {
 		t.Fatalf("empty: got %q", got)
 	}
-	if got := topLevelKeys([]byte(`{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9}`)); got != `"a", "b", "c", "d", "e", "f", "g", "h" and 1 more` {
+	if got := topLevelKeys([]byte(`{"bomFormat":"x","specVersion":"1.5"}`)); got != `"bomFormat", "specVersion"` {
+		t.Fatalf("all known: got %q", got)
+	}
+}
+
+// A key that only resembles a format key, or carries one with a control
+// character, is counted, never echoed.
+func TestTopLevelKeysNeverEchoesDocumentText(t *testing.T) {
+	got := topLevelKeys([]byte(`{"line\nlevel=error msg=forged":1,"bomFormat\n":2,"BOMFORMAT":3,"` + strings.Repeat("k", 200) + `":4}`))
+	if got != "no recognised keys, 4 other" {
 		t.Fatalf("got %q", got)
 	}
 }
 
-// A key is untrusted input: a newline in it is escaped, never a line break
-// in the log, and a long key is cut.
-func TestTopLevelKeysEscapesAndCuts(t *testing.T) {
-	got := topLevelKeys([]byte(`{"line\nlevel=error msg=forged":1,"` + strings.Repeat("k", 200) + `":2}`))
-	if strings.ContainsAny(got, "\n\r") {
-		t.Fatalf("a control character reached the log text: %q", got)
-	}
-	if !strings.Contains(got, `"line\nlevel=error msg=forged"`) {
-		t.Fatalf("the newline is not escaped: %q", got)
-	}
-	if len(got) > 2*(maxLoggedKeyLen+8)+4 {
-		t.Fatalf("a long key was not cut: %d bytes", len(got))
+// A document over the cap is not decoded for the warning at all.
+func TestTopLevelKeysSkipsOversizedDocument(t *testing.T) {
+	big := []byte(`{"alice@example.com":"` + strings.Repeat("x", maxShapeBytes) + `"}`)
+	got := topLevelKeys(big)
+	if strings.Contains(got, "alice") || !strings.HasPrefix(got, "not inspected") {
+		t.Fatalf("got %q", got)
 	}
 }

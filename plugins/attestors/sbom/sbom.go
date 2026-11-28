@@ -659,41 +659,64 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 	)
 }
 
-// maxLoggedKeys bounds the keys named in the unknown-type warning, and
-// maxLoggedKeyLen each key's length.
-const (
-	maxLoggedKeys   = 8
-	maxLoggedKeyLen = 40
-)
+// maxShapeBytes bounds the document topLevelKeys will decode. A larger one
+// is not inspected: the warning is a diagnostic and must not cost a second
+// full decode of a large untrusted document.
+const maxShapeBytes = 1 << 20
 
-// topLevelKeys names a JSON object's first keys in sorted order, so the
-// unknown-type warning says what the document looked like: it said nothing,
-// and 33 such lines in 8 sampled hours could not be traced to a producer
-// (PRODLOG-30). Keys only, never values; each key is quoted (control
-// characters escaped) and cut, because the document is untrusted input.
+// knownShapeKeys are the top-level keys the warning may name: the ones that
+// tell SPDX, CycloneDX, syft-json and an in-toto or DSSE wrapper apart. A key
+// outside this set is only counted. Keys are untrusted input, and an object
+// keyed by user data (an email address, a hostname) would otherwise put that
+// data in the log (PRODLOG-30 follow-up). Every name logged comes from this
+// table, never from the document.
+var knownShapeKeys = map[string]bool{
+	// SPDX 2.x
+	"spdxVersion": true, "SPDXID": true, "dataLicense": true, "documentNamespace": true,
+	"creationInfo": true, "packages": true, "files": true, "relationships": true,
+	// CycloneDX
+	"bomFormat": true, "specVersion": true, "serialNumber": true, "$schema": true,
+	"metadata": true, "components": true, "dependencies": true, "services": true,
+	"vulnerabilities": true,
+	// syft-json
+	"artifacts": true, "artifactRelationships": true, "source": true, "distro": true,
+	"descriptor": true, "schema": true,
+	// in-toto statement and DSSE envelope wrappers
+	"_type": true, "predicateType": true, "predicate": true, "subject": true,
+	"payloadType": true, "payload": true, "signatures": true,
+	// shared
+	"name": true, "version": true,
+}
+
+// topLevelKeys describes a JSON object's top-level shape for the unknown-type
+// warning: the recognised keys it has, in sorted order, and a count of the
+// rest. It said nothing before, and 33 such lines in 8 sampled hours could
+// not be traced to a producer (PRODLOG-30). Values and unrecognised key names
+// never reach the log.
 func topLevelKeys(data []byte) string {
+	if len(data) > maxShapeBytes {
+		return fmt.Sprintf("not inspected, over %d bytes", maxShapeBytes)
+	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
 		return "not a JSON object"
 	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	if len(keys) == 0 {
+	if len(obj) == 0 {
 		return "none"
 	}
-	sort.Strings(keys)
-	more := ""
-	if len(keys) > maxLoggedKeys {
-		more = fmt.Sprintf(" and %d more", len(keys)-maxLoggedKeys)
-		keys = keys[:maxLoggedKeys]
-	}
-	for i, k := range keys {
-		if r := []rune(k); len(r) > maxLoggedKeyLen {
-			k = string(r[:maxLoggedKeyLen]) + "..."
+	known := make([]string, 0, len(obj))
+	for k := range obj {
+		if knownShapeKeys[k] {
+			known = append(known, strconv.Quote(k))
 		}
-		keys[i] = strconv.Quote(k)
 	}
-	return strings.Join(keys, ", ") + more
+	sort.Strings(known)
+	other := len(obj) - len(known)
+	switch {
+	case len(known) == 0:
+		return fmt.Sprintf("no recognised keys, %d other", other)
+	case other == 0:
+		return strings.Join(known, ", ")
+	}
+	return fmt.Sprintf("%s and %d other", strings.Join(known, ", "), other)
 }
