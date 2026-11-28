@@ -72,7 +72,6 @@ type Systemd struct {
 	jobs  <-chan *dbus.Signal
 	owner string // the manager's unique bus name; no other sender's signal counts
 
-	once sync.Once
 	gone chan struct{} // closed once the subscription ends; nothing more will be delivered
 	mu   sync.Mutex    // guards live, watch and every start's fields; never held across a call
 	live map[*start]struct{}
@@ -95,9 +94,17 @@ type start struct {
 	lost  bool            // early overflowed
 }
 
+// newSystemd starts dispatch at once, not at the first launch: godbus parks
+// a goroutine for every signal it cannot hand to jobs, with no bound, and
+// the subscription carries every unit's property changes from the moment
+// Connect subscribes. A node that waited for its first launch to read them
+// grew by every unit change on the host (mint-hz-02 reached 65 GB anon
+// after 4.7 days with no launch and was OOM-killed).
 func newSystemd(b bus, jobs <-chan *dbus.Signal, owner string) *Systemd {
-	return &Systemd{bus: b, jobs: jobs, owner: owner, gone: make(chan struct{}), live: map[*start]struct{}{},
+	s := &Systemd{bus: b, jobs: jobs, owner: owner, gone: make(chan struct{}), live: map[*start]struct{}{},
 		watch: map[dbus.ObjectPath]map[chan struct{}]struct{}{}}
+	go s.dispatch()
+	return s
 }
 
 // bounded runs fn under min(ctx, callTimeout) and returns when fn does, when
@@ -237,7 +244,6 @@ func (s *Systemd) Watch(ctx context.Context, user string) (<-chan struct{}, func
 	if err != nil {
 		return nil, nil, err
 	}
-	s.once.Do(func() { go s.dispatch() })
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -296,7 +302,6 @@ func (s *Systemd) Start(ctx context.Context, user string) error {
 	if err != nil {
 		return err
 	}
-	s.once.Do(func() { go s.dispatch() })
 	st := &start{unit: unit, done: make(chan string, 1)}
 	s.mu.Lock()
 	select {

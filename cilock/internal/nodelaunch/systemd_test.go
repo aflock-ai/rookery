@@ -180,10 +180,8 @@ func jobRemoved(id uint32, unit, result string) *dbus.Signal {
 }
 
 // newFake's cleanup closes the subscription and fails the test unless
-// dispatch then returns (s.gone closes) within 5s, so a dispatch that would
+// dispatch then returns (s.gone closes) within eventWait, so a dispatch that would
 // outlive the test, holding the fake and its buffer, is caught, not hidden.
-// A test that never called Start gets dispatch started here, against the
-// closed subscription, so the check holds for it too.
 func newFake(t *testing.T) (*Systemd, *fakeBus) {
 	b := &fakeBus{script: map[string][]step{
 		sdManager + ".StartUnit": {{job: 42}},
@@ -192,7 +190,6 @@ func newFake(t *testing.T) (*Systemd, *fakeBus) {
 	s := sd(b, b.sig)
 	t.Cleanup(func() {
 		b.end()
-		s.once.Do(func() { go s.dispatch() })
 		select {
 		case <-s.gone:
 		case <-time.After(eventWait):
@@ -797,4 +794,28 @@ func TestRunningNamesTheAgentOfEveryLiveInstance(t *testing.T) {
 	b.script[sdManager+".ListUnitsByPatterns"] = []step{{err: errors.New("access denied")}}
 	_, err = s.Running(ctx)
 	require.ErrorContains(t, err, "access denied")
+}
+
+// A node that has not launched yet still reads its subscription. Connect
+// subscribes to every unit's PropertiesChanged and hands godbus a 64-slot
+// channel; godbus v5.2 parks one goroutine per signal it cannot deliver,
+// with no bound, so a channel nobody reads grows the node until the OOM
+// killer ends it (mint-hz-02, 2026-11-28: 65 GB anon, no launch in 4.7
+// days). Here every signal must be taken from a 64-slot channel without
+// any Start or Watch.
+func TestTheSubscriptionIsReadBeforeAnyLaunch(t *testing.T) {
+	b := &fakeBus{sig: make(chan *dbus.Signal, 64)}
+	s := sd(b, b.sig)
+	t.Cleanup(func() {
+		b.end()
+		await(t, s.gone)
+	})
+	deadline := time.After(eventWait)
+	for i := 0; i < 10000; i++ {
+		select {
+		case b.sig <- changed(":1.1", unitPath1):
+		case <-deadline:
+			t.Fatalf("signal %d of 10000 not taken within %v: nothing reads the subscription", i, eventWait)
+		}
+	}
 }
