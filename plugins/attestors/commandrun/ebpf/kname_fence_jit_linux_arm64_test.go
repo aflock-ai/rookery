@@ -1,4 +1,3 @@
-// jade:ring merge-queue
 // Copyright 2026 The Rookery Contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
