@@ -199,13 +199,17 @@
     "class": "deferred",
     "reason": "reads the environment and working directory and probes cloud metadata; under the daemon those are the daemon's, not the caller's (detection/probes.go:136-180)"
   },
+  "policy assignments": {
+    "class": "deferred",
+    "reason": "reads the platform and the gate with the session token (cli/policy_assignments.go:80)"
+  },
   "policy bind": {
     "class": "deferred",
     "reason": "mutates the platform with the session token (cli/policy_session.go:50)"
   },
   "policy bind pushgate": {
     "class": "deferred",
-    "reason": "opens a browser for a platform review (cli/policy_bind_pushgate.go:55)"
+    "reason": "opens a browser for a platform review (cli/policy_bind_pushgate.go:57)"
   },
   "policy bindings pushgate": {
     "class": "deferred",

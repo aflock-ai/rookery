@@ -48,10 +48,13 @@ const (
 )
 
 const (
-	assignmentWaitInterval = 5 * time.Second
-	assignmentReadTimeout  = 15 * time.Second
-	assignmentBodyMax      = 1 << 20
+	assignmentReadTimeout = 15 * time.Second
+	assignmentBodyMax     = 1 << 20
 )
+
+// assignmentWaitInterval is how often --wait reads the gate. A var so tests
+// do not sleep it out.
+var assignmentWaitInterval = 5 * time.Second
 
 type gateRelease struct {
 	ReleaseID    string `json:"release_id"`
@@ -162,8 +165,11 @@ var readGateAssignment = func(ctx context.Context, platformURL, repo, token stri
 // assignmentWait is one --wait: how to read, how to open the review, and the
 // clock, injectable so tests run the deadline without waiting it out.
 type assignmentWait struct {
-	read     func(context.Context) (*gateAssignment, error)
-	open     func()
+	read func(context.Context) (*gateAssignment, error)
+	open func()
+	// labels names releases in the applied report. Optional, display only,
+	// and never able to change the outcome.
+	labels   releaseLabeler
 	interval time.Duration
 	timeout  time.Duration
 	now      func() time.Time
@@ -185,24 +191,52 @@ func unknownOutcome(err error) error {
 	return withExit(waitExitUnknown, fmt.Errorf("stopped waiting; the outcome is unknown: %w", err))
 }
 
-// waitForAssignment reads first: a state that already holds opens nothing.
+// checkChangeStart is what the first read decides before anything opens: a
+// change that already holds opens nothing (stop, nil), and a replacement with
+// neither release on the repository is refused (stop, exit 64). Every path that
+// can open a replacement review runs it, the hand-off included.
+func checkChangeStart(out io.Writer, c assignmentChange, first *gateAssignment) (bool, error) {
+	if c.done(first) {
+		if c.replaces == "" {
+			_, _ = fmt.Fprintf(out, "Already assigned: %s is on %s in %s (generation %d). Nothing to open.\n", c.release, cell(first.ConnectionID), c.mode, first.Generation)
+		} else {
+			_, _ = fmt.Fprintf(out, "Already assigned: %s is on %s in %s and %s is not (generation %d). Nothing to open.\n", c.release, cell(first.ConnectionID), c.mode, c.replaces, first.Generation)
+		}
+		return true, nil
+	}
+	if c.replaces != "" && !first.has(c.replaces) && !first.has(c.release) {
+		return true, usageError{fmt.Errorf("%s is not assigned to %s, so there is nothing to replace (it carries %s); drop --replaces to assign %s on its own",
+			c.replaces, cell(first.ConnectionID), currentReleasesText(first), c.release)}
+	}
+	return false, nil
+}
+
+// waitForChange reads first: a state that already holds opens nothing.
 // Otherwise it opens the review and reads every interval until the state
 // holds (0), the deadline passes (1), or a read cannot decide (2). The deadline
 // starts before the first read and bounds every read, and a read that finishes
 // past it confirms nothing: no answer observed after the deadline is a result.
-func waitForAssignment(ctx context.Context, out io.Writer, release, mode string, w assignmentWait) error {
-	p := assignmentPoll{w: w, ctx: ctx, deadline: w.now().Add(w.timeout)}
-	a, err := p.read()
+//
+// A change that replaces a release refuses at once (64) when the repository
+// carries neither release: there is nothing to replace, and opening a review
+// for it would ask a person to approve something other than what was typed.
+// When it holds, it reports the generation, every release now assigned with
+// its mode, and each release taken off (printApplied).
+func waitForChange(ctx context.Context, out io.Writer, c assignmentChange, w assignmentWait) error {
+	p := assignmentPoll{w: w, ctx: ctx, deadline: w.now().Add(w.timeout), change: c}
+	first, err := p.read()
 	if err != nil {
 		return err
 	}
-	if a.holds(release, mode) {
-		_, _ = fmt.Fprintf(out, "Already assigned: %s is on %s in %s (generation %d). Nothing to open.\n", release, cell(a.ConnectionID), mode, a.Generation)
-		return nil
+	if stop, err := checkChangeStart(out, c, first); stop {
+		return err
 	}
 	w.open()
-	seen := a.Generation
-	_, _ = fmt.Fprintf(out, "\nWaiting up to %s for the gate to show %s in %s (generation %d now)...\n", w.timeout, release, mode, seen)
+	seen := first.Generation
+	_, _ = fmt.Fprintf(out, "\nWaiting up to %s for the gate to show %s (generation %d now)...\n", w.timeout, c.describe(), seen)
+	if c.partial(first) {
+		partialHint(out, c, first)
+	}
 	for remaining := p.deadline.Sub(w.now()); remaining > 0; remaining = p.deadline.Sub(w.now()) {
 		if err := w.sleep(ctx, min(w.interval, remaining)); err != nil {
 			return unknownOutcome(err)
@@ -211,12 +245,20 @@ func waitForAssignment(ctx context.Context, out io.Writer, release, mode string,
 		if err != nil {
 			return err
 		}
-		if a.holds(release, mode) {
-			_, _ = fmt.Fprintf(out, "Assigned: %s is on %s in %s, recorded in generation %d.\n", release, cell(a.ConnectionID), mode, a.Generation)
+		if c.done(a) {
+			var labels map[string]gateReleaseLabel
+			if w.labels != nil {
+				labels = w.labels(ctx, idsOfChange(first, a))
+			}
+			printApplied(out, c, first, a, labels)
 			return nil
 		}
 		if a.Generation != seen {
-			_, _ = fmt.Fprintf(out, "Generation %d recorded a different state; still waiting.\n", a.Generation)
+			if c.partial(a) {
+				partialHint(out, c, a)
+			} else {
+				_, _ = fmt.Fprintf(out, "Generation %d recorded a different state; still waiting.\n", a.Generation)
+			}
 			seen = a.Generation
 		}
 	}
@@ -228,7 +270,9 @@ type assignmentPoll struct {
 	w        assignmentWait
 	ctx      context.Context
 	deadline time.Time
-	seen     *int64 // the last generation read within the deadline
+	change   assignmentChange
+	seen     *int64          // the last generation read within the deadline
+	last     *gateAssignment // the last row read within the deadline
 }
 
 func (p *assignmentPoll) timedOut() error {
@@ -236,7 +280,14 @@ func (p *assignmentPoll) timedOut() error {
 	if p.seen != nil {
 		last = fmt.Sprintf("the gate last showed generation %d", *p.seen)
 	}
-	return withExit(waitExitTimedOut, fmt.Errorf("timed out without observing the requested release and mode after %s; %s", p.w.timeout, last))
+	if p.change.partial(p.last) {
+		last += fmt.Sprintf(", with %s on in %s but %s still on", p.change.release, p.change.mode, p.change.replaces)
+	}
+	removed := ""
+	if p.change.replaces != "" {
+		removed = " (and the replaced release removed)"
+	}
+	return withExit(waitExitTimedOut, fmt.Errorf("timed out without observing the requested release and mode%s after %s; %s", removed, p.w.timeout, last))
 }
 
 // read is one read bounded by the deadline. A read that ends past it is a
@@ -256,5 +307,6 @@ func (p *assignmentPoll) read() (*gateAssignment, error) {
 	}
 	g := a.Generation
 	p.seen = &g
+	p.last = a
 	return a, nil
 }

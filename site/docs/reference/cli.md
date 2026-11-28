@@ -1229,20 +1229,47 @@ cilock policy bind --definition supply-chain --tag v1.0.0 --product my-service
 
 ## `cilock policy bind pushgate`
 
-> Prepares a repository assignment and opens its review on Pushgate's Gates page. The only act that changes anything is a human's: a tenant owner or admin picks the mode, gives the reason, presses Sign and apply, and completes the approval bound to that exact change. The command does not wait for the assignment and never reports it done.
+> Prepares a repository assignment, opens its review on Pushgate's Gates page, and waits. The only act that changes anything is a human's: a tenant owner or admin picks the mode, gives the reason, presses Sign and apply, and completes the approval bound to that exact change. The command sends only GETs to the gate, reads the repository's assignment back with your own `cilock login`, and reports a change only from a row the gate answered: the generation that recorded it, every release now assigned with its mode, and each release taken off.
+>
+> `--replaces <release>` names the release this one takes the place of. The change is done only when the new release is on in the mode and the old one is off; a review that only adds the new release leaves the old one on, and the command says so and keeps waiting. It refuses with exit 64 when neither release is on the repository. That check runs before any review opens, with `--wait=false` too, so it needs your login: without one a swap is not handed off (exit `2`).
+>
+> Exit `0`: the gate shows the change. `1`: the deadline passed without seeing it (a refused or closed review looks the same until then). `2`: the outcome is unknown (no login, the gate cannot be read). With the default wait and no login of your own, the review is still printed and opened, then the command exits `2`; `--wait=false` is the hand-off form and exits `0` having changed nothing.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--release <uuid>` | (required) | Exact PolicyRelease id to assign; a name, tag or latest never selects one. |
+| `--replaces <uuid>` | (none) | Exact release id this release takes the place of; done only when it is off the repository. |
 | `--repo <route>` | (required) | Repository route, e.g. `github.com/owner/name`. |
 | `--mode <warn\|block>` | `warn` | Mode the human should choose in the review. |
 | `--reason <text>` | (none) | Reason to show in the review (the human types the final one). |
-| `--json` | `false` | Emit one JSON object (`repository`, `release`, `mode`, `reason`, `review_url`, `opened`, `applied`). `applied` is always `false`. |
+| `--wait` | `true` | Wait until the gate shows the change. `--wait=false` opens the review and exits without confirming. |
+| `--timeout <duration>` | `15m` | How long to wait for the assignment. |
+| `--json` | `false` | Emit one JSON object (`repository`, `release`, `mode`, `reason`, `review_url`, `opened`, `applied`). `applied` is always `false`, and `--json` alone does not wait. |
 | `--platform-url <url>` | the selected login | Platform whose discovery names the Pushgate origin. |
 
 ```bash
+# Turn a release on, Warn first, and wait for the approval
 cilock policy bind pushgate --release 11111111-1111-4111-8111-111111111111 \
   --repo github.com/acme/widget --mode warn --reason "one-day side by side"
+
+# Swap v1 for v2 and wait until v2 is on and v1 is off
+cilock policy bind pushgate --release 22222222-2222-4222-8222-222222222222 \
+  --replaces 11111111-1111-4111-8111-111111111111 \
+  --repo github.com/acme/widget --mode warn --reason "v2 fixes the argv pin"
+```
+
+## `cilock policy assignments --repo`
+
+> Reads what Pushgate enforces on one repository, with your own `cilock login`: the generation, each release assigned with its mode (and the definition name and tag, when the platform can tell them), and the built-in presets with theirs. Read-only: it changes nothing, opens no browser and needs no approval. It is the row `cilock policy bind pushgate` waits on. Exit `0` the gate answered; `2` it could not be read (run `cilock login` again if the login predates `pushgate:policy-read`); `64` an inexact `--repo`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--repo <route>` | (required) | Repository route, e.g. `github.com/owner/name`. |
+| `--json` | `false` | Emit one JSON object (`repository`, `generation`, `read_at`, `releases_unreadable`, `releases[]` with `release_id`, `definition_id`, `definition`, `tag`, `mode`, and `presets[]`). |
+| `--platform-url <url>` | the logged-in platform | TestifySec platform URL. |
+
+```bash
+cilock policy assignments --repo github.com/acme/widget
 ```
 
 ## `cilock policy releases <definition>`
