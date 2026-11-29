@@ -500,6 +500,13 @@ type Handler struct {
 	// boundDigests is each bound open's digest by the low 32 bits of its
 	// read sequence (BoundDigests), under digestMu.
 	boundDigests map[uint32][32]byte
+	// boundHeld is each boundDigests entry's file and its state at the hash,
+	// digestSnap the same for each digests entry (held_still_holds_linux.go),
+	// and changedAfterHash the paths a harvest dropped a digest of because
+	// the file no longer held the bytes (#18315). All under digestMu.
+	boundHeld  map[uint32]boundHeld
+	digestSnap map[string]hashSnap
+	verdicts   harvestVerdicts
 	// buildRoot is the build's root directory as /proc/self/fd names it
 	// from cilock's own root (SetBuildRoot); "" or "/" when the two agree.
 	buildRoot string
@@ -1520,6 +1527,7 @@ type heldDigest struct {
 	seq    uint64
 	digest [32]byte
 	gen    uint32 // the descriptor's inode generation; 0 unknown
+	snap   hashSnap
 }
 
 // queuedEvent is one event and its place in the kernel's queue.
@@ -1771,6 +1779,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		rec.StartNs = monotonicNs()
 	}
 	hashStart := time.Now()
+	snap := snapOf(&stat)
 	digest, nBytes, err := h.hashWithDeadline(int(meta.Fd))
 	if isOpenPerm && !readAt.IsZero() {
 		h.perm.addHash(time.Since(hashStart))
@@ -1809,7 +1818,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		return
 	}
 	if isOpenPerm {
-		h.bindOpen(tid, seq, &stat, digest)
+		h.bindOpen(tid, seq, &stat, digest, realPath, id, snap)
 	}
 	// The generation of the descriptor just hashed: the digest's file in the
 	// eBPF tracer's terms (dev, ino, generation).
@@ -1843,7 +1852,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		// A later-queued open of this path is already held; it stands. An
 		// open of another file under the name is kept beside it.
 		if held := h.digestFile[realPath]; id != (fileID{}) && held != id {
-			h.stashLocked(realPath, heldDigest{id: id, seq: seq, digest: digest, gen: gen})
+			h.stashLocked(realPath, heldDigest{id: id, seq: seq, digest: digest, gen: gen, snap: snap})
 			h.noteMultiFileLocked(realPath, held)
 		}
 	} else if isOpenPerm {
@@ -1857,13 +1866,17 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 			}
 		}
 		if held, ok := h.digestFile[realPath]; ok && held != id {
-			h.stashLocked(realPath, heldDigest{id: held, seq: h.digestSeq[realPath], digest: h.digests[realPath], gen: h.digestGen[realPath]})
+			h.stashLocked(realPath, heldDigest{id: held, seq: h.digestSeq[realPath], digest: h.digests[realPath], gen: h.digestGen[realPath], snap: h.digestSnap[realPath]})
 			if id != (fileID{}) {
 				h.noteMultiFileLocked(realPath, held)
 			}
 		}
 		h.unstashLocked(realPath, func(e heldDigest) bool { return e.id == id })
 		h.digests[realPath] = digest
+		if h.digestSnap == nil {
+			h.digestSnap = make(map[string]hashSnap)
+		}
+		h.digestSnap[realPath] = snap
 		if h.digestSeq == nil {
 			h.digestSeq = make(map[string]uint64)
 		}
@@ -2005,6 +2018,7 @@ func (h *Handler) lastCloseLocked(path string, id fileID) (uint64, bool) {
 func (h *Handler) dropDigestLocked(path string) {
 	delete(h.digests, path)
 	delete(h.digestSeq, path)
+	delete(h.digestSnap, path)
 	h.unindexLocked(path)
 	es := h.superseded[path]
 	if len(es) == 0 {
@@ -2018,6 +2032,10 @@ func (h *Handler) dropDigestLocked(path string) {
 	}
 	h.unstashLocked(path, func(e heldDigest) bool { return e.id == best.id })
 	h.digests[path] = best.digest
+	if h.digestSnap == nil {
+		h.digestSnap = make(map[string]hashSnap)
+	}
+	h.digestSnap[path] = best.snap
 	h.digestSeq[path] = best.seq
 	h.digestFile[path] = best.id
 	h.fileDigests[best.id] = append(h.fileDigests[best.id], path)
@@ -2042,7 +2060,7 @@ func (h *Handler) SetBindOpen(bind func(tid int, seq, dev, ino uint64) bool) {
 // the binding. tid 0 (no thread named: no FAN_REPORT_TID) and a sequence past
 // 32 bits bind nothing. Past MaxDigests a binding is refused, not stored, so
 // no record carries a sequence the harvest does not hold.
-func (h *Handler) bindOpen(tid int, seq uint64, st *syscall.Stat_t, digest [32]byte) {
+func (h *Handler) bindOpen(tid int, seq uint64, st *syscall.Stat_t, digest [32]byte, path string, id fileID, snap hashSnap) {
 	bind := h.bindOpenFn.Load()
 	if bind == nil || *bind == nil || tid <= 0 || seq == 0 || seq > math.MaxUint32 {
 		return
@@ -2059,6 +2077,10 @@ func (h *Handler) bindOpen(tid int, seq uint64, st *syscall.Stat_t, digest [32]b
 		h.boundDigests = make(map[uint32][32]byte)
 	}
 	h.boundDigests[uint32(seq)] = digest
+	if h.boundHeld == nil {
+		h.boundHeld = make(map[uint32]boundHeld)
+	}
+	h.boundHeld[uint32(seq)] = boundHeld{path: path, id: id, snap: snap}
 	h.digestMu.Unlock()
 	h.stats.OpensBound.Add(1)
 }
@@ -2066,11 +2088,30 @@ func (h *Handler) bindOpen(tid int, seq uint64, st *syscall.Stat_t, digest [32]b
 // BoundDigests returns each bound open's digest by the low 32 bits of its
 // read sequence (an open record's FanSeq). The map is a copy.
 func (h *Handler) BoundDigests() map[uint32][32]byte {
+	v := h.newVerifierFor(h.fd > 0 && !h.closed.Load())
+	b := h.boundDigestsWith(v)
+	h.noteVerdicts(v)
+	return b
+}
+
+func (h *Handler) boundDigestsWith(v *verifier) map[uint32][32]byte {
 	h.digestMu.Lock()
-	defer h.digestMu.Unlock()
 	out := make(map[uint32][32]byte, len(h.boundDigests))
+	held := make(map[uint32]boundHeld, len(h.boundHeld))
 	for k, v := range h.boundDigests {
 		out[k] = v
+		if b, ok := h.boundHeld[k]; ok {
+			held[k] = b
+		}
+	}
+	h.digestMu.Unlock()
+	// A bound digest is of the bytes the open began on. Drop the ones whose
+	// file no longer holds them (a write the handler cannot see came between
+	// the hash and the read) or can no longer be checked (#18315).
+	for k, b := range held {
+		if !v.holdsBound(b.path, b.id, b.snap, out[k], k) {
+			delete(out, k)
+		}
 	}
 	return out
 }
@@ -2831,6 +2872,13 @@ func (h *Handler) respond(eventFd int32, allow bool) {
 // returned. A written path that is gone at harvest (a renamed-away lock file)
 // is absent every time, never sometimes.
 func (h *Handler) Digests() map[string][32]byte {
+	v := h.newVerifierFor(h.fd > 0 && !h.closed.Load())
+	d := h.digestsWith(v)
+	h.noteVerdicts(v)
+	return d
+}
+
+func (h *Handler) digestsWith(v *verifier) map[string][32]byte {
 	h.digestMu.Lock()
 	out := make(map[string][32]byte, len(h.digests))
 	// After a close-write may have gone unseen, every digest is checked: the
@@ -2844,8 +2892,24 @@ func (h *Handler) Digests() map[string][32]byte {
 			check[k] = id
 		}
 	}
+	snaps := make(map[string]hashSnap, len(h.digestSnap))
+	files := make(map[string]fileID, len(h.digestSnap))
+	// Every held digest is checked, the close-written ones too: the handler's
+	// own rule below keeps a written path's digest when the file is gone, and a
+	// truncate by path after the open may have changed it first (#18315).
+	for k := range out {
+		snaps[k] = h.digestSnap[k]
+		files[k] = h.digestFile[k]
+	}
 	h.digestMu.Unlock()
 	live := h.fd > 0 && !h.closed.Load()
+	// A digest the close-write rules did not already re-check: the file may
+	// have changed where the handler cannot see a write (#18315).
+	for k, snap := range snaps {
+		if !v.holds(k, files[k], snap, out[k]) {
+			delete(out, k)
+		}
+	}
 	for k, id := range check {
 		if live {
 			delete(out, k)

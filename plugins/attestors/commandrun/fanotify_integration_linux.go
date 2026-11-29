@@ -454,10 +454,17 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	// No event is read after Close, so the lineage reader has no caller.
 	s.lineage.Close()
 	s.lineage = nil
-	openDigests = recordedKeys(s.h.Digests())
+	digests, bound := s.h.HarvestOpenDigests()
+	openDigests = recordedKeys(digests)
 	s.order = &fanotifyOrder{readers: recordedKeys(s.h.ReadersAfterClose()), multiFile: recordedKeys(s.h.MultiFilePaths()),
 		reusedNumber: recordedKeys(s.h.ReusedInodePaths()), identityOverflow: s.h.IdentityTrackingOverflowed(),
-		reusedNumbers: s.h.ReusedInodeNumbers(), bound: s.h.BoundDigests()}
+		reusedNumbers: s.h.ReusedInodeNumbers(), bound: bound}
+	// After both digest harvests: the paths whose digest was dropped for a
+	// change the handler could not see (#18315).
+	s.order.changed = recordedKeys(s.h.ChangedAfterHash())
+	s.order.unverified = recordedKeys(s.h.UnverifiedAtHarvest())
+	s.order.removed = recordedKeys(s.h.RemovedBeforeHarvest())
+	s.order.boundWhy = s.h.BoundVerdicts()
 	if files := s.h.DigestFiles(); len(files) > 0 {
 		s.order.digestFiles = make(map[string]fileID, len(files))
 		for p, f := range files {
@@ -564,7 +571,19 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 	if order != nil {
 		closedReaders = order.readers
 	}
-	if len(fanDigests) == 0 {
+	if order != nil && len(order.removed) > 0 {
+		// No digest is credited silently (#18315): one whose file was gone or
+		// replaced at harvest could not be re-checked, so the read stays
+		// unhashed and says why (declined, below).
+		kept := make(map[string][32]byte, len(fanDigests))
+		for path, d := range fanDigests {
+			if !order.removed[path] {
+				kept[path] = d
+			}
+		}
+		fanDigests = kept
+	}
+	if len(fanDigests) == 0 && (order == nil || len(order.removed)+len(order.changed)+len(order.unverified)+len(order.boundWhy) == 0) {
 		return 0, nil, nil
 	}
 	// Pre-convert to cryptoutil.DigestSet once per path.
@@ -617,6 +636,14 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 	// (docs/design/planned/ebpf-unhashed-open-identity.md, step 1).
 	declined := func(p *ProcessInfo, path string) string {
 		switch {
+		case order != nil && boundReason(p, path, order) != "":
+			return boundReason(p, path, order)
+		case order != nil && order.changed[path]:
+			return reasonDigestChanged
+		case order != nil && order.removed[path]:
+			return reasonDigestRemoved
+		case order != nil && order.unverified[path]:
+			return reasonDigestUnverified
 		case dsCache[path] == nil:
 			return "fanotify kept no digest of the path"
 		case writeOpenClaimed[path]:
@@ -764,10 +791,23 @@ func (e *fanotifyUnavailableError) Unwrap() error { return e.cause }
 type fanotifyOrder struct {
 	// bound is each bound open's digest by its record's FanSeq
 	// (fanotify.Handler.BoundDigests).
-	bound   map[uint32][32]byte
-	readers map[string]map[int]bool
-	closed  map[string]uint64
-	opens   map[string]map[int][]fanotify.Open
+	bound map[uint32][32]byte
+	// changed: paths whose digest the handler dropped because the file no
+	// longer held the bytes hashed (fanotify.Handler.ChangedAfterHash).
+	changed map[string]bool
+	// unverified: paths whose digest the handler dropped because the file
+	// could not be checked at harvest (fanotify.Handler.UnverifiedAtHarvest).
+	unverified map[string]bool
+	// removed: paths whose digest by path could not be re-checked because the
+	// file was gone or another file (fanotify.Handler.RemovedBeforeHarvest);
+	// the merge takes them out of the digests it credits.
+	removed map[string]bool
+	// boundWhy: why a bound open's digest was not credited, by FanSeq
+	// (fanotify.Handler.BoundVerdicts).
+	boundWhy map[uint32]string
+	readers  map[string]map[int]bool
+	closed   map[string]uint64
+	opens    map[string]map[int][]fanotify.Open
 	// threads: each of opens names its thread (fanotify.Handler.ThreadsReported).
 	threads bool
 	// multiFile: paths under which more than one file was opened during the
@@ -1008,4 +1048,39 @@ func (rec *ProcessInfo) recordsOpenOf(path string) bool {
 		}
 	}
 	return false
+}
+
+// The reasons a declined read gives, by cause (#18315).
+const (
+	reasonDigestChanged    = "fanotify dropped its digest of the path: the file no longer held the bytes it hashed (#18315)"
+	reasonDigestUnverified = "fanotify dropped its digest of the path: the file it hashed could not be checked at harvest, being removed, replaced or unreadable (#18315)"
+	reasonDigestRemoved    = "removed-before-harvest: fanotify's digest of the path could not be re-checked, the file being gone or replaced, and a write the handler cannot see may have come before the read (#18315)"
+)
+
+// boundReason is why one of p's opens of path, bound to a fanotify digest, was
+// not credited ("" when none was refused). The harvest keeps the cause per open
+// (FanSeq), so an older open of a replaced file and a newer open of its
+// replacement each say their own.
+func boundReason(p *ProcessInfo, path string, order *fanotifyOrder) string {
+	seen := map[string]bool{}
+	for _, o := range p.openOrder[path] {
+		if w := order.boundWhy[o.fanSeq]; w != "" {
+			seen[w] = true
+		}
+	}
+	var out []string
+	for _, w := range []string{"removed", "changed", "unverified"} {
+		if !seen[w] {
+			continue
+		}
+		switch w {
+		case "removed":
+			out = append(out, reasonDigestRemoved)
+		case "changed":
+			out = append(out, reasonDigestChanged)
+		default:
+			out = append(out, reasonDigestUnverified)
+		}
+	}
+	return strings.Join(out, "; ")
 }

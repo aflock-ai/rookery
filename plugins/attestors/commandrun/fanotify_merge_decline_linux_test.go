@@ -61,6 +61,22 @@ func TestAnUnpromotedFanotifyOpenSaysWhyTheMergeDeclinedIt(t *testing.T) {
 		{"fanotify kept no digest of the path", map[string][32]byte{"/tmp/go-build1/b010/_pkg_.a": built},
 			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}},
 			2, "fanotify kept no digest of the path"},
+		// #18315: the file changed after fanotify hashed it, where no write was seen
+		{"the file no longer held the bytes fanotify hashed", map[string][32]byte{"/tmp/go-build1/b010/_pkg_.a": built},
+			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, changed: map[string]bool{out: true}},
+			2, "fanotify dropped its digest of the path: the file no longer held the bytes it hashed (#18315)"},
+		{"removed before harvest, a write the handler cannot see may have come first", map[string][32]byte{"/tmp/go-build1/b010/_pkg_.a": built, out: built},
+			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, removed: map[string]bool{out: true}},
+			2, "removed-before-harvest: fanotify's digest of the path could not be re-checked, the file being gone or replaced, and a write the handler cannot see may have come before the read (#18315)"},
+		{"removed before harvest, the only digest held", map[string][32]byte{out: built},
+			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, removed: map[string]bool{out: true}},
+			2, "removed-before-harvest: fanotify's digest of the path could not be re-checked, the file being gone or replaced, and a write the handler cannot see may have come before the read (#18315)"},
+		{"changed, the only digest dropped", map[string][32]byte{},
+			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, changed: map[string]bool{out: true}},
+			2, "fanotify dropped its digest of the path: the file no longer held the bytes it hashed (#18315)"},
+		{"unverified, the only digest dropped", map[string][32]byte{},
+			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, unverified: map[string]bool{out: true}},
+			2, "fanotify dropped its digest of the path: the file it hashed could not be checked at harvest, being removed, replaced or unreadable (#18315)"},
 		{"compile's own read-back", map[string][32]byte{out: built},
 			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, closed: map[string]uint64{out: 5},
 				opens: map[string]map[int][]fanotify.Open{out: {1: {{Seq: 2}}}}},
@@ -82,6 +98,36 @@ func TestAnUnpromotedFanotifyOpenSaysWhyTheMergeDeclinedIt(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// Two processes opened one name: the older open's file was replaced, the
+	// newer open's replacement changed. Each keeps its own cause by FanSeq.
+	{
+		oldOpen := ProcessInfo{ProcessID: 5, UnhashedOpens: []UnhashedOpen{{Path: out, Reason: holds}}}
+		oldOpen.noteOpenOrder(out, openOrder{read: true, fanSeq: 7})
+		newOpen := ProcessInfo{ProcessID: 6, UnhashedOpens: []UnhashedOpen{{Path: out, Reason: holds}}}
+		newOpen.noteOpenOrder(out, openOrder{read: true, fanSeq: 9})
+		procs := []ProcessInfo{oldOpen, newOpen}
+		mergeFanotifyDigests(procs, map[string][32]byte{}, &fanotifyOrder{
+			boundWhy: map[uint32]string{7: "removed", 9: "changed"}, changed: map[string]bool{out: true}})
+		for i, want := range []string{reasonDigestRemoved, reasonDigestChanged} {
+			if r := procs[i].UnhashedOpens[0].Reason; !strings.Contains(r, want) {
+				t.Errorf("pid %d reason %q, want it to carry %q", procs[i].ProcessID, r, want)
+			}
+		}
+	}
+
+	// One process opened both the original and its replacement: both causes stay.
+	{
+		both := ProcessInfo{ProcessID: 7, UnhashedOpens: []UnhashedOpen{{Path: out, Reason: holds}}}
+		both.noteOpenOrder(out, openOrder{read: true, fanSeq: 7})
+		both.noteOpenOrder(out, openOrder{read: true, fanSeq: 9})
+		procs := []ProcessInfo{both}
+		mergeFanotifyDigests(procs, map[string][32]byte{}, &fanotifyOrder{boundWhy: map[uint32]string{7: "removed", 9: "changed"}})
+		r := procs[0].UnhashedOpens[0].Reason
+		if !strings.Contains(r, reasonDigestRemoved) || !strings.Contains(r, reasonDigestChanged) {
+			t.Errorf("same-process reason %q keeps one cause only", r)
+		}
 	}
 
 	// A reason that is not fanotify's is left exactly as it was.
