@@ -1455,6 +1455,30 @@ func TestPtraceSeccompInstallIsJudgedByItsExit(t *testing.T) {
 	}
 }
 
+// A filter the tracee installed can answer a lookup with no stop at all once
+// the tracer's own seccomp filter traps the call: SECCOMP_RET_ERRNO outranks
+// SECCOMP_RET_TRACE, so no handler sees the call to count it. The trace's end
+// counts the filter itself, so coverage.lookups is never signed complete beside it
+// (review, 2026-11-30).
+func TestPtraceAnInstalledFilterIsALossAtTheTracesEnd(t *testing.T) {
+	for name, set := range map[string]func(*ptraceContext){
+		"an installed filter":  func(p *ptraceContext) { p.lookups.seccompOn = true },
+		"an install in flight": func(p *ptraceContext) { p.noteSeccompInstall(7, false) },
+	} {
+		p := &ptraceContext{}
+		set(p)
+		p.finishLookups()
+		if p.lookups.lost == 0 {
+			t.Errorf("%s: no loss counted, and coverage.lookups would be signed complete", name)
+		}
+	}
+	q := &ptraceContext{}
+	q.finishLookups()
+	if q.lookups.lost != 0 {
+		t.Error("a trace with no filter counts a loss")
+	}
+}
+
 // opendir() of an absent directory carries O_DIRECTORY, whose bit O_TMPFILE
 // includes: it is a lookup, not a creation (review, 2026-11-29).
 func TestPtraceOpendirOfAnAbsentDirectoryIsAProbe(t *testing.T) {

@@ -1075,10 +1075,18 @@ func (p *ptraceContext) dropAccum(key dirKey, acc *dirAccum) {
 	p.lookups.lose()
 }
 
-// finishLookups counts every directory read the trace ended in the middle of.
+// finishLookups counts every directory read the trace ended in the middle of, and
+// a filter the tracee installed.
 func (p *ptraceContext) finishLookups() {
 	for key, acc := range p.lookups.accums {
 		p.dropAccum(key, acc)
+	}
+	// A filter the tracee installed may have answered a lookup that no stop
+	// showed: with the tracer's own filter trapping the call, the tracee's
+	// SECCOMP_RET_ERRNO outranks SECCOMP_RET_TRACE and no handler runs to count
+	// it. The filter itself is the loss.
+	if p.seccompLive() {
+		p.lookups.lose()
 	}
 }
 
