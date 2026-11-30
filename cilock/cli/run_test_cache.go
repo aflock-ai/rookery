@@ -83,9 +83,11 @@ func beginTestCache(ro options.RunOptions, args []string) (*testCachePlan, comma
 	if ad, aerr := filepath.Abs(dir); aerr == nil {
 		dir = ad // a relative store compared with an absolute workdir proves nothing
 	}
-	if rd, rerr := filepath.EvalSymlinks(dir); rerr == nil {
-		dir = rd
-	}
+	// The store usually does not exist yet, so EvalSymlinks on it fails. Resolve its
+	// nearest existing ancestor instead: the workdir below is resolved too, and on
+	// macOS /var is a link to /private/var, so comparing an unresolved store with a
+	// resolved workdir read a store inside the checkout as outside it.
+	dir = resolveExistingPrefix(dir)
 	if wd, werr := filepath.Abs(ro.WorkingDir); werr == nil {
 		if rwd, rerr := filepath.EvalSymlinks(wd); rerr == nil {
 			wd = rwd
@@ -96,6 +98,24 @@ func beginTestCache(ro options.RunOptions, args []string) (*testCachePlan, comma
 	}
 	sh := &testcache.Shadow{Store: testcache.Store{Dir: dir}}
 	return &testCachePlan{pending: sh.Begin(spec), dir: dir}, commandrun.WithReadSetRecorder(newTestCacheRecorder()), nil
+}
+
+// resolveExistingPrefix resolves symlinks in the longest existing prefix of the
+// absolute path p and appends the components that do not exist yet. If no
+// prefix resolves, p is returned unchanged.
+func resolveExistingPrefix(p string) string {
+	rest := ""
+	for cur := p; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
 
 func testCacheDir(ro options.RunOptions) (string, error) {

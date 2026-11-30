@@ -16,7 +16,9 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/options"
@@ -73,6 +75,35 @@ func TestTestCacheDirInsideTheWorkdirIsRefused(t *testing.T) {
 	require.Contains(t, err.Error(), "inside the working directory")
 	_, _, err = beginTestCache(options.RunOptions{WorkingDir: wd, StepName: "unit", TestCacheDir: t.TempDir()}, []string{"true"})
 	require.NoError(t, err)
+}
+
+// The macOS failure (/var is a link to /private/var) on every OS: the workdir is
+// reached through a link and the store under it does not exist yet.
+func TestTestCacheDirInsideALinkedWorkdirIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on windows, and the shadow does not run there")
+	}
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "wd")
+	require.NoError(t, os.Symlink(target, link))
+	_, _, err := beginTestCache(options.RunOptions{WorkingDir: link, StepName: "unit", TestCacheDir: filepath.Join(link, ".cache", "tc")}, []string{"true"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "inside the working directory")
+	_, _, err = beginTestCache(options.RunOptions{WorkingDir: target, StepName: "unit", TestCacheDir: filepath.Join(link, "new", "tc")}, []string{"true"})
+	require.ErrorContains(t, err, "inside the working directory", "a store named through a link into the workdir is inside it too")
+}
+
+func TestResolveExistingPrefixKeepsMissingComponents(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on windows")
+	}
+	target := t.TempDir()
+	want, err := filepath.EvalSymlinks(target)
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "l")
+	require.NoError(t, os.Symlink(target, link))
+	require.Equal(t, filepath.Join(want, "a", "b"), resolveExistingPrefix(filepath.Join(link, "a", "b")))
+	require.Equal(t, want, resolveExistingPrefix(link))
 }
 
 func TestTestCacheDirRelativeInsideTheWorkdirIsRefused(t *testing.T) {
