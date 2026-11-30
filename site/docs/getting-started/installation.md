@@ -5,7 +5,7 @@ sidebar_position: 1
 
 # Installation
 
-There are five supported ways to get CI/lock running.
+There are five supported ways to get CI/lock running. Signed APT and DNF repositories (`cilock.dev/apt`, `cilock.dev/rpm`) are built by the release pipeline but are not published yet, so on Debian, Ubuntu, Fedora and RHEL use the install script or a prebuilt binary for now.
 
 ## 1. Homebrew (macOS / Linux)
 
@@ -40,11 +40,11 @@ Binaries are distributed from **[cilock.dev](https://cilock.dev)** — every dow
 |---|---|
 | Linux | amd64, arm64 |
 | macOS (Darwin) | amd64, arm64 |
-| Windows | amd64 (a `.zip` holding `cilock.exe`) |
+| Windows | amd64, arm64 (a `.zip` holding `cilock.exe`) |
 
 The Windows build has no `omnitrail` attestor (it is not supported on Windows) and no `--trace` backend.
 
-Every binary is covered by the signed `build` and `source-git` attestations published beside it. OS code signing differs by platform. Linux binaries also carry a keyless Sigstore signature (`.cosign.bundle`). The macOS binaries are not signed with an Apple Developer ID or notarized, and the Windows binary has no Authenticode signature; [Verify the `cilock` binary](./verify-the-cilock-binary.md#macos-and-windows-binaries-are-not-os-signed) shows how to check them.
+Every binary is covered by the signed `build` and `source-git` attestations published beside it, and by a keyless Sigstore signature (`.cosign.bundle`). Releases before 4.10.0 publish the Sigstore bundle for Linux only. OS-native signing is a separate matter: the macOS binaries are not signed with an Apple Developer ID or notarized, and the Windows binary has no Authenticode signature. [Verify the `cilock` binary](./verify-the-cilock-binary.md#macos-and-windows-binaries-are-not-os-signed) shows how to check them.
 
 :::info Default binary signer set
 The prebuilt `cilock` binary includes **`file`**, **`fulcio`** (keyless) and **`piv`**. That's it for the default release: three signers, for a private key file you own, a keyless ephemeral identity certificate issued by the **TestifySec platform's Fulcio** from your CI's OIDC token, or a key held on a PIV smart card such as a YubiKey. The cloud-broker signers (`kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) and the test-only `debug-signer` are **not** in the default — they're opt-in via [`rookery-builder`](../guides/build-a-custom-cilock.md).
@@ -58,7 +58,9 @@ This is deliberate. The release binary is the one users verify; shipping debug h
 curl -fsSL https://cilock.dev/install.sh | bash
 ```
 
-The script runs on Linux and macOS; on Windows, use the [manual download](#manual-download). It auto-detects your OS/arch, resolves the latest stable version from `cilock.dev/dl/manifest.json`, downloads the matching archive, and verifies its SHA-256 against the manifest's per-file digest (falling back to the published `checksums-sha256.txt`) before installing. Nothing signs the manifest: it arrives over the same TLS connection as the archive, so this is an integrity check, not a provenance check. Knobs:
+The script runs on Linux and macOS; on Windows, use the [manual download](#manual-download). It auto-detects your OS/arch, resolves the latest stable version from `cilock.dev/dl/manifest.json`, downloads the matching archive, and verifies its SHA-256 against the manifest's per-file digest (falling back to the published `checksums-sha256.txt`). Nothing signs the manifest: it arrives over the same TLS connection as the archive, so that check catches a broken download, not a swapped one.
+
+The script then checks the Sigstore signature on the extracted binary with `openssl`, against a trust root pinned inside the script (Rekor's signed entry timestamp, the Fulcio certificate chain, and the release workflow's identity), and confirms that `cilock version` reports the version you asked for. Linux refuses to install without a valid bundle. On macOS a missing bundle can be covered by a Developer ID signature, if the binary carries one. Because the script itself comes from cilock.dev, read it before you pipe it to a shell. It also needs `openssl` on the machine. It links `git-remote-pushgate` next to `cilock` (see the note below). Knobs:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -75,7 +77,7 @@ Each release publishes, under `https://cilock.dev/dl/<version>/`:
 | **Binary** | `cilock-<version>-<os>-<arch>.tar.gz` (Windows: `.zip`) | The compressed binary archive. |
 | **Checksum** | `cilock-<version>-<os>-<arch>.tar.gz.sha256` (Windows: `.zip.sha256`) | Per-archive SHA-256 sidecar (the same digest the release manifest, `/dl/manifest.json`, records; neither is signed). |
 | **Per-platform attestations** | `cilock-<version>-<os>-<arch>.build.att.json` + `.source-git.att.json` | The build and source-git steps' signed DSSE envelopes — the inputs to `cilock verify`. |
-| **OS signing** | `.cosign.bundle` + `.sign.att.json` (Linux), or `.sign.skipped` (macOS, Windows) | Linux: a keyless Sigstore signature over the binary, plus the attested `sign` step that made it. macOS and Windows: a marker saying the binary shipped without OS code signing. |
+| **Signature** | `.cosign.bundle` (all platforms from 4.10.0, Linux only before), `.sign.att.json` (Linux), `.sign.skipped` (macOS, Windows) | A keyless Sigstore signature over the binary, and on Linux the attested `sign` step that made it. On macOS and Windows the `.sign.skipped` marker records that the binary shipped without OS-native code signing (no Developer ID, no Authenticode). |
 | **VSA** | `cilock-<version>-<os>-<arch>.vsa.json` | Verification Summary Attestation — the verify result the release pipeline itself computed. |
 | **Trust roots** | `fulcio-roots.pem` + `tsa-chain.pem` | The platform Fulcio CA and RFC 3161 TSA chains, for fully offline verification. |
 | **Signed policy** | `release-policy.json` (at `https://cilock.dev/policy/`) | The DSSE-signed release policy, anchored to the **TestifySec Platform Root CA** and the release workflow identity. |
@@ -112,8 +114,8 @@ fi && tar xzf "${ARCHIVE}" cilock && chmod +x cilock && ./cilock version
 `pushgate::` push URL, and git runs `git-remote-pushgate` for it. That program is
 cilock under another name: a symbolic link to `cilock` in the same directory.
 Both need CI/lock 4.7.0 or later; 4.6.2 and earlier have neither. From 4.7.0,
-Homebrew, the install script, the `.deb`/`.rpm` packages, the AUR package and the
-Wolfi package create it. After a manual download or a source build, create it
+Homebrew and the install script create it. The `.deb`/`.rpm` packages and the AUR
+package are built to create it too, but neither repository is published. After a manual download or a source build, create it
 yourself next to the `cilock` you put on `PATH`:
 
 ```bash
@@ -182,7 +184,7 @@ steps:
 
 **Dogfood pattern:** CI/lock's own release pipeline attests each platform binary with the `cilock` CLI rather than this Action: `cilock run --step release-build-<os>-<arch> --platform-url <platform> -- go build ...`, signed keyless with the workflow's identity. See [`.github/workflows/release.yml`](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml).
 
-For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), see [`testifysec/dropbox-clone/.github/workflows/cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml). See the [GitHub Action reference](../reference/github-action.md) for the full input list.
+For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), see the [GitHub Actions tutorial](../tutorials/github-actions-pipeline.md). See the [GitHub Action reference](../reference/github-action.md) for the full input list.
 
 ## 4. GitLab CI template
 

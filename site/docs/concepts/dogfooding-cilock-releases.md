@@ -177,8 +177,9 @@ The CI/lock release uses all of these formats simultaneously:
 - **`https://aflock.ai/attestations/inclusion-proof/v0.1`** predicate
   embedding a per-file Merkle inclusion proof against the product tree
   root (offline replay; producer-signed, not a transparency-log receipt)
-- **cosign keyless signatures** on every release asset (Sigstore PKI
-  trust anchor)
+- **a cosign keyless signature** (`.cosign.bundle`) over the `cilock`
+  binary in every archive, every platform from 4.10.0 and Linux only
+  before (Sigstore PKI trust anchor)
 - **RFC 3161 TSA** timestamp on every signature (long-term verifiability
   beyond Fulcio's 10-minute cert)
 
@@ -188,15 +189,20 @@ can verify. The same envelope satisfies all three.
 
 ## How a user verifies the dogfood
 
-Two paths of increasing rigor, for a current release. The exact commands
+Two paths of increasing rigor, for a current release, plus a Sigstore
+signature check on the binary that sits between them. The exact commands
 live in
 [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
 
 1. **30 seconds (Path 1):** check the archive's SHA-256 against its
    published `.sha256` sidecar. This proves integrity, not who built it.
    (There is no signed `install.sh`: `install.sh.sig` and `install.sh.cert`
-   do not exist.)
-2. **Full provenance (Path 2):** download the binary's `build` and
+   do not exist.) The install script runs this check and then the
+   Sigstore check below for you.
+2. **Sigstore check:** `cosign verify-blob` the binary against its
+   `.cosign.bundle` and the release workflow's identity. This proves who
+   signed it, not how it was built.
+3. **Full provenance (Path 2):** download the binary's `build` and
    `source-git` envelopes and the platform-signed release policy, then run
    `cilock verify` with a cilock you already trust, fully offline.
 

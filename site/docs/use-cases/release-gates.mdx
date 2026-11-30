@@ -1,6 +1,6 @@
 ---
 title: Release gates (pass and block)
-description: A Claude Code session verifies a signed CI/lock attestation against a Witness release policy — one build passes the gate, a stricter gate blocks a build that wasn't cut from a tagged ref.
+description: A Claude Code session verifies a signed CI/lock attestation against a signed release policy — one build passes the gate, a stricter gate blocks a build that wasn't cut from a tagged ref.
 sidebar_position: 4
 keywords:
   - release gate
@@ -18,7 +18,7 @@ A **release gate** answers one question before you ship: *does this artifact
 have the evidence my policy requires, signed by a key I trust?* With CI/lock the
 evidence is an in-toto attestation produced during the build (here, a Trivy
 vulnerability scan of curl captured under eBPF tracing and signed), and the gate
-is a [Witness policy](../concepts/policy-verification.md) that `cilock verify`
+is a [signed policy](../concepts/policy-verification.md) that `cilock verify`
 evaluates against a specific artifact subject.
 
 The two recordings below are the same developer, the same signed scan, and two
@@ -34,7 +34,7 @@ Rego rule confirms the source came from the approved upstream
 
 <CastPlayer
   src="/img/release-gate-pass.cast"
-  label="A Claude Code session verifying a curl release against a Witness policy that passes"
+  label="A Claude Code session verifying a curl release against a signed policy that passes"
   autoPlay
 />
 
@@ -58,7 +58,7 @@ human-readable reason and exits `1`. The release is blocked.
 
 <CastPlayer
   src="/img/release-gate-deny.cast"
-  label="A Claude Code session where a stricter Witness policy blocks a curl build that was not cut from a tagged ref"
+  label="A Claude Code session where a stricter signed policy blocks a curl build that was not cut from a tagged ref"
   autoPlay
 />
 

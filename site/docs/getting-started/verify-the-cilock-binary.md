@@ -1,13 +1,13 @@
 ---
 id: verify-the-cilock-binary
 title: Verify the `cilock` binary
-description: Two working verification paths for a downloaded cilock — SHA-256 integrity against the release manifest, and full SLSA provenance verification against the platform-signed release policy using the DSSE envelopes published beside every binary on cilock.dev. macOS and Windows binaries are not OS-signed; Path 2 is how to check them.
+description: How to verify a downloaded cilock. SHA-256 integrity, the keyless Sigstore signature, and full provenance verification against the platform-signed release policy using the DSSE envelopes published beside every binary on cilock.dev. macOS and Windows binaries are not OS-signed; the Sigstore and provenance checks are how to verify them.
 sidebar_position: 2
 ---
 
 # Verify the `cilock` binary
 
-Two verification paths, pick the level of rigor you want. **Path 2 is strictly stronger than Path 1.** Both use only files published on cilock.dev — no GitHub Releases, no platform login.
+Pick the level of rigor you want: a checksum (Path 1), a Sigstore signature check, or full provenance (Path 2). **Path 2 is strictly stronger than Path 1.** They use only files published on cilock.dev, plus public Sigstore for the signature check. No GitHub Releases, no platform login.
 
 ## 🟢 30-second integrity check (Path 1)
 
@@ -37,15 +37,38 @@ fi
 # anything is extracted or run.
 if [ "${#want}" -eq 64 ] && [ "${got}" = "${want}" ]; then echo "${ARCHIVE}: OK"
 else echo "${ARCHIVE}: FAILED sha256 check; do not run it" >&2; false
-fi && tar xzf "${ARCHIVE}" cilock && ./cilock version
+fi && tar xzf "${ARCHIVE}" cilock
 ```
 
-The install script (`curl -fsSL https://cilock.dev/install.sh | bash`) performs the same check automatically, against the SHA-256 recorded for the archive in the release manifest, [`/dl/manifest.json`](https://cilock.dev/dl/manifest.json). Nothing signs the manifest. It arrives over the same TLS connection as the archive, so the installer's check is integrity, like the sidecar's. (The 4.4.0 installer's log line calls the manifest signed. It is not.)
+If integrity is all you want, run `./cilock version` now. Otherwise do the Sigstore check below first, and run the binary only after it passes.
 
-**What this proves:** integrity — the archive was not corrupted or swapped in transit. It does **not** prove who built it; that is Path 2.
+The install script does the same SHA-256 check automatically, against the digest recorded for the archive in the release manifest, [`/dl/manifest.json`](https://cilock.dev/dl/manifest.json). Nothing signs the manifest. It arrives over the same TLS connection as the archive, so this check is integrity, like the sidecar's. (The 4.4.0 installer's log line calls the manifest signed. It is not.) Current installers then also run the Sigstore check below, with `openssl` against a trust root pinned in the script.
 
-:::note A signed installer is a planned fast-follow
-An independent, pre-execution cosign verification of `install.sh` itself is planned but **not published yet** — `install.sh.sig`/`install.sh.cert` do not exist today, so any instructions referencing them will fail. Until they ship, Path 1's trust is TLS to cilock.dev plus the release pipeline's verify-then-upload gate; Path 2 removes even that dependency.
+**What this proves:** integrity. The archive was not corrupted in transit. It does **not** prove who built it; the Sigstore check and Path 2 do.
+
+## Sigstore signature check
+
+Each release signs the `cilock` binary inside every archive with `cosign sign-blob`, keyless, from the release workflow's GitHub identity (`release-fanout.yml` in `testifysec/judge`), and records it in Rekor. The signature ships as `cilock-<version>-<os>-<arch>.cosign.bundle`. From 4.10.0 every platform has one; earlier releases have it for Linux only. This needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and the archive from Path 1. The recipe runs `./cilock version` only after `cosign verify-blob` succeeds.
+
+```bash
+tar xzf "${ARCHIVE}" cilock
+STEM="${ARCHIVE%.tar.gz}"
+curl -fsSLO "${BASE}/${STEM}.cosign.bundle"
+cosign verify-blob \
+  --bundle "${STEM}.cosign.bundle" \
+  --certificate-identity-regexp "^https://github\.com/testifysec/judge/\.github/workflows/release-fanout\.yml@refs/(heads/main|tags/${VERSION})\$" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  cilock && ./cilock version
+```
+
+On Windows the archive is a `.zip` holding `cilock.exe`, and the bundle name drops `.zip` instead of `.tar.gz` (`cilock-<version>-windows-<arch>.cosign.bundle`). Extract `cilock.exe`, then pass it to the same `cosign verify-blob` command in place of `cilock`.
+
+The identity pattern accepts a run at the version's tag or on `main`, because releases are dispatched from `main` with the tag as an input. The install script runs the same verification itself with `openssl`, against a trust root pinned inside the script, so a plain `install.sh` run already covers it.
+
+**What this proves:** the release workflow's GitHub identity signed this binary, and Rekor logged it. It does not check the build against the release policy; Path 2 does.
+
+:::note The installer itself is not signed
+`install.sh.sig` and `install.sh.cert` do not exist, so any instructions referencing them will fail. The script's own trust is TLS to cilock.dev, which is why it is written to be read before you run it. Path 2 removes that dependency.
 :::
 
 ## 🔴 Full provenance verify (Path 2)
@@ -84,7 +107,7 @@ For the fully air-gapped variant of this flow — including verifying with **no 
 
 ## macOS and Windows binaries are not OS-signed
 
-Each Linux binary is published with a `.cosign.bundle`: a keyless signature over the binary from the release workflow's GitHub identity, recorded in the public Sigstore transparency log. (If public Sigstore is unreachable during a release, a Linux binary ships a `.sign.skipped` marker instead.) The macOS and Windows binaries have no equivalent. Each ships a `.sign.skipped` marker instead, a one-line file that begins `unsigned: cilock signing skipped for <os>/<arch>`.
+OS-native signing (an Apple Developer ID with notarization, Windows Authenticode) is switched off in the release workflow: `RELEASE_SIGNED_PUBLISH_ENABLED` defaults to `false` and no OS signing credentials are configured. Each macOS and Windows archive therefore ships a `.sign.skipped` marker, a one-line file that begins `unsigned: cilock signing skipped for <os>/<arch>`. The Sigstore `.cosign.bundle` from the section above is separate, and from 4.10.0 it is published for these platforms too.
 
 On macOS, neither binary is signed with an Apple Developer ID or notarized. The Apple Silicon binary carries only the ad-hoc signature the Go linker adds, and the Intel binary has no signature at all, so Gatekeeper's assessment (`spctl --assess --type execute`) rejects both. On Windows, `cilock.exe` has no Authenticode signature, so Windows cannot tie it to a publisher.
 

@@ -62,7 +62,7 @@ For a full walkthrough of how each layer stops specific real-world attacks, see 
 | Network egress to attacker C2 during a step | With `--trace`, CI/lock records `connect`/`bind`/`sendto` (destination IP, port, TLS SNI) as evidence and policy can fail the build on a bad destination — but it *observes*, it does not block in-flight traffic. | An inline egress proxy (e.g. [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner)) for real-time blocking |
 | Bugs in code being built | CI/lock doesn't inspect what your build does, only what it ran. | SAST, code review, fuzzing |
 | Compromised dependencies *upstream* of your build | Evidence reflects what was used, not whether it was safe. | SBOM scanning, SCA, vendor due diligence |
-| Attacks on developer laptops or prod servers | CI/lock operates in CI/CD only. | Endpoint protection, runtime EDR |
+| Attacks on developer laptops or prod servers | CI/lock attests the steps you run through it. It does not watch or protect the machine between those steps. | Endpoint protection, runtime EDR |
 
 ## Detection vs. real-time prevention
 

@@ -8,7 +8,7 @@ description: Run the checkout, build and push of a Java/Maven web app under CI/l
 
 :::note
 
-Requires CI/lock 4.7.0-rc.2 (release candidate). We will update this guide when 4.7.0 is released.
+Requires CI/lock 4.7.0 or later. The run below used 4.7.0-rc.2, and the install pins on this page name that release candidate. To use 4.7.0 or a later release, change `CILOCK_VERSION` and both checksums together.
 
 :::
 
@@ -35,7 +35,7 @@ Other Jenkins pages:
 
 Every command on this page ran in a Jenkins Pipeline from SCM on 2026-10-17, with CI/lock 4.7.0-rc.2, on a Linux agent with Docker 29 (containerd image store) and a registry with the OCI referrers API. The app was a Maven web app that builds a WAR and an image. Host names, repository names and credential IDs on this page are examples. Lines marked **adapted** differ from the tested text, and the comment says how.
 
-`cilock attach` and `cilock download` are new in 4.7. Use 4.7.0-rc.2 or later.
+`cilock attach` and `cilock download` are new in 4.7. Use 4.7.0 or later.
 
 ## Why a Pipeline from SCM
 

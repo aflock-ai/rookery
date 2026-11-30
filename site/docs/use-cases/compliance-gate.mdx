@@ -64,8 +64,10 @@ stock binary runs every command below the same way.
 ## The rest of the GRC toolbox
 
 The same pattern — wrap a compliance tool, sign the result, gate on a policy, map
-to controls — works across the GRC scanners. They're all rookery plugins you can
-compile into your binary:
+to controls — works across the GRC scanners. Each runs under `cilock run`.
+`oscap`, `inspec`, `kube-bench`, `prowler` and `steampipe` also have a dedicated
+attestor in the default binary; `kubescape` and `testssl` record their report as a
+product (or a `sarif` attestation):
 
 | Tool | Use |
 |------|-----|

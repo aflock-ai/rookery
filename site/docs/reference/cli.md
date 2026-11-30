@@ -201,6 +201,10 @@ The identity is **time-bound**: it stops signing at the lifetime the human confi
 | `--name <label>` | (none) | Pre-fill the principal's display label on the approve page. |
 | `--repo <owner/name>` | (none) | Pre-select a repository scope on the approve page. |
 | `--ttl <duration>` | platform default (8h) | Pre-select the principal's lifetime on the approve page; 15m–168h. |
+| `--tenant <uuid>` | (none) | Refuse an approval into any organization but this tenant. |
+| `--device` | auto | Approve from another device: print a code instead of opening a local browser. On by default over SSH, with `BROWSER=none`, or with no display. |
+| `--device-key <tpm\|secure_enclave>` | (none) | Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM, or on macOS in the Secure Enclave (needs the `cilock-enclave` helper beside `cilock`). `--ttl` may then be up to 8760h. The agent store moves to version 3, which older cilock and jade cannot read, so upgrade every copy on the machine first. |
+| `--workload-token-file <path>` | (none) | Enroll a workload principal whose credential is the projected ServiceAccount token at this absolute path, re-read at every exchange. Device flow; `--tenant` is required; `--ttl` may be up to 8760h. The agent store moves to version 4. |
 
 ```bash
 cilock enroll agent
@@ -376,6 +380,7 @@ Register an OIDC **federated** identity the platform will trust for keyless atte
 | `--tag <t>` | (none) | Categorization tag (repeatable). |
 | `--tenant <id>` | logged-in working tenant | Tenant to register the trust under. |
 | `--dry-run` | `false` | Print what would be created without calling the platform. |
+| `--skip-issuer-check` | `false` | Skip the local check that the issuer hostname resolves (for split-horizon or on-prem DNS). |
 | `--yes, -y` | `false` | Create the credential without asking. **Required when stdin is not a terminal** (CI, a script, a coding agent): without it `cilock trust` refuses there and exits 1, naming the flag. `--dry-run` needs no confirmation. |
 
 ```bash
@@ -459,6 +464,7 @@ machine-readable object when the command finishes.
 | `--ref <ref>` | current branch | Fully qualified `refs/heads/*` or `refs/tags/*` ref. Discovery reads `git symbolic-ref HEAD`, which resolves a branch only, so a checked-out tag — a detached `HEAD` — must pass `--ref` explicitly. |
 | `--commit <sha>` | `HEAD` | Exact lowercase 40-character commit to query. |
 | `--wait` | `false` | Poll until delivery succeeds or reaches a terminal failure. |
+| `--queue` | `false` | For a queued push, also show its queue position, any GitHub throttle and the next attempt time (read-only). |
 | `--timeout <duration>` | `15m` | Maximum time to wait for delivery. |
 | `--json` | `false` | Emit the final status or stable error as JSON. |
 
@@ -671,6 +677,8 @@ By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_err
 | `--archivista-oidc` | (none) | `false` | Use GitHub Actions OIDC for Archivista auth (auto-enabled in GitHub Actions). |
 | `--archivista-audience <aud>` | (none) | Archivista server URL | OIDC audience claim. |
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | TestifySec platform URL; archivista, fulcio, and TSA URLs are derived from it if unset. |
+| `--human` | (none) | `false` | Sign as yourself through the platform's browser login (keyless Fulcio, platform TSA), never with a stored or agent credential. Use it on a machine where an agent is enrolled. The evidence uploads with your `cilock login` session, never the agent's token. Refused with `--offline`, an empty `--platform-url`, or any `-k`/`--signer-*` flag. The `change-approval` and `design-signoff` attestors need it. Also on `cilock sign` and `cilock attest`. |
+| `--human-signer <email>` | (none) | (none) | With `--human`: the email of the person expected to sign, sent to the login as the OIDC `login_hint`. A hint only; the certificate names whoever signs in. Refused without `--human`. |
 | `--countersign` | (none) | `false` | Sign with every configured signer. With a login or CI identity the platform keyless certificate signs and each `--signer-*` key (for example `-k`) adds a countersignature. Each signature gets its own timestamps. Fails before the command runs if fewer than two signers resolve, or if no identity is available for the keyless signature. |
 | `--env-filter-sensitive-vars` | (none) | `false` | Remove sensitive env vars from output rather than obfuscating. |
 | `--env-add-sensitive-key <key>` | (none) | (none) | Add a name or glob (e.g. `*TOKEN*`) to the sensitive env list (repeatable). |
@@ -772,6 +780,7 @@ Wraps an arbitrary file in a DSSE envelope. Used most commonly to sign a policy 
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | Platform whose session is exchanged for a keyless Fulcio certificate. Pass `""` to sign with `--signer-*` only. |
 | `--offline` | (none) | `false` | Same as an empty `--platform-url`, and the same opt-out `run` and `verify` take: no session lookup, no keyless exchange, no platform TSA. Needs a local signer (`-k`, or another `--signer-*` provider this build links: `--signer-piv-*` in the default binary); without one the command says so, naming only the signers the binary links, instead of failing with "no signers found". |
 | `--countersign` | (none) | `false` | Sign with every configured signer, as on `run`. |
+| `--human`, `--human-signer <email>` | (none) | `false` / (none) | Sign through the platform's browser login as yourself, as on [`run`](#cilock-run-cmd). |
 
 ### Why the attestation size limit is 4 MiB
 
@@ -1090,6 +1099,7 @@ cilock attest vex \
 | `--datatype, -t <uri>` | `https://aflock.ai/policy/v0.1` | Policy payload type sent for hydration. |
 | `--file, -f <path>` | (required) | Path to the hand-authored policy source. |
 | `--force` | `false` | Overwrite `--output` if it already exists. |
+| `--hydrate-local` | `false` | Fill the `fulcio-root` and `platform-tsa` sentinels from platform discovery on this machine instead of calling the platform hydration endpoint. No login needed; the output stays UNSIGNED. |
 | `--output, -o <path>` | the source path with a `.hydrated.json` suffix | Where to write the hydrated, UNSIGNED policy. |
 | `--platform-url <url>` | the logged-in platform | TestifySec platform URL. |
 
@@ -1124,7 +1134,7 @@ cilock policy from-bundles build.bundle.json -o policy.json --trust-platform-tsa
 
 ## `cilock policy from-commit <commit-sha>`
 
-> Authors a starter Witness policy from the CI attestations the platform already holds for a commit — no local bundle files needed. It resolves the commit, finds every DSSE whose subjects include it, groups them by witness collection name (one step per collection), populates functionaries from each collection's signers (raw keyid or Fulcio keyless cert with the leaf SAN email pinned), leaves `timestampauthorities[]` empty unless `--trust-platform-tsa` anchors the platform's published TSA root (the evidence's own TSA certificates are never trusted), and wires cross-step provenance edges. Author-only by default (write the policy, then `cilock sign` → [`policy push`](#cilock-policy-push---file---definition---tag) → [`policy bind`](#cilock-policy-bind---definition---product)); pass both `--product` and `--tag` for the one-shot derive → sign → push → bind flow. The Archivista query needs a logged-in session; publication needs `policy:publish`, and the optional Product binding additionally needs legacy `policy:write`.
+> Authors a starter Witness policy from the CI attestations the platform already holds for a commit — no local bundle files needed. It resolves the commit, finds every DSSE whose subjects include it, groups them by witness collection name (one step per collection), populates functionaries from each collection's signers (raw keyid or Fulcio keyless cert with the leaf SAN email pinned), leaves `timestampauthorities[]` empty unless `--trust-platform-tsa` anchors the platform's published TSA root (the evidence's own TSA certificates are never trusted), and wires cross-step provenance edges. Author-only by default (write the policy, then `cilock sign` → [`policy push`](#cilock-policy-push) → [`policy bind`](#cilock-policy-bind)); pass both `--product` and `--tag` for the one-shot derive → sign → push → bind flow. The Archivista query needs a logged-in session; publication needs `policy:publish`, and the optional Product binding additionally needs legacy `policy:write`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1146,30 +1156,7 @@ cilock policy from-commit 1a2b3c4d... -o policy.json
 cilock policy from-commit 1a2b3c4d... --product my-service --tag v1
 ```
 
-## `cilock policy draft --file`
-
-> Turns a hand-authored policy source into a complete, verifiable policy document without you looking up a trust root. You write the part that expresses intent — the steps, the functionaries, the rego — and leave the trust material out; `draft` sends that source to the platform, which fills in the tenant's platform Fulcio roots and timestamp authorities, validates the result, and returns it. `draft` then verifies the returned digest against the bytes it actually received and writes the hydrated document to `--output`. It does **not** sign: the hydrated document is inert until a human signs it, so `draft` never invokes [`cilock sign`](#cilock-sign-file) for you — it prints the exact command to run. Needs a logged-in session with the `policy:validate` scope; if the platform rejects the call for a missing scope, run `cilock login` again to pick it up.
-
-| Flag | Default | Description |
-|---|---|---|
-| `--file, -f <path>` | (required) | Path to the hand-authored policy source. |
-| `--output, -o <path>` | the source path with a `.hydrated.json` suffix | Where to write the hydrated, UNSIGNED policy. |
-| `--force` | `false` | Overwrite `--output` if it already exists. |
-| `--datatype, -t <url>` | `https://aflock.ai/policy/v0.1` | Policy payload type sent for hydration. |
-| `--platform-url <url>` | the logged-in platform | TestifySec platform URL. |
-
-```bash
-# Hydrate a hand-authored policy — writes policy.hydrated.json, UNSIGNED
-cilock policy draft -f policy.json
-
-# Then sign it yourself; cilock never signs a policy for you:
-cilock sign -f policy.hydrated.json -o policy.hydrated.signed.json
-
-# Explicit output, overwriting a previous draft
-cilock policy draft -f policy.json -o hydrated.json --force
-```
-
-## `cilock policy push --file --definition --tag`
+## `cilock policy push`
 
 > Publishes an author-signed Witness policy to the platform. It uploads the signed policy DSSE to the platform's Archivista (the same upload path as `cilock run --enable-archivista`), ensures the named PolicyDefinition exists (creating it if absent), then creates a PolicyRelease that pins the definition to the uploaded policy under `--tag`. The policy file must already be DSSE-signed — produce it with `cilock sign` against the platform's keyless Fulcio. The DSSE upload needs `attestation:upload`; creating the immutable definition and release needs `policy:publish`. That scope cannot bind a Product or assign a Pushgate repository.
 
@@ -1187,7 +1174,7 @@ cilock sign -f policy.json -o policy.signed.json
 cilock policy push --file policy.signed.json --definition supply-chain --tag v1.0.0
 ```
 
-## `cilock policy publish --file --definition --tag`
+## `cilock policy publish`
 
 > `draft` + sign + `push` as a single ceremony, for a policy a **human** signs. It hydrates the hand-authored source against the platform (the same call `cilock policy draft` makes), then starts a sign-in whose approval names that exact hydrated document. A person opens the printed URL, reads what the policy requires, and approves with a passkey; the platform signs those exact bytes **as that person**, never as the caller, and never at a lower assurance level than the session it observed — then creates the PolicyRelease.
 >
@@ -1203,13 +1190,14 @@ cilock policy push --file policy.signed.json --definition supply-chain --tag v1.
 | `--description <str>` | (none) | Description used only when the ceremony creates a new PolicyDefinition. |
 | `--platform-url <url>` | the logged-in platform | TestifySec platform URL. |
 | `--datatype <type>` | `https://aflock.ai/policy/v0.1` | Policy payload type. |
+| `--as-human` | `false` | Run the ceremony with your own `cilock login` even though an agent is enrolled here; you approve a fresh sign-in in your browser first. |
 
 ```bash
 # Publish v1 of judge-gates from a hand-authored source
 cilock policy publish -f deploy/pushgate/judge-gates.policy.json -d judge-gates -t v1
 ```
 
-## `cilock policy bind --definition --product`
+## `cilock policy bind`
 
 > Binds a published policy to a product on the platform. It resolves the named PolicyDefinition and the target product, then creates a PolicyBinding linking them. Pass `--release` (a release id) or `--tag` (resolved to a release under the definition) to pin a specific release. One of them is required: a binding with no release is enforced nowhere, so bind refuses to create one. Creating the binding needs `policy:write`.
 
@@ -1258,7 +1246,7 @@ cilock policy bind pushgate --release 22222222-2222-4222-8222-222222222222 \
   --repo github.com/acme/widget --mode warn --reason "v2 fixes the argv pin"
 ```
 
-## `cilock policy assignments --repo`
+## `cilock policy assignments`
 
 > Reads what Pushgate enforces on one repository, with your own `cilock login`: the generation, each release assigned with its mode (and the definition name and tag, when the platform can tell them), and the built-in presets with theirs. Read-only: it changes nothing, opens no browser and needs no approval. It is the row `cilock policy bind pushgate` waits on. Exit `0` the gate answered; `2` it could not be read (run `cilock login` again if the login predates `pushgate:policy-read`); `64` an inexact `--repo`.
 
@@ -1285,7 +1273,7 @@ cilock policy assignments --repo github.com/acme/widget
 cilock policy releases judge-reviewed-push
 ```
 
-## `cilock policy bindings pushgate --repo`
+## `cilock policy bindings pushgate`
 
 > Lists the platform PolicyBindings that apply to one repository: those scoped to it and the product-wide ones on a product that contains it, with the release each names, the mode the gate judges it in (an unset mode is judged in block), and whether a person activated it. A binding nobody activated is not enforced. Repository assignments made on Pushgate's Gates page are stored by Pushgate and are not readable with a cilock session; confirm those on the page. Not in 4.10.0 or earlier.
 
@@ -1454,6 +1442,10 @@ Writes a Pushgate policy draft skeleton: the enrolled agent functionary, the emp
 | `--attestations-from <step>` | (none) | With `--add-step`: a step whose predicates this step's rules read as `input.steps.<step>` (repeat). |
 | `--fill <step>.<rule>=<json>` | (none) | Fill a rule slot (repeat). |
 | `--force` | `false` | Overwrite an existing file when creating a draft. |
+| `--rule <rule>[=<json>]` | (none) | Add a seeded rule to each new step (repeat); see `cilock policy guide --topic rules`. |
+| `--sbom-format <fmt>` | (none) | For the `sbom` goal: `cyclonedx` or `spdx`. The step's type must match the SBOM the command writes. |
+| `--traced` | `false` | Add the tracing rules (`trace-present`, `trace-network`, `trace-exec`, `trace-writes`, `trace-credential-reads`) to each new step. |
+| `--with-vex` | `false` | For the `vulns` goal: add a `vex` step and require its OpenVEX statements to cover every finding. |
 
 ```bash
 cilock policy template --goal tests --goal secrets --goal quality

@@ -47,6 +47,7 @@ Tools are grouped using the same ontology DevSecOps teams already use, expanded 
 - **Compliance & Benchmark** — OpenSCAP, InSpec
 - **TLS & Cryptographic Compliance** — testssl.sh
 - **Service Mesh & Runtime** — Linkerd, Falco
+- **Build & Packaging** — Zarf
 
 The card grid below shows each supported tool with a one-line description, organized in the same order as the sidebar.
 
@@ -88,12 +89,50 @@ Software Bill of Materials. The `sbom` attestor parses CycloneDX, SPDX or syft J
 
 - [**Syft**](./syft.mdx) — multi-source SBOM generator (containers, directories, archives, OCI layouts). CycloneDX, SPDX or syft-json output.
 
+### DAST — Dynamic Application Security Testing
+
+Scan a running target. Both tools land SARIF 2.1.0, parsed by the `sarif` attestor.
+
+- [**OWASP ZAP**](./zap.mdx) — spider, passive and active scans driven by the automation framework (`zap.sh -cmd -autorun`).
+- [**Nuclei**](./nuclei.mdx) — template-based scanner; `-sarif-export` writes the SARIF file.
+
+### Cloud Security Posture (CSPM)
+
+Query cloud and SaaS APIs for misconfigurations. Each tool has its own attestor, so the predicate keeps fields SARIF would flatten.
+
+- [**Prowler**](./prowler.md) — AWS, GCP, Azure, Kubernetes and Microsoft 365 checks against CIS, NIST, ISO 27001, HIPAA and PCI-DSS (`prowler` attestor).
+- [**Steampipe**](./steampipe.md) — SQL over cloud and SaaS APIs; the JSON query result is parsed by the `steampipe` attestor.
+
+### Compliance & Benchmark
+
+Host baselines against published benchmarks.
+
+- [**OpenSCAP**](./oscap.md) — XCCDF profile evaluation from SCAP Security Guide content (`oscap` attestor).
+- [**Chef InSpec**](./inspec.md) — CIS, dev-sec.io and custom Ruby profiles (`inspec` attestor).
+
+### TLS & Cryptographic Compliance
+
+- [**testssl.sh**](./testssl.mdx) — protocol, cipher and certificate checks. The JSON report is captured as a product; there is no testssl attestor, and the `sarif` attestor rejects it.
+
+### Service Mesh & Runtime
+
+Capture cluster state and runtime events as signed evidence.
+
+- [**Linkerd**](./linkerd.md) — `linkerd check` and `linkerd viz edges` output, so a policy can deny non-mTLS edges (`linkerd-check` attestor).
+- [**Falco**](./falco.md) — runtime-security events from `kubectl logs` (`falco` attestor).
+
+### Build & Packaging
+
+- [**Zarf**](./zarf.mdx) — air-gap package builds (`zarf package create`). Detection-only: no dedicated attestor, the build is captured by the always-on attestors.
+
 ## Categorized by output format
 
 | Output format | Tools | Attestor |
 |---|---|---|
 | **CycloneDX JSON / SPDX JSON / syft-json** | Syft | `sbom` (emits `https://cyclonedx.org/bom`, `https://spdx.dev/Document` or `https://aflock.ai/attestations/sbom/syft-json/v0.1`) |
-| **SARIF 2.1.0** | Trivy, Grype, OSV-Scanner, govulncheck, Semgrep, gosec, Checkov, Hadolint, Kubescape | `sarif` |
+| **SARIF 2.1.0** | Trivy, Grype, OSV-Scanner, govulncheck, Semgrep, gosec, Checkov, Hadolint, Kubescape, CodeQL, OWASP ZAP, Nuclei | `sarif` |
+| **Tool-specific JSON / XML** | Prowler, Steampipe, OpenSCAP, InSpec, Linkerd, Falco | `prowler`, `steampipe`, `oscap`, `inspec`, `linkerd-check`, `falco` |
+| **testssl JSON** | testssl.sh | none (captured as a product only) |
 | **OpenVEX** | (any VEX-emitting tool — `vexctl`, syft-vex, etc.) | `vex` |
 | **BuildKit JSON metadata** | docker buildx | `docker` |
 | **`docker save` tarball** | docker save | `oci` |
@@ -120,7 +159,7 @@ If the tool emits SARIF 2.1.0, CycloneDX, SPDX, or OpenVEX — yes, today, via t
 
 ### Why must the tool be invoked directly by CI/lock?
 
-So `command-run/v0.2` records the tool's real argv, the ptrace spy can trace the tool's syscalls, and `product/v0.3` captures the tool's real output file. A `bash -c "cp tool-output.sarif product.sarif"` shim records `bash` in `command-run`, hides the tool from the spy, and binds an indirect copy as the product — defeating the per-step provenance graph.
+So `command-run/v0.2` records the tool's real argv, the tracer (with `--trace`) can follow the tool's own process tree, and `product/v0.3` captures the tool's real output file. A `bash -c "cp tool-output.sarif product.sarif"` shim records `bash` in `command-run`, hides the tool from the tracer, and binds an indirect copy as the product — defeating the per-step provenance graph.
 
 ### What if the tool exits non-zero on findings?
 
@@ -157,6 +196,16 @@ Yes — every tool page shows the raw CI/lock invocation; the [GitHub Actions](.
     {"@type": "SoftwareApplication", "name": "gosec", "url": "https://cilock.dev/tools/gosec", "applicationCategory": "Static analysis"},
     {"@type": "SoftwareApplication", "name": "Checkov", "url": "https://cilock.dev/tools/checkov", "applicationCategory": "IaC misconfig scanner"},
     {"@type": "SoftwareApplication", "name": "Hadolint", "url": "https://cilock.dev/tools/hadolint", "applicationCategory": "Dockerfile linter"},
-    {"@type": "SoftwareApplication", "name": "Kubescape", "url": "https://cilock.dev/tools/kubescape", "applicationCategory": "Kubernetes posture scanner"}
+    {"@type": "SoftwareApplication", "name": "Kubescape", "url": "https://cilock.dev/tools/kubescape", "applicationCategory": "Kubernetes posture scanner"},
+    {"@type": "SoftwareApplication", "name": "OWASP ZAP", "url": "https://cilock.dev/tools/zap", "applicationCategory": "DAST scanner"},
+    {"@type": "SoftwareApplication", "name": "Nuclei", "url": "https://cilock.dev/tools/nuclei", "applicationCategory": "DAST scanner"},
+    {"@type": "SoftwareApplication", "name": "Prowler", "url": "https://cilock.dev/tools/prowler", "applicationCategory": "Cloud security posture scanner"},
+    {"@type": "SoftwareApplication", "name": "Steampipe", "url": "https://cilock.dev/tools/steampipe", "applicationCategory": "Cloud query engine"},
+    {"@type": "SoftwareApplication", "name": "OpenSCAP", "url": "https://cilock.dev/tools/oscap", "applicationCategory": "Compliance scanner"},
+    {"@type": "SoftwareApplication", "name": "Chef InSpec", "url": "https://cilock.dev/tools/inspec", "applicationCategory": "Compliance scanner"},
+    {"@type": "SoftwareApplication", "name": "testssl.sh", "url": "https://cilock.dev/tools/testssl", "applicationCategory": "TLS scanner"},
+    {"@type": "SoftwareApplication", "name": "Linkerd", "url": "https://cilock.dev/tools/linkerd", "applicationCategory": "Service mesh"},
+    {"@type": "SoftwareApplication", "name": "Falco", "url": "https://cilock.dev/tools/falco", "applicationCategory": "Runtime security"},
+    {"@type": "SoftwareApplication", "name": "Zarf", "url": "https://cilock.dev/tools/zarf", "applicationCategory": "Air-gap packaging"}
   ]
 })}} />

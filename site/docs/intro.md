@@ -80,7 +80,7 @@ deny[msg] {
 
 ### Layer 2: Content detection (catch credential leakage)
 
-If prevention fails (a trusted source is compromised, a human overrides a check), CI/lock's [`secretscan`](./concepts/attestors.md#secretscan-attestor) attestor catches credential patterns in the command output. It runs Gitleaks pattern detection on stdout and **recursively decodes** base64, hex, and URL-encoded content through multiple layers. The default decode depth is **3 layers** (configurable via `--attestor-cred-leak-max-decode-layers`).
+If prevention fails (a trusted source is compromised, a human overrides a check), CI/lock's [`cred-leak`](./concepts/attestors.md#secretscan-attestor) attestor (named `secretscan` before the rename) catches credential patterns in the command output. It runs Gitleaks pattern detection on stdout and **recursively decodes** base64, hex, and URL-encoded content through multiple layers. The default decode depth is **3 layers** (configurable via `--attestor-cred-leak-max-decode-layers`).
 
 ![secretscan: Gitleaks patterns, recursive decode, env-var matching, encoded-secret detection. Each layer catches what the previous one missed](/img/layer2-content-detection.png)
 
@@ -128,7 +128,7 @@ What the supply-chain attacks of 2026 looked like, with and without a pipeline o
 |---|---|
 | A compromised action or package enters the pipeline | Source policy blocks unapproved actions and packages before they run |
 | CI executes blindly with no source or hash verification | SHA and hash pinning are enforced; tag rewrites and package swaps have no effect |
-| Credentials are harvested at runtime (SSH keys, cloud creds, tokens, shell history) | Secretscan catches credential patterns in output, including payloads hidden under layered base64, hex, or URL encoding |
+| Credentials are harvested at runtime (SSH keys, cloud creds, tokens, shell history) | `cred-leak` catches credential patterns in output, including payloads hidden under layered base64, hex, or URL encoding |
 | Covert variants write to files instead of stdout, evading log inspection | Trace + OPA catches the credential-sweep filesystem access pattern |
 | Encrypted bundle exfiltrated to an attacker-controlled domain | Signed attestation creates a tamper-evident record of what ran and what was accessed |
 | No forensic trail of what executed, what was touched, or what was stolen | Policy enforcement blocks the release before any compromised artifact ships |

@@ -5,7 +5,7 @@ sidebar_position: 5
 
 # CI quickstart
 
-The fastest path from a vanilla GitHub Actions workflow to signed evidence. This page shows one copy-pasteable workflow that produces a signed attestation around a single build step, then points to the dropbox-clone reference for the fuller multi-step pattern.
+The fastest path from a vanilla GitHub Actions workflow to signed evidence. This page shows one copy-pasteable workflow that produces a signed attestation around a single build step, then points to a fuller multi-step example.
 
 If you want the local equivalent first (build, sign, write a policy, verify, all on your laptop), see [Getting Started](./first-attestation.md).
 
@@ -130,7 +130,7 @@ The `attestations` input accepts a **space-separated list** (the action splits b
 
 ## Multi-step pipeline
 
-For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), the canonical reference is [`testifysec/dropbox-clone/.github/workflows/cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml). The cilock-action repo also ships [`examples/github/pipeline.yml`](https://github.com/aflock-ai/cilock-action/blob/main/examples/github/pipeline.yml) which demonstrates the build, test, publish, verify shape.
+For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), see the [GitHub Actions tutorial](../tutorials/github-actions-pipeline.md). The cilock-action repo also ships [`examples/github/pipeline.yml`](https://github.com/aflock-ai/cilock-action/blob/main/examples/github/pipeline.yml) which demonstrates the build, test, publish, verify shape.
 
 ## Verifying in a release gate
 

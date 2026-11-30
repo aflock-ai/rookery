@@ -6,7 +6,7 @@ sidebar_position: 2
 
 # GitHub Actions: from build to verified release
 
-This tutorial walks through a full attested CI pipeline using `aflock-ai/cilock-action`, six steps (lint, SAST, test, build, SBOM, docker-build) each producing signed in-toto attestations via OIDC. The pattern below follows TestifySec's reference implementation at [github.com/testifysec/dropbox-clone](https://github.com/testifysec/dropbox-clone).
+This tutorial walks through a full attested CI pipeline using `aflock-ai/cilock-action`, six steps (lint, SAST, test, build, SBOM, docker-build) each producing signed in-toto attestations via OIDC.
 
 ## What you'll build
 
@@ -33,7 +33,7 @@ permissions:
   contents: read
 ```
 
-This is the same minimum set TestifySec uses in [`cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml).
+That is the minimum: `id-token: write` lets the action request the OIDC token it signs with, and `contents: read` lets it check out the code.
 
 ## Step 2: The six-step attested pipeline
 
@@ -156,11 +156,13 @@ jobs:
 
 Every `uses:` is pinned to a full commit SHA, with the release tag in a comment, and each tool is installed at a fixed version. A tag or `@latest` can be moved after you review the workflow; a commit SHA cannot.
 
+The v1.0.4 pin ignores the `product-include-glob` input and records every file in the working tree as a product, and its evidence carries no file list, so `cilock verify -f` and `artifactsFrom` chains cannot pass on it. The globs are kept above because the action's current source applies them. See [what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do), and use the plain CLI for any step whose artifact a policy must check.
+
 ## Why each step uses the attestor mix it does
 
 | Step | Extra attestor | Why |
 |---|---|---|
-| `lint` | `secretscan` | Cheap to run on a no-op command, catches credentials accidentally echoed during real lint output. |
+| `lint` | `secretscan` (`cred-leak` in current CI/lock) | Cheap to run on a no-op command, catches credentials accidentally echoed during real lint output. |
 | `sast` | `sarif` | The output is a SARIF file; the SARIF attestor parses it into structured findings inside the attestation. |
 | `test` | (none) | Test runs primarily need command-run + git + CI context. |
 | `build` | (none) | command-run records the compiler's argv, and `bin/myapp` lands in the product attestation. |
@@ -193,6 +195,6 @@ To make this enforce policy (not just observe), add a separate job that runs `ci
 
 ## Going further
 
-- **Need the raw CLI?** TestifySec's [`test-staging-cilock.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/test-staging-cilock.yaml) shows a similar pipeline using `cilock run` directly instead of the action, useful for understanding what the action does under the hood. **It is a development recipe:** it uploads to a TestifySec staging environment. Read it for the commands; do not copy its destination into a production workflow.
-- **Two-pipeline architecture.** The repo also splits CI (`ci.yaml`, PR-triggered, `contents: read`) from CD (`deploy.yaml`, push-triggered, full AWS credentials via OIDC federation). This is the "two pipelines, two trust boundaries" pattern; CI/lock is the proof that the boundary holds.
+- **Need the raw CLI?** [Your first attestation](../getting-started/first-attestation.md) runs `cilock run` directly, which is what the action wraps.
+- **Two-pipeline architecture.** Split CI (`ci.yaml`, PR-triggered, `contents: read`) from CD (`deploy.yaml`, push-triggered, full AWS credentials via OIDC federation). This is the "two pipelines, two trust boundaries" pattern; CI/lock is the proof that the boundary holds.
 - **Defending against real attacks.** See [Defending against supply-chain attacks](./defending-against-supply-chain-attacks.md) for how the layers above stop the Trivy and LiteLLM compromises.

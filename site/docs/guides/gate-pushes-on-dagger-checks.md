@@ -15,7 +15,7 @@ Every command and output on this page comes from runs on 28 and 29 October 2026 
 ## What you need
 
 - Dagger 1.0 beta and a container runtime it can start its engine in.
-- A CI/lock build that has the `dagger` attestor. CI/lock 4.6.2 does not; the attestor is on the main branch and not yet in a release. Check your binary:
+- A CI/lock build that has the `dagger` attestor. CI/lock 4.6.2 does not; the attestor ships in 4.9.0 and later. Check your binary:
 
   ```bash
   cilock attestors list | grep dagger

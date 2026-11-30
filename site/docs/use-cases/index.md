@@ -25,7 +25,7 @@ in response is not edited.
   blocks the release on high-severity failures. The compliance scanners are
   compiled in with the rookery builder.
 - **[Release gates](./release-gates.mdx)** — verifying a signed attestation
-  against a Witness policy: one build that passes the gate, and one that the
+  against a signed policy: one build that passes the gate, and one that the
   gate blocks.
 - **[Write a policy and prove it](./prove-a-policy.mdx)**: Claude writes a
   policy for a Go test step from `cilock policy guide`, then `cilock policy

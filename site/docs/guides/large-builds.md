@@ -157,8 +157,8 @@ a record with zero calls or a malformed column refuses the whole companion; noth
 quietly. On a cold build of our own `jade` tool, per-call write records were 63.7 MB of an 81.6 MB
 trace, which is why this version exists.
 
-Verifiers read both `command-run-trace/v0.1` and `v0.2` companions. cilock built from source after
-v4.8.0 signs v0.2 and is not yet in a release on cilock.dev; earlier builds that split sign v0.1. A
+Verifiers read both `command-run-trace/v0.1` and `v0.2` companions. cilock 4.9.0 and later sign v0.2;
+4.8.0 and earlier builds that split sign v0.1. A
 verifier that predates the v0.2 reader refuses a v0.2 body instead of evaluating it, so upgrade
 verifiers before producers.
 

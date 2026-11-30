@@ -17,7 +17,7 @@ Prowler is the most popular open-source multi-cloud security posture (CSPM) scan
 
 ## Validated invocation
 
-CI/lock invokes `prowler` **directly** as the wrapped command — no `bash -c "cp …"` shim. The real tool is what CI/lock executes, traces, and records. The validated invocation against AWS:
+CI/lock invokes `prowler` **directly** as the wrapped command — no `bash -c "cp …"` shim. The real tool is what CI/lock executes and records (and, with `--trace`, traces). The validated invocation against AWS:
 
 ```bash
 cilock run --step prowler-scan \
@@ -43,7 +43,7 @@ A single run with `--attestations prowler,environment,git` produces these predic
 | `https://aflock.ai/attestations/environment/v0.1` | host OS, kernel, env vars (sensitive ones obfuscated) |
 | `https://aflock.ai/attestations/git/v0.1` | commit hash, branch, tags, dirty status, parents |
 | `https://aflock.ai/attestations/material/v0.3` | Merkle root over the working directory before prowler runs |
-| `https://aflock.ai/attestations/command-run/v0.2` | literal `["prowler","aws",…]` argv, exit code, ptrace |
+| `https://aflock.ai/attestations/command-run/v0.2` | literal `["prowler","aws",…]` argv and exit code (plus the process tree with `--trace`) |
 | `https://aflock.ai/attestations/product/v0.3` | Merkle root over `output/prowler-iam.json` as a real product file |
 | `https://aflock.ai/attestations/prowler/v0.1` | the parsed Prowler report — account, provider, totalChecks/passCount/failCount, severity rollup, failedChecks list (checkId, severity, resourceArn, statusExtended), report digest |
 
@@ -55,10 +55,10 @@ The `prowler/v0.1` predicate is what distinguishes this flow from a generic `sar
 |---|---|
 | `cilock run ... -- bash -c "cp prowler.json prowler-out.json"` after running prowler outside CI/lock | `cilock run ... -- prowler aws --services iam -M json -o output -F prowler-iam -z` |
 | `command-run.cmd` records `["bash","-c","cp …"]` — CI/lock "ran" cp | `command-run.cmd` records `["prowler","aws",…]` — the literal scanner argv is in the envelope |
-| The ptrace spy traces `cp`, not prowler | The ptrace spy traces prowler's syscalls because CI/lock is its direct parent |
+| With `--trace`, the tracer follows `cp`, not prowler | With `--trace`, the tracer follows prowler's syscalls because CI/lock is its direct parent |
 | Product is a copy of a file prowler wrote elsewhere | Product is the file prowler wrote inside the wrapped step |
 
-The older `28-prowler/` example needed the `cp` because earlier rookery versions couldn't trace a long-running scanner under ptrace reliably; the v0.3 ptrace spy doesn't have that limitation, so direct invocation is the right shape going forward.
+The older `28-prowler/` example used the `cp` shim; direct invocation is the right shape going forward.
 
 ## Validate it locally
 

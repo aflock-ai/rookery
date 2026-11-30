@@ -1,7 +1,7 @@
 ---
 title: Zarf
 description: Run Zarf under cilock so `zarf package create` — the air-gap package build — is captured as a signed run where the package tarball becomes a real v0.3 product and the literal zarf argv is recorded in command-run/v0.2.
-sidebar_position: 33
+sidebar_position: 21
 ---
 
 [Zarf](https://github.com/zarf-dev/zarf) is the air-gap-native package manager for Kubernetes. A `zarf.yaml` declares components — container images, Helm charts, manifests, and local files — and `zarf package create` assembles them into a single self-contained tarball (`zarf-package-<name>-<arch>-<version>.tar.zst`) that can be carried across an air gap and applied to a disconnected cluster with `zarf init` / `zarf package deploy`. Running `zarf package create` under `cilock run` turns that build into signed provenance: cilock records the literal zarf argv as a `command-run/v0.2` attestation, hashes the package tarball into the `product/v0.3` Merkle root, and snapshots `zarf.yaml` plus the component source files into `material/v0.3`.

@@ -266,7 +266,8 @@ When cilock runs inside your build job, the provenance it signs can reach SLSA B
 - **Pin by commit, never by tag.** The verifier requires the certificate's Build Signer URI to name the pinned commit, so a tag pin is refused.
 - **`subjects`** is one `<name>=sha256:<hex>` per line. Your build job outputs it, for example with `echo "subjects=app=sha256:$(sha256sum dist/app | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"`. The build job must also run cilock in the same workflow run: a subject is accepted only if that run's build collection carries it.
 - **Triggers:** the workflow signs only for `push`, `release` and `workflow_dispatch`. Any other event, fork pull requests and `pull_request_target` included, fails the job.
-- **Signer:** the platform's Fulcio and timestamp authority by default (`platform-url`). Set `public-sigstore: true` to use public Sigstore instead.
+- **Inputs:** `subjects` (required), `platform-url` and `public-sigstore` are inputs of the `provenance.yml` workflow, not of the action's `action.yml`. Its output is `provenance-artifact`, the name of the workflow artifact holding `provenance.json`.
+- **Signer:** the platform's Fulcio and timestamp authority by default (`platform-url`, default `https://platform.testifysec.com`). Set `public-sigstore: true` on the `provenance.yml` call (default `false`) to use public Sigstore instead.
 
 Verify with the built-in L3 policy. There is no `-p`:
 

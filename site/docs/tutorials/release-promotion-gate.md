@@ -71,6 +71,8 @@ Write `policy.json` declaring what every promoted release must satisfy. This exa
 }
 ```
 
+The build in step 2 signs through the platform named by `--platform-url`, so `roots` must hold that platform's Fulcio root, not the public Sigstore root (see [platform PKI](../reference/platform-pki.md)). The key name `sigstore-fulcio` is only a label.
+
 The Rego module enforces "must come from main". The `github-action` attestor records the workflow run's `ref` indirectly via the OIDC token claims captured by the sibling `github` attestor — the runnable shape against a CI/lock attestation's predicate looks for the verified JWT claim:
 
 ```rego

@@ -118,7 +118,7 @@ import base64; exec(base64.b64decode(base64.b64decode(
 
 A grep for `AWS_ACCESS_KEY` against the `.pth` file finds nothing. A grep against the first base64 decode also finds nothing, the inner content is *also* base64. The credential patterns only become visible at depth 2.
 
-CI/lock's [`secretscan`](../concepts/attestors.md#secretscan-attestor) attestor recursively decodes through encoded content (default 3 layers, configurable via `--attestor-secretscan-max-decode-layers`) and runs Gitleaks pattern matching at every depth:
+CI/lock's [`cred-leak`](../concepts/attestors.md#secretscan-attestor) attestor (formerly `secretscan`) recursively decodes through encoded content (default 3 layers, configurable via `--attestor-cred-leak-max-decode-layers`) and runs Gitleaks pattern matching at every depth:
 
 ```go
 // rookery/plugins/attestors/secretscan/scanner.go
@@ -151,11 +151,11 @@ Add it to your pipeline with the `cred-leak` attestor (formerly `secretscan`; th
       -- pip install -r requirements.txt
 ```
 
-When TestifySec reproduced the TeamPCP credential harvesting pattern in CI with `secretscan` enabled, the result was 4 findings (`github-pat` and `private-key` at depth 0, plus duplicates at depth 1 from the decoded stealer output) and the build was blocked.
+When TestifySec reproduced the TeamPCP credential harvesting pattern in CI with the attestor enabled (then named `secretscan`), the result was 4 findings (`github-pat` and `private-key` at depth 0, plus duplicates at depth 1 from the decoded stealer output) and the build was blocked.
 
 ## Layer 3: Behavioral detection: catch what the attacker does
 
-The most sophisticated variant of the TeamPCP stealer was designed to be covert: credentials went directly to files, never to stdout. `secretscan` alone would miss it, there's nothing in the command output to match against.
+The most sophisticated variant of the TeamPCP stealer was designed to be covert: credentials went directly to files, never to stdout. `cred-leak` alone would miss it, there's nothing in the command output to match against.
 
 This is what `--trace` is for. When enabled, CI/lock traces the wrapped command via eBPF where available (falling back to ptrace+seccomp otherwise) to record every file each process opens, plus suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`). The credential-harvesting filesystem fingerprint is what you policy against, no need to see the credential content:
 
@@ -205,7 +205,7 @@ Trace adds roughly **36% overhead** on an `npm install` workload (5.1s → 6.9s 
 | Scenario | Without CI/lock | With CI/lock |
 |---|---|---|
 | Compromised action runs | CI executes blindly | Layer 1 policy denies, unpinned/unapproved ref |
-| Encoded credential stealer in stdout | Credentials exfiltrated; no record | Layer 2 `secretscan` recursive decoder catches the payload |
+| Encoded credential stealer in stdout | Credentials exfiltrated; no record | Layer 2 `cred-leak` recursive decoder catches the payload |
 | Covert file-based harvest | Credentials exfiltrated; no record | Layer 3 trace + behavioral OPA catches the filesystem pattern |
 | After the fact | No forensic trail; rotate everything | Signed attestation: which files were accessed by which process |
 
@@ -242,7 +242,7 @@ CI/lock is detection-and-policy, not real-time prevention. Read the [trust model
 - **Detection is post-execution.** Exfiltration during a step has already happened by the time policy runs. CI/lock blocks the *release* of the affected artifact and produces forensic evidence, Layer 1 is what reduces the chance of the malicious step running at all.
 - **Network egress is observed, not blocked.** `--trace` records every connection (destination IP, port, TLS SNI) as evidence and policy can fail the build on a bad destination, but CI/lock doesn't block traffic in flight — an inline egress proxy like [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner) does.
 - **`--trace` runs only on Linux and macOS, and macOS coverage is partial.** On macOS it records execs and the working-directory reads the sandbox permitted, not every file a process opens.
-- **CI/lock operates in CI/CD only:** not on developer laptops or production servers.
+- **CI/lock attests builds, not endpoints.** It does not detect or stop an attack on a developer laptop or a production server; that takes endpoint protection and runtime EDR.
 
 ## Further reading
 

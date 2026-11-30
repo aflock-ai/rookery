@@ -59,10 +59,10 @@ The `oscap/v0.1` predicate's `reportDigestSet.sha256` exactly matches the digest
 | `cilock run ... -- bash -c "cp scan.xml results.xml"`           | `cilock run ... -- oscap xccdf eval --results oscap-results.xml ...`   |
 | `command-run` records `bash -c "cp ..."` — useless              | `command-run` records the real `oscap xccdf eval` argv                 |
 | Product attestor digests a copy of a file written outside CI/lock | Product attestor digests the XCCDF XML `oscap` actually wrote          |
-| Tool execution happens outside CI/lock's syscall view             | `oscap` runs as CI/lock's direct child; the spy traces its syscalls     |
+| Tool execution happens outside CI/lock's process tree             | `oscap` runs as CI/lock's direct child; with `--trace` the tracer follows its syscalls |
 | `oscap` predicate parses a file of unknown provenance            | `oscap` predicate parses the same file CI/lock just hashed into product |
 
-CI/lock invokes `oscap` **directly** — no `bash -c` wrapper, no `cp` of a pre-existing report, no `echo scan-done` placeholder. This page was promoted from the `29-oscap` validated example precisely because earlier internal docs used those antipatterns; the [antipattern sweep](https://github.com/aflock-ai/cilock-docs/pull/27) cleaned the attestor reference page, and this user-facing page inherits the corrected shape. The three guarantees — real argv in `command-run`, ptrace coverage of the scan, product digest matching the parsed report — only hold when CI/lock is the tool's direct parent.
+CI/lock invokes `oscap` **directly** — no `bash -c` wrapper, no `cp` of a pre-existing report, no `echo scan-done` placeholder. This page was promoted from the `29-oscap` validated example precisely because earlier internal docs used those antipatterns; the [antipattern sweep](https://github.com/aflock-ai/cilock-docs/pull/27) cleaned the attestor reference page, and this user-facing page inherits the corrected shape. The three guarantees — real argv in `command-run`, tracer coverage of the scan (only with `--trace`, which this invocation omits), product digest matching the parsed report — only hold when CI/lock is the tool's direct parent.
 
 ## Validate it locally
 

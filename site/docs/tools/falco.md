@@ -29,7 +29,7 @@ FALCO_CLUSTER_NAME=<your-cluster> cilock run --step falco-capture \
             | grep "\"rule\"" > falco-events.jsonl'
 ```
 
-This is the recipe exercised in [`tool-falco-events`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events) — validated against the [`dropbox-clone-dev`](https://github.com/testifysec/dropbox-clone) EKS cluster with a deterministic "Read sensitive file untrusted" rule firing (a test pod `cat`'s `/etc/shadow`).
+This is the recipe exercised in [`tool-falco-events`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events) — validated against an internal EKS test cluster (`dropbox-clone-dev`, since retired) with a deterministic "Read sensitive file untrusted" rule firing (a test pod `cat`'s `/etc/shadow`).
 
 The `sh -c` wrapper is necessary because `kubectl logs` writes to stdout — the shell redirect routes that stream to `falco-events.jsonl` so the `product/v0.3` Merkle tree can hash it. The `command-run/v0.2` predicate records the full `sh -c` argv; this is **not** the cp antipattern (you're not making a copy of a file written outside CI/lock's view, you're routing a streaming-only tool's stdout into a file). The grep filters out Falco's startup banner so only event lines are captured.
 
@@ -72,7 +72,7 @@ The `falco/v0.1` predicate body has this shape:
 | `command-run.cmd` records the `bash -c "... && cp ..."` chain | `command-run.cmd` records the single `sh -c` with the kubectl + redirect; no cp |
 | The product is a copy of a file written outside CI/lock's view | The product is `falco-events.jsonl` as the wrapped shell wrote it during the step |
 
-Three properties matter under the falco attestor: (1) `command-run/v0.2.cmd` records the real `sh -c` argv including the kubectl invocation — not a chained shell with a separate cp. (2) The ptrace spy traces the shell + kubectl child processes because CI/lock is `sh`'s direct parent. (3) `product/v0.3` captures `falco-events.jsonl` as written via the single redirect inside the wrapped step, then the falco attestor parses the same file to produce `falco/v0.1`.
+Three properties matter under the falco attestor: (1) `command-run/v0.2.cmd` records the real `sh -c` argv including the kubectl invocation — not a chained shell with a separate cp. (2) With `--trace` (off in the invocation above), the tracer follows the shell and kubectl child processes because CI/lock is `sh`'s direct parent. (3) `product/v0.3` captures `falco-events.jsonl` as written via the single redirect inside the wrapped step, then the falco attestor parses the same file to produce `falco/v0.1`.
 
 The single `sh -c` wrapper is the same pattern as [hadolint](./hadolint.mdx) and [govulncheck](./govulncheck.mdx) — tools (or in Falco's case, the `kubectl logs` consumer) that write structured output to stdout. The shell-redirect is the one-shot conversion from stdout to a file the product attestor can hash. The `command-run` predicate records the full argv; there's no copy of a file written outside CI/lock's view, so this is **not** the cp antipattern.
 
@@ -122,7 +122,7 @@ jq -r '.payload' attestation.json | base64 -d \
 
 - **Falco install.** The validated example uses the [`falcosecurity/falco`](https://github.com/falcosecurity/charts) Helm chart with `driver.kind=modern-bpf`. JSON output is enabled via `--set json_output=true --set falco.json_output=true --set falco.json_include_output_property=true`. The full install + capture recipe is in [`tool-falco-events/reproduce.sh`](https://github.com/aflock-ai/attestor-compliance-examples/blob/main/tool-falco-events/reproduce.sh).
 - **Why `--tail=500`.** A long-running Falco daemonset's log buffer can be huge. `--tail=500` keeps the capture deterministic for a single release-gate step; for forensic captures, run without `--tail` or stream via `kubectl logs -f` against a separate sidecar.
-- **`FALCO_CLUSTER_NAME` env var.** The attestor reads this single env var to stamp the predicate's `cluster_name` field. Set it in CI so policies can branch on cluster (`dropbox-clone-dev` vs `prod` vs `staging`). If unset, the field is omitted but the attestation still signs.
+- **`FALCO_CLUSTER_NAME` env var.** The attestor reads this single env var to stamp the predicate's `cluster_name` field. Set it in CI so policies can branch on cluster (`dev` vs `staging` vs `prod`). If unset, the field is omitted but the attestation still signs.
 - **Streaming vs windowed capture.** This page documents a windowed capture (`kubectl logs --tail=500`). For continuous streaming, run Falco's JSON output to a file via the [`json_output_file`](https://falco.org/docs/reference/daemon/configuration-options/#outputs) chart option, then `cilock run -- cat /var/log/falco.jsonl > events.jsonl` for the capture step. Either way the attestor parses the same line-delimited JSON.
 - **Real-infra validation.** The captured envelope in [`tool-falco-events/raw/attestation.json`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events/raw) is from a real `dropbox-clone-dev` EKS cluster, not a synthetic fixture. The "Read sensitive file untrusted" rule firing is from a deliberate trigger pod (`kubectl run --image=alpine -- cat /etc/shadow`); the capture has no sensitive data because Falco redacts `output_fields` containing real file contents.
 

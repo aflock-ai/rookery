@@ -58,9 +58,9 @@ The `inspec/v0.1` predicate's `reportDigestSet.sha256` exactly matches the diges
 | `cilock run ... -- bash -c "cp inspec-out.json product.json"`    | `cilock run ... -- inspec exec <profile> --reporter json:...`    |
 | `command-run` records `bash -c "cp ..."` — useless               | `command-run` records the real `inspec exec` argv                |
 | Product attestor digests the `cp` destination                    | Product attestor digests InSpec's actual output file             |
-| Tool execution happens outside the attestation                   | InSpec runs inside CI/lock; spy traces its syscalls and target connections |
+| Tool execution happens outside the attestation                   | InSpec runs as CI/lock's direct child; with `--trace` the tracer follows its syscalls |
 
-CI/lock invokes `inspec exec` **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` (including the profile reference and target backend), and lets the spy attestors observe every file InSpec read and every report it wrote. The `inspec` attestor then picks the JSON file out of the products map, re-hashes it, and parses it.
+CI/lock invokes `inspec exec` **directly** — no `bash -c` wrapper. That preserves the real argv in `command-run` (including the profile reference and target backend), and, when you add `--trace`, lets the tracer observe every file InSpec read and every report it wrote. The `inspec` attestor then picks the JSON file out of the products map, re-hashes it, and parses it.
 
 ## Validate it locally
 

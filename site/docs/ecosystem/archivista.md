@@ -8,7 +8,7 @@ sidebar_position: 2
 [Archivista](https://github.com/in-toto/archivista) is the open-source, **self-hosted** evidence store CI/lock integrates with — a searchable system for keeping signed build evidence instead of burying it in CI logs. You run and operate it yourself.
 
 :::tip Don't want to run a datastore?
-The [TestifySec platform](./testifysec-platform.md) is the managed alternative: it stores the same signed evidence, with nothing to host. It is a paid product; see [pricing](https://testifysec.com/pricing). Reach for self-hosted Archivista when you specifically need to own the datastore (strict data residency, fully air-gapped self-operation, deep customization).
+The [TestifySec platform](./testifysec-platform.md) is the managed alternative: it stores the same signed evidence, with nothing to host, and `--platform-url` points cilock at its Archivista with no further flags. It is a paid product; see [pricing](https://testifysec.com/pricing). Reach for self-hosted Archivista when you specifically need to own the datastore (strict data residency, fully air-gapped self-operation, deep customization).
 :::
 
 ## What Archivista provides

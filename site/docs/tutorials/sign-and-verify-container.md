@@ -78,11 +78,12 @@ After the cilock-attested build, push the image and have cosign sign the manifes
     username: ${{ github.actor }}
     password: ${{ secrets.GITHUB_TOKEN }}
 
-- name: Push image
+- name: Push the attested image
   run: |
-    docker buildx build \
-      -t ghcr.io/${{ github.repository }}:${{ github.sha }} \
-      --push .
+    # Push the tarball the docker-build step attested. Rebuilding with --push
+    # would produce an image the attestation says nothing about.
+    docker load -i image.tar
+    docker push ghcr.io/${{ github.repository }}:${{ github.sha }}
 
 - name: Install cosign
   uses: sigstore/cosign-installer@v3
@@ -102,11 +103,16 @@ The result: one image in GHCR with two parallel pieces of evidence, a cosign sig
 A verifier (release gate, admission controller, or any downstream system) checks both:
 
 ```bash
+# Resolve the tag to a manifest digest once, and use only that digest below.
+# A tag can move between two commands; a digest cannot.
+IMAGE="ghcr.io/example/myapp@$(docker buildx imagetools inspect ghcr.io/example/myapp:abc123 \
+  --format '{{json .Manifest}}' | jq -r '.digest')"
+
 # Authenticity: who signed the image manifest?
 cosign verify \
   --certificate-identity-regexp 'https://github.com/example/myapp/.+' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  ghcr.io/example/myapp:abc123
+  "$IMAGE" || exit 1
 
 # Trustworthiness: what built the image, with what evidence?
 cilock verify \
@@ -129,22 +135,22 @@ Either by itself is a meaningful improvement; together they cover both authentic
 
 ## Subject digest correlation
 
-The trick that makes this work: both cosign and CI/lock end up with digests that identify the same image, just via different paths. Cosign signs the **registry OCI manifest digest** (what `docker buildx imagetools inspect` returns). CI/lock's `oci` attestor reads the tarball and records three subjects: the digest of the in-tar `manifest.json` (Docker-save format), the full `tar` digest, and the image-config digest (which is also `docker images`' "IMAGE ID"). To cross-reference, line up `imageid` from the CI/lock side with the image-config digest reachable from the registry-stored manifest:
+The trick that makes this work: both cosign and CI/lock end up with digests that identify the same image, just via different paths. Cosign signs the **registry OCI manifest digest** (what `docker buildx imagetools inspect` returns). CI/lock's `oci` attestor reads the tarball and records three subjects: the digest of the in-tar `manifest.json` (Docker-save format), the full `tar` digest, and the image-config digest (which is also `docker images`' "IMAGE ID"). To cross-reference, line up `imageid` from the CI/lock side with the image-config digest reachable from the registry-stored manifest. The `oci` attestor records that digest as an `imageid:sha256:<hex>` subject, so the config digest of the pushed image is the subject digest to hand to `cilock verify`:
 
-```rego
-package image.subject_match
-import rego.v1
+```bash
+# Config digest of the image cosign signed, read from the same pinned
+# manifest ($IMAGE from Step 3), never from the tag again.
+CONFIG_DIGEST=$(docker buildx imagetools inspect --raw "$IMAGE" \
+  | jq -r '.config.digest')          # sha256:<hex>
 
-deny contains msg if {
-    not input.image_digest == input.cosign_subject
-    msg := sprintf(
-        "image digest mismatch: cilock has %s, cosign signed %s",
-        [input.image_digest, input.cosign_subject]
-    )
-}
+cilock verify \
+  --policy ./policy-signed.json \
+  --publickey ./policy-pubkey.pem \
+  --attestations "$ATTESTATIONS" \
+  --subjects "$CONFIG_DIGEST"
 ```
 
-(Wire this rule into the `oci` attestation's `regopolicies` block.)
+If the image in the registry is not the one the `docker-build` step produced, no collection carries that subject and `cilock verify` fails with `no collection passed verification` for the step.
 
 ## Patterns to consider
 

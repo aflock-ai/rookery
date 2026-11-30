@@ -5,11 +5,11 @@ sidebar_position: 4
 
 # Attestor catalog
 
-Every attestor compiled into the **default `cilock` binary** (verified against the released `cilock`'s `cilock attestors list` output), with its predicate type URL, lifecycle phase, and a one-line summary. Per-attestor JSON schemas live upstream in the witness docs (linked in the table); CI/lock and witness use compatible schemas, with CI/lock attestation types namespaced under `https://aflock.ai/attestations/<name>/<version>` (most are `v0.1`; `command-run` is `v0.2`, `product` and `material` are `v0.3`) and witness types under `https://witness.dev/attestations/<name>/v0.1`. CI/lock accepts both via legacy aliases. Several attestors emit upstream-typed predicates (SLSA, OpenVEX, in-toto link, SLSA VSA) instead of an aflock-namespaced one; those exact types are shown in the table.
+Every attestor compiled into the **default `cilock` binary** (verified against the released `cilock`'s `cilock attestors list` output), with its predicate type URL, lifecycle phase, and a one-line summary. Per-attestor JSON schemas live upstream in the witness docs (linked in the table); CI/lock and witness use compatible schemas, with CI/lock attestation types namespaced under `https://aflock.ai/attestations/<name>/<version>` (most are `v0.1`; `command-run` is `v0.2`, `product` and `material` are `v0.3`; `change-approval`, `design-signoff`, `compliance-evidence` and `platform` use the `https://testifysec.com/attestations/` namespace) and witness types under `https://witness.dev/attestations/<name>/v0.1`. CI/lock accepts both via legacy aliases. Several attestors emit upstream-typed predicates (SLSA, OpenVEX, in-toto link, SLSA VSA) instead of an aflock-namespaced one; those exact types are shown in the table.
 
 > Source of truth: [`rookery/cilock/cmd/cilock/main.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/cmd/cilock/main.go) for the registered set; per-attestor source in [`rookery/plugins/attestors/<name>/`](https://github.com/aflock-ai/rookery/tree/main/plugins/attestors).
 
-The current Linux and macOS binary registers **70 attestors**: 3 always run, 3 are on by default, 6 are verify-only decoders (`material-v0.1`, `product-v0.1`, `product-v0.2`, `command-run-v0.1`, `command-run-v0.3`, `cred-leak-v0.1`), and the rest are opt-in. The AWS attestors (`aws`, `aws-codebuild`, `aws-config`) are not in it; they need a build with `-tags aws_attestors`. The Windows binary has no `omnitrail`. The table below documents the most commonly used ones; run `cilock attestors list` for the authoritative, complete set for your exact binary.
+The current Linux and macOS binary registers **more than 70 attestors**: 3 always run, 3 are on by default, 6 are verify-only decoders (`material-v0.1`, `product-v0.1`, `product-v0.2`, `command-run-v0.1`, `command-run-v0.3`, `cred-leak-v0.1`), and the rest are opt-in. The AWS attestors (`aws`, `aws-codebuild`, `aws-config`) are not in it; they need a build with `-tags aws_attestors`. The Windows binary has no `omnitrail`. The tables below document the most commonly used ones, and every attestor has its own page under [Attestors](../attestors/index.md); run `cilock attestors list` for the authoritative, complete set for your exact binary.
 
 ## Inspecting your binary
 
@@ -40,6 +40,7 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 | `link` | `https://in-toto.io/attestation/link/v0.3` | postproduct | in-toto link statement format (legacy in-toto compat) | [witness/link.md](https://github.com/in-toto/witness/blob/main/docs/attestors/link.md) |
 | `lockfiles` | `https://aflock.ai/attestations/lockfiles/v0.1` | prematerial | Hashes of detected lockfiles for package-manager integrity | [witness/lockfiles.md](https://github.com/in-toto/witness/blob/main/docs/attestors/lockfiles.md) |
 | `go-build` | `https://aflock.ai/attestations/go-build/v0.1` | postproduct | Build provenance Go embeds in compiled binaries (`runtime/debug.BuildInfo`: module path, dependency versions, VCS commit, build settings), read from the step's product binaries. | (cilock-native; see [go-build](../attestors/go-build.mdx)) |
+| `git-changes` | `https://aflock.ai/attestations/git-changes/v0.1` | prematerial | Changed paths of a commit as a proof a verifier recomputes from the pushed trees. Requested by name; never auto-detected. | (cilock-native; see [git-changes](../attestors/git-changes.md)) |
 
 ## CI platform identity
 
@@ -82,6 +83,14 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 | `system-packages` | `https://aflock.ai/attestations/system-packages/v0.1` | prematerial | OS package inventory (deb/rpm/apk) | [witness/system-packages.md](https://github.com/in-toto/witness/blob/main/docs/attestors/system-packages.md) |
 | `policyverify` | `https://slsa.dev/verification_summary/v1` | verify | Records a SLSA Verification Summary Attestation (VSA) for the verify result. **Verify-type attestor:** runs only inside `cilock verify`; cannot be combined with run-type attestors in `cilock run`. | (cilock-native; see [verify-in-a-release-gate](../guides/verify-in-a-release-gate.md)) |
 | `maven` | `https://aflock.ai/attestations/maven/v0.1` | prematerial | Maven build context (POM path defaults to `pom.xml`) and dependency declarations | [witness/maven.md](https://github.com/in-toto/witness/blob/main/docs/attestors/maven.md) |
+
+## Human sign-off and change evidence
+
+| Name | Predicate type | Lifecycle | What it captures | Upstream schema |
+|---|---|---|---|---|
+| `change-approval` | `https://testifysec.com/attestations/change-approval/v0.1` | prematerial | One person's approval of one exact `base..head` change and policy release. Signs only through `--human`. | (cilock-native; see [change-approval](../attestors/change-approval.md)) |
+| `design-signoff` | `https://testifysec.com/attestations/design-signoff/v0.1` | prematerial | One person's sign-off on a design document at a commit, with the 21 CFR 11.50 fields. Signs only through `--human`. | (cilock-native; see [design-signoff](../attestors/design-signoff.md)) |
+| `fleet-change` | `https://aflock.ai/attestations/fleet-change/v0.1` | postproduct | The record of one root change `jade fleet` made on one host: plan, steps, redacted output. | (cilock-native; see [fleet-change](../attestors/fleet-change.md)) |
 
 ## Always-run and default sets
 

@@ -11,7 +11,7 @@ sidebar_position: 4
 - **Storage + sharing** — attestations upload to the platform's Archivista, so policy verification, dashboards, and teammates can find them by the artifact's digest.
 - **CI trust** — let a GitHub/GitLab pipeline upload keylessly, without a long-lived secret.
 
-The one thing to understand: **signing needs no login, but _uploading_ does.** The platform derives Fulcio (signing), TSA (timestamping), and Archivista (storage) from a single `--platform-url` — but storing an attestation has to bind it to *your* tenant and product, and that binding is what a session carries.
+The one thing to understand: **signing needs no login, but _uploading_ does.** The platform derives Fulcio (signing), TSA (timestamping), and Archivista (storage) from a single `--platform-url`, using its discovery document at `/.well-known/judge-configuration` (which also carries the trust bundle `cilock verify` anchors on) — but storing an attestation has to bind it to *your* tenant and product, and that binding is what a session carries.
 
 ## 0. Start where the first page ended
 

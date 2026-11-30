@@ -55,7 +55,7 @@ The `steampipe/v0.1` predicate's `results[].resultHash` matches the SHA-256 of t
 | `cilock run ... -- bash -c "cp /tmp/steampipe.json out.json"`     | `cilock run ... -- sh -c 'steampipe query ... > steampipe.json'`   |
 | `command-run` records `bash -c "cp ..."` — useless                | `command-run` records the real `steampipe query` argv inside `sh -c` |
 | Product attestor digests the `cp` destination                     | Product attestor digests Steampipe's actual stdout-redirect target |
-| Tool execution happens outside the attestation                    | Steampipe runs as CI/lock's grandchild via `sh -c`; spy still traces |
+| Tool execution happens outside the attestation                    | Steampipe runs under `sh -c` as CI/lock's grandchild; with `--trace` the tracer follows the whole tree |
 
 Steampipe writes its query results to **stdout**, not to a file the binary owns. That's an upstream limitation — `--output json` controls the format but there's no `--output-file` option. A single `sh -c '... > out.json'` is the minimum-glue redirect that gets the bytes into a file the `product/v0.3` Merkle tree can hash. `command-run/v0.2` records the full `["sh", "-c", "steampipe query --output json ... > steampipe.json"]` argv, so the recipe is auditable end-to-end — no shell logic, no string concatenation, no `cp` laundering.
 

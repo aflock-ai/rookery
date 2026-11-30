@@ -49,7 +49,7 @@ The recording is the script — here's what each step proves.
    [build provenance](../attestors/slsa.mdx) linking inputs to the output, signed.
 3. **Scan the source.** `cilock run --step scan --trace -- trivy fs …` wraps a
    [Trivy](../tools/trivy.mdx) vulnerability scan, also under eBPF.
-4. **Read the policy.** The signed Witness policy is shown on screen — its
+4. **Read the policy.** The signed policy is shown on screen — its
    `approved-internal-fork` Rego rule requires the build's git remote to be the
    approved fork, never PyPI.
 5. **Verify the chain.** `cilock verify` checks the `source`, `build`, and `scan`

@@ -6,9 +6,6 @@ sidebar_position: 5
 # Capturing SBOM and SARIF as signed evidence
 
 This tutorial wires two of the highest-value security attestors (`sbom` and `sarif`) into your CI pipeline. The goal isn't just to *generate* SBOMs and security findings, it's to make their existence **provable**, so a release-gate policy can enforce "this artifact must have a signed SBOM and SARIF attached, or it doesn't ship."
-
-The patterns below follow TestifySec's reference implementation at [github.com/testifysec/dropbox-clone](https://github.com/testifysec/dropbox-clone).
-
 ## What each attestor does
 
 | Attestor | What it captures | When to enable it |

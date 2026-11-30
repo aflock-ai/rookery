@@ -43,7 +43,7 @@ If you're coming from witness, the mental model, attestors, collections, functio
 
 ## Where does the TestifySec platform fit?
 
-The TestifySec platform is a larger compliance and evidence product. CI/lock is one of the **evidence-producing clients** that can feed it. You can use CI/lock without the platform, but if you need workflow, dashboards, and reporting on top of attestations, the platform is the path. See [ecosystem → TestifySec Platform](./ecosystem/testifysec-platform.md).
+The TestifySec platform is a larger compliance and evidence product. CI/lock is one of the **evidence-producing clients** that can feed it, and connecting is one flag: pass `--platform-url` and cilock derives the platform's Fulcio (keyless signing), timestamp authority and Archivista from it. You can use CI/lock without the platform, but if you need workflow, dashboards, and reporting on top of attestations, the platform is the path. See [Connect to the platform](./getting-started/connect-to-the-platform.md). See [ecosystem → TestifySec Platform](./ecosystem/testifysec-platform.md).
 
 ## Can I use CI/lock without Archivista?
 

@@ -217,7 +217,7 @@ To read the VSA on an image:
 mkdir -p vsa-dl && cilock download "$STABLE_IMAGE@$DIGEST" --predicate-type https://slsa.dev/verification_summary/v1 --outdir vsa-dl
 ```
 
-[`cilock kyverno explain`](../reference/cli.md#cilock-kyverno-explain), not in a release yet, says which of these causes applies to an image.
+[`cilock kyverno explain`](../reference/cli.md#cilock-kyverno-explain) says which of these causes applies to an image.
 
 ## Next
 

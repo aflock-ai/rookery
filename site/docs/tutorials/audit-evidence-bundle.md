@@ -9,13 +9,13 @@ An auditor asks: *"Show me proof that release v1.4.2 was built from main, ran th
 
 The answer should not be "let me forward you some Slack screenshots." It should be a single signed archive: every CI/lock attestation produced by the release pipeline, plus the policy that gated promotion, plus the verification report, plus a manifest telling the auditor which file answers which question. This tutorial walks through producing exactly that.
 
-Everything below composes primitives already exercised in [the supply-chain defense tutorial](./defending-against-supply-chain-attacks.md), [the five-step GitHub Actions pipeline](./github-actions-pipeline.md), [the container signing tutorial](./sign-and-verify-container.md), and [the release promotion gate](./release-promotion-gate.md). No new CI/lock features. Just careful packaging.
+Everything below composes primitives already exercised in [the supply-chain defense tutorial](./defending-against-supply-chain-attacks.md), [the six-step GitHub Actions pipeline](./github-actions-pipeline.md), [the container signing tutorial](./sign-and-verify-container.md), and [the release promotion gate](./release-promotion-gate.md). No new CI/lock features. Just careful packaging.
 
 ## What goes in the bundle
 
 | Section | What's in it | Comes from |
 |---|---|---|
-| `pipeline/` | The 5 per-step DSSE envelopes plus their products (SARIF, SBOM, binary) | The [5-step pipeline run](./github-actions-pipeline.md) |
+| `pipeline/` | The six per-step DSSE envelopes plus their products (SARIF, SBOM, binary) | The [six-step pipeline run](./github-actions-pipeline.md) |
 | `container/` | The docker-build attestation (with `docker`, `oci`, `sbom` predicates), the OCI tarball, the image SBOM | The [container signing run](./sign-and-verify-container.md) |
 | `gate/` | The build attestation that was the input to `cilock verify`, plus its companion public key | The [release-promotion-gate run](./release-promotion-gate.md) |
 | `policy/` | The signed policy + the public key needed to verify the policy itself | Whatever you used at promotion time |
@@ -178,7 +178,7 @@ Two checks: the bundle's contents match what the notary attestation recorded (`s
 | Is the image in production the one that was built? | `container/build.attestation.json` `oci` predicate's `imageid` cross-checks the registry manifest's `.config.digest`; see [tutorial 4](./sign-and-verify-container.md) | `oci` |
 | Was the cosign signature valid? | `container/cosign-verify.txt` (output of `cosign verify`) | (cosign) |
 | Did policy gate the promotion? | `verify-report.txt` containing `Verification succeeded / Evidence: Step: build` | (`cilock` verify output) |
-| Was any secret leaked through stdout? | Each step's `secretscan` predicate (if enabled); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `secretscan` |
+| Was any secret leaked through stdout? | Each step's `cred-leak` predicate (if enabled; named `secretscan` before the rename); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `cred-leak` |
 | Did anything covertly read credentials from disk? | Each step's `command-run` v0.2 predicate: `processes[].openedFiles` entries index `paths[]` and `digests[]` (if `--trace` was on; Linux records opened files, macOS records working-directory reads as `syscalls`); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `command-run` |
 | Has the evidence been edited since release? | `audit-bundle.attestation.json` material inventory digests vs. `sha256sum` of bundle contents | `material` |
 
