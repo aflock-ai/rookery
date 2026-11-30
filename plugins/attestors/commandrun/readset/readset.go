@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // Trust classes. A policy that judges security evidence requires TrustSecurity.
@@ -63,6 +64,26 @@ var ErrUnavailable = errors.New("readset: recorder unavailable")
 type Probe struct {
 	Path    string `json:"path"`
 	Syscall string `json:"syscall"`
+	// Result is what the kernel answered: "ok" or an errno name ("ENOENT").
+	// Empty from a recorder that sees only the entry (seccomp-notify).
+	Result string `json:"result,omitempty"`
+	// Target is a successful readlink's digest of the bytes it returned.
+	Target string `json:"target,omitempty"`
+	// Mode is an access probe's requested mode (0 is F_OK, then R_OK 4, W_OK 2,
+	// X_OK 1). F_OK and X_OK of one name are different questions. Only the trace
+	// projection records it: the seccomp-notify recorder (Recorder
+	// "seccomp-notify") does not read the mode argument, so its access probes
+	// carry 0 and say nothing about which question was asked; that recorder is
+	// cache-key grade and says so in Trust.
+	Mode uint8 `json:"mode,omitempty"`
+}
+
+// ListingDigest binds a listed directory to what the command received:
+// sha256 over the names and types getdents returned (commandrun lookups.go).
+// Only the trace projection fills it; seccomp-notify lists paths alone.
+type ListingDigest struct {
+	Path   string `json:"path"`
+	Digest string `json:"digest"`
 }
 
 // Gap is one thing the recorder knows it did not see, with how often.
@@ -79,8 +100,18 @@ type ReadSet struct {
 	Writes   []string `json:"writes"`
 	Probes   []Probe  `json:"probes"`
 	Listings []string `json:"listings"`
-	Execs    []string `json:"execs"`
-	Gaps     []Gap    `json:"gaps"`
+	// ListingDigests is one entry per directory the tracer saw read to its
+	// end, from the buffers the process received. Absent from a recorder that
+	// records no digest.
+	ListingDigests []ListingDigest `json:"listingDigests,omitempty"`
+	Execs          []string        `json:"execs"`
+	Gaps           []Gap           `json:"gaps"`
+	// InheritedSeccomp: the traced command began under a seccomp filter, so a
+	// probe in this set may be the filter's answer (EPERM for statx) and not the
+	// filesystem's. A reader that needs the filesystem's must not credit a probe
+	// from a set that carries it; a cache key may, as a filter answers from the
+	// call and never from the filesystem.
+	InheritedSeccomp bool `json:"inheritedSeccomp,omitempty"`
 }
 
 // Complete is readSetComplete: no gap other than the standing not-security-grade
@@ -115,6 +146,13 @@ type Observation struct {
 	Syscall string
 	Path    string
 	Write   bool
+	// Result is a probe's outcome and Digest a listing's, when the recorder has them.
+	Result string
+	Digest string
+	// Target is a successful readlink's digest of the bytes it returned.
+	Target string
+	// Mode is an access probe's requested mode.
+	Mode uint8
 }
 
 // Build sorts observations into a ReadSet of the given trust class. Cache-key
@@ -138,9 +176,12 @@ func Build(recorder, trust string, obs []Observation, gaps map[string]int) ReadS
 				rs.Reads = append(rs.Reads, o.Path)
 			}
 		case "stat", "access", "readlink", "xattr", "chdir":
-			rs.Probes = append(rs.Probes, Probe{Path: o.Path, Syscall: o.Syscall})
+			rs.Probes = append(rs.Probes, Probe{Path: o.Path, Syscall: o.Syscall, Result: o.Result, Target: o.Target, Mode: o.Mode})
 		case "list":
 			rs.Listings = append(rs.Listings, o.Path)
+			if o.Digest != "" {
+				rs.ListingDigests = append(rs.ListingDigests, ListingDigest{Path: o.Path, Digest: o.Digest})
+			}
 		case "exec":
 			rs.Execs = append(rs.Execs, o.Path)
 		default:
@@ -158,14 +199,28 @@ func Build(recorder, trust string, obs []Observation, gaps map[string]int) ReadS
 			}
 			return 1
 		}
-		if a.Syscall < b.Syscall {
-			return -1
-		} else if a.Syscall > b.Syscall {
+		if a.Syscall != b.Syscall {
+			if a.Syscall < b.Syscall {
+				return -1
+			}
 			return 1
 		}
-		return 0
+		if a.Result != b.Result {
+			return strings.Compare(a.Result, b.Result)
+		}
+		if a.Target != b.Target {
+			return strings.Compare(a.Target, b.Target)
+		}
+		return int(a.Mode) - int(b.Mode)
 	})
 	rs.Probes = slices.Compact(rs.Probes)
+	slices.SortFunc(rs.ListingDigests, func(a, b ListingDigest) int {
+		if a.Path != b.Path {
+			return strings.Compare(a.Path, b.Path)
+		}
+		return strings.Compare(a.Digest, b.Digest)
+	})
+	rs.ListingDigests = slices.Compact(rs.ListingDigests)
 	rs.Gaps = []Gap{}
 	for k, n := range all {
 		rs.Gaps = append(rs.Gaps, Gap{Kind: k, Count: n})

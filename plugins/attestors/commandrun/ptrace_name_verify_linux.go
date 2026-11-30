@@ -307,6 +307,7 @@ func (p *ptraceContext) noteFDMutation(tid int, r fdRange) {
 			p.pendingOpens[other] = po
 		}
 	}
+	p.noteDirReadChurn(tid, r)
 }
 
 // fdMutationsInFlight is, for an open entering in tid, the descriptor

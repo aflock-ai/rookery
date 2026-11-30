@@ -295,6 +295,10 @@ type ptraceContext struct {
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
+
+	// lookups is the state of the stat, access, readlink and getdents
+	// handlers (ptrace_lookups_linux.go).
+	lookups lookupState
 	// pendingWrites holds, per task, the write-family call it entered and
 	// has not left: its descriptor, the file the descriptor named at entry
 	// and the descriptor mutations that could replace it (keepFDWrite).
@@ -786,6 +790,9 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	// And every process_vm_readv or writev no exit stop resolved.
 	pctx.drainVMAccessInFlight()
 	pctx.flushHashFailedReads()
+	pctx.finishLookups()
+	r.ptraceLookupsLost, r.ptraceLookupsObserved = pctx.lookups.lost, lookupSyscallsSupported
+	r.ptraceLookupsInheritedSeccomp = pctx.lookups.inheritedSeccomp
 	r.ptraceFilesReceived = pctx.filesReceived
 	r.ptraceMemoryCrossProcess = pctx.memoryCrossProcess
 	r.ptraceClonesUntraced = pctx.clonesUntraced
@@ -946,6 +953,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 					child := int(msg) //nolint:gosec // G115: a tid fits in int
 					p.markSeen(child)
 					p.noteThreadGroup(child)
+					p.noteForkSharing(pid, child, status.TrapCause())
 				}
 			}
 		}
@@ -1264,6 +1272,7 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 		// resume whoever holds the tid now.
 		p.unpark(pid)
 	}
+	p.noteExecLookups(pid)
 	p.noteExecStop(pid)
 	p.recordExec(pid, program)
 }
@@ -1422,6 +1431,13 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 			p.syscallExitRecords = make(map[int]bool)
 		}
 		p.syscallExitRecords[pid] = exitRecords(regs)
+		if !nativeSyscallABI(regs) {
+			// A call through another ABI is numbered by another table: the
+			// handlers below read it as an amd64 (or AArch64) call, and a lookup
+			// in it reaches the wrong handler or none. The task's lookups are
+			// unrecorded, and the trace says so (ptrace_lookups_linux.go).
+			p.lookups.loseCompat(pid)
+		}
 		if err := p.handleSyscall(pid, regs); err != nil {
 			// The arguments could not be read: the call will run
 			// unrecorded. Counted here, not held: the thread is not dying.
@@ -1599,16 +1615,30 @@ func exitRecords(regs unix.PtraceRegs) bool {
 	switch getSyscallId(regs) {
 	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT,
 		unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT, sysMkdir, unix.SYS_MKDIRAT,
-		unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE,
+		unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE, unix.SYS_DUP, unix.SYS_FCNTL, unix.SYS_SECCOMP, unix.SYS_PRCTL,
 		unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
 		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE,
 		sysMmap, unix.SYS_CLONE, unix.SYS_CLONE3,
 		unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
 		unix.SYS_RECVMSG, unix.SYS_RECVMMSG, unix.SYS_PIDFD_GETFD, sysSocketcall,
-		unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV:
+		unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV,
+		sysStat, sysLstat, sysAccess, sysReadlink, sysNewfstatat, sysStatx, sysFaccessat, sysFaccessat2, sysReadlinkat,
+		sysGetdents, sysGetdents64, unix.SYS_EXECVE, unix.SYS_EXECVEAT:
 		return true
 	}
 	return false
+}
+
+// fdMutationTookEffect reports whether a dup2, dup3, close or close_range
+// that returned ret released or replaced the descriptors it named. close
+// frees the descriptor before it reports a deferred write error (EIO, EDQUOT,
+// ENOSPC, EINTR), so every result but EBADF is a release; the others change
+// nothing when they fail.
+func fdMutationTookEffect(isClose bool, ret int64) bool {
+	if isClose {
+		return ret != -int64(unix.EBADF)
+	}
+	return ret >= 0
 }
 
 func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
@@ -1621,17 +1651,35 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT, sysMkdir, unix.SYS_MKDIRAT:
 		p.handlePathOpExit(pid, regs)
 	case unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE:
+		if r, ok := p.fdMutations[pid]; ok && fdMutationTookEffect(getSyscallId(regs) == unix.SYS_CLOSE, getSyscallReturn(regs)) {
+			// The descriptors are closed or replaced now, not when the call was
+			// entered: a failed dup2(-1, fd) leaves fd and its scan as they were,
+			// and a close that reports EIO has still released its descriptor.
+			p.forgetDirReads(pid, r)
+		}
 		delete(p.fdMutations, pid)
 		delete(p.fdMutationsResumed, pid)
+		p.noteDupExit(pid, getSyscallReturn(regs))
+	case unix.SYS_DUP, unix.SYS_FCNTL:
+		p.noteDupExit(pid, getSyscallReturn(regs))
+	case unix.SYS_SECCOMP, unix.SYS_PRCTL:
+		p.noteSeccompInstallExit(pid, getSyscallReturn(regs))
 	case unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
 		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE:
 		p.handleWriteExit(pid, regs)
 	case sysMmap:
 		p.handleMapExit(pid, regs)
 	case unix.SYS_CLONE, unix.SYS_CLONE3:
+		p.dropCloneFlags(pid)
 		p.noteCloneExit(pid, regs)
 	case unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV:
 		p.vmAccessExit(pid, getSyscallReturn(regs))
+	case sysStat, sysLstat, sysAccess, sysReadlink, sysNewfstatat, sysStatx, sysFaccessat, sysFaccessat2, sysReadlinkat:
+		p.handleProbeExit(pid, regs)
+	case sysGetdents, sysGetdents64:
+		p.handleDirReadExit(pid, regs)
+	case unix.SYS_EXECVE, unix.SYS_EXECVEAT:
+		p.handleExecNameExit(pid, regs)
 	}
 }
 
@@ -1643,6 +1691,10 @@ type pendingOpen struct {
 	// churn: descriptors another task sharing this descriptor table could
 	// replace or free between this open's entry and exit (fdChurned).
 	churn []fdRange
+	// addr is where the path was read in the tracee, for the exit stop's second read,
+	// and abs the name placed against its base at entry (the exit stop places it again).
+	addr uintptr
+	abs  string
 	// pathless: the call named no path the tracer can resolve
 	// (open_by_handle_at, openat2 with RESOLVE_IN_ROOT); the file is named
 	// from the returned descriptor.
@@ -1705,7 +1757,8 @@ func (p *ptraceContext) rememberOpen(pid int, dirfd int32, pathAddr uintptr, fla
 	if err != nil {
 		return err
 	}
-	p.keepPendingOpen(pid, pendingOpen{path: file, dirfd: dirfd, flags: flags})
+	abs, _ := lexicalAtPath(pid, dirfd, file, false)
+	p.keepPendingOpen(pid, pendingOpen{path: file, dirfd: dirfd, flags: flags, addr: pathAddr, abs: abs})
 	return nil
 }
 
@@ -1759,6 +1812,14 @@ func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
 	}
 	delete(p.pendingOpens, pid)
 	ret := getSyscallReturn(regs)
+	if ret < 0 && !po.pathless {
+		// A name that did not open is a lookup of it (ptrace_lookups_linux.go).
+		p.failedName(pid, "open", po.path, po.dirfd, po.addr, po.abs, po.flags, ret, openErrnos)
+	} else if ret < 0 {
+		// A failed open the tracer cannot name (openat2 with RESOLVE_IN_ROOT,
+		// open_by_handle_at) was a lookup it has no name for.
+		p.lookups.lose()
+	}
 	if ret < 0 {
 		// A failed allowed openat2 stays counted (openat2Allowed): it can
 		// fail after it created its file (an O_CREAT|O_DIRECT open the
@@ -1768,6 +1829,7 @@ func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
 	if po.flagsFromFD {
 		po = p.resolveOpenat2Mode(pid, po, ret)
 	}
+	p.noteOwnFD(pid, ret)
 	p.recordOpenAt(pid, po, ret)
 }
 
@@ -2349,6 +2411,7 @@ func hasDotDot(path string) bool {
 }
 
 func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //nolint:gocognit,gocyclo,funlen
+	p.noteInheritedSeccomp(pid)
 	argArray := getSyscallArgs(regs)
 	syscallId := getSyscallId(regs)
 
@@ -2423,6 +2486,32 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 	case unix.SYS_OPEN_BY_HANDLE_AT:
 		// A file handle, not a path: the file is named from the descriptor.
 		p.rememberPathlessOpen(pid, int(argArray[2])) //nolint:gosec // an int flags register
+
+	// Lookups: the names a build asks about without opening, and the
+	// directories it reads. Recorded at the exit stop, with the kernel's
+	// answer (ptrace_lookups_linux.go).
+	case sysStat, sysLstat, sysAccess, sysReadlink, sysNewfstatat, sysStatx, sysFaccessat, sysFaccessat2, sysReadlinkat:
+		if !nativeSyscallABI(regs) {
+			p.lookups.loseCompat(pid)
+			break
+		}
+		p.keepProbe(pid, syscallId, argArray)
+	case sysGetdents, sysGetdents64:
+		if !nativeSyscallABI(regs) {
+			p.lookups.loseCompat(pid)
+			break
+		}
+		p.keepDirRead(pid, syscallId, argArray)
+	case sysVfork:
+		if !nativeSyscallABI(regs) {
+			break
+		}
+		p.noteVfork(pid)
+	case sysFork:
+		if !nativeSyscallABI(regs) {
+			break
+		}
+		p.keepCloneFlags(pid, uint64(unix.SIGCHLD))
 
 	case unix.SYS_CLOSE:
 		p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[0]), hi: fdArg(argArray[0])})
@@ -2501,8 +2590,10 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 	case unix.SYS_SENDTO:
 		p.handleSendto(pid, int(argArray[0]), argArray[4], argArray[5])
 	case unix.SYS_SENDMSG:
+		p.noteSentFDs(pid, argArray[1], 1)
 		p.handleSendmsg(pid, int(argArray[0]), argArray[1])
 	case unix.SYS_SENDMMSG:
+		p.noteSentFDs(pid, argArray[1], int(argArray[2]))
 		p.handleSendmmsg(pid, int(argArray[0]), argArray[1], argArray[2])
 
 	// --- File mutation syscalls ---
@@ -2661,6 +2752,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		})
 
 	case unix.SYS_MOUNT:
+		p.lookups.rootCache = nil
 		// mount(source, target, filesystemtype, mountflags, data)
 		source, _ := p.readSyscallReg(pid, argArray[0], MAX_PATH_LEN)
 		target, _ := p.readSyscallReg(pid, argArray[1], MAX_PATH_LEN)
@@ -2674,6 +2766,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 
 	case unix.SYS_CLONE, unix.SYS_CLONE3:
 		p.noteCloneEntry(pid)
+		p.noteCloneSharing(pid, syscallId, argArray)
 		// Track clone flags for namespace manipulation detection
 		flags := int(argArray[0])
 		suspicious := false
@@ -2709,7 +2802,12 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 	case unix.SYS_DUP3, sysDup2:
 		// newfd is replaced: an open whose descriptor it is cannot be named
 		// from that descriptor (noteFDMutation).
-		p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[1]), hi: fdArg(argArray[1])})
+		// dup2(fd, fd) is a successful no-op: nothing is replaced, so nothing
+		// about the descriptor changes.
+		if !(syscallId == uint64(sysDup2) && argArray[0] == argArray[1]) {
+			p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[1]), hi: fdArg(argArray[1])})
+		}
+		p.noteDupEntry(pid, int(fdArg(argArray[0])))
 		// dup2(oldfd, newfd) — critical for reverse shell detection
 		// Pattern: socket→connect→dup2(sockfd,0)→dup2(sockfd,1)→dup2(sockfd,2)→execve("/bin/sh")
 		oldFD := int(argArray[0])
@@ -2744,9 +2842,35 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 			})
 		}
 
+	case unix.SYS_DUP:
+		p.noteDupEntry(pid, int(fdArg(argArray[0])))
+	case unix.SYS_FCNTL:
+		if cmd := int(int32(argArray[1])); cmd == unix.F_DUPFD || cmd == unix.F_DUPFD_CLOEXEC { //nolint:gosec // the kernel takes an unsigned int cmd
+			p.noteDupEntry(pid, int(fdArg(argArray[0])))
+		}
+	case unix.SYS_IO_SUBMIT:
+		// Native AIO: a read in flight can write a result buffer while the only
+		// thread is stopped, as an io_uring read can.
+		p.lookups.aio = true
+	case unix.SYS_SECCOMP:
+		// A filter the tracee installs can answer its own stat, access or getdents
+		// with success or an errno without the kernel running it
+		// (SECCOMP_RET_ERRNO): a record of that call is the filter's answer.
+		// Only the calls that install one (SECCOMP_SET_MODE_STRICT 0 and
+		// SECCOMP_SET_MODE_FILTER 1) count; a query (SECCOMP_GET_ACTION_AVAIL)
+		// installs nothing.
+		if op := uint32(argArray[0]); op == 0 || op == 1 { //nolint:gosec // the kernel takes an unsigned int: the low 32 bits
+			// A positive return is a failed TSYNC's thread id, unless the call
+			// asked for a listener (NEW_LISTENER), which returns its descriptor.
+			flags := uint32(argArray[1]) //nolint:gosec // an unsigned int: the low 32 bits
+			p.noteSeccompInstall(pid, flags&seccompFilterFlagTSYNC != 0 && flags&seccompFilterFlagNewListener == 0)
+		}
 	case unix.SYS_PRCTL:
 		// prctl(option, ...) — process self-modification
-		option := int(argArray[0])
+		option := int(int32(argArray[0])) //nolint:gosec // the kernel takes an int: the low 32 bits, signed
+		if option == 22 {                 // PR_SET_SECCOMP: the same filter, installed the old way
+			p.noteSeccompInstall(pid, false)
+		}
 		procInfo := p.getProcInfo(pid)
 		var detail string
 		switch option {
@@ -2778,7 +2902,13 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		})
 
+	case unix.SYS_CHROOT, unix.SYS_PIVOT_ROOT, unix.SYS_UNSHARE:
+		// A root or a mount namespace that changes under a trace: the lookups
+		// recorded under the old one are named in it (ptrace_lookups_linux.go).
+		p.lookups.rootCache = nil
+
 	case unix.SYS_SETNS:
+		p.lookups.rootCache = nil
 		// setns(fd, nstype) — join existing namespace
 		nstype := int(argArray[1])
 		procInfo := p.getProcInfo(pid)
@@ -4391,6 +4521,9 @@ func (p *ptraceContext) markReaped(tid int) {
 	}
 	p.reaped[tid] = true
 	p.flushPendingWrite(tid)
+	if p.isThreadGroupLeader(tid) {
+		p.releaseProcessLookups(tid)
+	}
 	// The id is free for reuse; a new task under it is looked up afresh.
 	delete(p.threadGroup, tid)
 	delete(p.inSyscall, tid)
@@ -4398,6 +4531,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.fdMutations, tid)
 	delete(p.fdMutationsResumed, tid)
 	delete(p.pendingPathOps, tid)
+	p.dropPendingLookups(tid)
 	delete(p.attachStopTaken, tid)
 	delete(p.ioUringSkipped, tid)
 	delete(p.openat2Skipped, tid)

@@ -1149,7 +1149,16 @@ type ProcessInfo struct {
 	// on v0.2.
 	PycSources        []PycSource `json:"pycSources,omitempty"`
 	PycSourcesOmitted int         `json:"pycSourcesOmitted,omitempty"`
-	DirCreates        []DirCreate `json:"dirCreates,omitempty"`
+	// Probes are the names this process looked up without opening (stat,
+	// access, readlink), deduplicated, and Listings the directories it read
+	// to their end (lookups.go). Additive on v0.2; only ptrace fills them
+	// today (eBPF is a later change and claims nothing until then), and
+	// coverage.lookups says whether the trace recorded every one.
+	Probes   []PathProbe  `json:"probes,omitempty"`
+	Listings []DirListing `json:"listings,omitempty"`
+	// probeSeen dedups Probes. Not attested.
+	probeSeen  map[PathProbe]struct{}
+	DirCreates []DirCreate `json:"dirCreates,omitempty"`
 	// WrittenDigests is not filled by any backend: the BPF write-tap that
 	// filled it was removed, and products now come from the recorded writes
 	// (FileOps.Writes), fanotify close-write and the path hash
@@ -1817,6 +1826,16 @@ type TraceDiagnostics struct {
 	// Each is an event missing from the trace; a hard drop for
 	// --require-zero-drops.
 	PtraceSyscallStopsLost uint64 `json:"ptraceSyscallStopsLost,omitempty"`
+
+	// LookupsObserved names the kinds of lookup this backend's handlers cover
+	// on this architecture and kernel (LookupKindProbe, LookupKindListing),
+	// and LookupsLost counts the lookups it could not record: past a cap, a
+	// name it could not place or re-read, a directory read that did not end.
+	// coverage.lookups is derived from the two (lookups.go).
+	LookupsObserved []string `json:"lookupsObserved,omitempty"`
+	LookupsLost     uint64   `json:"lookupsLost,omitempty"`
+	// LookupsInheritedSeccomp: the traced command started under a seccomp filter.
+	LookupsInheritedSeccomp bool `json:"lookupsInheritedSeccomp,omitempty"`
 
 	// PtraceIOUringDenied counts io_uring_setup, io_uring_enter and
 	// io_uring_register calls the ptrace tracer refused with ENOSYS, so the
@@ -2904,6 +2923,14 @@ type CommandRun struct {
 	// after the trace; surfaced as diagnostics.ptraceNameRaces / ...Unproven.
 	ptraceNameRaces     uint64
 	ptraceNamesUnproven uint64
+	// ptraceLookupsLost is the ptrace tracer's count of stat, access, readlink
+	// and getdents records it could not make (lookups.go).
+	ptraceLookupsLost uint64
+	// ptraceLookupsInheritedSeccomp: the root of the ptrace trace ran under a filter.
+	ptraceLookupsInheritedSeccomp bool
+	// ptraceLookupsObserved: the ptrace backend ran with lookup handlers on
+	// this architecture, so coverage.lookups may claim probes and listings.
+	ptraceLookupsObserved bool
 	// ptraceIOUringDenied and ptraceIOUringUntraced: diagnostics of the same
 	// names, from the ptrace tracer (EnvVarPtraceIOUring).
 	ptraceIOUringDenied   uint64
@@ -5723,6 +5750,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
 			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
 			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
+			if r.ptraceLookupsObserved {
+				r.Summary.Diagnostics.LookupsObserved = []string{LookupKindProbe, LookupKindListing}
+				// A syscall stop the tracer could not read may have held a lookup.
+				r.Summary.Diagnostics.LookupsLost = r.ptraceLookupsLostTotal()
+				r.Summary.Diagnostics.LookupsInheritedSeccomp = r.ptraceLookupsInheritedSeccomp
+			}
 			r.Summary.Diagnostics.InheritedFiles = uncoveredInheritedFiles(r.inheritedFiles, r.inheritedSeeded)
 			r.Summary.Diagnostics.ClockSteppedBackMs = clockSteppedSince(r.traceStartTime, time.Now()).Milliseconds()
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied

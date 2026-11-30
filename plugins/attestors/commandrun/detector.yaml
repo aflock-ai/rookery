@@ -39,6 +39,13 @@ contract:
       process (docs/design/planned/pyc-source-record.md). Observations only;
       a verifier compares them. Additive on v0.2; pushpolicy reads them at
       schema 9 or later.
+      probes ({path, syscall, result, target?, mode?}) and listings ({path,
+      digest, entries}) are what the ptrace tracer recorded of the names a
+      process looked up without opening and the directories it read to the end,
+      and summary.coverage.lookups says whether it recorded every one
+      (docs/design/planned/tracer-probes-listings.md). Observations only, kept
+      out of coverage.gaps and coverage.complete. Additive on v0.2; pushpolicy
+      reads them at schema 10 or later.
       An openedFiles entry may carry dev and ino (additive on v0.2): the
       device and inode its digest was hashed from, as a pair or not at all,
       left off when either is 0 or above 2^53-1. pushpolicy's openedFiles

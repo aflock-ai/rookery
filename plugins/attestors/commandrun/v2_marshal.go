@@ -419,12 +419,16 @@ type V02Process struct {
 	VersionReads []V02VersionRead `json:"versionReads,omitempty"`
 	// PycSources and PycSourcesOmitted are ProcessInfo's on the wire
 	// (pycsources.go). Additive and optional: absent means none.
-	PycSources        []V02PycSource   `json:"pycSources,omitempty"`
-	PycSourcesOmitted wholeCount       `json:"pycSourcesOmitted,omitempty"`
-	Network           *NetworkActivity `json:"network,omitempty"`
-	FileOps           *FileActivity    `json:"fileOps,omitempty"`
-	Syscalls          []SyscallEvent   `json:"syscalls,omitempty"`
-	ExitCode          int              `json:"exitcode,omitempty"`
+	PycSources        []V02PycSource `json:"pycSources,omitempty"`
+	PycSourcesOmitted wholeCount     `json:"pycSourcesOmitted,omitempty"`
+	// Probes and Listings are ProcessInfo's on the wire, carried inline
+	// (lookups.go). Additive and optional: absent means none recorded.
+	Probes   []PathProbe      `json:"probes,omitempty"`
+	Listings []DirListing     `json:"listings,omitempty"`
+	Network  *NetworkActivity `json:"network,omitempty"`
+	FileOps  *FileActivity    `json:"fileOps,omitempty"`
+	Syscalls []SyscallEvent   `json:"syscalls,omitempty"`
+	ExitCode int              `json:"exitcode,omitempty"`
 }
 
 // keysOnce refuses a command-run body in which any object, at any depth,
@@ -483,7 +487,7 @@ func keysOnce(body []byte) error {
 // spelling.
 var exactSpellings = func() map[string]string {
 	m := map[string]string{}
-	for _, k := range []string{"versionReads", "pycSources", "pycSourcesOmitted"} {
+	for _, k := range []string{"versionReads", "pycSources", "pycSourcesOmitted", "probes", "listings"} {
 		m[foldKey(k)] = k
 	}
 	return m
@@ -998,6 +1002,8 @@ func FromV02(p *V02Predicate) *CommandRun {
 			VersionReads:             de.versionReads(vp.VersionReads),
 			PycSources:               de.pycSources(vp.PycSources),
 			PycSourcesOmitted:        int(vp.PycSourcesOmitted),
+			Probes:                   vp.Probes,
+			Listings:                 vp.Listings,
 			DirCreates:               de.dirCreates(vp.DirCreates),
 			Network:                  vp.Network,
 			FileOps:                  vp.FileOps,
@@ -1241,6 +1247,8 @@ func (in *v02Interner) process(p *ProcessInfo) V02Process {
 		VersionReads:       in.versionReads(p.VersionReads),
 		PycSources:         in.pycSources(p.PycSources),
 		PycSourcesOmitted:  wholeCount(p.PycSourcesOmitted),
+		Probes:             p.Probes,
+		Listings:           p.Listings,
 		DirCreates:         in.dirCreates(p.DirCreates),
 		Network:            p.Network,
 		FileOps:            p.FileOps,

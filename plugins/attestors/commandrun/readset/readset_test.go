@@ -89,7 +89,7 @@ func TestBuildSortsAndSeparatesByKind(t *testing.T) {
 	check("listings", rs.Listings, []string{"/w"})
 	check("execs", rs.Execs, []string{"/usr/bin/python3"})
 	check("probes", rs.Probes, []Probe{
-		{"/w/link", "readlink"}, {"/w/missing", "access"}, {"/w/missing", "statx"}, {"/w/sub", "chdir"},
+		{Path: "/w/link", Syscall: "readlink"}, {Path: "/w/missing", Syscall: "access"}, {Path: "/w/missing", Syscall: "statx"}, {Path: "/w/sub", Syscall: "chdir"},
 	})
 	// the same observations in another order give the same set
 	rev := make([]Observation, len(obs))

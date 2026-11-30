@@ -281,6 +281,10 @@ type TraceCoverage struct {
 	// backend) means unknown: a policy must never read it as "none".
 	// docs/design/planned/trace-network-coverage.md.
 	Network *NetworkCoverage `json:"network,omitempty"`
+	// Lookups says which lookups (stat, access, readlink probes and directory
+	// listings) this trace records every occurrence of (lookups.go). It is not
+	// a gap and not part of Complete. Absent means unknown, never "none".
+	Lookups *LookupCoverage `json:"lookups,omitempty"`
 	// Dimensions splits Gaps into files, exec and network, each with its own
 	// complete bit (trace_coverage_dimensions.go). Complete stays the
 	// conjunction of all three.
@@ -749,6 +753,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"the start and be missing from the products", d.ClockSteppedBackMs))
 		}
 		c.Network = deriveNetworkCoverage(in.Backend, d)
+		if len(d.LookupsObserved) > 0 {
+			c.Lookups = deriveLookupCoverage(d.LookupsObserved, d.LookupsLost)
+			c.Lookups.InheritedSeccomp = d.LookupsInheritedSeccomp
+		}
 		if !c.Network.Complete {
 			add(GapNetworkPathsUnobserved, c.Network.Lost, fmt.Sprintf("network paths this trace does not record every "+
 				"occurrence of: %v; %d network-capable events lost. An empty connection list does not show the build "+

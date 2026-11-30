@@ -35,6 +35,15 @@ func TestSchemaValidatesTheSignedV02Predicate(t *testing.T) {
 	plain := New()
 	plain.Cmd = []string{"mvn", "clean", mavenGoal, "install"}
 	plain.Processes = []ProcessInfo{{ProcessID: 1, Program: "/usr/bin/mvn", Cmdline: "mvn clean install"}}
+	m := uint8(0)
+	_ = m
+	plain.Processes[0].Probes = []PathProbe{
+		{Path: "/a", Syscall: "stat", Result: "ok:file"},
+		{Path: "/b", Syscall: "access", Result: ProbeOK, Mode: 0},
+		{Path: "/c", Syscall: "access", Result: "EACCES", Mode: 1},
+		{Path: "/d", Syscall: "readlink", Result: ProbeOK, Target: strings.Repeat("ab", 32)},
+	}
+	plain.Processes[0].Listings = []DirListing{{Path: "/", Digest: strings.Repeat("cd", 32), Entries: 2}}
 	plain.redactRecordedCommand()
 
 	kept := keepArgRun(t, mavenGoal, "install")

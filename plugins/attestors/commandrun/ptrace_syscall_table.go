@@ -37,6 +37,8 @@ var ptraceRecordedSyscalls = []string{
 	"mmap", "memfd_create", "ptrace", "mount", "clone", "clone3",
 	"dup3", "dup2", "mprotect", "prctl", "setsid", "setns",
 	"init_module", "finit_module", "process_vm_readv", "process_vm_writev",
+	"stat", "lstat", "access", "readlink", "newfstatat", "statx", "faccessat", "faccessat2",
+	"readlinkat", "getdents", "getdents64", "vfork", "chroot", "pivot_root", "unshare", "seccomp", "dup", "fcntl", "io_submit", "fork",
 }
 
 // unrecordedMutation is a call that changes a file or a process and that no
@@ -71,6 +73,16 @@ var ptraceUnrecordedMutations = []unrecordedMutation{
 	{"FICLONE", "ioctl(FICLONE) and FICLONERANGE share another file's blocks into this one: a write with no write syscall"},
 }
 
+// ptraceUnrecordedLookups are the calls that ask the filesystem about a name or
+// a file and that the ptrace handlers do not record (the stat, access, readlink,
+// getdents, failed-open and failed-exec lookups of coverage.lookups are the ones
+// they do). A build that branches on one of these reads the same read set as one
+// that does not, so the gap names them.
+var ptraceUnrecordedLookups = []string{
+	"getxattr", "lgetxattr", "listxattr", "llistxattr", "statfs", "chdir", "fchdir", "chroot",
+	"inotify_add_watch", "name_to_handle_at", "utimensat", "readahead", "fanotify_mark",
+}
+
 // ptraceUntracedDetail is the syscalls-untraced gap's text: the prose about
 // what the handlers record and approximate, then the generated list of
 // mutations they do not see.
@@ -81,6 +93,8 @@ func ptraceUntracedDetail() string {
 		"or, allowed, its file access is not recorded and is counted in io-uring-untraced; an " +
 		"execveat through a descriptor or relative path is recorded without its program path; openat2 is refused " +
 		"(CILOCK_PTRACE_OPENAT2), or, allowed, counted in open-mode-unproven when it opens read-only; " +
+		"these lookups have no handler and are not recorded, so coverage.lookups does not cover them: " +
+		strings.Join(ptraceUnrecordedLookups, ", ") + "; " +
 		"these mutations have no handler and are not recorded:")
 	for i, m := range ptraceUnrecordedMutations {
 		if i > 0 {
