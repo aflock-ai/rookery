@@ -17,6 +17,7 @@ package gcp
 import (
 	"context"
 	"crypto"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -277,30 +278,54 @@ func (g *gcpClient) keyVersionName(ctx context.Context) (*cryptoKeyVersion, erro
 		PublicKey:        pubKey,
 	}
 
-	switch kv.Algorithm {
-	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_3072_SHA256,
-		kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA256:
-		crv.HashFunc = crypto.SHA256
-	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
-		crv.HashFunc = crypto.SHA384
-	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
-		crv.HashFunc = crypto.SHA512
-	default:
-		return nil, errors.New("unknown algorithm specified by KMS")
-	}
-
-	crv.Verifier, err = cryptoutil.NewVerifier(pubKey, cryptoutil.VerifyWithHash(crv.HashFunc))
+	crv.HashFunc, crv.Verifier, err = keyVersionVerifier(kv.Algorithm, pubKey)
 	if err != nil {
-		return nil, fmt.Errorf("initializing internal verifier: %w", err)
+		return nil, err
 	}
 
 	return &crv, nil
+}
+
+// keyVersionVerifier returns the hash a key version signs with and the local
+// verifier for its signatures, in the padding the key version signs with.
+func keyVersionVerifier(alg kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm, pubKey crypto.PublicKey) (crypto.Hash, cryptoutil.Verifier, error) {
+	var h crypto.Hash
+	pkcs1 := false
+	switch alg {
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA256:
+		h, pkcs1 = crypto.SHA256, true
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512:
+		h, pkcs1 = crypto.SHA512, true
+	case kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256:
+		h = crypto.SHA256
+	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
+		h = crypto.SHA384
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
+		h = crypto.SHA512
+	default:
+		return 0, nil, errors.New("unknown algorithm specified by KMS")
+	}
+
+	// A PKCS#1 v1.5 key version signs only PKCS#1 v1.5; the default RSA
+	// verifier is PSS-only and would refuse every signature it makes (#24606).
+	if pkcs1 {
+		rsaPub, ok := pubKey.(*rsa.PublicKey)
+		if !ok {
+			return 0, nil, fmt.Errorf("key version algorithm %s needs an RSA public key, got %T", alg, pubKey)
+		}
+		return h, cryptoutil.NewRSAVerifierWithOptions(rsaPub, h, cryptoutil.WithPKCS1v15()), nil
+	}
+
+	v, err := cryptoutil.NewVerifier(pubKey, cryptoutil.VerifyWithHash(h))
+	if err != nil {
+		return 0, nil, fmt.Errorf("initializing internal verifier: %w", err)
+	}
+	return h, v, nil
 }
 
 func (g *gcpClient) fetchPublicKey(ctx context.Context, name string) (crypto.PublicKey, error) {

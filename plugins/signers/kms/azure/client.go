@@ -530,6 +530,15 @@ func (k *keyBundle) SigningAlgorithm() azkeys.SignatureAlgorithm {
 	}
 }
 
+// Verifier returns the local verifier for the signatures sign makes, in the
+// padding SigningAlgorithm signs with: RS256/RS384/RS512 are PKCS#1 v1.5, and
+// the default RSA verifier is PSS-only (#24606).
 func (k *keyBundle) Verifier() (cryptoutil.Verifier, error) {
+	if pub, ok := k.PublicKey.(*rsa.PublicKey); ok {
+		switch k.SigningAlgorithm() {
+		case azkeys.SignatureAlgorithmRS256, azkeys.SignatureAlgorithmRS384, azkeys.SignatureAlgorithmRS512:
+			return cryptoutil.NewRSAVerifierWithOptions(pub, k.HashFunc(), cryptoutil.WithPKCS1v15()), nil
+		}
+	}
 	return cryptoutil.NewVerifier(k.PublicKey, cryptoutil.VerifyWithHash(k.HashFunc()))
 }

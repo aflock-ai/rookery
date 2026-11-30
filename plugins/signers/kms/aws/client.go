@@ -17,6 +17,7 @@ package aws
 import (
 	"context"
 	"crypto"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -377,7 +379,11 @@ func (a *awsClient) getHashFunc(ctx context.Context) (crypto.Hash, error) {
 	if err != nil {
 		return 0, err
 	}
-	return cmk.HashFunc(), nil
+	alg, err := cmk.signingAlgorithm()
+	if err != nil {
+		return 0, err
+	}
+	return algorithmHash(alg), nil
 }
 
 //nolint:dupl
@@ -419,7 +425,11 @@ func (a *awsClient) verify(ctx context.Context, sig, message io.Reader) error {
 		return err
 	}
 
-	verifier, err := cmk.Verifier()
+	alg, err := cmk.signingAlgorithm()
+	if err != nil {
+		return err
+	}
+	verifier, err := cmk.verifier(alg)
 	if err != nil {
 		return err
 	}
@@ -433,13 +443,16 @@ func (a *awsClient) verifyRemotely(ctx context.Context, sig []byte, message io.R
 		return err
 	}
 
-	// if we verify remotely, we need to compute the digest first
-	digest, _, err := cryptoutil.ComputeDigest(message, cmk.HashFunc(), awsSupportedHashFuncs)
+	alg, err := cmk.signingAlgorithm()
 	if err != nil {
 		return err
 	}
 
-	alg := cmk.KeyMetadata.SigningAlgorithms[0]
+	// if we verify remotely, we need to compute the digest first
+	digest, _, err := cryptoutil.ComputeDigest(message, algorithmHash(alg), awsSupportedHashFuncs)
+	if err != nil {
+		return err
+	}
 	messageType := types.MessageTypeDigest
 	if _, err := a.client.Verify(ctx, &akms.VerifyInput{
 		KeyId:            &a.keyID,
@@ -459,7 +472,10 @@ func (a *awsClient) sign(ctx context.Context, digest []byte, _ crypto.Hash) ([]b
 	if err != nil {
 		return nil, err
 	}
-	alg := cmk.KeyMetadata.SigningAlgorithms[0]
+	alg, err := cmk.signingAlgorithm()
+	if err != nil {
+		return nil, err
+	}
 
 	messageType := types.MessageTypeDigest
 	out, err := a.client.Sign(ctx, &akms.SignInput{
@@ -503,8 +519,39 @@ type cmk struct {
 	PublicKey   crypto.PublicKey
 }
 
-func (c *cmk) HashFunc() crypto.Hash {
-	switch c.KeyMetadata.SigningAlgorithms[0] {
+// awsAlgorithmPreference is the order signingAlgorithm picks in. PKCS#1 v1.5
+// ranks above RSASSA-PSS so an RSA key keeps the padding it signed with
+// before the choice was explicit: KMS lists an RSA key's algorithms PKCS#1
+// v1.5 first, and the old code took SigningAlgorithms[0], so signatures it
+// made still verify (remotely and locally) after an upgrade.
+var awsAlgorithmPreference = []types.SigningAlgorithmSpec{
+	types.SigningAlgorithmSpecEcdsaSha256,
+	types.SigningAlgorithmSpecEcdsaSha384,
+	types.SigningAlgorithmSpecEcdsaSha512,
+	types.SigningAlgorithmSpecRsassaPkcs1V15Sha256,
+	types.SigningAlgorithmSpecRsassaPkcs1V15Sha384,
+	types.SigningAlgorithmSpecRsassaPkcs1V15Sha512,
+	types.SigningAlgorithmSpecRsassaPssSha256,
+	types.SigningAlgorithmSpecRsassaPssSha384,
+	types.SigningAlgorithmSpecRsassaPssSha512,
+}
+
+// signingAlgorithm picks the one algorithm sign, verify and Verifier use for
+// this key, independent of the order KMS lists them in: the first in
+// awsAlgorithmPreference the key offers. The configured hash does not enter
+// into it, as it never did: honouring it would move a key configured with a
+// non-default hash off the algorithm its existing signatures were made with.
+func (c *cmk) signingAlgorithm() (types.SigningAlgorithmSpec, error) {
+	for _, alg := range awsAlgorithmPreference {
+		if slices.Contains(c.KeyMetadata.SigningAlgorithms, alg) {
+			return alg, nil
+		}
+	}
+	return "", fmt.Errorf("aws kms key offers no supported signing algorithm: %v", c.KeyMetadata.SigningAlgorithms)
+}
+
+func algorithmHash(alg types.SigningAlgorithmSpec) crypto.Hash {
+	switch alg {
 	case types.SigningAlgorithmSpecRsassaPssSha256, types.SigningAlgorithmSpecRsassaPkcs1V15Sha256, types.SigningAlgorithmSpecEcdsaSha256:
 		return crypto.SHA256
 	case types.SigningAlgorithmSpecRsassaPssSha384, types.SigningAlgorithmSpecRsassaPkcs1V15Sha384, types.SigningAlgorithmSpecEcdsaSha384:
@@ -516,6 +563,16 @@ func (c *cmk) HashFunc() crypto.Hash {
 	}
 }
 
-func (c *cmk) Verifier() (cryptoutil.Verifier, error) {
-	return cryptoutil.NewVerifier(c.PublicKey, cryptoutil.VerifyWithHash(c.HashFunc()))
+// verifier returns the local verifier for signatures made with alg, in alg's
+// padding: the default RSA verifier is PSS-only (#24606).
+func (c *cmk) verifier(alg types.SigningAlgorithmSpec) (cryptoutil.Verifier, error) {
+	switch alg {
+	case types.SigningAlgorithmSpecRsassaPkcs1V15Sha256, types.SigningAlgorithmSpecRsassaPkcs1V15Sha384, types.SigningAlgorithmSpecRsassaPkcs1V15Sha512:
+		pub, ok := c.PublicKey.(*rsa.PublicKey)
+		if !ok {
+			return nil, fmt.Errorf("signing algorithm %s needs an RSA public key, got %T", alg, c.PublicKey)
+		}
+		return cryptoutil.NewRSAVerifierWithOptions(pub, algorithmHash(alg), cryptoutil.WithPKCS1v15()), nil
+	}
+	return cryptoutil.NewVerifier(c.PublicKey, cryptoutil.VerifyWithHash(algorithmHash(alg)))
 }
