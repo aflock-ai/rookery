@@ -1,4 +1,4 @@
--- cite: attestation/policy/step.go:1280-1474 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
+-- cite: attestation/policy/step.go:1281-1475 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
 -- cite: attestation/policy/policy.go:2011-2176 sha256:587a8db2a4ad107b9ac95120185f325ee8e9c874c25adde7590bfc6722b0f1a0
 -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:701-706 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
@@ -25,7 +25,7 @@ namespace CilockEvaluators.Gate
 
 open CilockEvaluators
 
--- cite: attestation/policy/step.go:1339-1359 sha256:75546667101177b8abc744376d1e2c78e540f461fb5c496cd774f4eece73a3c2
+-- cite: attestation/policy/step.go:1340-1360 sha256:75546667101177b8abc744376d1e2c78e540f461fb5c496cd774f4eece73a3c2
 /-- One attestor inside a collection. `type` is its attestation type URI
 (the legacy-alias lookup of step.go is abstracted away: `type` is
 already the matched URI). -/
@@ -34,7 +34,7 @@ structure Attestor where
   type : String
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/step.go:1344-1349 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
+-- cite: attestation/policy/step.go:1345-1350 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
 /-- A functionary-authorised collection as the gate receives it. `errors` is
 `collection.Errors` non-empty (step.go). -/
 structure Collection where
@@ -64,13 +64,13 @@ structure Evaluators where
   rego : Attestor → Expected → Verdict
   ai : Attestor → Expected → Verdict
 
--- cite: attestation/policy/step.go:1333-1345 sha256:fb1d7babc96bdd8eb8d41aa1558eee6564b39c0c3d85b63d34c019c06998c819
+-- cite: attestation/policy/step.go:1334-1346 sha256:fb1d7babc96bdd8eb8d41aa1558eee6564b39c0c3d85b63d34c019c06998c819
 /-- Every attestor of the expected type; ALL of them, not the last one
 (step.go, "G (#5747)"). -/
 def attestorsOf (c : Collection) (t : String) : List Attestor :=
   c.attestors.filter (fun a => a.type == t)
 
--- cite: attestation/policy/step.go:1378-1383 sha256:9b1f2e85dbf7fe2e48e789c2ba348a08da8aa9332f67f22d237088b39b0ba82f
+-- cite: attestation/policy/step.go:1379-1384 sha256:9b1f2e85dbf7fe2e48e789c2ba348a08da8aa9332f67f22d237088b39b0ba82f
 /-- Verdicts produced for one attestor. AI runs only when Rego passed: a
 deterministic rejection is not disclosed to a provider (step.go). -/
 def attestorVerdicts (ev : Evaluators) (a : Attestor) (e : Expected) : List Verdict :=
@@ -97,13 +97,13 @@ def anyRefused (ev : Evaluators) (c : Collection) (s : Step) : Bool :=
   s.expected.any (fun e => (attestorsOf c e.type).any
     (fun a => (attestorVerdicts ev a e).any (fun v => v == .refused)))
 
--- cite: attestation/policy/step.go:1280-1474 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
+-- cite: attestation/policy/step.go:1281-1475 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
 -- cite: attestation/policy/regorefusal.go:33-45 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
--- cite: attestation/policy/step.go:1299-1302 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
--- cite: attestation/policy/step.go:1334-1342 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d
--- cite: attestation/policy/step.go:1344-1349 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
--- cite: attestation/policy/step.go:1378-1386 sha256:5b1c9fe372bf6b19bdc15ca4eec5bb76c8b202999b85531065ff93a166476120
--- cite: attestation/policy/step.go:1346-1429 sha256:b7776c1e3081b7979704d00a2a4cb2d443a38adbbe31743bd8271ab6207761e0
+-- cite: attestation/policy/step.go:1300-1303 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
+-- cite: attestation/policy/step.go:1335-1343 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d
+-- cite: attestation/policy/step.go:1345-1350 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
+-- cite: attestation/policy/step.go:1379-1387 sha256:5b1c9fe372bf6b19bdc15ca4eec5bb76c8b202999b85531065ff93a166476120
+-- cite: attestation/policy/step.go:1347-1430 sha256:b7776c1e3081b7979704d00a2a4cb2d443a38adbbe31743bd8271ab6207761e0
 /-- `gateOneContext` (step.go):
 * exact step-name match, else skipped (step.go);
 * no required attestations: rejected (F9, step.go);
@@ -171,8 +171,8 @@ theorem gate_fail_closed (ev : Evaluators) (s : Step) (c : Collection)
   · exact hb hr
   · exact hb hai
 
--- cite: attestation/policy/step.go:1333-1345 sha256:fb1d7babc96bdd8eb8d41aa1558eee6564b39c0c3d85b63d34c019c06998c819
--- cite: attestation/policy/step.go:1365-1377 sha256:5d51ab426742a8cae5defaad4ebca9691fcde2cf93ca38b9ad39cb667caf95cf
+-- cite: attestation/policy/step.go:1334-1346 sha256:fb1d7babc96bdd8eb8d41aa1558eee6564b39c0c3d85b63d34c019c06998c819
+-- cite: attestation/policy/step.go:1366-1378 sha256:5d51ab426742a8cae5defaad4ebca9691fcde2cf93ca38b9ad39cb667caf95cf
 /-- No last-writer-wins: a passing duplicate cannot shadow a failing attestor
 of the same type (step.go). -/
 theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected)

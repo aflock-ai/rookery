@@ -1,4 +1,4 @@
--- cite: attestation/policy/step.go:1412-1445 sha256:4a82bc8ba27e36910bf5d1f993c9c14cb617eef4f12bfa663965a4b21e53306a
+-- cite: attestation/policy/step.go:1413-1446 sha256:4a82bc8ba27e36910bf5d1f993c9c14cb617eef4f12bfa663965a4b21e53306a
 -- cite: attestation/policy/ai.go:185-258 sha256:db02941e59cd22748f299c2103aa1dadbd3f00d4d1e85aa6c33086e3ca5c08e7
 -- cite: attestation/policy/policy.go:2139-2175 sha256:34f1cd459bc6192db271f64b035288f0a8edfe137f5e74e9cfba60d86738c16e
 -- cite: attestation/policy/ai_validate.go:176-187 sha256:392afbf6e077d0574a273d2fbc2893ef290ea0e724e7c64ccf3def0e2c93b428
@@ -176,12 +176,12 @@ def checked (pols : List AiPolicy) (out : Outcome) : Outcome :=
     else ⟨out.rs, firstErr (pols.zip out.rs)⟩
 
 -- cite: attestation/policy/ai.go:125-160 sha256:6e5f5e41abaff02ce2e2f43a270573f6880b835ec3f6bb2d73d2faa8670435b5
--- cite: attestation/policy/step.go:1412-1445 sha256:4a82bc8ba27e36910bf5d1f993c9c14cb617eef4f12bfa663965a4b21e53306a
+-- cite: attestation/policy/step.go:1413-1446 sha256:4a82bc8ba27e36910bf5d1f993c9c14cb617eef4f12bfa663965a4b21e53306a
 -- cite: attestation/policy/policy.go:2139-2175 sha256:34f1cd459bc6192db271f64b035288f0a8edfe137f5e74e9cfba60d86738c16e
 -- cite: attestation/policy/ai.go:128-130 sha256:35238ce2c72621baa8719b56b25575d0ce1e52e3c423e1569961c83ebbde7bad
 -- cite: attestation/policy/ai.go:132-134 sha256:e66e602b851109d805e1aadba90ada8bcf3fef0c38a734f8adc02e8008e6503f
--- cite: attestation/policy/step.go:1413-1416 sha256:bcea2270ab37fdbeedce0db5603b97fa9ad9459a06f3cd622a638d24f54d7578
--- cite: attestation/policy/step.go:1423-1426 sha256:21db4e5d5f096d80bdfffbb1ac140aadfaf09d6ed1213f185ac3a45d45e7772f
+-- cite: attestation/policy/step.go:1414-1417 sha256:bcea2270ab37fdbeedce0db5603b97fa9ad9459a06f3cd622a638d24f54d7578
+-- cite: attestation/policy/step.go:1424-1427 sha256:21db4e5d5f096d80bdfffbb1ac140aadfaf09d6ed1213f185ac3a45d45e7772f
 -- cite: attestation/policy/policy.go:2152 sha256:b5df317369278e4c97d65388cf629257780d657c6c30beb90869014422f1f73c
 /-- The gate: `EvaluateAIPolicyWithProvider` (ai.go) over a provider's raw
 outcome `out`, as consumed by the step gate (step.go) and the external gate

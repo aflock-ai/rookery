@@ -50,7 +50,7 @@ theorem l4_backref_not_followed : verifyFixed rego regoExt .enforce one opts [vi
     BackRef subjects cannot change one. (Rego sees attestors and input.steps
     collections {reference, name, attestations, and the verifier-derived
     tsaTime since #10528 and signers since #13453}, `step.go`, not BackRefs.)
-    -- cite: attestation/policy/step.go:1032-1058 sha256:dd88e0c86fad8f0d368330def13dbb1e55e51157d46f845d70a101beb1cdd0dc
+    -- cite: attestation/policy/step.go:1033-1059 sha256:dd88e0c86fad8f0d368330def13dbb1e55e51157d46f845d70a101beb1cdd0dc
     -/
 theorem l4_backrefs_irrelevant (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelope)
     (rego : Rego) (ctx : Ctx) (u : Collection) (b : List Digest) :

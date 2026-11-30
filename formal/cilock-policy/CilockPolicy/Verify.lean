@@ -116,7 +116,7 @@ def anchored (seeds : List String) (c : Collection) : Bool := !(anchorHits seeds
     or `r` is a spelling the engine files `a` under (`Options.typeEqv`). The
     engine registers each attestor under every `EquivalentTypes` spelling of
     its type and looks the requirement up by its own type.
-    -- cite: attestation/policy/step.go:1362-1377 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
+    -- cite: attestation/policy/step.go:1363-1378 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
     -/
 def typeMeets (o : Options) (a r : String) : Bool :=
   a == r || o.typeEqv.contains (a, r)
@@ -144,7 +144,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:764-1474 sha256:1d435f3c540cde0f50688a5ca8116b87bcb10f1dbce1dbaff2684a65f4d24688
+  -- cite: attestation/policy/step.go:764-1475 sha256:2ba1764f17458f33ce175c0276acfaa6e0f5dba3c959d45997f668cd52728e91
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -163,7 +163,7 @@ abbrev RegoExt := Nat → Collection → Bool
     requirement list, every required type present (up to `typeMeets`), and
     EVERY attestor of that type passing its gate (no last-writer-wins,
     `step.go`).
-    -- cite: attestation/policy/step.go:1333-1429 sha256:f5a9af1fb1f53dc416acd77679e178c0a6868fe2a949770448821f34175762a4
+    -- cite: attestation/policy/step.go:1334-1430 sha256:f5a9af1fb1f53dc416acd77679e178c0a6868fe2a949770448821f34175762a4
     -/
 def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : Bool :=
   c.name == s.name && commitOk o c && !s.atts.isEmpty &&
@@ -229,8 +229,8 @@ def State.get (st : State) (n : String) : List Envelope := (st.lookup n).getD []
     different bodies of one type, under one spelling or several, makes the
     engine refuse verification instead (#11397, #12402); the model has one
     body per type.
-    -- cite: attestation/policy/step.go:1081-1157 sha256:94abf316abc4a42aee7fe82211303b57f295b46be9963b4146cfdb0c0e6daf2c
-    -- cite: attestation/policy/step.go:1141-1157 sha256:94de83660b23bf8b9078af4cbbdac98c1957350419ca77a6de8eda9e46fe18e9
+    -- cite: attestation/policy/step.go:1082-1158 sha256:94abf316abc4a42aee7fe82211303b57f295b46be9963b4146cfdb0c0e6daf2c
+    -- cite: attestation/policy/step.go:1142-1158 sha256:94de83660b23bf8b9078af4cbbdac98c1957350419ca77a6de8eda9e46fe18e9
     -/
 def stepsCtx (s : Step) (st : State) : List (String × List Collection) :=
   if s.attestationsFrom.all fun d => !(st.get d).isEmpty then

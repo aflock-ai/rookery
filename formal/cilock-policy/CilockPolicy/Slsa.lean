@@ -108,7 +108,7 @@ def slsaOk (types : List String) (b : Builder) (signers : List Verifier) : Bool 
 /-- The step gate's loop: every attestation of the collection, under the type
     it is recorded as, against the ValidFunctionaries of this step. The
     refusal does not look at what the step requires.
-    -- cite: attestation/policy/step.go:1351-1360 sha256:037662b20082b01f413456f6f7e842362143a5f9c9b7672f6214c1126840ee62
+    -- cite: attestation/policy/step.go:1352-1361 sha256:037662b20082b01f413456f6f7e842362143a5f9c9b7672f6214c1126840ee62
     -/
 def stepSlsaOk (h : Hardening) (p : Policy) (s : Step) (e : Envelope) : Bool :=
   e.payload.attestors.all fun a =>

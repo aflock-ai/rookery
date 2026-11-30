@@ -1017,8 +1017,9 @@ func passedCollectionContext(pc PassedCollection, stepData map[string]interface{
 	}
 	// A gate-compacted collection rehydrates its typed attestors from the
 	// retained raw payload; an uncompacted one is returned as stored. A
-	// rehydration failure is logged and the collection skipped.
-	coll, err := pc.hydratedCollection()
+	// rehydration failure is logged and the collection skipped. A trace the
+	// step's rego cannot read is left out before hydration (omitUnreadTraces).
+	coll, err := pc.contextCollection(depStep, need)
 	if err != nil {
 		log.Debugf("failed to rehydrate collection %s from step %s for rego context: %v", pc.Collection.Reference, depStep, err)
 		return nil, false, nil, true
