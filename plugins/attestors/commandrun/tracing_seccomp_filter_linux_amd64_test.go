@@ -31,6 +31,9 @@ var amd64SyscallNumbers = map[string]uint64{
 	"recvmmsg": 299, "open_by_handle_at": 304, "sendmmsg": 307, "setns": 308,
 	"process_vm_readv": 310, "process_vm_writev": 311, "finit_module": 313, "renameat2": 316,
 	"memfd_create": 319, "execveat": 322, "copy_file_range": 326, "pwritev2": 328,
+	"stat": 4, "lstat": 6, "access": 21, "dup": 32, "fork": 57, "vfork": 58, "fcntl": 72, "getdents": 78,
+	"readlink": 89, "pivot_root": 155, "chroot": 161, "io_submit": 209, "getdents64": 217, "newfstatat": 262,
+	"readlinkat": 267, "faccessat": 269, "unshare": 272, "seccomp": 317, "statx": 332, "faccessat2": 439,
 	"io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "clone3": 435,
 	"close_range": 436, "openat2": 437, "pidfd_getfd": 438, "fchmodat2": 452,
 }

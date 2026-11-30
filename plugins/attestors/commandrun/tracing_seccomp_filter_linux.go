@@ -64,6 +64,21 @@ func ptraceTrapSyscalls() []trappedSyscall {
 		{name: "creat", nr: sysCreat},
 		{name: "openat2", nr: unix.SYS_OPENAT2},
 		{name: "open_by_handle_at", nr: unix.SYS_OPEN_BY_HANDLE_AT},
+		// A lookup or a listing is recorded as a probe from its exit stop
+		// (keepProbe, ptrace_lookups_linux.go).
+		{name: "stat", nr: sysStat},
+		{name: "lstat", nr: sysLstat},
+		{name: "access", nr: sysAccess},
+		{name: "readlink", nr: sysReadlink},
+		{name: "newfstatat", nr: sysNewfstatat},
+		{name: "statx", nr: sysStatx},
+		{name: "faccessat", nr: sysFaccessat},
+		{name: "faccessat2", nr: sysFaccessat2},
+		{name: "readlinkat", nr: sysReadlinkat},
+		{name: "getdents", nr: sysGetdents},
+		{name: "getdents64", nr: sysGetdents64},
+		{name: "vfork", nr: sysVfork},
+		{name: "fork", nr: sysFork},
 		{name: "close", nr: unix.SYS_CLOSE},
 		{name: "close_range", nr: unix.SYS_CLOSE_RANGE},
 		{name: "socket", nr: unix.SYS_SOCKET},
@@ -120,13 +135,23 @@ func ptraceTrapSyscalls() []trappedSyscall {
 		{name: "clone3", nr: unix.SYS_CLONE3},
 		{name: "dup3", nr: unix.SYS_DUP3},
 		{name: "dup2", nr: sysDup2},
+		{name: "dup", nr: unix.SYS_DUP},
+		// Handled only when it duplicates a descriptor. The kernel reads cmd
+		// as an unsigned int: the low word.
+		{name: "fcntl", nr: unix.SYS_FCNTL, check: argLowIn(1, unix.F_DUPFD, unix.F_DUPFD_CLOEXEC)},
+		{name: "io_submit", nr: unix.SYS_IO_SUBMIT},
 		// Recorded only when it makes memory executable; a JIT and a
 		// garbage collector call it constantly without PROT_EXEC.
 		{name: "mprotect", nr: unix.SYS_MPROTECT, check: argLowAny(2, unix.PROT_EXEC)},
-		// Recorded for these three options only. The kernel reads option
-		// as an int: the low word.
+		// Handled for these four options only. The kernel reads option as
+		// an int: the low word. PR_SET_SECCOMP and seccomp(2) are how a
+		// traced process installs a filter of its own.
 		{name: "prctl", nr: unix.SYS_PRCTL,
-			check: argLowIn(0, unix.PR_SET_NAME, unix.PR_SET_DUMPABLE, unix.PR_SET_NO_NEW_PRIVS)},
+			check: argLowIn(0, unix.PR_SET_NAME, unix.PR_SET_DUMPABLE, unix.PR_SET_NO_NEW_PRIVS, unix.PR_SET_SECCOMP)},
+		{name: "seccomp", nr: unix.SYS_SECCOMP},
+		{name: "chroot", nr: unix.SYS_CHROOT},
+		{name: "pivot_root", nr: unix.SYS_PIVOT_ROOT},
+		{name: "unshare", nr: unix.SYS_UNSHARE},
 		{name: "setsid", nr: unix.SYS_SETSID},
 		{name: "setns", nr: unix.SYS_SETNS},
 		{name: "init_module", nr: unix.SYS_INIT_MODULE},

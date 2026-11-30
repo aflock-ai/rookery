@@ -126,8 +126,13 @@ var seccompConditional = map[string]struct{ recorded, ignored [][6]uint64 }{
 		ignored:  [][6]uint64{{0, 0, unix.PROT_READ | unix.PROT_WRITE}, {0, 0, unix.PROT_NONE}},
 	},
 	"prctl": {
-		recorded: [][6]uint64{{unix.PR_SET_NAME}, {unix.PR_SET_DUMPABLE}, {unix.PR_SET_NO_NEW_PRIVS, 1}},
-		ignored:  [][6]uint64{{unix.PR_GET_DUMPABLE}, {unix.PR_SET_PDEATHSIG, 9}},
+		recorded: [][6]uint64{{unix.PR_SET_NAME}, {unix.PR_SET_DUMPABLE}, {unix.PR_SET_NO_NEW_PRIVS, 1},
+			{unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER}, {0xdead00000000 | unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_STRICT}},
+		ignored: [][6]uint64{{unix.PR_GET_DUMPABLE}, {unix.PR_SET_PDEATHSIG, 9}},
+	},
+	"fcntl": {
+		recorded: [][6]uint64{{3, unix.F_DUPFD, 10}, {3, unix.F_DUPFD_CLOEXEC}, {3, 0xbeef00000000 | unix.F_DUPFD_CLOEXEC}},
+		ignored:  [][6]uint64{{3, unix.F_GETFL}, {3, unix.F_SETFD, unix.FD_CLOEXEC}, {3, unix.F_GETFD}},
 	},
 }
 
