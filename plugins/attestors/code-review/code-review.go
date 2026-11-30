@@ -87,6 +87,11 @@ const (
 	// A v0.5 result has a second subject, ChangeSubject, so the next review of
 	// the change can be held to this one.
 	TypeV05 = "https://aflock.ai/attestations/code-review/v0.5"
+	// TypeV06 is v0.5 plus DiffDigest, the sha256 of the diff bytes the
+	// reviewer's prompt carried (judge docs/design/planned/code-review-diff-digest.md).
+	// A result carrying it is signed as v0.6; one without it keeps its older
+	// type, so a gate bound to v0.6 reads only reviews that name what they read.
+	TypeV06 = "https://aflock.ai/attestations/code-review/v0.6"
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -270,6 +275,7 @@ type Attestor struct {
 	v03        bool
 	v04        bool
 	v05        bool
+	v06        bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -322,6 +328,11 @@ type Attestor struct {
 	// FindingsDigest, at most MaxFindingsBytes. It lets the next review of the
 	// change be handed this one as its prior from the signed record alone.
 	Findings string `json:"findings,omitempty"`
+	// DiffDigest is v0.6's (TypeV06): the lowercase sha256 hex of exactly the
+	// diff bytes the reviewer's prompt carried (the kept prefix when scope is
+	// partial, the diff without excluded files when excluded is set). A carry
+	// signs interdiffDigest instead, and a person's approval carries neither.
+	DiffDigest string `json:"diffDigest,omitempty"`
 	// Lineage is v0.3's too: the requester's claim, shape-checked only. A
 	// person's approval never carries it.
 	Lineage *Lineage `json:"lineage,omitempty"`
@@ -365,6 +376,10 @@ const MaxFindingsBytes = 256 << 10
 // but a carry, a person's approval too, as TypeV05.
 func WithV05() Option { return func(a *Attestor) { a.v05 = true } }
 
+// WithV06 lets a result carry v0.6's diffDigest and signs one that does as
+// TypeV06. Every older field still needs its own switch.
+func WithV06() Option { return func(a *Attestor) { a.v06 = true } }
+
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
 
@@ -382,6 +397,7 @@ func init() {
 	defer attestation.RegisterLegacyAlias(TypeV03, Type)
 	defer attestation.RegisterLegacyAlias(TypeV04, Type)
 	defer attestation.RegisterLegacyAlias(TypeV05, Type)
+	defer attestation.RegisterLegacyAlias(TypeV06, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -398,68 +414,38 @@ func init() {
 				return att, nil
 			},
 		),
-		registry.BoolConfigOption(
-			"v02",
-			"Allow a result carrying predicate v0.2's authors and needsHuman, signed as "+TypeV02+". Only where the runner also signs the review as v0.1, or no v0.1 gate is bound.",
-			false,
-			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
-				att, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				att.v02 = val
-				return att, nil
-			},
-		),
-		registry.BoolConfigOption(
-			"v03",
-			"Allow a result carrying predicate v0.3's excluded list, signed as "+TypeV03+". Only where the runner also signs the review under the bound gate's type.",
-			false,
-			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
-				att, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				att.v03 = val
-				return att, nil
-			},
-		),
-		registry.BoolConfigOption(
-			"v04",
-			"Allow a result carrying predicate v0.4's decisions, signed as "+TypeV04+". The runner signs it before the statement the bound gate reads.",
-			false,
-			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
-				att, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				att.v04 = val
-				return att, nil
-			},
-		),
-		registry.BoolConfigOption(
-			"v05",
-			"Allow a result carrying predicate v0.5's changeId and priors, and sign every result but a carry as "+TypeV05+"; one that names its change has a second subject naming it.",
-			false,
-			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
-				att, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("invalid attestor type: %T", a)
-				}
-				att.v05 = val
-				return att, nil
-			},
-		),
+		versionSwitch("v02", "Allow a result carrying predicate v0.2's authors and needsHuman, signed as "+TypeV02+". Only where the runner also signs the review as v0.1, or no v0.1 gate is bound.", func(a *Attestor, on bool) { a.v02 = on }),
+		versionSwitch("v03", "Allow a result carrying predicate v0.3's excluded list, signed as "+TypeV03+". Only where the runner also signs the review under the bound gate's type.", func(a *Attestor, on bool) { a.v03 = on }),
+		versionSwitch("v04", "Allow a result carrying predicate v0.4's decisions, signed as "+TypeV04+". The runner signs it before the statement the bound gate reads.", func(a *Attestor, on bool) { a.v04 = on }),
+		versionSwitch("v05", "Allow a result carrying predicate v0.5's changeId and priors, and sign every result but a carry as "+TypeV05+"; one that names its change has a second subject naming it.", func(a *Attestor, on bool) { a.v05 = on }),
+		versionSwitch("v06", "Allow a result carrying predicate v0.6's diffDigest and sign it as "+TypeV06+". The runner signs it as one more copy beside the statement the bound gate reads.", func(a *Attestor, on bool) { a.v06 = on }),
 	)
+}
+
+// versionSwitch is the --attestor-code-review-<name> flag that lets a result
+// carry one predicate version's fields.
+func versionSwitch(name, help string, set func(*Attestor, bool)) registry.Configurer {
+	return registry.BoolConfigOption(name, help, false,
+		func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
+			att, ok := a.(*Attestor)
+			if !ok {
+				return a, fmt.Errorf("invalid attestor type: %T", a)
+			}
+			set(att, val)
+			return att, nil
+		})
 }
 
 func (a *Attestor) Name() string { return Name }
 
-// Type is v0.5 for a result that names its change, v0.4 for one that carries decisions, v0.3 for one that lists
+// Type is v0.6 for a result that carries diffDigest, v0.5 for one that names its change, v0.4 for one that carries decisions, v0.3 for one that lists
 // excluded files, v0.2 for one that carries v0.2's fields, v0.1 otherwise.
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
+	if a.DiffDigest != "" {
+		return TypeV06
+	}
 	// Under v0.5 every result but a carry is v0.5, a person's approval too, so
 	// a gate bound to v0.5 reads a review that names no change and every
 	// approval. The runner signs older copies for older gates.
@@ -537,13 +523,16 @@ func (a *Attestor) Load(raw []byte) error {
 	if err := a.workerV05(raw, &r); err != nil {
 		return err
 	}
+	if err := a.workerV06(raw, &r); err != nil {
+		return err
+	}
 	if err := a.workerCarry(raw, &r); err != nil {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03, v04, v05 := a.resultFlag, a.v02, a.v03, a.v04, a.v05
+	flag, v02, v03, v04, v05, v06 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06
 	*a = r
-	a.resultFlag, a.v02, a.v03, a.v04, a.v05 = flag, v02, v03, v04, v05
+	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06 = flag, v02, v03, v04, v05, v06
 	return nil
 }
 
@@ -595,9 +584,9 @@ func (a *Attestor) loadApproval(raw []byte) error {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03, v04, v05 := a.resultFlag, a.v02, a.v03, a.v04, a.v05
+	flag, v02, v03, v04, v05, v06 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06
 	*a = r
-	a.resultFlag, a.v02, a.v03, a.v04, a.v05 = flag, v02, v03, v04, v05
+	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06 = flag, v02, v03, v04, v05, v06
 	return nil
 }
 
@@ -799,6 +788,34 @@ func (a *Attestor) workerV05(raw []byte, r *Attestor) error {
 		return err
 	}
 	return r.v05Priors()
+}
+
+// workerV06 is a worker result's v0.6 check: diffDigest given as null or empty
+// would decode as absent and select an older type, v0.6 must be enabled, the
+// digest is lowercase sha256 hex, and a carry never carries it.
+func (a *Attestor) workerV06(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "diffDigest"); err != nil {
+		return err
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return fmt.Errorf("result is not an object: %w", err)
+	}
+	// The decoded value decides too: encoding/json fills DiffDigest from any
+	// casing of the key, and a filled DiffDigest selects v0.6.
+	if _, ok := probe["diffDigest"]; !ok && r.DiffDigest == "" {
+		return nil
+	}
+	if !a.v06 {
+		return errors.New("diffDigest is a v0.6 field; v0.6 is not enabled (--attestor-code-review-v06)")
+	}
+	if !digestRe.MatchString(r.DiffDigest) {
+		return errors.New("diffDigest must be sha256 hex")
+	}
+	if r.Scope == ScopeCarry {
+		return errors.New("diffDigest is not for scope carry: a carry signs interdiffDigest")
+	}
+	return nil
 }
 
 // explicitV05 refuses a v0.5 member given as null or as an empty string: either
@@ -1074,7 +1091,7 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	if a.ChangeID != "" {
 		key := a.Repository + "/" + a.ChangeID
 		sum := sha256.Sum256([]byte(key))
-		subjects[ChangeSubject(a.Repository, a.ChangeID)] = cryptoutil.DigestSet{{Hash: crypto.SHA256, GitOID: false}: hex.EncodeToString(sum[:])}
+		subjects[a.changeSubject()] = cryptoutil.DigestSet{{Hash: crypto.SHA256, GitOID: false}: hex.EncodeToString(sum[:])}
 	}
 	return subjects
 }
@@ -1084,5 +1101,20 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 // one repository by it. It names a change, never a commit, so a commit digest
 // search never matches it.
 func ChangeSubject(repository, changeID string) string {
-	return TypeV05 + "/changeid:" + repository + "/" + changeID
+	return changeSubjectOf(TypeV05, repository, changeID)
+}
+
+// changeSubject is the result's change subject. From v0.6 on it is named under
+// the signed type, as the head subject is, so a v0.5 search by change never
+// returns a v0.6 statement.
+func (a *Attestor) changeSubject() string {
+	if typ := a.signedAs(); typ == TypeV06 {
+		return changeSubjectOf(typ, a.Repository, a.ChangeID)
+	}
+	return ChangeSubject(a.Repository, a.ChangeID)
+}
+
+// changeSubjectOf is the change subject name under a predicate type.
+func changeSubjectOf(typ, repository, changeID string) string {
+	return typ + "/changeid:" + repository + "/" + changeID
 }
