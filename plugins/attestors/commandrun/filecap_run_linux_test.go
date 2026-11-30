@@ -40,7 +40,7 @@ var fileCapGrant = filecap.Mask(filecap.CapBPF, filecap.CapPerfmon, filecap.CapS
 // FileCapEnvError refuses a variable that is present, even when empty.
 func withoutRefusedFileCapEnv(t *testing.T) {
 	t.Helper()
-	names := append([]string(nil), fileCapEnvAliases...)
+	var names []string
 	for n, rule := range FileCapEnv {
 		if rule.Refused {
 			names = append(names, n)

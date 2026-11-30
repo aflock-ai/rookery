@@ -182,7 +182,6 @@ func TestTracedRunRefusesLoadKnobsAtStart(t *testing.T) {
 		{"CILOCK_DIAGNOSE", "1"},
 		{"CILOCK_EBPF_EVENTS_RINGBUF_BYTES", "4096"},
 		{"CILOCK_DEV_BPF_REBUILD", "on"},
-		{"CILOCK_BPF_OBJECT_PATH", "/tmp/evil.bpf.o"},
 		{"CILOCK_TRACE_MODE", "ebpf-object"},
 	} {
 		t.Run(kv[0], func(t *testing.T) {

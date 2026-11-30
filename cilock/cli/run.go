@@ -507,38 +507,6 @@ func splitCaptureModeSuffix(s string) (mode, backend string) {
 	return s[:idx], s[idx+1:]
 }
 
-// warnLegacyDiagnosticEnv prints a one-line migration message for each
-// legacy diagnostic env var the operator still has set in their CI YAML.
-// The new world is a single --diagnose flag (or CILOCK_DIAGNOSE=1 for
-// equivalent effect from env). The renamed CILOCK_DEV_BPF_* vars keep
-// the same behavior as their unprefixed predecessors; they're flagged
-// as "dev-only" so operators understand they're not part of the supported
-// surface.
-func warnLegacyDiagnosticEnv() {
-	// Logging vars folded into --diagnose / CILOCK_DIAGNOSE.
-	for _, v := range []string{"CILOCK_EBPF_DEBUG", "CILOCK_BPF_DIAGNOSE"} {
-		if os.Getenv(v) != "" {
-			log.Warnf("%s is no longer recognized; use --diagnose (or CILOCK_DIAGNOSE=1) instead", v)
-		}
-	}
-	// Dev-only tuning vars renamed with CILOCK_DEV_ prefix to signal
-	// "not for production use". Auto-translate if both old + new are
-	// unset — preserves operator workflows that haven't migrated yet,
-	// surfaces the warning so the migration happens.
-	for _, m := range []struct{ old, new string }{
-		{"CILOCK_BPF_OBJECT_PATH", "CILOCK_DEV_BPF_OBJECT_PATH"},
-		{"CILOCK_BPF_REBUILD", "CILOCK_DEV_BPF_REBUILD"},
-		{"CILOCK_BPF_SKIP_PROGRAMS", "CILOCK_DEV_BPF_SKIP_PROGRAMS"},
-	} {
-		if v := os.Getenv(m.old); v != "" {
-			log.Warnf("%s is deprecated; rename to %s (dev-only knob; not part of the supported surface)", m.old, m.new)
-			if os.Getenv(m.new) == "" {
-				_ = os.Setenv(m.new, v)
-			}
-		}
-	}
-}
-
 // parseDisabledDefaultAttestors validates the --no-default-attestor values and
 // returns them as a set. Empty entries are ignored (a bare flag is not a
 // request to drop anything); an unrecognised name is an error rather than a
@@ -792,11 +760,8 @@ Exit-code policy (finding #221):
 				return err
 			}
 
-			// Warn loudly if operators are still using legacy diagnostic env
-			// vars; tell them how to migrate. Then translate --diagnose into
-			// the single CILOCK_DIAGNOSE env var that downstream subpackages
-			// read.
-			warnLegacyDiagnosticEnv()
+			// Translate --diagnose into the single CILOCK_DIAGNOSE env var
+			// that downstream subpackages read.
 			if o.Diagnose {
 				_ = os.Setenv("CILOCK_DIAGNOSE", "1")
 			}

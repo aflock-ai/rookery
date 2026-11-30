@@ -88,24 +88,16 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"GOROOT":           {Why: "darwin read scope: the Go toolchain's root"},
 }
 
-// fileCapEnvAliases are the deprecated names the cilock CLI copies onto
-// refused variables (cli/run.go warnLegacyDiagnosticEnv).
-var fileCapEnvAliases = []string{
-	"CILOCK_BPF_OBJECT_PATH", "CILOCK_BPF_REBUILD", "CILOCK_BPF_SKIP_PROGRAMS",
-	"CILOCK_BPF_DIAGNOSE", "CILOCK_EBPF_DEBUG",
-}
-
 func refused(why string) FileCapEnvRule { return FileCapEnvRule{Refused: true, Why: why} }
 
 // FileCapEnvError is the refusal of a traced run under file capabilities
 // whose environment sets a refused variable or a mode to a value outside its
 // list, naming every one; nil when the environment is clean.
 func FileCapEnvError(lookup func(string) (string, bool)) error {
-	names := make([]string, 0, len(FileCapEnv)+len(fileCapEnvAliases))
+	names := make([]string, 0, len(FileCapEnv))
 	for n := range FileCapEnv {
 		names = append(names, n)
 	}
-	names = append(names, fileCapEnvAliases...)
 	sort.Strings(names)
 	var bad []string
 	for _, n := range names {
@@ -113,14 +105,10 @@ func FileCapEnvError(lookup func(string) (string, bool)) error {
 		if !ok {
 			continue
 		}
-		rule, known := FileCapEnv[n]
+		rule := FileCapEnv[n]
 		switch {
-		case !known || rule.Refused:
-			why := "a deprecated name for a refused variable"
-			if known {
-				why = rule.Why
-			}
-			bad = append(bad, fmt.Sprintf("%s (%s)", n, why))
+		case rule.Refused:
+			bad = append(bad, fmt.Sprintf("%s (%s)", n, rule.Why))
 		case rule.Values != nil:
 			norm := strings.ToLower(strings.TrimSpace(v))
 			allowed := false

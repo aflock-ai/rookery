@@ -143,3 +143,42 @@ func TestHelpEnvironmentListsTheRegistry(t *testing.T) {
 	}
 	require.Equal(t, names, listedEnv())
 }
+
+// retiredEnv are names cilock read once and reads no longer: two logging
+// switches --diagnose replaced, and three aliases of CILOCK_DEV_BPF_* names.
+// Each warned from 2026-05 through v4.10.0 before it went (design CLI-10).
+var retiredEnv = []string{
+	"CILOCK_BPF_DIAGNOSE",
+	"CILOCK_BPF_OBJECT_PATH",
+	"CILOCK_BPF_REBUILD",
+	"CILOCK_BPF_SKIP_PROGRAMS",
+	"CILOCK_EBPF_DEBUG",
+}
+
+// TestRetiredEnvIsNotRead: a run with every retired name set copies none of
+// them onto the CILOCK_DEV_BPF_* switch it used to stand for, says nothing
+// about them, and `cilock help environment` does not list them.
+func TestRetiredEnvIsNotRead(t *testing.T) {
+	devNames := []string{"CILOCK_DEV_BPF_OBJECT_PATH", "CILOCK_DEV_BPF_REBUILD", "CILOCK_DEV_BPF_SKIP_PROGRAMS"}
+	for _, n := range devNames {
+		t.Setenv(n, "")
+		require.NoError(t, os.Unsetenv(n))
+	}
+	for _, n := range retiredEnv {
+		t.Setenv(n, "off")
+	}
+	isolateAgentConfig(t)
+	dir := t.TempDir()
+	cmd := RunCmd()
+	cmd.SetArgs([]string{"--offline", "--step", "build", "-k", generateTestKey(t, dir), "-d", dir, "--validate-only", "--", "true"})
+	stdout, stderr, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
+	require.NoError(t, err)
+	for _, n := range devNames {
+		v, set := os.LookupEnv(n)
+		require.False(t, set, "%s=%q was set from a retired name", n, v)
+	}
+	for _, n := range retiredEnv {
+		require.NotContains(t, string(stdout)+stderr, n)
+		require.NotContains(t, listedEnv(), n)
+	}
+}

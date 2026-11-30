@@ -389,8 +389,7 @@ type RunOptions struct {
 	// bug or debugging a CI flake.
 	//
 	// Internally sets CILOCK_DIAGNOSE=1 for downstream subprocess /
-	// subpackage consumers. Replaces (and consolidates) the per-feature
-	// env vars: CILOCK_EBPF_DEBUG, CILOCK_BPF_DIAGNOSE.
+	// subpackage consumers.
 	Diagnose bool
 
 	// Hardening bundles the per-feature integrity toggles (fanotify,
@@ -1445,7 +1444,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&ro.Diagnose, "diagnose", false,
 		"Enable verbose internal logging across cilock subsystems (eBPF program loading, "+
 			"fanotify event traces, ringbuf drop reporting, fs-verity probe results). "+
-			"Off by default. Replaces the per-feature CILOCK_EBPF_DEBUG / CILOCK_BPF_DIAGNOSE env vars.")
+			"Off by default.")
 	cmd.Flags().StringVar(&ro.Hardening, "hardening", "standard",
 		"Bundle integrity toggles (fanotify, fs-verity, require-zero-drops) into a named profile. "+
 			"'off' = minimum overhead, no fanotify or fs-verity. "+

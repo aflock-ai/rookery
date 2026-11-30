@@ -86,7 +86,7 @@ func pcscInitialize() error {
 // full debug-level tracing to stderr.
 //
 // Reading the debug toggle from the environment is the cilock/rookery
-// convention (cf. CILOCK_FANOTIFY, CILOCK_FSVERITY, CILOCK_EBPF_DEBUG): cilock
+// convention (cf. CILOCK_FANOTIFY, CILOCK_FSVERITY, CILOCK_DIAGNOSE): cilock
 // is a standalone cobra CLI with no Viper layer, and the rookery subtree does
 // not enforce the judge-api Viper-only rule (no forbidigo in rookery's
 // .golangci.yml). goscard's logger is a process-global set once inside
