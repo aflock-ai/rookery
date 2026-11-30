@@ -235,7 +235,8 @@ func dockerRef(small map[string][]byte, m Manifest) (imageRef, error) {
 	if !ok {
 		return imageRef{}, fmt.Errorf("image config %q is not in the tarball", m.Config)
 	}
-	id := strings.TrimSuffix(path.Base(key), ".json")
+	// <hex>.json (docker save) or sha256:<hex> (crane pull --format=tarball).
+	id := strings.TrimPrefix(strings.TrimSuffix(path.Base(key), ".json"), "sha256:")
 	if sum := sha256.Sum256(raw); !validSHA256Hex(id) || hex.EncodeToString(sum[:]) != id {
 		return imageRef{}, fmt.Errorf("image config %q is not named by its own sha256", m.Config)
 	}

@@ -180,6 +180,32 @@ func dockerArchive(t *testing.T, layers [][]byte, mutateConfig func(cfg map[stri
 	return outerTar(t, entries), id
 }
 
+// TestReadImageFSDockerArchiveConfigNamedWithItsAlgorithm: crane pull
+// --format=tarball names the config entry "sha256:<hex>", the image ID as
+// docker spells it. It is read when the hex is the config's own sha256, and
+// refused when it is not, whatever the prefix.
+func TestReadImageFSDockerArchiveConfigNamedWithItsAlgorithm(t *testing.T) {
+	l := layerTar(t, false, layerEntry{"etc/os-release", "ID=debian\n"})
+	cfg, err := json.Marshal(map[string]any{"rootfs": map[string]any{"type": "layers", "diff_ids": []string{"sha256:" + blobDigest(l)}}})
+	require.NoError(t, err)
+	id := blobDigest(cfg)
+	archive := func(cfgName string) string {
+		m, err := json.Marshal([]map[string]any{{"Config": cfgName, "Layers": []string{"l0.tar"}}})
+		require.NoError(t, err)
+		return outerTar(t, [][2]string{{"manifest.json", string(m)}, {cfgName, string(cfg)}, {"l0.tar", string(l)}})
+	}
+	images, err := readImageFS(archive("sha256:"+id), keepAll)
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	require.Equal(t, id, images[0].ImageID)
+
+	other := blobDigest([]byte("another config"))
+	for _, name := range []string{"sha256:" + other, "sha512:" + id, "sha256:sha256:" + id} {
+		_, err = readImageFS(archive(name), keepAll)
+		require.ErrorContains(t, err, "is not named by its own sha256", name)
+	}
+}
+
 func TestReadImageFSDockerArchive(t *testing.T) {
 	l := layerTar(t, false, layerEntry{"etc/os-release", "ID=debian\n"})
 	p, id := dockerArchive(t, [][]byte{l}, nil)
