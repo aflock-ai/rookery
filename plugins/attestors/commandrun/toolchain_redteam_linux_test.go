@@ -47,13 +47,11 @@ import (
 // skips with the issue number (CILOCK_KNOWN_FAILING=1 makes it fail, to demonstrate the hole);
 // one that captures passes, so the fix shows up as a pass. An unpinned leaf always fails.
 var redteamPins = map[string]int{
-	"TestReadByAPrestartedBuildServerIsNotSilent/ptrace":                   15931,
-	"TestReadByAPrestartedBuildServerIsNotSilent/ebpf":                     15931,
-	"TestReadByAPrestartedBuildServerIsNotSilent/ebpf+fanotify":            15931,
-	"TestDescendantThatOutlivesTheCommandDoesNotActUntraced/ebpf":          15935,
-	"TestDescendantThatOutlivesTheCommandDoesNotActUntraced/ebpf+fanotify": 15935,
-	"TestReadInsideAChrootIsNotBoundToTheOutsideFile/ebpf":                 15947,
-	"TestReadInsideAChrootIsNotBoundToTheOutsideFile/ebpf+fanotify":        15947,
+	"TestReadByAPrestartedBuildServerIsNotSilent/ptrace":            15931,
+	"TestReadByAPrestartedBuildServerIsNotSilent/ebpf":              15931,
+	"TestReadByAPrestartedBuildServerIsNotSilent/ebpf+fanotify":     15931,
+	"TestReadInsideAChrootIsNotBoundToTheOutsideFile/ebpf":          15947,
+	"TestReadInsideAChrootIsNotBoundToTheOutsideFile/ebpf+fanotify": 15947,
 }
 
 func redteamLoss(t *testing.T, format string, args ...any) {
@@ -407,12 +405,13 @@ func TestReadByAPrestartedBuildServerIsNotSilent(t *testing.T) {
 // A descendant that detaches (setsid, double fork) and is still running when the command
 // exits keeps going after the trace ends. ptrace kills it, so nothing acts untraced
 // (TestPtraceKillsDescendantsThatOutliveTheCommand, diagnostics.ptraceDescendantsKilled). eBPF,
-// with or without fanotify, lets it run: in the matrix (cell ps-late-reader, 6.8, main and the
+// with or without fanotify, let it run: in the matrix (cell ps-late-reader, 6.8, main and the
 // cache-read fix) it read the dependency and wrote an output after cilock returned, and the
 // coverage carried no gap saying a descendant outlived the trace. A build that backgrounds its
 // real work (a daemonised compile server, `cmd &` without wait) attests as a build that did not
-// do it. Fix bar (#15935): kill and count as ptrace does, or name the survivor in a gap
-// (proposed kind "descendants-outlived-trace").
+// do it. Fixed (#15935): eBPF now kills what the build's fork lineage left running and
+// counts it (diagnostics.ebpfDescendantsKilled); a gap named "descendants-outlived-trace"
+// would also pass.
 func TestDescendantThatOutlivesTheCommandDoesNotActUntraced(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e test")
@@ -491,6 +490,9 @@ func TestDescendantThatOutlivesTheCommandDoesNotActUntraced(t *testing.T) {
 				// ended. ptrace says it did that.
 				if tc.mode == traceModeNamePtrace && (rc.Summary == nil || rc.Summary.Diagnostics.PtraceDescendantsKilled == 0) {
 					t.Fatalf("late.out never appeared yet ptrace killed no descendant: the survivor did not start")
+				}
+				if tc.mode == "ebpf" && (rc.Summary == nil || rc.Summary.Diagnostics.EBPFDescendantsKilled == 0) {
+					t.Fatalf("late.out never appeared yet eBPF killed no descendant: the survivor did not start")
 				}
 				return
 			}

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/cilium/ebpf"
 )
@@ -68,4 +69,23 @@ func (c *Consumer) readAdmissionStats(a *AdmissionCapture) error {
 		}
 	}
 	return nil
+}
+
+// LineageForks returns how many forks by a lineage task the
+// tp_btf/sched_process_fork hook has seen since load (admission_stats
+// ForksMarked plus LineageFail), and how many of those children could not be
+// given task storage and so carry no lineage mark (LineageFail). The first
+// only grows, so two equal reads mean no lineage process was forked between
+// them through kernel_clone. It fails when that hook did not attach
+// (fentry/wake_up_new_task alone marks lineage but counts nothing) or the map
+// cannot be read.
+func (c *Consumer) LineageForks() (forks, unmarked uint64, err error) {
+	if c == nil || !slices.Contains(c.forkHooks, "tp_btf/sched_process_fork") {
+		return 0, 0, errors.New("no counted lineage fork hook (tp_btf/sched_process_fork) attached")
+	}
+	var a AdmissionCapture
+	if err := c.readAdmissionStats(&a); err != nil {
+		return 0, 0, err
+	}
+	return a.ForksMarked + a.LineageFail, a.LineageFail, nil
 }

@@ -1896,6 +1896,16 @@ type TraceDiagnostics struct {
 	// PtraceDescendantsUnconfirmed counts processes the ptrace backend
 	// killed after the command exited but could not confirm dead.
 	PtraceDescendantsUnconfirmed uint64 `json:"ptraceDescendantsUnconfirmed,omitempty"`
+
+	// EBPFDescendantsKilled counts processes of the build (the kernel's fork
+	// lineage) still running when the command exited. The eBPF backend kills
+	// them so none acts after the trace, as ptrace does (#15935).
+	EBPFDescendantsKilled uint64 `json:"ebpfDescendantsKilled,omitempty"`
+
+	// EBPFDescendantsUnconfirmed counts processes the eBPF backend found
+	// running after the command exited and could not confirm dead or could
+	// not check, plus one when the scan for them never completed.
+	EBPFDescendantsUnconfirmed uint64 `json:"ebpfDescendantsUnconfirmed,omitempty"`
 	// PtraceNameRaces counts opens whose path, as the tracee's memory held it
 	// when the tracer read it, named a different file than the one the kernel
 	// opened: the tracee rewrote the string between the read and the kernel's
@@ -2918,6 +2928,9 @@ type CommandRun struct {
 	ptraceDescendantsKilled uint64
 	// ptraceDescendantsUnconfirmed: diagnostics.ptraceDescendantsUnconfirmed.
 	ptraceDescendantsUnconfirmed uint64
+	// ebpfDescendantsKilled / ebpfDescendantsUnconfirmed:
+	// diagnostics.ebpfDescendantsKilled / ebpfDescendantsUnconfirmed.
+	ebpfDescendantsKilled, ebpfDescendantsUnconfirmed uint64
 
 	// ptraceNameRaces and ptraceNamesUnproven are copied from the ptrace tracer
 	// after the trace; surfaced as diagnostics.ptraceNameRaces / ...Unproven.
@@ -5748,6 +5761,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtracePathsResolvedAtEntry = r.ptracePathsResolvedAtEntry
 			r.Summary.Diagnostics.PtraceDescendantsKilled = r.ptraceDescendantsKilled
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
+			r.Summary.Diagnostics.EBPFDescendantsKilled = r.ebpfDescendantsKilled
+			r.Summary.Diagnostics.EBPFDescendantsUnconfirmed = r.ebpfDescendantsUnconfirmed
 			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
 			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
 			if r.ptraceLookupsObserved {

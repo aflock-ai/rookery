@@ -902,6 +902,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// returns ringbuf.ErrFlushed once the buffer is drained. The
 	// consumer goroutine exits on that sentinel.
 	waitErr := c.Wait()
+	// The command has exited: kill what it left running before the filter
+	// stops, so nothing of the build acts after the trace and what each
+	// survivor did until now is still recorded (#15935).
+	r.killEBPFSurvivors(consumer)
 	r.overhead.exited = r.fanotifySession.runEnded()
 	// Disable the kernel-side filter first so no new events are generated,
 	// flush so userspace drains what is left, then read the drop counters

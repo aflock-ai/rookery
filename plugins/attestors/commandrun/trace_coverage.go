@@ -131,8 +131,9 @@ const (
 	// resolved through a symlink or `..` at the entry stop, bound to the
 	// filesystem as it was then.
 	GapPathResolvedAtEntry = "path-resolved-at-entry"
-	// GapDescendantsUnconfirmed: processes the ptrace backend killed after
-	// the command exited but could not confirm dead.
+	// GapDescendantsUnconfirmed: processes the ptrace or eBPF backend killed
+	// after the command exited but could not confirm dead (eBPF: or could not
+	// check for).
 	GapDescendantsUnconfirmed = "descendants-unconfirmed-dead"
 	// GapPathNameRace: the tracee rewrote a path between the tracer's read
 	// and the kernel's, so the string it first held named another file. The
@@ -772,6 +773,9 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"execs with no image digest: a program the collector could not hash, an unlinked image (a memfd) whose "+
 					"/proc/<pid>/exe was gone or another inode, or an execveat on a descriptor whose image the kernel did not "+
 					"name, recorded with no program; what those processes ran is not identified")
+			addCount(GapDescendantsUnconfirmed, d.EBPFDescendantsUnconfirmed,
+				"processes of the build's fork lineage still running when the command exited that were not confirmed dead "+
+					"after the kill, or that could not be checked; one may act after the trace")
 			addCount(GapProcessesGroupOnly, d.ProcessesGroupOnly,
 				"processes the kernel admitted by pid-number heuristics (watched_pids or the ancestor walk) whose descent "+
 					"from the build userspace could not prove; their events are in the trace and flagged")
