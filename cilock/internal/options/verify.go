@@ -268,7 +268,7 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 		_ = os.Setenv(platformconfig.PlatformURLEnv, auth.NormalizeURL(vo.PlatformURL))
 	}
 	// Archivista URL: use platform default if not explicitly overridden.
-	if !cmd.Flags().Changed("archivista-server") && !cmd.Flags().Changed("archivist-server") {
+	if !cmd.Flags().Changed("archivista-server") {
 		vo.ArchivistaOptions.Url = pc.Archivista
 	}
 
@@ -300,7 +300,7 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 	// overriding an explicit choice), and attach the session bearer for
 	// authenticated reads — origin-guarded so the platform token never travels to
 	// a third-party --archivista-server. Opt out with --enable-archivista=false.
-	if !cmd.Flags().Changed("enable-archivista") && !cmd.Flags().Changed("enable-archivist") {
+	if !cmd.Flags().Changed("enable-archivista") {
 		vo.ArchivistaOptions.Enable = true
 	}
 	if !vo.ArchivistaOptions.hasExplicitAuthorization() && sameOrigin(vo.ArchivistaOptions.Url, pc.Archivista) {
@@ -561,11 +561,6 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&vo.PolicyMinAssurance, "policy-min-assurance", "", "Require the x.509 policy signer's platform Fulcio leaf to carry at least this authenticator assurance level (aal1, aal2, aal3); a raw-key signer is refused when set")
 	cmd.Flags().StringSliceVar(&vo.PolicyOrganizations, "policy-organizations", []string{}, "The organizations to use when verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVar(&vo.PolicyURIs, "policy-uris", []string{}, "The URIs to use when verifying a policy signed with x.509")
-	cmd.Flags().StringSliceVarP(&vo.PolicyCARootPaths, "policy-ca", "", []string{}, "Paths to CA certificates to use for verifying the policy (deprecated: use --policy-ca-roots instead)")
-	// Deprecated alias retained for backward compatibility: MarkDeprecated
-	// hides it from help and prints a notice naming --policy-ca-roots on
-	// stderr when it is used (design CLI-10).
-	_ = cmd.Flags().MarkDeprecated("policy-ca", "use --policy-ca-roots and --policy-ca-intermediates instead")
 	cmd.Flags().StringVar(&vo.BoundaryReceiptPath, "boundary-receipt", "", "A launch-boundary DSSE envelope to verify the collection's ALPS 2 boundary against (with --node-registration). "+
 		"Offline: the node's revocation is never checked, so the boundary is reported but never credited (revocation_unchecked_offline)")
 	cmd.Flags().StringVar(&vo.ClassMapPath, "class-map", "", "A class map file (JSON) mapping path globs to review classes. With --changed-paths, decides which class-scoped policy steps (appliesTo) are required")

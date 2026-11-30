@@ -56,7 +56,7 @@ const flagPublicKey = "publickey"
 // envelopeHonouredSignerFlags are the policy-signature flags envelope mode
 // applies: the trust anchors and the OIDC issuer (requireApprovalIssuer).
 var envelopeHonouredSignerFlags = map[string]bool{
-	"policy-ca-roots": true, "policy-ca": true, "policy-ca-intermediates": true,
+	"policy-ca-roots": true, "policy-ca-intermediates": true,
 	"policy-timestamp-servers": true, "policy-fulcio-oidc-issuer": true,
 }
 

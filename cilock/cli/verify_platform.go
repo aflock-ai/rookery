@@ -101,7 +101,7 @@ func platformModeConflicts(vo *options.VerifyOptions, flagChanged func(string) b
 	if vo.ClassMapPath != "" || vo.ChangedPaths || vo.UnverifiedChangedPathsPath != "" || vo.BaseRef != "" {
 		conflicts = append(conflicts, "--class-map/--changed-paths/--unverified-changed-paths/--base-ref")
 	}
-	if vo.ArchivistaOptions.Enable && (flagChanged("enable-archivista") || flagChanged("enable-archivist")) {
+	if vo.ArchivistaOptions.Enable && flagChanged("enable-archivista") {
 		conflicts = append(conflicts, "--enable-archivista")
 	}
 	return conflicts

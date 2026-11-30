@@ -39,8 +39,6 @@ func TestUnknownFlagSuggests(t *testing.T) {
 	err = executeCmd("run", "--archivist-serve", "x", "--", "true")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "\t--archivista-server")
-	require.NotContains(t, err.Error(), "--archivist-server\n", "a deprecated alias is not suggested")
-	require.NotContains(t, err.Error(), "\t--archivist-server")
 
 	err = executeCmd("verify", "--zzzzzzzzzz")
 	require.Error(t, err)

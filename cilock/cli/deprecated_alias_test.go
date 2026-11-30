@@ -24,14 +24,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLegacyFlagsWarnAndStillWork: the pre-rename spellings --enable-archivist,
-// --archivist-server and --policy-ca keep setting the same value as their
-// current spelling, and now print one deprecation line naming it, where
-// before they were hidden and silent (design CLI-10, CLI-12). The current
-// spelling prints nothing.
-func TestLegacyFlagsWarnAndStillWork(t *testing.T) {
+// TestRemovedFlagAliasesAreUnknownFlags: the pre-rename spellings
+// --enable-archivist, --archivist-server and --policy-ca were deprecated
+// aliases that warned from v4.7.0 (#14280, 2026-10-20) through v4.10.0 and
+// were removed on 2026-11-30 (design CLI-10: warn, then remove). Each is now
+// an unknown flag on every command that had it: a usage error (exit 64) whose
+// suggestion names the current spelling, and the current spelling still works.
+func TestRemovedFlagAliasesAreUnknownFlags(t *testing.T) {
 	type alias struct {
-		legacy, current, value string
+		removed, current, value string
 	}
 	archivista := []alias{
 		{"enable-archivist", "enable-archivista", "true"},
@@ -49,20 +50,20 @@ func TestLegacyFlagsWarnAndStillWork(t *testing.T) {
 	}
 	for name, tc := range cmds {
 		for _, a := range tc.aliases {
-			t.Run(name+" --"+a.legacy, func(t *testing.T) {
+			t.Run(name+" --"+a.removed, func(t *testing.T) {
 				cmd := tc.build()
-				require.True(t, cmd.Flags().Lookup(a.legacy).Hidden, "a deprecated spelling stays out of help")
+				require.Nil(t, cmd.Flags().Lookup(a.removed), "the removed spelling is not registered, hidden or otherwise")
+				require.ErrorContains(t, cmd.ParseFlags([]string{"--" + a.removed + "=" + a.value}), "unknown flag: --"+a.removed)
 
-				notices := parseFlagsCapturingNotices(t, cmd, "--"+a.legacy+"="+a.value)
-				require.Contains(t, notices, "--"+a.legacy+" has been deprecated")
-				require.Contains(t, notices, "--"+a.current, "the notice names the spelling to use")
-				require.Equal(t, 1, strings.Count(strings.TrimRight(notices, "\n"), "\n")+1, "the notice is one line")
-				got := strings.Trim(cmd.Flags().Lookup(a.current).Value.String(), "[]")
-				require.Equal(t, a.value, got, "the legacy spelling sets the current flag's value")
+				err := executeCmd(append(strings.Fields(name), "--"+a.removed+"="+a.value)...)
+				require.ErrorContains(t, err, "unknown flag: --"+a.removed)
+				require.Equal(t, exitUsage, exitCodeFor(err))
+				require.Contains(t, err.Error(), "\t--"+a.current, "the usage error suggests the current spelling")
 
 				cmd = tc.build()
 				require.Empty(t, parseFlagsCapturingNotices(t, cmd, "--"+a.current+"="+a.value),
-					"the current spelling prints no notice")
+					"the current spelling parses and prints no notice")
+				require.Equal(t, a.value, strings.Trim(cmd.Flags().Lookup(a.current).Value.String(), "[]"))
 			})
 		}
 	}

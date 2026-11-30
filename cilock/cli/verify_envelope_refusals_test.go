@@ -79,10 +79,10 @@ func TestVerifyEnvelope_RefusesPolicyModeFlags(t *testing.T) {
 	// a flag this test sets and sees accepted.
 	honoured := map[string]bool{
 		"envelope": true, "format": true, "platform-url": true, "offline": true, "trust-discovery": true,
-		"no-embedded-trust": true, "policy-ca-roots": true, "policy-ca": true, "policy-ca-intermediates": true,
+		"no-embedded-trust": true, "policy-ca-roots": true, "policy-ca-intermediates": true,
 		"policy-timestamp-servers": true, "policy-fulcio-oidc-issuer": true,
 	}
-	_, err := runEnvelopeVerify(t, "--envelope", envPath, "--policy-ca", ca, "--policy-ca-intermediates", ca,
+	_, err := runEnvelopeVerify(t, "--envelope", envPath, "--policy-ca-roots", ca, "--policy-ca-intermediates", ca,
 		"--policy-timestamp-servers", tsa, "--offline", "--no-embedded-trust", "--trust-discovery", "--format", "text")
 	require.NoError(t, err, "every honoured flag at once")
 
@@ -108,7 +108,7 @@ func TestVerifyEnvelope_RefusesPolicyModeFlags(t *testing.T) {
 	// (#13282); this test binary links none, so the enumeration covers it there.
 	for _, name := range []string{"policy", "publickey", "attestations", "bundle", "artifactfile", "directory-path",
 		"subjects", "client", "commit", "vsa-outfile", "vsa-timestamp-servers", "output-bundle", "enable-archivista",
-		"enable-archivist", "policy-commonname", "policy-dns-names", "policy-emails", "policy-organizations",
+		"policy-commonname", "policy-dns-names", "policy-emails", "policy-organizations",
 		"policy-uris", "policy-fulcio-build-config-uri", "signer-file-key-path"} {
 		assert.Contains(t, refused, name)
 	}

@@ -49,11 +49,10 @@ func TestSignerIdentityPinnedByFlags(t *testing.T) {
 // signerIdentityFlags. The list is maintained by hand and a single omission
 // (e.g. --policy-dns-names) silently lets embedded trust overwrite an operator
 // pin — the trust-correctness bug class Codex flagged on PR #5112. Trust-source
-// flags (policy-ca*, policy-timestamp*) and the deprecated alias are excluded
+// flags (policy-ca*, policy-timestamp*) are excluded
 // because they are NOT signer-identity constraints.
 func TestSignerIdentityFlagsCoversAllRegisteredFlags(t *testing.T) {
 	notSignerIdentity := map[string]bool{
-		"policy-ca":                true, // deprecated alias for policy-ca-roots (trust source)
 		"policy-ca-roots":          true, // trust source, not identity
 		"policy-ca-intermediates":  true, // trust source, not identity
 		"policy-timestamp-servers": true, // trust source, not identity

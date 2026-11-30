@@ -69,7 +69,7 @@ func TestVerifyEnvelope_ExplicitPolicyEmailsRefused(t *testing.T) {
 
 // envelopeHonouredPolicyFlags are the policy-* flags envelope mode applies.
 var envelopeHonouredPolicyFlags = map[string]bool{
-	"policy-ca-roots": true, "policy-ca": true, "policy-ca-intermediates": true,
+	"policy-ca-roots": true, "policy-ca-intermediates": true,
 	"policy-timestamp-servers": true, "policy-fulcio-oidc-issuer": true,
 }
 

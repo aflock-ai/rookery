@@ -89,7 +89,7 @@ func TestCLISurfaceShape(t *testing.T) {
 		return surfaceFlag{}
 	}
 	require.True(t, flag("verify", "format").ShortDeprecated, "verify -o is a deprecated alias (#9311)")
-	require.True(t, flag("run", "archivist-server").Hidden)
+	require.True(t, flag("run", "signer-fulcio-token").Hidden)
 	require.True(t, flag("", "log-level").Persistent, "root persistent flags reach every command")
 	require.False(t, flag("run", "outfile").Persistent)
 	require.Equal(t, "repeatable", flag("run", "subjects").Kind)

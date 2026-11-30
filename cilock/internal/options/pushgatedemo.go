@@ -128,7 +128,7 @@ func pushgateDemoClashes(cmd *cobra.Command) []string {
 	var clash []string
 	cmd.Flags().Visit(func(f *pflag.Flag) {
 		n := f.Name
-		owned := n == "platform-url" || n == "offline" || n == "timestamp-servers" || n == "enable-archivista" || n == "enable-archivist"
+		owned := n == "platform-url" || n == "offline" || n == "timestamp-servers" || n == "enable-archivista"
 		for _, prefix := range []string{"signer-", "archivista-", "archivist-"} {
 			owned = owned || strings.HasPrefix(n, prefix)
 		}

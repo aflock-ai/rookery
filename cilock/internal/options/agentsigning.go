@@ -223,7 +223,7 @@ func (ro *RunOptions) applyAgentCredential(cmd *cobra.Command, cred auth.AgentCr
 	// binds from the gate's answer and never from the human stores (#12941).
 	platformconfig.MarkAgentPrincipal(auth.NormalizeURL(ro.PlatformURL))
 
-	explicitOff := (cmd.Flags().Changed("enable-archivista") || cmd.Flags().Changed("enable-archivist")) && !ro.ArchivistaOptions.Enable
+	explicitOff := cmd.Flags().Changed("enable-archivista") && !ro.ArchivistaOptions.Enable
 	if explicitOff {
 		return nil
 	}
@@ -241,7 +241,7 @@ func (ro *RunOptions) applyAgentCredential(cmd *cobra.Command, cred auth.AgentCr
 		// same refresher the signing step runs, so both tokens move together.
 		ro.ArchivistaOptions.AuthRefresh = refresh
 	}
-	if !cmd.Flags().Changed("enable-archivista") && !cmd.Flags().Changed("enable-archivist") {
+	if !cmd.Flags().Changed("enable-archivista") {
 		ro.ArchivistaOptions.Enable = true
 	}
 	return nil

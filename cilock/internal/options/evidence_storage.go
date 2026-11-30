@@ -135,5 +135,5 @@ func (ro *RunOptions) enforceEvidenceStorage(uploadFlagExplicit bool) error {
 // the command line (either spelling). Only an explicit choice may turn the
 // evidence gate's refusal into a warned exit 0.
 func archivistaFlagExplicit(cmd *cobra.Command) bool {
-	return cmd.Flags().Changed("enable-archivista") || cmd.Flags().Changed("enable-archivist")
+	return cmd.Flags().Changed("enable-archivista")
 }
