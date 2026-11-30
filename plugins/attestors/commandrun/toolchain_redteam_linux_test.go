@@ -652,10 +652,10 @@ int main(int c, char **v) {
 }
 `
 
-// redteamStaticC compiles source into a static binary in dir. The host cc (gcc, clang) links
-// static glibc; the kernel matrix's pinned zig cc refuses -static for a glibc target, so it
-// gets a musl one. Neither working is a failure, not a skip.
-func redteamStaticC(t *testing.T, dir, name, source string) string {
+// redteamStaticC compiles source into a static binary in dir, with flags after the source. The
+// host cc (gcc, clang) links static glibc; the kernel matrix's pinned zig cc refuses -static for
+// a glibc target, so it gets a musl one. Neither working is a failure, not a skip.
+func redteamStaticC(t *testing.T, dir, name, source string, flags ...string) string {
 	t.Helper()
 	src := filepath.Join(dir, name+".c")
 	bin := filepath.Join(dir, name)
@@ -665,7 +665,7 @@ func redteamStaticC(t *testing.T, dir, name, source string) string {
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 	var outs []string
 	for _, extra := range [][]string{nil, {"-target", arch + "-linux-musl"}} {
-		args := append([]string{"-O0", "-static", "-o", bin, src}, extra...)
+		args := append(append([]string{"-O0", "-static", "-o", bin, src}, flags...), extra...)
 		out, err := exec.Command("cc", args...).CombinedOutput() //nolint:gosec // the test's own source
 		if err == nil {
 			return bin

@@ -1172,7 +1172,7 @@ func TestPtraceLookupsInAChrootAreLost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bin := compileCWithFlags(t, root, "lookup_probe_static", string(src), []string{"-pthread", "-static"})
+	bin := redteamStaticC(t, root, "lookup_probe_static", string(src), "-pthread")
 	forceEBPFUnavailable(t)
 	t.Setenv(EnvVarTraceMode, "")
 	t.Setenv(EnvVarFanotify, "off")
