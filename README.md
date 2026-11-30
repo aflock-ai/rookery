@@ -71,6 +71,8 @@ cilock run \
 cilock attestors list
 ```
 
+To sign keylessly and store evidence on the TestifySec platform, run `cilock login --platform-url https://platform.testifysec.com` (or your self-hosted platform URL). One `--platform-url` is enough: cilock derives Fulcio, the timestamp authority and Archivista from the platform's discovery document at `/.well-known/judge-configuration`. Step by step: [Connect to the platform](https://testifysec.com/docs/cilock/getting-started/connect-to-the-platform).
+
 For configuring signing backends and the hosted platform, see [`docs/configuration.md`](docs/configuration.md)
 and [`docs/signers.md`](docs/signers.md); for canonical attestor names and predicate types, see the
 [attestor catalog](docs/attestor-catalog.md). `cilock run --help` and `cilock verify --help` document
@@ -150,9 +152,9 @@ The default `cilock` binary keeps both registrations so it works in mixed enviro
 
 [`docs/attestor-catalog.md`](docs/attestor-catalog.md) lists every registered attestor — the **canonical name** in column 1 is what you pass to `--attestations` (or `cilock-action`'s `attestations:` input). It is not always the directory name (`commandrun` registers as `command-run`, `aws-iid` as `aws`, etc.). Mismatches fail fast with `attestor not found`.
 
-Regenerate after adding or renaming an attestor:
+Both `attestor-catalog.md` and `attestor-catalog.json` are generated, so do not edit them by hand. Regenerate after adding or renaming an attestor:
 ```bash
-make docs   # runs scripts/gen-attestor-catalog.sh
+make docs   # runs scripts/gen-attestor-catalog.sh, then regenerates docs/attestor-catalog.json via presets/all/cmd/gen-catalog
 ```
 
 ---
