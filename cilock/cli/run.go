@@ -984,6 +984,9 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 			return fmt.Errorf("--capture-mode: %w", err)
 		}
 	}
+	if err := validateTestCache(ro, args); err != nil {
+		return err
+	}
 	compact, inlineBytes, err := config.EvidenceDefaults()
 	if err != nil {
 		return err
@@ -1027,6 +1030,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	if err != nil {
 		return fmt.Errorf("--script-capture: %w", err)
 	}
+	var testCache *testCachePlan
 	if len(args) > 0 {
 		cmdOpts := []commandrun.Option{
 			commandrun.WithCommand(args),
@@ -1044,6 +1048,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		if jsonOutput {
 			cmdOpts = append(cmdOpts, commandrun.WithSilent(true))
 		}
+		testCache, cmdOpts = attachTestCache(ro, args, cmdOpts)
 		attestors = append(attestors, commandrun.New(cmdOpts...))
 	}
 
@@ -1238,6 +1243,9 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	}
 
 	results, runErr := workflow.RunWithExports(ro.StepName, runOpts...)
+	if testCache != nil {
+		testCache.finish(findCommandRun(attestors), runErr, os.Stderr)
+	}
 	runErr = softenAutoAddedLegs(runErr, ro.AutoAddedAttestations)
 	runErr = softenDefaultGitWithoutRepo(runErr, ro.AttestationsDefaulted)
 	// A statement over --max-attestation-bytes is the one error that must

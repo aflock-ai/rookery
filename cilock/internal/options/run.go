@@ -335,6 +335,11 @@ type RunOptions struct {
 	OutFilePath           string
 	StepName              string
 	Tracing               bool
+	// TestCache is the test cache's mode: "" (off) or "shadow", which records
+	// the read set and says what a cache would have done, and never skips.
+	TestCache    string
+	TestCacheDir string
+	TestCacheEnv []string
 	// ScriptCapture selects how much of an executed script or makefile is
 	// recorded: "identity" (default — path + digest), "content" (also embeds
 	// the body), or "off". Empty means identity.
@@ -1384,6 +1389,12 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&ro.OutFilePath, "outfile", "o", "", "File to write signed data to")
 	cmd.Flags().StringVarP(&ro.StepName, "step", "s", "", "Name of the step being run")
 	cmd.Flags().BoolVarP(&ro.Tracing, "trace", "r", false, "Enable tracing for the command")
+	cmd.Flags().StringVar(&ro.TestCache, "test-cache", "",
+		"Run the command under the seccomp-notify read-set recorder and key it (docs/design/planned/attested-test-reuse.md). "+
+			"Only 'shadow' exists: it records the key, the read set and whether a cache would have hit, and never skips the command. "+
+			"Needs --step; cannot be combined with --trace; Linux only (elsewhere the command runs plain and no key is recorded)")
+	cmd.Flags().StringVar(&ro.TestCacheDir, "test-cache-dir", "", "Where --test-cache keeps its entries and shadow.jsonl (default: the user cache dir, cilock/test-cache)")
+	cmd.Flags().StringSliceVar(&ro.TestCacheEnv, "test-cache-env", nil, "Environment variable names whose values enter the key (default: CI, TZ, LANG, LC_ALL)")
 	cmd.Flags().BoolVar(&ro.TraceFileContent, "trace-file-content", false,
 		"On macOS with --trace, capture bounded workspace text snapshots from file-access reports. Collector-time observations, not proof of consumed bytes. May include secrets; opt in only for approved capture scope.")
 	cmd.Flags().StringVar(&ro.ScriptCapture, "script-capture", "identity",

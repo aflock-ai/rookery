@@ -41,6 +41,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/redact"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/readset"
 	"github.com/invopop/jsonschema"
 )
 
@@ -125,6 +126,16 @@ func WithCommand(cmd []string) Option {
 func WithMaterials(materials map[string]cryptoutil.DigestSet) Option {
 	return func(cr *CommandRun) {
 		cr.materials = materials
+	}
+}
+
+// WithReadSetRecorder runs the command under a cache-key recorder (the test
+// cache's seccomp-notify backend) instead of a tracer. The recorder's read set
+// is not command-run evidence: it is never marshalled, only handed back by
+// ReadSet. It cannot be combined with tracing.
+func WithReadSetRecorder(rec readset.Recorder) Option {
+	return func(cr *CommandRun) {
+		cr.readSetRecorder = rec
 	}
 }
 
@@ -2503,6 +2514,11 @@ type DarwinTraceDiagnostics struct {
 }
 
 type CommandRun struct {
+	// readSetRecorder, when set, replaces c.Start and c.Wait on an untraced
+	// run; readSet is what it saw (nil when it could not start).
+	readSetRecorder readset.Recorder
+	readSet         *readset.ReadSet
+	readSetWall     time.Duration
 	// traceSplitThreshold and trace are the trace sidecar's state
 	// (trace_sidecar.go); trace is non-nil only on a run that split.
 	traceSplitThreshold int
@@ -5182,7 +5198,17 @@ func (rc *CommandRun) StartedAt() time.Time {
 	return rc.traceStartTime
 }
 
+// ReadSet is what the read-set recorder saw, or nil when none was requested or
+// it could not run (the command then ran plain).
+func (rc *CommandRun) ReadSet() *readset.ReadSet { return rc.readSet }
+
+// ReadSetWall is the command's wall time from the recorder's start to its end.
+func (rc *CommandRun) ReadSetWall() time.Duration { return rc.readSetWall }
+
 func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
+	if r.readSetRecorder != nil && r.enableTracing {
+		return errors.New("a read-set recorder cannot be combined with a tracer")
+	}
 	// CommandContext (not Command) so configureProcessReaping can wire a
 	// non-nil c.Cancel — os/exec REQUIRES the command be created with a
 	// context before Cancel may be set, else Start() fails. ctx.Context()
@@ -5434,7 +5460,24 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 
 	// Held from the fork until the trace is over (see pinTracerThread).
 	defer pinTracerThread(c)()
-	startErr := startWithoutCollector(c, r.fanotifySession != nil)
+	recording := false
+	var recStart time.Time
+	var startErr error
+	if r.readSetRecorder != nil {
+		// A host that cannot record runs the command plain: the cache then has
+		// no key, and the verdict is the command's.
+		if ok, _ := r.readSetRecorder.Available(); ok {
+			if startErr = r.readSetRecorder.Start(c); startErr == nil {
+				recording = true
+				recStart = time.Now()
+			} else if c.Process == nil && errors.Is(startErr, readset.ErrUnavailable) {
+				startErr = nil
+			}
+		}
+	}
+	if !recording && startErr == nil {
+		startErr = startWithoutCollector(c, r.fanotifySession != nil)
+	}
 	// The child has inherited the build mount namespace (or never started);
 	// this thread goes back to the host's. If it cannot, its root or working
 	// directory may not be cilock's, so the run stops here rather than collect
@@ -5728,7 +5771,13 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			}
 		}
 	} else {
-		err = c.Wait()
+		if recording {
+			rs, werr := r.readSetRecorder.Wait()
+			r.readSet, err = &rs, werr
+			r.readSetWall = time.Since(recStart)
+		} else {
+			err = c.Wait()
+		}
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			err = r.exitOutcome(exitErr.ExitCode(), exitErr)
 		} else if errors.Is(err, exec.ErrWaitDelay) {
