@@ -163,7 +163,16 @@ type ptraceContext struct {
 	// (exitRecords); heldLostStops are unread stops waiting for the thread's
 	// next report (lostStop).
 	syscallExitRecords map[int]bool
-	heldLostStops      map[int]bool
+	// stopInfo is the kernel's record of the syscall stop being handled
+	// (PTRACE_GET_SYSCALL_INFO), read when it classified the stop, and
+	// stopInfoOK whether there is one: there is none on a kernel that does
+	// not report (before Linux 5.3). foreignInSyscall marks the threads
+	// between the entry and the exit stop of a syscall made through another
+	// ABI (ptrace_foreign_abi_linux.go).
+	stopInfo         syscallStopInfo
+	stopInfoOK       bool
+	foreignInSyscall map[int]bool
+	heldLostStops    map[int]bool
 
 	// syscallStops says how a syscall stop is told apart as an entry or an
 	// exit. Linux 5.3 and later report it in the ptrace event message
@@ -1437,8 +1446,18 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 			p.syscallExitRecords = make(map[int]bool)
 		}
 		p.syscallExitRecords[pid] = exitRecords(regs)
+		if p.foreignSyscallEntry() {
+			// The kernel says this call went through another ABI. Its
+			// number and arguments are that ABI's, so no handler below
+			// may read it (handleForeignEntry).
+			p.handleForeignEntry(pid, regs)
+			return nil
+		}
+		delete(p.foreignInSyscall, pid)
 		if !nativeSyscallABI(regs) {
-			// A call through another ABI is numbered by another table: the
+			// A kernel that does not report the ABI (before Linux 5.3)
+			// leaves only the registers, which show a 32-bit task. A call
+			// through another ABI is numbered by another table: the
 			// handlers below read it as an amd64 (or AArch64) call, and a lookup
 			// in it reaches the wrong handler or none. The task's lookups are
 			// unrecorded, and the trace says so (ptrace_lookups_linux.go).
@@ -1452,6 +1471,11 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 		}
 	default:
 		delete(p.syscallExitRecords, pid)
+		if p.foreignInSyscall[pid] {
+			delete(p.foreignInSyscall, pid)
+			p.handleForeignExit(pid, regs)
+			return nil
+		}
 		p.handleSyscallExit(pid, regs)
 	}
 
@@ -1472,8 +1496,20 @@ const (
 // reporting: a stop it does not classify is an error, counted as a lost
 // event, not skipped in silence.
 func (p *ptraceContext) syscallStopIsEntry(pid int) (bool, error) {
+	p.stopInfoOK = false
 	if p.syscallStops == syscallStopsUnknown {
-		return p.decideSyscallStops(pid)
+		entry, err := p.decideSyscallStops(pid)
+		if err == nil && p.syscallStops == syscallStopsReported {
+			// The probe read only the op. The ABI of this first stop is
+			// read too: a build's first syscall can be a foreign one, and
+			// a stop whose ABI cannot be read is lost, as any later one is.
+			info, err := p.readSyscallInfo(pid)
+			if err != nil {
+				return false, err
+			}
+			p.stopInfo, p.stopInfoOK = info, true
+		}
+		return entry, err
 	}
 	if p.syscallStops == syscallStopsTracked {
 		entry := p.trackedSyscallStop(pid)
@@ -1482,17 +1518,29 @@ func (p *ptraceContext) syscallStopIsEntry(pid int) (bool, error) {
 		}
 		return entry, nil
 	}
-	msg, err := unix.PtraceGetEventMsg(pid)
+	// One request answers both questions: entry or exit, and, at an entry,
+	// the ABI the kernel dispatched and the number in that ABI's table.
+	info, err := p.readSyscallInfo(pid)
 	if err != nil {
 		return false, err
 	}
-	switch msg {
-	case unix.PTRACE_EVENTMSG_SYSCALL_ENTRY:
+	switch info.op {
+	case unix.PTRACE_SYSCALL_INFO_ENTRY:
+		p.stopInfo, p.stopInfoOK = info, true
 		return true, nil
-	case unix.PTRACE_EVENTMSG_SYSCALL_EXIT:
+	case unix.PTRACE_SYSCALL_INFO_EXIT:
 		return false, nil
 	}
-	return false, fmt.Errorf("syscall stop with ptrace event message %d is neither an entry nor an exit", msg)
+	return false, fmt.Errorf("syscall stop with PTRACE_GET_SYSCALL_INFO op %d is neither an entry nor an exit", info.op)
+}
+
+// readSyscallInfo reads PTRACE_GET_SYSCALL_INFO for a stopped tracee through
+// the test hook when one is set.
+func (p *ptraceContext) readSyscallInfo(pid int) (syscallStopInfo, error) {
+	if p.syscallInfo != nil {
+		return p.syscallInfo(pid)
+	}
+	return ptraceSyscallInfo(pid)
 }
 
 // decideSyscallStops classifies the first syscall stop and, from it, every
@@ -4534,6 +4582,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.threadGroup, tid)
 	delete(p.inSyscall, tid)
 	delete(p.syscallExitRecords, tid)
+	delete(p.foreignInSyscall, tid)
 	delete(p.fdMutations, tid)
 	delete(p.fdMutationsResumed, tid)
 	delete(p.pendingPathOps, tid)

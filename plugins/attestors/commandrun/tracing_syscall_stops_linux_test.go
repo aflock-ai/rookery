@@ -86,7 +86,11 @@ func TestSyscallStopSourceIsDecidedByProbe(t *testing.T) {
 		{name: "not a syscall stop", op: unix.PTRACE_SYSCALL_INFO_NONE, wantErr: true, want: syscallStopsUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &ptraceContext{syscallInfoOp: func(int) (uint8, error) { return tc.op, tc.err }}
+			p := &ptraceContext{
+				syscallInfoOp: func(int) (uint8, error) { return tc.op, tc.err },
+				// Once the probe says the kernel reports, the stop's ABI is read too.
+				syscallInfo: func(int) (syscallStopInfo, error) { return syscallStopInfo{op: tc.op}, tc.err },
+			}
 			entry, err := p.syscallStopIsEntry(400)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
