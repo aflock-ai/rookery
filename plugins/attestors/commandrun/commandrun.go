@@ -1827,6 +1827,14 @@ type TraceDiagnostics struct {
 	// --require-zero-drops.
 	PtraceSyscallStopsLost uint64 `json:"ptraceSyscallStopsLost,omitempty"`
 
+	// PtraceSeccomp says how the ptrace tracer ran when its seccomp filter
+	// was asked for (CILOCK_PTRACE_SECCOMP=on): "filter" when tracees
+	// stopped only on the syscalls the tracer records (followed by what the
+	// install changed in the command, such as no_new_privs, and by what it
+	// refused), "off: <why>" when the filter could not be installed and
+	// every syscall stopped. Absent when the filter was not asked for.
+	PtraceSeccomp string `json:"ptraceSeccomp,omitempty"`
+
 	// LookupsObserved names the kinds of lookup this backend's handlers cover
 	// on this architecture and kernel (LookupKindProbe, LookupKindListing),
 	// and LookupsLost counts the lookups it could not record: past a cap, a
@@ -2948,6 +2956,8 @@ type CommandRun struct {
 	// names, from the ptrace tracer (EnvVarPtraceIOUring).
 	ptraceIOUringDenied   uint64
 	ptraceIOUringUntraced uint64
+	// ptraceSeccomp: Diagnostics.PtraceSeccomp (EnvVarPtraceSeccomp).
+	ptraceSeccomp string
 	// ptraceOpenat2Refused: Diagnostics.PtraceOpenat2Refused (EnvVarPtraceOpenat2).
 	ptraceOpenat2Refused uint64
 	// ptraceOpenat2Unproven: Diagnostics.PtraceOpenat2Unproven.
@@ -5758,6 +5768,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.FsVeritySealFailures = r.fsVerityState.SealFailures.Load()
 			}
 			r.Summary.Diagnostics.PtraceSyscallStopsLost = r.ptraceSyscallStopsLost
+			r.Summary.Diagnostics.PtraceSeccomp = r.ptraceSeccomp
 			r.Summary.Diagnostics.PtracePathsResolvedAtEntry = r.ptracePathsResolvedAtEntry
 			r.Summary.Diagnostics.PtraceDescendantsKilled = r.ptraceDescendantsKilled
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed

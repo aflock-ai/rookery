@@ -261,7 +261,7 @@ func (p *ptraceContext) resumeParked(pid, sig int) error {
 		p.stopQueue = append(p.stopQueue, stopReport{pid, st, p.lastWaitFence})
 		return nil
 	}
-	resume1 := unix.PtraceSyscall
+	resume1 := p.resume
 	if pk.resumeFn != nil {
 		resume1 = pk.resumeFn
 	}

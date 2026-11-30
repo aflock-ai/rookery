@@ -32,8 +32,8 @@ import (
 //
 // This file builds a seccomp-bpf program that returns SECCOMP_RET_TRACE for
 // exactly the syscalls handleSyscall has a case for (ptraceTrapSyscalls) and
-// allows the rest. Nothing here installs it, and no trace runs under it: the
-// tracer still resumes every tracee with PTRACE_SYSCALL.
+// allows the rest. The install is tracing_seccomp_inject_linux_amd64.go and
+// the tracer's side tracing_seccomp_linux.go.
 
 // argCheck narrows a trapped syscall to the calls whose arguments the handler
 // acts on: the instructions that follow the match on the syscall number, each
@@ -178,10 +178,13 @@ const (
 	x32OnlyFirst = 512
 	x32OnlyLast  = 547
 
-	// seccompForeignABI is the SECCOMP_RET_DATA the filter attaches to a
-	// trap for a syscall from another ABI; the tracer reads it as the
-	// ptrace event message.
-	seccompForeignABI = 1
+	// The SECCOMP_RET_DATA of the filter's traps, which the tracer reads as
+	// the ptrace event message: a native syscall on the trap list, and any
+	// syscall from another ABI. A SECCOMP_RET_TRACE with other data is some
+	// other filter's (the usual 0 of a filter a program installs), and the
+	// tracer does not take it for its own.
+	seccompTrapNative  = 0x7c1c
+	seccompTrapForeign = 0x7c1f
 )
 
 func bpfStmt(code uint16, k uint32) unix.SockFilter { return unix.SockFilter{Code: code, K: k} }
@@ -191,8 +194,8 @@ func bpfJump(code uint16, k uint32, jt, jf uint8) unix.SockFilter {
 }
 
 var (
-	retTrace        = bpfStmt(bpfRet, unix.SECCOMP_RET_TRACE)
-	retTraceForeign = bpfStmt(bpfRet, unix.SECCOMP_RET_TRACE|seccompForeignABI)
+	retTrace        = bpfStmt(bpfRet, unix.SECCOMP_RET_TRACE|seccompTrapNative)
+	retTraceForeign = bpfStmt(bpfRet, unix.SECCOMP_RET_TRACE|seccompTrapForeign)
 	retAllow        = bpfStmt(bpfRet, unix.SECCOMP_RET_ALLOW)
 )
 
@@ -236,7 +239,7 @@ func argLowIn(i int, vals ...uint32) argCheck {
 
 // buildSeccompFilter assembles the program for one audit arch. A syscall
 // from any other ABI (an ia32 int 0x80 on x86_64, or x32 when x32Bit is set)
-// traps whatever its number, marked seccompForeignABI: its numbers mean other
+// traps whatever its number, marked seccompTrapForeign: its numbers mean other
 // syscalls, so the tracer must see all of them and decode none as native.
 func buildSeccompFilter(auditArch uint32, x32Bit bool, list []trappedSyscall) ([]unix.SockFilter, error) {
 	prog := []unix.SockFilter{

@@ -41,36 +41,9 @@ import (
 // Every way the install can fail leaves the root on the per-syscall path,
 // which observes the same set, with the reason. x86_64 only.
 
-// seccompRootState is where a seccompInstaller left the stopped root.
-type seccompRootState int
-
-const (
-	// seccompRootUntouched: at its post-exec stop, as the installer found it.
-	seccompRootUntouched seccompRootState = iota
-	// seccompRootAtEntry: at the entry stop of its first syscall, which
-	// nothing has handled yet and nothing was injected into.
-	seccompRootAtEntry
-	// seccompRootRewound: at the exit stop of an injected syscall, with the
-	// registers of its first syscall's entry put back and the instruction
-	// pointer on that syscall instruction. Resumed, it enters the syscall
-	// again.
-	seccompRootRewound
-	// seccompRootGone: it exited or was killed during the install; its exit
-	// code is in ptraceContext.exitCode.
-	seccompRootGone
-)
-
-// seccompInstall is the outcome of one install attempt.
-type seccompInstall struct {
-	// installed: the root carries the filter and PTRACE_O_TRACESECCOMP is
-	// set, so a trapped syscall stops at PTRACE_EVENT_SECCOMP.
-	installed bool
-	// reason says why not, when it is not.
-	reason string
-	state  seccompRootState
-	// entry is the root's registers at its first syscall's entry stop, in
-	// every state but seccompRootUntouched.
-	entry unix.PtraceRegs
+// installSeccomp attempts the install on the root (seccompInstaller).
+func (p *ptraceContext) installSeccomp() (seccompInstall, error) {
+	return (&seccompInstaller{p: p}).install()
 }
 
 // seccompInstaller installs the filter on a root held at its post-exec stop
@@ -202,7 +175,8 @@ func (in *seccompInstaller) install() (seccompInstall, error) {
 	if ret != 0 {
 		return fail(fmt.Sprintf("seccomp(SECCOMP_SET_MODE_FILTER) failed: %v%s", unix.Errno(-ret), nnp))
 	}
-	reason, done, err := unmap("")
+	// Installed, the reason carries what the install changed besides.
+	reason, done, err := unmap(strings.TrimPrefix(nnp, "; "))
 	if done || err != nil {
 		return gone(err)
 	}

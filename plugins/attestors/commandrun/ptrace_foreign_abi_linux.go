@@ -77,6 +77,10 @@ func (p *ptraceContext) handleForeignEntry(pid int, regs unix.PtraceRegs) {
 	p.foreignInSyscall[pid] = true
 	p.syscallStopsLost++
 	p.lookups.loseCompat(pid)
+	// Under the tracer's seccomp filter, an attempt to set a seccomp policy
+	// and a CLONE_UNTRACED clone are refused through any ABI
+	// (tracing_seccomp_linux.go).
+	p.refuseForeignUnderFilter(pid, regs)
 	switch p.stopInfo.nr &^ x32SyscallBit {
 	case unifiedIOUringSetup, unifiedIOUringEnter, unifiedIOUringRegister:
 		if !p.denyIOUring {

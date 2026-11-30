@@ -355,7 +355,11 @@ func TestSeccompInstallFallbackTakesTheSeccompOptionOffAgain(t *testing.T) {
 // A command that already runs under a seccomp filter is not touched: that
 // filter can outrank the tracer's, so the per-syscall path is kept.
 func TestSeccompInstallLeavesACommandUnderAnotherFilterAlone(t *testing.T) {
-	skipWithoutSeccompInstall(t)
+	own, ok := seccompFilterCount(os.Getpid())
+	if !ok {
+		t.Skip("this kernel does not report Seccomp_filters (Linux 5.9+)")
+	}
+	want := own + 1 // whatever this process inherited, and the one added below
 	onTracerThread(t, func() {
 		// An allow-everything filter on this thread, which the root inherits
 		// through the fork. The thread is never reused (onTracerThread).
@@ -374,11 +378,11 @@ func TestSeccompInstallLeavesACommandUnderAnotherFilterAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.installed || got.state != seccompRootUntouched || !strings.Contains(got.reason, "already runs under 1 seccomp filter") {
+		if got.installed || got.state != seccompRootUntouched || !strings.Contains(got.reason, fmt.Sprintf("already runs under %d seccomp filter", want)) {
 			t.Fatalf("installed=%v state=%d reason=%q, want an untouched root and the inherited filter named", got.installed, got.state, got.reason)
 		}
-		if n := statusLine(t, pid, "Seccomp_filters"); n != "1" {
-			t.Errorf("Seccomp_filters = %s, want only the inherited 1", n)
+		if n := statusLine(t, pid, "Seccomp_filters"); n != fmt.Sprint(want) {
+			t.Errorf("Seccomp_filters = %s, want only the inherited %d", n, want)
 		}
 		if code, trapped := runToExit(t, pid, false); code != 0 || len(trapped) != 0 {
 			t.Fatalf("/bin/true exited %d with %d seccomp stops, want 0 and none", code, len(trapped))

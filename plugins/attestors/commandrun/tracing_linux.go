@@ -172,7 +172,26 @@ type ptraceContext struct {
 	stopInfo         syscallStopInfo
 	stopInfoOK       bool
 	foreignInSyscall map[int]bool
-	heldLostStops    map[int]bool
+	// stopWasEntry: the syscall stop handleSyscallStop last handled was
+	// read as an entry.
+	stopWasEntry bool
+	// seccompActive: the root carries the tracer's seccomp filter
+	// (tracing_seccomp_linux.go), so a tracee resumes with PTRACE_CONT and
+	// stops only on the syscalls the filter traps. seccompStatus begins
+	// diagnostics.ptraceSeccomp: "" when the filter was not asked for.
+	seccompActive bool
+	seccompStatus string
+	// awaitingExit marks, under the filter, the tids resumed with
+	// PTRACE_SYSCALL: those owed a syscall's exit stop.
+	awaitingExit map[int]bool
+	// traceeSeccompRefused counts the attempts of traced processes to set a
+	// seccomp policy of their own that the tracer refused because it relies
+	// on its own filter (refuseTraceeSeccomp).
+	traceeSeccompRefused uint64
+	// clone3Refused counts the clone3 calls refused under the filter
+	// (refuseUntracedClone).
+	clone3Refused uint64
+	heldLostStops map[int]bool
 
 	// syscallStops says how a syscall stop is told apart as an entry or an
 	// exit. Linux 5.3 and later report it in the ptrace event message
@@ -773,6 +792,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 		r.closeWatch = pctx.closeRecord
 	}
 	r.ptraceSyscallStopsLost = pctx.syscallStopsLost
+	r.ptraceSeccomp = pctx.seccompReport()
 	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
 	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
 	r.inheritedSeeded = pctx.inheritedSeeded
@@ -868,7 +888,9 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	// material from this stop, hashed before its first instruction (#15628).
 	p.recordInheritedReads(p.parentPid)
 	p.countInheritedRings(p.parentPid)
-	if err := unix.PtraceSyscall(p.parentPid, 0); err != nil {
+	// Resumes the root: under the seccomp filter when it was asked for and
+	// could be installed, and on the per-syscall path otherwise.
+	if rootDone, err := p.startRoot(); err != nil || rootDone {
 		return err
 	}
 	if p.stats = statsFromEnv(); p.stats != nil {
@@ -943,7 +965,16 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		isPtraceTrap := (unix.SIGTRAP | unix.PTRACE_EVENT_STOP) == sig
 		if status.Stopped() && isPtraceTrap {
 			p.handleSyscallStop(pid)
+			// Under the filter a tid that stopped at an entry is resumed
+			// with PTRACE_SYSCALL once more, for that syscall's exit.
+			p.awaitExit(pid, p.stopWasEntry)
 			stopKind = "syscall"
+		}
+		// PTRACE_EVENT_SECCOMP: the tracer's filter trapped a syscall. The
+		// tracee is at its entry, with its arguments in the registers.
+		if status.Stopped() && sig == unix.SIGTRAP && status.TrapCause() == unix.PTRACE_EVENT_SECCOMP {
+			p.awaitExit(pid, p.onSeccompStop(pid))
+			stopKind = "seccomp"
 		}
 		// PTRACE_EVENT_EXEC: the exec SUCCEEDED and the new image is mapped;
 		// the tracee is stopped, so /proc/<pid>/{exe,comm,cmdline} now
@@ -990,7 +1021,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			// the sibling is back.
 			continue
 		}
-		if err := unix.PtraceSyscall(pid, injectedSig); err != nil {
+		if err := p.resume(pid, injectedSig); err != nil {
 			log.Debugf("(tracing) got error from ptrace syscall: %v", err)
 		} else {
 			p.noteResumed(pid)
@@ -1172,6 +1203,7 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 // the registers are read, holds even when this stop is itself lost: a failed
 // exec's path can never survive to name the thread's next exec.
 func (p *ptraceContext) handleSyscallStop(pid int) {
+	p.stopWasEntry = false
 	delete(p.pendingExec, pid)
 	if p.brokeredExit[pid] {
 		p.killContinuedBrokered(pid)
@@ -1442,33 +1474,8 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 
 	switch {
 	case entry:
-		if p.syscallExitRecords == nil {
-			p.syscallExitRecords = make(map[int]bool)
-		}
-		p.syscallExitRecords[pid] = exitRecords(regs)
-		if p.foreignSyscallEntry() {
-			// The kernel says this call went through another ABI. Its
-			// number and arguments are that ABI's, so no handler below
-			// may read it (handleForeignEntry).
-			p.handleForeignEntry(pid, regs)
-			return nil
-		}
-		delete(p.foreignInSyscall, pid)
-		if !nativeSyscallABI(regs) {
-			// A kernel that does not report the ABI (before Linux 5.3)
-			// leaves only the registers, which show a 32-bit task. A call
-			// through another ABI is numbered by another table: the
-			// handlers below read it as an amd64 (or AArch64) call, and a lookup
-			// in it reaches the wrong handler or none. The task's lookups are
-			// unrecorded, and the trace says so (ptrace_lookups_linux.go).
-			p.lookups.loseCompat(pid)
-		}
-		if err := p.handleSyscall(pid, regs); err != nil {
-			// The arguments could not be read: the call will run
-			// unrecorded. Counted here, not held: the thread is not dying.
-			p.syscallStopsLost++
-			return nil
-		}
+		p.stopWasEntry = true
+		p.syscallEntry(pid, regs)
 	default:
 		delete(p.syscallExitRecords, pid)
 		if p.foreignInSyscall[pid] {
@@ -1480,6 +1487,38 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 	}
 
 	return nil
+}
+
+// syscallEntry handles a syscall at its entry, with p.stopInfo the kernel's
+// report of it when there is one: at a syscall-entry stop, and at the seccomp
+// stop the tracer's filter raises in its place (onSeccompStop).
+func (p *ptraceContext) syscallEntry(pid int, regs unix.PtraceRegs) {
+	if p.syscallExitRecords == nil {
+		p.syscallExitRecords = make(map[int]bool)
+	}
+	p.syscallExitRecords[pid] = exitRecords(regs)
+	if p.foreignSyscallEntry() {
+		// The kernel says this call went through another ABI. Its
+		// number and arguments are that ABI's, so no handler below
+		// may read it (handleForeignEntry).
+		p.handleForeignEntry(pid, regs)
+		return
+	}
+	delete(p.foreignInSyscall, pid)
+	if !nativeSyscallABI(regs) {
+		// A kernel that does not report the ABI (before Linux 5.3)
+		// leaves only the registers, which show a 32-bit task. A call
+		// through another ABI is numbered by another table: the
+		// handlers below read it as an amd64 (or AArch64) call, and a lookup
+		// in it reaches the wrong handler or none. The task's lookups are
+		// unrecorded, and the trace says so (ptrace_lookups_linux.go).
+		p.lookups.loseCompat(pid)
+	}
+	if err := p.handleSyscall(pid, regs); err != nil {
+		// The arguments could not be read: the call will run
+		// unrecorded. Counted here, not held: the thread is not dying.
+		p.syscallStopsLost++
+	}
 }
 
 // syscallStopSource is how syscall stops are classified (ptraceContext.syscallStops).
@@ -1620,7 +1659,8 @@ func decodeSyscallInfo(b []byte) (syscallStopInfo, error) {
 		return syscallStopInfo{}, fmt.Errorf("PTRACE_GET_SYSCALL_INFO returned %d bytes, too few for op and arch", len(b))
 	}
 	info := syscallStopInfo{op: b[0], arch: binary.NativeEndian.Uint32(b[4:8])}
-	if info.op == unix.PTRACE_SYSCALL_INFO_ENTRY {
+	// An entry stop and a seccomp stop carry the number at the same offset.
+	if info.op == unix.PTRACE_SYSCALL_INFO_ENTRY || info.op == unix.PTRACE_SYSCALL_INFO_SECCOMP {
 		if len(b) < 32 {
 			return syscallStopInfo{}, fmt.Errorf("PTRACE_GET_SYSCALL_INFO returned %d bytes for an entry stop, too few for its number", len(b))
 		}
@@ -2819,6 +2859,10 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		})
 
 	case unix.SYS_CLONE, unix.SYS_CLONE3:
+		if p.refuseUntracedClone(pid, syscallId, regs, argArray) {
+			// Refused: no clone is in flight.
+			break
+		}
 		p.noteCloneEntry(pid)
 		p.noteCloneSharing(pid, syscallId, argArray)
 		// Track clone flags for namespace manipulation detection
@@ -2918,12 +2962,14 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 			// asked for a listener (NEW_LISTENER), which returns its descriptor.
 			flags := uint32(argArray[1]) //nolint:gosec // an unsigned int: the low 32 bits
 			p.noteSeccompInstall(pid, flags&seccompFilterFlagTSYNC != 0 && flags&seccompFilterFlagNewListener == 0)
+			p.refuseTraceeSeccomp(pid, regs, fmt.Sprintf("seccomp(op=%d, flags=%#x)", op, flags))
 		}
 	case unix.SYS_PRCTL:
 		// prctl(option, ...) — process self-modification
 		option := int(int32(argArray[0])) //nolint:gosec // the kernel takes an int: the low 32 bits, signed
 		if option == 22 {                 // PR_SET_SECCOMP: the same filter, installed the old way
 			p.noteSeccompInstall(pid, false)
+			p.refuseTraceeSeccomp(pid, regs, fmt.Sprintf("prctl(PR_SET_SECCOMP, %d)", uint64(argArray[1])))
 		}
 		procInfo := p.getProcInfo(pid)
 		var detail string
@@ -4564,6 +4610,7 @@ func (p *ptraceContext) recordExitStatus(tid int, status unix.WaitStatus) {
 }
 
 func (p *ptraceContext) markReaped(tid int) {
+	delete(p.awaitingExit, tid)
 	delete(p.brokeredExit, tid)
 	// The number is free from here: a close in its name read past the fence
 	// of the wait that took this report may be a later holder's.

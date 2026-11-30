@@ -158,14 +158,14 @@ func TestSeccompFilterTrapsTheListAndAllowsTheRest(t *testing.T) {
 		if !conditional {
 			// Unconditional: whatever the arguments are.
 			for _, args := range [][6]uint64{{}, {^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}} {
-				if got := ret(s.nr, args); got != unix.SECCOMP_RET_TRACE {
-					t.Errorf("%s with %v returns %#x, want SECCOMP_RET_TRACE with no data", s.name, args, got)
+				if got := ret(s.nr, args); got != unix.SECCOMP_RET_TRACE|seccompTrapNative {
+					t.Errorf("%s with %v returns %#x, want a trap marked native", s.name, args, got)
 				}
 			}
 			continue
 		}
 		for _, args := range cond.recorded {
-			if got := ret(s.nr, args); got != unix.SECCOMP_RET_TRACE {
+			if got := ret(s.nr, args); got != unix.SECCOMP_RET_TRACE|seccompTrapNative {
 				t.Errorf("%s with %v is recorded by handleSyscall but the filter returns %#x", s.name, args, got)
 			}
 		}
@@ -191,7 +191,7 @@ func TestSeccompFilterTrapsTheListAndAllowsTheRest(t *testing.T) {
 		if nr >= x32OnlyFirst && nr <= x32OnlyLast {
 			// The x32 table's own numbers, which an old kernel runs from a
 			// 64-bit syscall: 520 is x32's execve.
-			if got := ret(nr, [6]uint64{}); got != unix.SECCOMP_RET_TRACE|seccompForeignABI {
+			if got := ret(nr, [6]uint64{}); got != unix.SECCOMP_RET_TRACE|seccompTrapForeign {
 				t.Errorf("x32-only syscall %d returns %#x, want a trap marked foreign", nr, got)
 			}
 			continue
@@ -209,7 +209,7 @@ func TestSeccompFilterTrapsEveryForeignABISyscall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = unix.SECCOMP_RET_TRACE | seccompForeignABI
+	const want = unix.SECCOMP_RET_TRACE | seccompTrapForeign
 	for nr := uint32(0); nr < 1024; nr++ {
 		if got := runSeccompFilter(t, prog, 0x40000003 /* AUDIT_ARCH_I386 */, nr, [6]uint64{}); got != want {
 			t.Fatalf("i386 syscall %d returns %#x, want a trap marked foreign", nr, got)
