@@ -17,6 +17,7 @@
 package commandrun
 
 import (
+	"encoding/binary"
 	"fmt"
 	"time"
 
@@ -87,4 +88,32 @@ func (p *ptraceContext) countUntracedClone(tid int, detail string) {
 		Detail:    detail,
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 	})
+}
+
+// cloneArgsSizeVer0 is CLONE_ARGS_SIZE_VER0, the smallest struct clone_args
+// clone3 accepts.
+const cloneArgsSizeVer0 = 64
+
+// cloneFlagsAtEntry is the flags a clone or clone3 asks for, read at its
+// entry stop. clone takes them as its first argument. clone3 takes a pointer
+// to struct clone_args, whose first field (u64 flags) holds them: read as
+// flags, the pointer's own bits were recorded as namespace flags for every
+// thread and child a glibc 2.34 program made. known is false for a clone3
+// whose struct the tracer cannot read; the kernel fails such a call unless
+// the memory appears in between, and its flags are not guessed at.
+func (p *ptraceContext) cloneFlagsAtEntry(pid int, nr uint64, args []uintptr) (flags uint64, known bool) {
+	if nr != unix.SYS_CLONE3 {
+		return uint64(args[0]), true
+	}
+	// The kernel refuses a size below the struct's first version before it
+	// reads anything (copy_clone_args_from_user), so such a call asks for
+	// nothing; the bytes at its pointer are not a struct.
+	if uint64(args[1]) < cloneArgsSizeVer0 {
+		return 0, true
+	}
+	b, err := p.readTraceeBytes(pid, args[0], 8)
+	if err != nil || len(b) != 8 {
+		return 0, false
+	}
+	return binary.NativeEndian.Uint64(b), true
 }

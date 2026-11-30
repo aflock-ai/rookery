@@ -2865,8 +2865,19 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		}
 		p.noteCloneEntry(pid)
 		p.noteCloneSharing(pid, syscallId, argArray)
-		// Track clone flags for namespace manipulation detection
-		flags := int(argArray[0])
+		// Track clone flags for namespace manipulation detection. clone3's
+		// are in its struct, not its first argument (cloneFlagsAtEntry).
+		cloneFlags, known := p.cloneFlagsAtEntry(pid, syscallId, argArray)
+		if !known {
+			procInfo := p.getProcInfo(pid)
+			procInfo.SyscallEvents = append(procInfo.SyscallEvents, SyscallEvent{
+				Syscall:   "clone",
+				Detail:    "clone3 whose arguments the tracer could not read: whether it asked for a new namespace is not known",
+				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+			})
+			break
+		}
+		flags := int(cloneFlags) //nolint:gosec // G115: a bit mask
 		suspicious := false
 		var flagNames []string
 		if flags&unix.CLONE_NEWNS != 0 {
