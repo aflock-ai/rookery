@@ -131,6 +131,17 @@ func HashToString(h crypto.Hash) (string, error) {
 	return "", ErrUnsupportedHash(h.String())
 }
 
+// DigestValueFromString resolves a digest name ("sha256", "gitoid:sha256",
+// "dirHash", ...) to its full DigestValue. HashFromString returns only the
+// crypto.Hash and so drops the GitOID and DirHash flags.
+func DigestValueFromString(name string) (DigestValue, error) {
+	if dv, ok := hashesByName[name]; ok {
+		return dv, nil
+	}
+
+	return DigestValue{}, ErrUnsupportedHash(name)
+}
+
 func HashFromString(name string) (crypto.Hash, error) {
 	if hash, ok := hashesByName[name]; ok {
 		return hash.Hash, nil

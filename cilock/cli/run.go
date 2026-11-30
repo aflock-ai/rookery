@@ -476,6 +476,20 @@ func setEnvIfUnset(key, value string) {
 	}
 }
 
+// parseHashFlags turns --hashes names into digest values, keeping the
+// gitoid and dirHash flags the name carries (#24607).
+func parseHashFlags(names []string) ([]cryptoutil.DigestValue, error) {
+	var hashes []cryptoutil.DigestValue
+	for _, name := range names {
+		dv, err := cryptoutil.DigestValueFromString(name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse hash: %w", err)
+		}
+		hashes = append(hashes, dv)
+	}
+	return hashes, nil
+}
+
 // splitCaptureModeSuffix parses an optional `:backend` suffix from the
 // --capture-mode value. Recognised: `trace:ebpf`, `trace:ptrace`,
 // `trace:auto`, or `auto:ebpf|ptrace|auto` (auto mode can also pin the
@@ -1122,13 +1136,9 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		}
 	}
 
-	var roHashes []cryptoutil.DigestValue
-	for _, hashStr := range ro.Hashes {
-		hash, err := cryptoutil.HashFromString(hashStr)
-		if err != nil {
-			return fmt.Errorf("failed to parse hash: %w", err)
-		}
-		roHashes = append(roHashes, cryptoutil.DigestValue{Hash: hash, GitOID: false})
+	roHashes, err := parseHashFlags(ro.Hashes)
+	if err != nil {
+		return err
 	}
 
 	for _, dirHashGlobItem := range ro.DirHashGlobs {
