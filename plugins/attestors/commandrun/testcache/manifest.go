@@ -67,6 +67,9 @@ func (s Spec) norm(p string) string {
 	return p
 }
 
+// AbsPath is the on-disk path of a recorded one.
+func (s Spec) AbsPath(p string) string { return s.abs(p) }
+
 func (s Spec) abs(p string) string {
 	for dir, name := range s.Alias {
 		if p == name || strings.HasPrefix(p, name+"/") {
