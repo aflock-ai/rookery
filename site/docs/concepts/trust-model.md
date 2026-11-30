@@ -80,7 +80,9 @@ If a step exfiltrates secrets during execution, the exfiltration has already hap
 
 ## FIPS mode
 
-The `cilock` binary is built with `fips140=on` (Go's FIPS 140 verified cryptography mode). For environments that require FIPS-validated cryptography, this is on by default, no separate FIPS build is needed.
+`cilock` sets `//go:debug fips140=on` in `cmd/cilock/main.go`, so Go's FIPS 140-3 mode is on by default. In this mode TLS does not negotiate a protocol version, cipher suite, signature algorithm or key exchange that FIPS 140-3 does not approve.
+
+FIPS mode is not the same as a validated module. Go uses the frozen, CMVP-validated module only when the build sets `GOFIPS140` (for example `GOFIPS140=v1.0.0`). cilock release builds do not set it, so they use Go's in-tree FIPS module.
 
 ## How the layers fit together
 

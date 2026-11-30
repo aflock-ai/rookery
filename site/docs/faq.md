@@ -61,7 +61,7 @@ See [Choose a signer](./guides/choose-a-signer.md) for the full decision tree.
 
 ## Does CI/lock support FIPS-validated cryptography?
 
-Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS 140 mode is on by default, no separate FIPS build required. See [trust model](./concepts/trust-model.md#fips-mode).
+FIPS mode, yes. A validated module, no. `cilock` sets Go's `fips140=on` setting in `main.go`, so Go's FIPS 140-3 mode is on by default. But cilock release builds do not set `GOFIPS140`, so they use Go's in-tree FIPS module, not the frozen module that NIST CMVP validated. See [trust model](./concepts/trust-model.md#fips-mode).
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
   "@context": "https://schema.org",
@@ -136,7 +136,7 @@ Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS
       "name": "Does CI/lock support FIPS-validated cryptography?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. The cilock binary is built with Go's fips140=on debug flag, so the FIPS 140 mode is on by default, no separate FIPS build required."
+        "text": "FIPS mode, yes. A validated module, no. cilock sets Go's fips140=on setting, so Go's FIPS 140-3 mode is on by default. But cilock release builds do not set GOFIPS140, so they use Go's in-tree FIPS module, not the frozen module that NIST CMVP validated."
       }
     }
   ]
