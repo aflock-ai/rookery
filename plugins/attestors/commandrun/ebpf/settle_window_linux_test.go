@@ -188,16 +188,18 @@ func TestUnmeasurableFilesystemKeepsTheFullWindow(t *testing.T) {
 	}
 }
 
-func TestProbeKillSwitchKeepsTheFullWindow(t *testing.T) {
-	t.Setenv(EnvVarSettleProbe, "off")
+// The window is measured whatever the environment says: CILOCK_SETTLE_PROBE,
+// which once kept the full window for every file, is read by nothing.
+func TestSettleWindowIsMeasuredWhateverTheEnvironmentSays(t *testing.T) {
+	t.Setenv("CILOCK_SETTLE_PROBE", "off")
 	called := false
-	withProbe(t, func(string, uint64) (time.Duration, error) { called = true; return time.Millisecond, nil })
+	withProbe(t, func(string, uint64) (time.Duration, error) { called = true; return 4 * time.Millisecond, nil })
 	f, fi := freshFile(t, t.TempDir(), "f")
-	if got := settleWindowFor(f, fi); got != SettleWindow {
-		t.Fatalf("window = %v with %s=off, want %v", got, EnvVarSettleProbe, SettleWindow)
+	if got, want := settleWindowFor(f, fi), windowFromGranularity(4*time.Millisecond); got != want {
+		t.Fatalf("window = %v with CILOCK_SETTLE_PROBE=off, want the measured %v", got, want)
 	}
-	if called {
-		t.Fatalf("the probe ran with %s=off", EnvVarSettleProbe)
+	if !called {
+		t.Fatal("the probe did not run with CILOCK_SETTLE_PROBE=off")
 	}
 }
 

@@ -49,7 +49,6 @@ func TestIgnoreOnce_ReadAfterAnMmapRewriteIsHashed(t *testing.T) {
 	}
 	chownToSudoInvoker(dir)
 
-	t.Setenv(EnvVarIgnoreOnce, "1")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -201,7 +200,6 @@ func TestIgnoreOnce_ImmediateRereadAfterARewriteIsAMaterial(t *testing.T) {
 				t.Fatal(err)
 			}
 			chownToSudoInvoker(dir)
-			t.Setenv(EnvVarIgnoreOnce, "1")
 			h, err := New(dir)
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -258,7 +256,6 @@ func TestIgnoreOnce_AWrittenFileIsNeverIgnoredAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	chownToSudoInvoker(dir)
-	t.Setenv(EnvVarIgnoreOnce, "1")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -316,7 +313,6 @@ func TestIgnoreOnce_ARewriteOutsideTheWorkspaceIsReported(t *testing.T) {
 	if err := os.WriteFile(target, before, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(EnvVarIgnoreOnce, "1")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)

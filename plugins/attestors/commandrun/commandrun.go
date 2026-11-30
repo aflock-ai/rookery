@@ -2092,7 +2092,7 @@ type TraceDiagnostics struct {
 	FanotifyCacheSkips uint64 `json:"fanotifyCacheSkips,omitempty"`
 
 	// FanotifyIgnoreMarksAdded / FanotifyIgnoreMarkErrors report the
-	// "hash once" optimization (on by default; CILOCK_FANO_IGNORE_ONCE turns it off): how many inode
+	// "hash once" optimization: how many inode
 	// FAN_MARK_IGNORE marks were added (each suppresses repeat
 	// FAN_OPEN_PERM for one inode until it's modified) and how many such
 	// marks failed. High added-count + low EventsHashed on a repeat-heavy

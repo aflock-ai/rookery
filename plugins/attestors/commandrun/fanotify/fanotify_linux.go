@@ -86,7 +86,7 @@ type Stats struct {
 	// degraded the attestation.
 	DigestsCapHit uint64
 	// IgnoreMarksAdded counts inode FAN_MARK_IGNORE marks added by the
-	// "hash once" optimization (EnvVarIgnoreOnce, on by default). After first hashing an
+	// "hash once" optimization. After first hashing an
 	// inode we tell the kernel to stop sending FAN_OPEN_PERM for it
 	// (re-armed on modify), collapsing repeat-open storms in-kernel.
 	IgnoreMarksAdded uint64
@@ -511,8 +511,11 @@ type Handler struct {
 	// from cilock's own root (SetBuildRoot); "" or "/" when the two agree.
 	buildRoot string
 
-	// ignoreOnce enables the "hash each inode once" optimization
-	// (EnvVarIgnoreOnce). After first hashing an inode's open we add an
+	// ignoreOnce is the "hash each inode once" optimization: New turns it
+	// on for every run, and only a test's control turns it off (measured on
+	// GitHub Actions' Azure runners: 71% fewer synchronous hashes and 16%
+	// less wall on a cold Hugo build). After first
+	// hashing an inode's open we add an
 	// inode FAN_MARK_IGNORE for FAN_OPEN_PERM so the kernel stops
 	// notifying us about repeat opens of that inode — collapsing the
 	// repeat-open storm of a cold build at the source. We deliberately
@@ -742,7 +745,7 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		tempRoots:         append(fixedTempRoots(), resolvedRoots(markPath)...),
 		HandlerBudget:     2 * time.Second,
 		MaxDigests:        defaultMaxDigestsFromEnv(),
-		ignoreOnce:        ignoreOnceEnabled(),
+		ignoreOnce:        true,
 		ignoredInodes:     make(map[inodeKey]ignoreMark),
 		hashFn:            hashFD,
 		selfPID:           os.Getpid(),
@@ -940,29 +943,11 @@ func procTracerPid(pid int) (int, error) {
 	return tracer, nil
 }
 
-// EnvVarIgnoreOnce controls "hash each inode once" — after hashing an
-// inode's open, FAN_MARK_IGNORE its FAN_OPEN_PERM (re-armed on modify) so
-// the kernel stops re-notifying. DEFAULT ON (validated on GHA Azure: −71%
-// synchronous hashes / −16% wall on a cold Hugo build; −79%/−30% on a
-// synthetic build, correctness-safe). Set to "0"/"off"/"false" to disable.
-const EnvVarIgnoreOnce = "CILOCK_FANO_IGNORE_ONCE"
-
 // CloseWriteDelay holds every close-write that long before the handler looks
 // its closer up, so a closer that exits at once has exited by then. Tests set
 // it (a close-write is a notification, so it holds no process of the build,
 // only a handler worker); New reads it. Zero in every real run.
 var CloseWriteDelay time.Duration
-
-// ignoreOnceEnabled returns whether the hash-once optimization is active.
-// DEFAULT ON: only an explicit off-switch disables it.
-func ignoreOnceEnabled() bool {
-	switch os.Getenv(EnvVarIgnoreOnce) {
-	case "0", "off", "false", "no":
-		return false
-	default:
-		return true
-	}
-}
 
 // DefaultMaxDigests is the compiled-in cap on the digests map size,
 // applied when CILOCK_FANOTIFY_MAX_DIGESTS is unset or unparseable.
@@ -1898,7 +1883,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	}
 	h.digestMu.Unlock()
 
-	// "hash once" (on by default; EnvVarIgnoreOnce turns it off): now that this inode's content
+	// "hash once": now that this inode's content
 	// is captured, stop the kernel notifying us about repeat opens of it.
 	// Only for a file the build cannot rewrite: a store through a shared
 	// mapping does not clear the mark, so a reread of a rewritten material
@@ -2371,7 +2356,6 @@ func (h *Handler) unindexLocked(path string) {
 // rewritten mid-build — "ignore forever" would silently freeze a stale
 // digest. Dedup via ignoredInodes keeps this to one syscall per inode.
 //
-// Only reached when ignoreOnce is on (the default; EnvVarIgnoreOnce turns it off).
 // The mark is added through the event fd, so it lands on the inode that was
 // opened (and hashed) even if a rename(2) replaced the name meanwhile: a mark
 // by path would land on the new, never-hashed file and silence its opens.

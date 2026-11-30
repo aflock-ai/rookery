@@ -507,6 +507,26 @@ func splitCaptureModeSuffix(s string) (mode, backend string) {
 	return s[:idx], s[idx+1:]
 }
 
+// retiredSwitches are the on/off environment switches cilock stopped reading,
+// each with what cilock does now whatever its value. A run that still sets
+// one says so once (design CLI-10: nothing disappears silently). An entry, and
+// its `cilock help environment` row, goes once a GA release has carried it.
+var retiredSwitches = []struct{ name, now string }{
+	{"CILOCK_FANO_IGNORE_ONCE", "fanotify hashes a file the build cannot rewrite once, and again after it is modified"},
+	{"CILOCK_SETTLE_PROBE", "the settle window is measured on each filesystem, and is the full 50 ms where it cannot be"},
+}
+
+// warnRetiredSwitches names each retired switch the environment still sets,
+// an empty value included: empty was not "off" for either, and the name is
+// what has to leave the caller's configuration.
+func warnRetiredSwitches() {
+	for _, s := range retiredSwitches {
+		if _, set := os.LookupEnv(s.name); set {
+			log.Warnf("%s is no longer read: %s", s.name, s.now)
+		}
+	}
+}
+
 // parseDisabledDefaultAttestors validates the --no-default-attestor values and
 // returns them as a set. Empty entries are ignored (a bare flag is not a
 // request to drop anything); an unrecognised name is an error rather than a
@@ -760,8 +780,10 @@ Exit-code policy (finding #221):
 				return err
 			}
 
-			// Translate --diagnose into the single CILOCK_DIAGNOSE env var
-			// that downstream subpackages read.
+			// Say which retired switches are still set, then translate
+			// --diagnose into the single CILOCK_DIAGNOSE env var that
+			// downstream subpackages read.
+			warnRetiredSwitches()
 			if o.Diagnose {
 				_ = os.Setenv("CILOCK_DIAGNOSE", "1")
 			}

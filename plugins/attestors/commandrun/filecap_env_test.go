@@ -160,10 +160,14 @@ func enclosingFunc(f *ast.File, pos token.Pos) string {
 	return ""
 }
 
-// The names the cilock CLI once copied onto refused variables are read by
-// nothing now, so a run under file capabilities has nothing to refuse in them.
+// The names the cilock CLI once copied onto refused variables, and the two
+// retired off switches, are read by nothing in this module now, so a run under
+// file capabilities has nothing to refuse in them.
 func TestFileCapEnvDoesNotRefuseRetiredNames(t *testing.T) {
-	for _, n := range []string{"CILOCK_BPF_OBJECT_PATH", "CILOCK_BPF_REBUILD", "CILOCK_BPF_SKIP_PROGRAMS", "CILOCK_BPF_DIAGNOSE", "CILOCK_EBPF_DEBUG"} {
+	for _, n := range []string{
+		"CILOCK_BPF_OBJECT_PATH", "CILOCK_BPF_REBUILD", "CILOCK_BPF_SKIP_PROGRAMS", "CILOCK_BPF_DIAGNOSE", "CILOCK_EBPF_DEBUG",
+		"CILOCK_SETTLE_PROBE", "CILOCK_FANO_IGNORE_ONCE",
+	} {
 		if err := FileCapEnvError(func(k string) (string, bool) { return "/tmp/evil.bpf.o", k == n }); err != nil {
 			t.Errorf("%s: FileCapEnvError = %v, want nil: nothing reads it", n, err)
 		}

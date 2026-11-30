@@ -94,7 +94,9 @@ func TestIgnoreOnce_SuppressesRepeatOpenPerm(t *testing.T) {
 	}
 	chownToSudoInvoker(dir)
 
-	t.Setenv(EnvVarIgnoreOnce, "1")
+	// The off switch this variable once was is read by nothing: New hashes
+	// each inode once whatever the environment says.
+	t.Setenv("CILOCK_FANO_IGNORE_ONCE", "off")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -102,7 +104,7 @@ func TestIgnoreOnce_SuppressesRepeatOpenPerm(t *testing.T) {
 	asIfOutsideTheWorkspace(t, h, dir)
 	defer h.Close()
 	if !h.ignoreOnce {
-		t.Fatal("ignoreOnce not enabled despite env")
+		t.Fatal("New left ignoreOnce off")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -149,12 +151,12 @@ func TestIgnoreOnce_DisabledStillRehashes(t *testing.T) {
 	}
 	chownToSudoInvoker(dir)
 
-	// ignoreOnce is default-on now, so explicitly DISABLE it for the control.
-	t.Setenv(EnvVarIgnoreOnce, "0")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// New always turns ignoreOnce on, so the control turns it off before Run.
+	h.ignoreOnce = false
 	defer h.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -199,7 +201,6 @@ func TestIgnoreOnce_ModifyReArmsTheMaterial(t *testing.T) {
 	}
 	chownToSudoInvoker(dir)
 
-	t.Setenv(EnvVarIgnoreOnce, "1")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)

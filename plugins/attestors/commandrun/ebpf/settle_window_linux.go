@@ -49,9 +49,6 @@ import (
 // window stays the full SettleWindow: a guess shorter than the ceiling is never
 // given.
 
-// EnvVarSettleProbe set to "off" keeps the full SettleWindow for every file.
-const EnvVarSettleProbe = "CILOCK_SETTLE_PROBE"
-
 const (
 	// settleFloor is the shortest window ever used: one tick at HZ=100, the
 	// slowest tick a supported kernel is built with.
@@ -151,9 +148,6 @@ func probeCtimeGranularity(dir string, dev uint64) (time.Duration, error) {
 // settleWindowFor is the window for the file f (whose fstat is fi): measured
 // once per st_dev, the full SettleWindow whenever it cannot be.
 func settleWindowFor(f *os.File, fi os.FileInfo) time.Duration {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvVarSettleProbe)), "off") {
-		return SettleWindow
-	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return SettleWindow

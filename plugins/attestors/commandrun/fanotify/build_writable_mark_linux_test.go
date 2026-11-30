@@ -77,7 +77,6 @@ func TestBuildMayWrite(t *testing.T) {
 // before the caller's stop() still drains the handler.
 func markTestHandler(t *testing.T, dir string, uid, gid uint32) (h *Handler, stop func()) {
 	t.Helper()
-	t.Setenv(EnvVarIgnoreOnce, "1")
 	h, err := New(dir)
 	if err != nil {
 		t.Fatalf("New: %v", err)

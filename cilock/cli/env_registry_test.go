@@ -167,18 +167,65 @@ func TestRetiredEnvIsNotRead(t *testing.T) {
 	for _, n := range retiredEnv {
 		t.Setenv(n, "off")
 	}
+	t.Setenv("CILOCK_DIAGNOSE", "")
+	require.NoError(t, os.Unsetenv("CILOCK_DIAGNOSE"))
 	isolateAgentConfig(t)
+	logs := useCaptureLogger(t)
 	dir := t.TempDir()
 	cmd := RunCmd()
 	cmd.SetArgs([]string{"--offline", "--step", "build", "-k", generateTestKey(t, dir), "-d", dir, "--validate-only", "--", "true"})
 	stdout, stderr, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
 	require.NoError(t, err)
-	for _, n := range devNames {
+	said := string(stdout) + stderr + strings.Join(logs.snapshot(), "\n")
+	for _, n := range append(devNames, "CILOCK_DIAGNOSE") {
 		v, set := os.LookupEnv(n)
 		require.False(t, set, "%s=%q was set from a retired name", n, v)
 	}
 	for _, n := range retiredEnv {
-		require.NotContains(t, string(stdout)+stderr, n)
+		require.NotContains(t, said, n)
 		require.NotContains(t, listedEnv(), n)
+	}
+}
+
+// TestRetiredSwitchesWarnAndAreListed: a run that sets a retired switch, to
+// any value or to none, warns once, naming it and what cilock does now; a run
+// that sets none says nothing
+// about them; and `cilock help environment` lists each as retired, so the name
+// did not vanish (design CLI-10).
+func TestRetiredSwitchesWarnAndAreListed(t *testing.T) {
+	warnings := func(t *testing.T) []string {
+		isolateAgentConfig(t)
+		logs := useCaptureLogger(t)
+		dir := t.TempDir()
+		cmd := RunCmd()
+		cmd.SetArgs([]string{"--offline", "--step", "build", "-k", generateTestKey(t, dir), "-d", dir, "--validate-only", "--", "true"})
+		_, _, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
+		require.NoError(t, err)
+		return logs.snapshot()
+	}
+	require.NotEmpty(t, retiredSwitches)
+	purpose := map[string]string{}
+	for _, v := range envRegistry {
+		purpose[v.Name] = v.Purpose
+	}
+	for _, s := range retiredSwitches {
+		t.Setenv(s.name, "")
+		require.NoError(t, os.Unsetenv(s.name))
+		require.True(t, strings.HasPrefix(purpose[s.name], "Retired: no effect."), "%s: envRegistry says %q", s.name, purpose[s.name])
+	}
+	require.NotContains(t, strings.Join(warnings(t), "\n"), "is no longer read")
+	for _, s := range retiredSwitches {
+		for _, value := range []string{"off", "1", ""} {
+			require.NoError(t, os.Setenv(s.name, value))
+			want := s.name + " is no longer read: " + s.now
+			var got []string
+			for _, w := range warnings(t) {
+				if strings.Contains(w, "is no longer read") {
+					got = append(got, w)
+				}
+			}
+			require.Equal(t, []string{want}, got, "%s=%q", s.name, value)
+		}
+		require.NoError(t, os.Unsetenv(s.name))
 	}
 }
