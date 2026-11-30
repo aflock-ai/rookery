@@ -18,6 +18,8 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"io"
 )
 
@@ -122,6 +124,25 @@ func observeRSAVerified(pub *rsa.PublicKey, hash crypto.Hash, scheme string, err
 		observeAlgorithm(inferAlgorithm(pub, hash, scheme))
 	}
 }
+
+// Bytes returns the key as a PEM PUBLIC KEY block. A PKCS#1 v1.5 verifier
+// names its scheme in the block's Signature-Scheme header, so a policy written
+// from these bytes loads back (NewVerifierFromPEM) under the same padding; a
+// PSS verifier's block carries no header, as before. RFC 7468 gives a PUBLIC
+// KEY block no headers, so a strict outside PEM reader may refuse the PKCS#1
+// form; Go's encoding/pem and Rookery's readers accept it. Such a key did not
+// verify under the old headerless form at all.
 func (v *RSAVerifier) Bytes() ([]byte, error) {
-	return PublicPemBytes(v.pub)
+	if !v.pkcs1v15 {
+		return PublicPemBytes(v.pub)
+	}
+	der, err := x509.MarshalPKIXPublicKey(v.pub)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{
+		Type:    "PUBLIC KEY",
+		Headers: map[string]string{SignatureSchemeHeader: SchemeRSAPKCS1v15},
+		Bytes:   der,
+	}), nil
 }
