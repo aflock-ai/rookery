@@ -179,7 +179,7 @@ func TestV01RefusesAnUnknownMemberInEveryConstraint(t *testing.T) {
 }
 
 // TestV01UnknownConstraintMemberWarnsWithoutHardening: with the library's
-// zero-value hardening (and cilock --policy-hardening=warn) the policy still
+// zero-value hardening (an embedder that never opts in) the policy still
 // decodes, as it always has; the member is only logged.
 func TestV01UnknownConstraintMemberWarnsWithoutHardening(t *testing.T) {
 	withHardening(t, HardeningOptions{})

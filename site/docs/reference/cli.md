@@ -71,7 +71,7 @@ These persistent flags are accepted on every subcommand:
 | `--log-level, -l <level>` | `info` | One of `debug`, `info`, `warn`, `error`. On `run` and `attest` the default drops to `warn` under `--summary short` and `error` under `--summary none`; an explicit `--log-level` wins. |
 | `--debug-cpu-profile-file <path>` | (none) | Write a CPU pprof profile to this path. Profiling enabled when non-empty. |
 | `--debug-mem-profile-file <path>` | (none) | Write a heap pprof profile to this path. Profiling enabled when non-empty. |
-| `--policy-hardening <mode>` | `enforce` | Policy-verification hardening: `enforce` rejects dangerous policy configurations; `warn` downgrades them to loud warnings. Also settable via `CILOCK_POLICY_HARDENING`. |
+| `--policy-hardening <mode>` | `enforce` | Policy-verification hardening: `enforce`, the only mode, rejects dangerous policy configurations. `warn` is retired: it prints a warning and still enforces. Also settable via `CILOCK_POLICY_HARDENING`. |
 | `--no-color` | `false`, or `true` when `NO_COLOR` is set and not empty | Write log output without colour escape sequences ([no-color.org](https://no-color.org)). An explicit `--no-color=false` turns colour back on. |
 
 Every command that takes `--format` also takes `--json`, the same as `--format json`. `--json` together with any other `--format` value is a usage error (exit 64).

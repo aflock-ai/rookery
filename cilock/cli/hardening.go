@@ -29,34 +29,38 @@ import (
 // certConstraint-ignored classes are exactly what an attacker uses against a
 // gate policy, so a gate CLI must reject them by default.
 //
-// Escape hatch: a legitimately-vacuous LEGACY verify (e.g. a policy that was
-// signed before enforcement and cannot be re-signed on the spot) can downgrade
-// deliberately with --policy-hardening=warn or CILOCK_POLICY_HARDENING=warn.
-// The downgrade is loud (a WARN naming everything it turns off) and never
-// silent. Note this is distinct from `cilock run --hardening`, which selects
-// the runtime tracing profile (eBPF/fanotify), not policy verification.
+// There is no downgrade. --policy-hardening=warn and
+// CILOCK_POLICY_HARDENING=warn turned the checks into warnings from #6463
+// (2026-07-07) until 2026-11-30; the daemon, the MCP tools and Judge never had
+// that mode. "warn" is still accepted, so a pipeline that carries it gets one
+// warning and the same enforced verification instead of a usage error, and it
+// is never honoured (design CLI-10). A policy the checks refuse has to be
+// fixed and signed again. Note this is distinct from `cilock run --hardening`,
+// which selects the runtime tracing profile (eBPF/fanotify), not policy
+// verification.
 const (
 	policyHardeningFlag    = "policy-hardening"
 	policyHardeningEnv     = "CILOCK_POLICY_HARDENING"
 	policyHardeningEnforce = "enforce"
-	policyHardeningWarn    = "warn"
+	// policyHardeningWarn is the retired downgrade: accepted, warned about,
+	// and enforced.
+	policyHardeningWarn = "warn"
 )
 
-// applyPolicyHardening installs the process-wide policy-hardening options for
-// the resolved mode. Called once from the root PersistentPreRunE, before any
-// command logic runs. An unknown mode fails closed.
+// applyPolicyHardening installs the process-wide policy-hardening options:
+// the enforced set, for every mode it accepts. Called once from the root
+// PersistentPreRunE, before any command logic runs. An unknown mode fails
+// closed.
 func applyPolicyHardening(mode string) error {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case policyHardeningEnforce:
-		policy.SetHardening(policy.EnforcedHardening())
-		return nil
 	case policyHardeningWarn:
-		policy.SetHardening(policy.HardeningOptions{})
-		log.Warnf("policy-verification hardening DOWNGRADED to warn-only (--%s=%s / %s=%s): dangerous policy configurations (vacuous empty cert constraints, certConstraint ignored on key-ID match, duplicate rego packages, incoherent step names; artifactsFrom materials outside allowedUntracked; unknown members in a v0.1 functionary or constraint) will be reported but will NOT fail verification. Fix or re-sign the policy and remove this downgrade.",
+		log.Warnf("--%s=%s (%s=%s) is retired and was not applied: policy-verification hardening is enforced. Fix and re-sign a policy it refuses, and remove the setting.",
 			policyHardeningFlag, policyHardeningWarn, policyHardeningEnv, policyHardeningWarn)
-		return nil
 	default:
-		return fmt.Errorf("invalid --%s value %q (valid: %q, %q; also settable via %s)",
-			policyHardeningFlag, mode, policyHardeningEnforce, policyHardeningWarn, policyHardeningEnv)
+		return fmt.Errorf("invalid --%s value %q (valid: %q; also settable via %s)",
+			policyHardeningFlag, mode, policyHardeningEnforce, policyHardeningEnv)
 	}
+	policy.SetHardening(policy.EnforcedHardening())
+	return nil
 }

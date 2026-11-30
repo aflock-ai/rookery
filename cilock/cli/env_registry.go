@@ -72,7 +72,7 @@ var envRegistry = []envVar{
 	{"CILOCK_PAGEFAULT_INPUT", `Development only: "1" hydrates the traces verify reads as page-fault (lazy) input instead of typed structs, for measurement. Off unless set.`},
 	{"CILOCK_PIV_DEBUG", "Development only: PC/SC debug logging for the PIV signer on stderr."},
 	{"CILOCK_PLATFORM_URL", "Selects the platform among enrolled agents for git signing and verify; cilock also sets it for its own attestors."},
-	{"CILOCK_POLICY_HARDENING", "Policy-verification hardening when --policy-hardening is not given: enforce (default) or warn."},
+	{"CILOCK_POLICY_HARDENING", "Policy-verification hardening when --policy-hardening is not given: enforce, the default and the only mode. warn is retired: it warns and still enforces."},
 	{"CILOCK_PTRACE_ASYNC_HASH", `Tuning (Linux): "off" hashes on the ptrace tracer thread.`},
 	{"CILOCK_PTRACE_STATS", "Development only (Linux): file the ptrace tracer writes a JSON profile of its own work to."},
 	{"CILOCK_REGO_MEMORY_BUDGET", "Tuning: how far the live heap may grow during one policy Rego evaluation before it is cancelled (default 1 GiB). A byte count with an optional k, m or g suffix; zero or anything unparsable keeps the default."},

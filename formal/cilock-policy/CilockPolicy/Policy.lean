@@ -133,7 +133,7 @@ deriving DecidableEq, Repr
     refusals beside the missing-field check that runs after an admit; the
     evaluator model takes the combined report as an input.
     -- cite: attestation/policy/hardening.go:39-178 sha256:fdb45eddd7d927030b32c34692dbc7c4fb589dd3a01612fca5ef9b597219a654
-    -- cite: cilock/cli/hardening.go:48-52 sha256:e4233a0469c9b3f9a113e0fb2284b5c6b53483100d1d3536faecca6de064b192
+    -- cite: cilock/cli/hardening.go:54-66 sha256:5bf7dcd3cc6f05480ecd9a6bba75fc3e49df12329a3bab28bca55de8941966e3
     -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/
 structure Hardening where

@@ -15,13 +15,14 @@
 package cli
 
 // Tests for the #6454 flip: the cilock CLI opts in to the #6266
-// policy-verification hardening (ENFORCE) for every command at startup, with
-// a loud, deliberate escape hatch (--policy-hardening=warn /
-// CILOCK_POLICY_HARDENING=warn) for legacy policies that cannot be re-signed
-// yet. These tests mutate the policy package's process-global hardening
+// policy-verification hardening (ENFORCE) for every command at startup, and
+// for the retirement of its downgrade (--policy-hardening=warn /
+// CILOCK_POLICY_HARDENING=warn), which is accepted, warned about and never
+// honoured. These tests mutate the policy package's process-global hardening
 // options, so none of them may call t.Parallel().
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/policy"
@@ -59,25 +60,59 @@ func TestPolicyHardeningEnforcesEveryKnownFlag(t *testing.T) {
 	require.True(t, h.EnforceAllowedUntracked, "#9815 allowedUntracked must be enforced by default")
 }
 
-func TestPolicyHardeningWarnFlagDowngrades(t *testing.T) {
-	resetHardeningAfter(t)
-	require.NoError(t, executeCmd("version", "--policy-hardening=warn"))
-	require.Equal(t, policy.HardeningOptions{}, policy.Hardening(),
-		"--policy-hardening=warn must restore the warn-first (zero) options")
+// The retired downgrade, by flag or by environment and in any case, leaves
+// the full enforced set installed.
+func TestPolicyHardeningWarnIsRetiredAndStillEnforces(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+	}{
+		{"flag", []string{"version", "--policy-hardening=warn"}, ""},
+		{"flag upper case", []string{"version", "--policy-hardening=WARN"}, ""},
+		{"environment", []string{"version"}, "warn"},
+		{"environment beside an explicit enforce is not read", []string{"version", "--policy-hardening=enforce"}, "warn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetHardeningAfter(t)
+			policy.SetHardening(policy.HardeningOptions{}) // prove the command installs it
+			if tc.env != "" {
+				t.Setenv(policyHardeningEnv, tc.env)
+			}
+			require.NoError(t, executeCmd(tc.args...))
+			require.Equal(t, policy.EnforcedHardening(), policy.Hardening(), "warn must not downgrade")
+		})
+	}
 }
 
-func TestPolicyHardeningWarnIsCaseInsensitive(t *testing.T) {
-	resetHardeningAfter(t)
-	require.NoError(t, executeCmd("version", "--policy-hardening=WARN"))
-	require.Equal(t, policy.HardeningOptions{}, policy.Hardening())
-}
-
-func TestPolicyHardeningEnvDowngrades(t *testing.T) {
-	resetHardeningAfter(t)
-	t.Setenv(policyHardeningEnv, "warn")
-	require.NoError(t, executeCmd("version"))
-	require.Equal(t, policy.HardeningOptions{}, policy.Hardening(),
-		"CILOCK_POLICY_HARDENING=warn must downgrade to warn-first")
+// applyPolicyHardening has no mode that installs anything but the enforced
+// set, so a verify the downgrade used to admit is refused.
+func TestApplyPolicyHardeningHasNoPermissiveMode(t *testing.T) {
+	for _, mode := range []string{"enforce", "warn", " Warn ", "ENFORCE"} {
+		resetHardeningAfter(t)
+		policy.SetHardening(policy.HardeningOptions{})
+		logs := useCaptureLogger(t)
+		require.NoError(t, applyPolicyHardening(mode))
+		require.Equal(t, policy.EnforcedHardening(), policy.Hardening(), mode)
+		// warn says once that it was not applied; enforce says nothing.
+		var retired []string
+		for _, w := range logs.snapshot() {
+			if strings.Contains(w, "is retired and was not applied: policy-verification hardening is enforced") {
+				retired = append(retired, w)
+			}
+		}
+		want := 0
+		if strings.EqualFold(strings.TrimSpace(mode), "warn") {
+			want = 1
+		}
+		require.Len(t, retired, want, mode)
+	}
+	for _, mode := range []string{"", "off", "none", "observe", "bogus"} {
+		resetHardeningAfter(t)
+		policy.SetHardening(policy.HardeningOptions{})
+		require.Error(t, applyPolicyHardening(mode), mode)
+		require.Equal(t, policy.HardeningOptions{}, policy.Hardening(), "a refused mode installs nothing: %q", mode)
+	}
 }
 
 func TestPolicyHardeningFlagBeatsEnv(t *testing.T) {
@@ -85,7 +120,7 @@ func TestPolicyHardeningFlagBeatsEnv(t *testing.T) {
 	t.Setenv(policyHardeningEnv, "warn")
 	require.NoError(t, executeCmd("version", "--policy-hardening=enforce"))
 	require.Equal(t, policy.EnforcedHardening(), policy.Hardening(),
-		"an explicit --policy-hardening=enforce must beat the env downgrade")
+		"an explicit --policy-hardening=enforce installs the enforced set")
 }
 
 func TestPolicyHardeningInvalidValueFailsClosed(t *testing.T) {
