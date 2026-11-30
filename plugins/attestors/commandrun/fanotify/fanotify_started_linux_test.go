@@ -97,6 +97,7 @@ func TestHandler_AnOpenRightAfterStartedIsHashed(t *testing.T) {
 	}
 	cancel()
 	<-done
+	_ = h.Close() // harvest after Close, as the attestor does (#18315, #24624)
 	want := sha256.Sum256([]byte("the first open of the build\n"))
 	got, ok := h.Digests()[file]
 	if !ok || got != want {

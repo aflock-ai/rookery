@@ -148,6 +148,11 @@ func TestHandler_HashesOpenedFile(t *testing.T) {
 	// Allow the handler to process the event.
 	time.Sleep(100 * time.Millisecond)
 
+	// Harvest after Close, as the attestor does: a live group cannot re-read
+	// a marked file, so a live Digests credits nothing (#18315, #24624).
+	cancel()
+	_ = h.Close()
+	wg.Wait()
 	digests := h.Digests()
 	want := sha256.Sum256(content)
 	got, ok := digests[target]
@@ -166,9 +171,6 @@ func TestHandler_HashesOpenedFile(t *testing.T) {
 		t.Errorf("HandlerTimeouts should be 0 for a single fast open; got %d", stats.HandlerTimeouts)
 	}
 
-	cancel()
-	_ = h.Close()
-	wg.Wait()
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		t.Errorf("Run returned unexpected error: %v", runErr)
 	}
@@ -231,6 +233,10 @@ func TestHandler_ZeroDropUnderBurst(t *testing.T) {
 	// the final response may take a few ms to materialize.
 	time.Sleep(200 * time.Millisecond)
 
+	// Harvest after Close, as the attestor does (#18315, #24624).
+	cancel()
+	_ = h.Close()
+	wg.Wait()
 	digests := h.Digests()
 	missing := 0
 	mismatched := 0
@@ -256,8 +262,4 @@ func TestHandler_ZeroDropUnderBurst(t *testing.T) {
 	if stats.EventsHashed < uint64(N) {
 		t.Errorf("EventsHashed=%d < N=%d (drops or filtered events)", stats.EventsHashed, N)
 	}
-
-	cancel()
-	_ = h.Close()
-	wg.Wait()
 }
