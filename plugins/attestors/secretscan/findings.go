@@ -46,6 +46,13 @@ func (a *Attestor) processGitleaksFindings(
 			continue
 		}
 
+		// Every match counts, at every decoding layer, BEFORE duplicates are
+		// collapsed: a diff scan compares how many copies of a secret a read
+		// carries with the base's (added_lines.go, countedScan).
+		if a.occurrenceCounts != nil {
+			a.occurrenceCounts[strings.ToLower(gf.RuleID)+"\x00"+a.fingerprint(gf.Secret)]++
+		}
+
 		// Deduplicate findings across scan layers using a composite key. The key
 		// holds the plaintext secret, so it stays in memory and is never logged:
 		// CI logs are kept and read widely (#14387).

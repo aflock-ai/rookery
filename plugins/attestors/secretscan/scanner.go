@@ -514,8 +514,19 @@ func (a *Attestor) scanScopedFiles(ctx *attestation.AttestationContext, spec sco
 		}
 		log.Debugf("(attestation/secretscan) diff scope: %d files and %d committed blobs changed since %s (%s)",
 			len(diff.Files), len(diff.Blobs), spec.BaseRef, diff.Base)
+		var maxBytes int64
+		if a.maxFileSizeMB > 0 {
+			maxBytes = int64(a.maxFileSizeMB) * 1024 * 1024
+		}
+		reader := &baselineReader{ctx: ctx, dir: workingDir, maxBytes: maxBytes}
+		a.baselines = nil
+		a.diffBase = &diffBaselines{files: diff.FileBaselines, reader: reader}
 		a.scanFiles(ctx, diff.Files, detector)
 		a.scanCommittedBlobs(ctx, workingDir, diff.Blobs, detector)
+		a.diffBase = nil
+		if err := reader.close(); err != nil {
+			a.scanErrors = append(a.scanErrors, err)
+		}
 		return diff.Base, nil
 	case ScopeTree:
 		files, err := treeFiles(workingDir)
@@ -746,6 +757,28 @@ func (a *Attestor) dedupeReportEchoes() {
 	}
 }
 
+// scanScope is what the predicate states the scan covered.
+func (a *Attestor) scanScope(spec scopeSpec, baseCommit string) *ScanScope {
+	s := &ScanScope{
+		Files:        spec.Files,
+		BaseRef:      spec.BaseRef,
+		BaseCommit:   baseCommit,
+		Attestations: a.scanPriorAttestations,
+		IncludeGlob:  a.includeGlob,
+		ExcludeGlob:  a.excludeGlob,
+
+		ProductDigestMismatches: a.productDigestMismatches,
+
+		FilesScanned: a.filesScanned,
+		Config:       a.scanConfig(),
+	}
+	if spec.Files == ScopeDiff {
+		s.Lines = LinesAdded
+		s.Baselines = a.baselines
+	}
+	return s
+}
+
 // getAbsolutePath converts a path to absolute if it's relative and we have a working directory
 func (a *Attestor) getAbsolutePath(path, workingDir string) string {
 	if !filepath.IsAbs(path) && workingDir != "" {
@@ -863,19 +896,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// one configuration where nobody set an option is the one where the
 	// evidence of a changed file goes missing.
 	if !a.scopeIsDefault() || len(a.productDigestMismatches) > 0 {
-		a.Scope = &ScanScope{
-			Files:        spec.Files,
-			BaseRef:      spec.BaseRef,
-			BaseCommit:   baseCommit,
-			Attestations: a.scanPriorAttestations,
-			IncludeGlob:  a.includeGlob,
-			ExcludeGlob:  a.excludeGlob,
-
-			ProductDigestMismatches: a.productDigestMismatches,
-
-			FilesScanned: a.filesScanned,
-			Config:       a.scanConfig(),
-		}
+		a.Scope = a.scanScope(spec, baseCommit)
 	}
 
 	// After everything is scanned: a scanner report's own record of a

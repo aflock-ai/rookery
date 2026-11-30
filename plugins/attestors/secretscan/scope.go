@@ -129,6 +129,18 @@ type ScanScope struct {
 	// recorded with every scope, so its absence marks a producer too old to
 	// say, never a default scan.
 	Config *ScanConfig `json:"config,omitempty"`
+	// Lines is "added" on a diff scan: a subject does not report a finding
+	// (same rule, same secret) that one of its Baselines also yields
+	// (docs/design/planned/cred-leak-added-lines.md). Absent means every
+	// finding of every subject was reported, which is a products or tree
+	// scan, or a diff scan by a producer older than this field.
+	Lines string `json:"lines,omitempty"`
+	// Baselines maps a subject key to the git blob ids whose findings that
+	// subject did not report again: the same path at BaseCommit, and nothing
+	// else. A subject not listed reported every finding (a path the base does
+	// not hold, a product, or one whose base copy is binary or over the size
+	// limit and so was never itself scanned).
+	Baselines map[string][]string `json:"baselines,omitempty"`
 }
 
 // ScanConfig is the effective scanner configuration. Each field changes what
@@ -466,6 +478,10 @@ type committedBlob struct {
 	// blob's home is a specific commit, not "the tip".
 	Commit string
 	Source blobSource
+	// Baselines is the blob this path holds at the base, which main already
+	// publishes: a secret it carries is not this change's. Empty for a path
+	// the base does not hold.
+	Baselines []string
 }
 
 // key is the subject and finding location for a blob. Committed content names
@@ -486,6 +502,9 @@ type diffScan struct {
 	Base  string
 	Files []string
 	Blobs []committedBlob
+	// FileBaselines maps a working-tree file to the blob its path holds at
+	// Base; an untracked or newly added file has none.
+	FileBaselines map[string][]string
 }
 
 // diffFiles resolves what a diff scope covers: everything that changed
@@ -539,15 +558,111 @@ func diffFiles(ctx *attestation.AttestationContext, workingDir, baseRef string) 
 	if err != nil {
 		return diffScan{}, err
 	}
+	need := make(map[string]bool, len(worktree)+len(committed)+len(staged))
+	for _, p := range worktree {
+		need[p] = true
+	}
+	for _, b := range committed {
+		need[b.Rel] = true
+	}
+	for _, b := range staged {
+		need[b.Rel] = true
+	}
+	baseBlobs, err := baseTreeBlobs(ctx, workingDir, base, need)
+	if err != nil {
+		return diffScan{}, err
+	}
 	toWD, err := newRootRelativeMapper(workingDir, root)
 	if err != nil {
 		return diffScan{}, err
 	}
+	fileBaselines := map[string][]string{}
+	for _, p := range worktree {
+		if oid, ok := baseBlobs[p]; ok {
+			if rel, ok := toWD(p); ok {
+				fileBaselines[rel] = []string{oid}
+			}
+		}
+	}
 	return diffScan{
-		Base:  base,
-		Files: relativeFiles(worktree, toWD),
-		Blobs: relativeBlobs(append(committed, staged...), toWD),
+		Base:          base,
+		Files:         relativeFiles(worktree, toWD),
+		Blobs:         relativeBlobs(withBase(append(committed, staged...), baseBlobs), toWD),
+		FileBaselines: fileBaselines,
 	}, nil
+}
+
+// baseTreeBlobs answers "what does the base hold at each path", as
+// root-relative path -> blob id, read from the base commit's own tree. Every
+// read a diff scan makes is compared with its path here, so a secret the base
+// already carries is never this change's, however the commits in between
+// removed and restored it. A symlink is listed as stored (its target text);
+// a gitlink is not a blob and is left out. Only the paths in need are kept,
+// so the map grows with the change, not the repository.
+func baseTreeBlobs(ctx *attestation.AttestationContext, workingDir, base string, need map[string]bool) (map[string]string, error) {
+	if len(need) == 0 {
+		return map[string]string{}, nil
+	}
+	out, err := gitOutput(ctx, workingDir, "ls-tree", "-r", "-z", "--full-tree", base)
+	if err != nil {
+		return nil, fmt.Errorf("secretscan diff scope: listing the base tree: %w", err)
+	}
+	blobs := map[string]string{}
+	for _, rec := range splitNULFields(out) {
+		meta, path, ok := strings.Cut(string(rec), "\t")
+		parts := strings.Fields(meta)
+		if !ok || len(parts) != 3 {
+			return nil, fmt.Errorf("git ls-tree: unparseable record %q", rec)
+		}
+		if parts[1] != "blob" || !need[path] {
+			continue
+		}
+		if oid, ok := baselineOID(parts[0], parts[2]); ok {
+			blobs[path] = oid
+		}
+	}
+	return blobs, nil
+}
+
+// withBase sets each blob's baseline to the base's blob at its path.
+//
+// The base is the ONLY baseline. A parent's copy is not one: a parent can hold
+// a secret the base does not (a branch forked before main removed it), and a
+// merge that brings it back would then be compared with that parent and
+// report nothing, though the secret is absent at the base and present in a
+// pushed commit.
+func withBase(blobs []committedBlob, base map[string]string) []committedBlob {
+	for i, b := range blobs {
+		if oid, ok := base[b.Rel]; ok {
+			blobs[i].Baselines = []string{oid}
+		}
+	}
+	return blobs
+}
+
+// baselineOID returns a tree entry's blob id when it is a blob this scan could
+// have read: not absent (mode 000000, an all-zero id) and not a submodule
+// gitlink.
+func baselineOID(srcMode, srcOID string) (string, bool) {
+	switch srcMode {
+	case "100644", "100755", "120000":
+	default:
+		return "", false
+	}
+	if strings.Trim(srcOID, "0") == "" {
+		return "", false
+	}
+	return srcOID, true
+}
+
+// splitNULFields splits -z output into its fields, dropping the empty tail the
+// final terminator leaves.
+func splitNULFields(out []byte) [][]byte {
+	fields := bytes.Split(out, []byte{0})
+	if len(fields) > 0 && len(fields[len(fields)-1]) == 0 {
+		fields = fields[:len(fields)-1]
+	}
+	return fields
 }
 
 // stagedChanges answers "what has been staged that the base does not have",
@@ -981,7 +1096,7 @@ func relativeBlobs(committed []committedBlob, toWD func(string) (string, bool)) 
 		if !ok {
 			continue
 		}
-		blobs = append(blobs, committedBlob{Rel: rel, OID: b.OID, Commit: b.Commit, Source: b.Source})
+		blobs = append(blobs, committedBlob{Rel: rel, OID: b.OID, Commit: b.Commit, Source: b.Source, Baselines: b.Baselines})
 	}
 	return blobs
 }
@@ -1143,7 +1258,11 @@ func (a *Attestor) scanOneFile(ctx *attestation.AttestationContext, rel, absPath
 	if a.skipAsOwnOutput(ctx, routeWorkingTree, rel, absPath, content, readInfo, detector) {
 		return nil
 	}
-	return a.scanContent(ctx, "file:"+rel, rel, absPath, content, detector)
+	var baselines []string
+	if a.diffBase != nil {
+		baselines = a.diffBase.files[rel]
+	}
+	return a.scanContent(ctx, "file:"+rel, rel, absPath, content, baselines, detector)
 }
 
 // forEachCommittedBlob reads the named objects in ONE `git cat-file --batch`
@@ -1427,7 +1546,7 @@ func (a *Attestor) scanCommittedBlobs(ctx *attestation.AttestationContext, worki
 		// make the evidence misstate what was scanned. scanContent drops the
 		// ones that turn out to be identical.
 		key := blob.key()
-		if err := a.scanContent(ctx, key, blob.Rel, key, content, detector); err != nil {
+		if err := a.scanContent(ctx, key, blob.Rel, key, content, blob.Baselines, detector); err != nil {
 			a.scanErrors = append(a.scanErrors, fmt.Errorf("scanning committed blob %s (%s): %w", blob.Rel, blob.OID, err))
 		}
 	})
@@ -1442,14 +1561,23 @@ func (a *Attestor) scanCommittedBlobs(ctx *attestation.AttestationContext, worki
 // scanned and both named, because the evidence must name every file it
 // covered. Every reader computes the digests as it reads, so this takes them
 // rather than the bytes.
-func (a *Attestor) recordScannedDigests(path string, digests cryptoutil.DigestSet) {
+//
+// baselines are the sorted blob ids the read compared against (none for a
+// read that reported everything); see alreadyScannedDigests.
+func (a *Attestor) recordScannedDigests(path string, digests cryptoutil.DigestSet, baselines ...string) {
 	if path == "" || len(digests) == 0 {
 		return
 	}
 	if a.scannedDigests == nil {
-		a.scannedDigests = map[string][]cryptoutil.DigestSet{}
+		a.scannedDigests = map[string][]scannedRecord{}
 	}
-	a.scannedDigests[path] = append(a.scannedDigests[path], digests)
+	a.scannedDigests[path] = append(a.scannedDigests[path], scannedRecord{digests: digests, baselines: baselines})
+}
+
+// scannedRecord is one read recordScannedDigests remembers.
+type scannedRecord struct {
+	digests   cryptoutil.DigestSet
+	baselines []string
 }
 
 // alreadyScanned reports whether content is byte-for-byte something this
@@ -1457,13 +1585,18 @@ func (a *Attestor) recordScannedDigests(path string, digests cryptoutil.DigestSe
 // computed over buffers this attestor read itself, so no external claim can
 // make it answer yes, and it answers no whenever equality cannot be positively
 // shown.
-func (a *Attestor) alreadyScannedDigests(path string, digests cryptoutil.DigestSet) bool {
+//
+// Under a diff scope a read reports what its baselines do not already carry,
+// so an earlier read covers a later one only when it compared against no
+// baseline the later one lacks: then it reported at least everything the later
+// read would. The answer does not depend on which read came first.
+func (a *Attestor) alreadyScannedDigests(path string, digests cryptoutil.DigestSet, baselines ...string) bool {
 	recorded, ok := a.scannedDigests[path]
 	if !ok || len(recorded) == 0 || len(digests) == 0 {
 		return false
 	}
 	for _, candidate := range recorded {
-		if digestSetsEqual(candidate, digests) {
+		if digestSetsEqual(candidate.digests, digests) && isSubset(candidate.baselines, baselines) {
 			return true
 		}
 	}
@@ -1490,7 +1623,11 @@ func digestSetsEqual(a, b cryptoutil.DigestSet) bool {
 // at, and remembers that digest against path so a later reader of the same
 // path can tell it would be rescanning identical bytes. Binaries are skipped
 // without error, exactly as products are.
-func (a *Attestor) scanContent(ctx *attestation.AttestationContext, key, path, sourceID string, content []byte, detector *detect.Detector) error {
+//
+// baselines, under a diff scope, is the blob this path holds at the base. A
+// finding it also yields is already on main and is not reported
+// (added_lines.go).
+func (a *Attestor) scanContent(ctx *attestation.AttestationContext, key, path, sourceID string, content []byte, baselines []string, detector *detect.Detector) error {
 	digests, err := cryptoutil.CalculateDigestSetFromBytes(content, ctx.Hashes())
 	if err != nil {
 		return fmt.Errorf("digesting: %w", err)
@@ -1499,7 +1636,17 @@ func (a *Attestor) scanContent(ctx *attestation.AttestationContext, key, path, s
 	// whichever source read them first. This is the ONLY reason a read is
 	// skipped here, and it rests on two digests computed over two buffers this
 	// attestor read itself — never on an inventory, a label, or a claim.
-	if a.alreadyScannedDigests(path, digests) {
+	var (
+		used []string
+		old  map[string]int
+	)
+	if len(baselines) > 0 && a.diffBase != nil {
+		used, old, err = a.diffBase.reader.compare(a, baselines, path, detector)
+		if err != nil {
+			return err
+		}
+	}
+	if a.alreadyScannedDigests(path, digests, used...) {
 		log.Debugf("(attestation/secretscan) %s is byte-identical to content already scanned for that path", key)
 		return nil
 	}
@@ -1507,16 +1654,20 @@ func (a *Attestor) scanContent(ctx *attestation.AttestationContext, key, path, s
 		log.Debugf("(attestation/secretscan) skipping binary content: %s", key)
 		return nil
 	}
-	findings, err := a.scanBytes(content, sourceID, path, detector, make(map[string]struct{}), 0)
+	findings, counts, err := a.countedScan(content, sourceID, path, detector)
 	if err != nil {
 		return err
 	}
+	if len(old) > 0 {
+		findings = withoutBaselineFindings(findings, counts, old)
+	}
+	a.recordBaselines(key, used)
 	for i := range findings {
 		findings[i].Location = key
 	}
 	a.Findings = append(a.Findings, findings...)
 	a.subjects[key] = digests
-	a.recordScannedDigests(path, digests)
+	a.recordScannedDigests(path, digests, used...)
 	a.filesScanned++
 	return nil
 }

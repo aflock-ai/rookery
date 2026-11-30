@@ -153,7 +153,17 @@ type Attestor struct {
 	// Only digests of buffers this attestor read itself go in here — never a
 	// digest another attestor recorded — so nothing external can suppress a
 	// scan by claiming content was already covered.
-	scannedDigests map[string][]cryptoutil.DigestSet
+	scannedDigests map[string][]scannedRecord
+
+	// baselines maps a subject key to the git blobs whose lines a diff scan
+	// did not report for it; see ScanScope.Baselines.
+	baselines map[string][]string
+	// occurrenceCounts, while countedScan runs, counts every match by finding
+	// identity before duplicates are collapsed; nil otherwise.
+	occurrenceCounts map[string]int
+	// diffBase is set for the duration of a diff scan: what each working-tree
+	// file held at the base, and the reader for baseline blobs.
+	diffBase *diffBaselines
 
 	// productDigestMismatches accumulates products whose bytes at scan time
 	// were not the bytes the product attestor recorded. Surfaced in the
