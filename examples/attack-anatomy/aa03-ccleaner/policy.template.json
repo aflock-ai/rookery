@@ -1,0 +1,27 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "__BUILDER_KEYID__": {
+      "keyid": "__BUILDER_KEYID__",
+      "key": "__BUILDER_PUBKEY_B64__"
+    }
+  },
+  "steps": {
+    "build": {
+      "name": "build",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__BUILDER_KEYID__" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" },
+        {
+          "type": "https://aflock.ai/attestations/git/v0.1",
+          "regopolicies": [
+            { "name": "reviewed-source", "module": "__RULE_REGO_B64__" }
+          ]
+        }
+      ]
+    }
+  }
+}

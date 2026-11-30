@@ -1,0 +1,35 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "e9a34c2a343714e25de7031757f198d98aca43bfd7f69ef6519092991ee7d81b": {
+      "keyid": "e9a34c2a343714e25de7031757f198d98aca43bfd7f69ef6519092991ee7d81b",
+      "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQWtPZXdKaG4zYUQ5WGJvK29ERmZvSU9GZkFiS0lWTTg2M2hBMkJKTFdSUHc9Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo="
+    },
+    "1ef7acdd3c68a3d0374ccc09c039e20579ca212920d124ab52ebfc977c2ea23b": {
+      "keyid": "1ef7acdd3c68a3d0374ccc09c039e20579ca212920d124ab52ebfc977c2ea23b",
+      "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQUM1b0svRHZqRnM3ZCtjSlA3NFBBRmJkNWxIc04vNXU5UEwzQ28vbUhOZDQ9Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo="
+    }
+  },
+  "externalAttestations": {
+    "vendor-allowlist": {
+      "name": "vendor-allowlist",
+      "predicateType": "urn:attack-anatomy:toolchain-allowlist:v1",
+      "required": true,
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "e9a34c2a343714e25de7031757f198d98aca43bfd7f69ef6519092991ee7d81b" }
+      ]
+    }
+  },
+  "steps": {
+    "fetch-toolchain": {
+      "name": "fetch-toolchain",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "1ef7acdd3c68a3d0374ccc09c039e20579ca212920d124ab52ebfc977c2ea23b" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    }
+  }
+}

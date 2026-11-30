@@ -1,0 +1,12 @@
+level=info msg="no platform anchor: principal issuance cannot be credited. Pin the platform root with --platform-anchor-sha256 / --platform-anchor, or verify from a `cilock login` session"
+level=info msg="no platform signer: an ALPS 2 node registration cannot be credited. Pin it with --platform-signer-san and --platform-signer-issuer beside a platform-anchor pin, or verify from a `cilock login` session"
+level=info msg="subject: sha256:fe7dce3e1b8b4f5ac83ba83db3e2e13d8c95d9b379eded91b44c0d754c4f5031 (computed from /example/expected/attack/xcode-standin-7.0.tgz)"
+level=info msg="Starting verify attestors stage..."
+level=info msg="Starting policyverify attestor..."
+level=info msg="policy signature verified"
+level=info msg="Completed verify attestors stage..."
+level=error msg="failed to verify policy: attestors failed with error messages"
+denied: 1 external refused
+  external vendor-allowlist:
+    - required external attestation "vendor-allowlist" (predicateType=urn:attack-anatomy:toolchain-allowlist:v1) not found: searched for subjects [sha256:fe7dce3e1b8b4f5ac83ba83db3e2e13d8c95d9b379eded91b44c0d754c4f5031, sha256:96015b87464688b1f1cc006846b573e203398cdd693513f873b91acf5a03eb98]; 0 candidate(s) found
+  full error text: --log-level debug

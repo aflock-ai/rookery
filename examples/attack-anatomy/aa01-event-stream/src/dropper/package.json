@@ -1,0 +1,6 @@
+{
+  "name": "flatmap-stream-standin",
+  "version": "0.1.1",
+  "description": "Inert stand-in for the dependency the new maintainer added. Its minified file only writes a marker file.",
+  "main": "index.min.sh"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "event-stream-standin",
+  "version": "3.3.6",
+  "description": "Inert stand-in for event-stream 3.3.6, the release that added the extra dependency. Not event-stream.",
+  "main": "index.js",
+  "dependencies": {
+    "map-stream-standin": "0.0.7",
+    "flatmap-stream-standin": "0.1.1"
+  }
+}

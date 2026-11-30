@@ -1,0 +1,27 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "d00dc26ea1a39d5a2e2d77b5d221f28a8e109f4376f9366902d8685855d19679": {
+      "keyid": "d00dc26ea1a39d5a2e2d77b5d221f28a8e109f4376f9366902d8685855d19679",
+      "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQWE1dVgybm9BbCtqZldHV0xFTnNqVVRVN2l4Tk11T0YvRlk2Nkl4a0ZqdkU9Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo="
+    }
+  },
+  "steps": {
+    "build": {
+      "name": "build",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "d00dc26ea1a39d5a2e2d77b5d221f28a8e109f4376f9366902d8685855d19679" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" },
+        {
+          "type": "https://aflock.ai/attestations/git/v0.1",
+          "regopolicies": [
+            { "name": "reviewed-source", "module": "cGFja2FnZSBhYTAzLnJldmlld2VkX3NvdXJjZQoKIyBUaGUgdHJlZSBoYXNoIG9mIHRoZSBjb21taXQgdGhhdCBwYXNzZWQgcmV2aWV3LiBydW4uc2ggZmlsbHMgaXQgaW4gYmVmb3JlIHRoZSBwb2xpY3kgaXMgc2lnbmVkLgpyZXZpZXdlZF90cmVlIDo9ICIxNmQ4ZWMxOTUzYjI3OWE5MWJkMTAwMzQxOTkyNDQ4NmMzMjNlZWM4IgoKIyBUaGUgYnVpbGQgbXVzdCBoYXZlIHJ1biBvbiBleGFjdGx5IHRoZSByZXZpZXdlZCBjb21taXQncyB0cmVlLgpkZW55W21zZ10gewoJaW5wdXQudHJlZWhhc2ggIT0gcmV2aWV3ZWRfdHJlZQoJbXNnIDo9IHNwcmludGYoImJ1aWxkIHRyZWUgJXMgaXMgbm90IHRoZSByZXZpZXdlZCB0cmVlICVzIiwgW2lucHV0LnRyZWVoYXNoLCByZXZpZXdlZF90cmVlXSkKfQoKIyBBbmQgb24gYSBjbGVhbiBjaGVja291dDogbm90aGluZyBtb2RpZmllZCwgYWRkZWQgb3IgbGVmdCBvdmVyIG9uIHRoZSBidWlsZCBob3N0LgpkZW55W21zZ10gewoJc29tZSBmaWxlCglpbnB1dC5zdGF0dXNbZmlsZV0KCW1zZyA6PSBzcHJpbnRmKCJ0aGUgYnVpbGQgY2hlY2tvdXQgZGlmZmVycyBmcm9tIHRoZSByZXZpZXdlZCBjb21taXQ6ICVzIiwgW2ZpbGVdKQp9CgojIEZhaWwgY2xvc2VkOiBhIHNvdXJjZSByZWNvcmQgd2l0aCBubyB0cmVlIGhhc2ggcHJvdmVzIG5vdGhpbmcuCmRlbnlbbXNnXSB7Cglub3QgaW5wdXQudHJlZWhhc2gKCW1zZyA6PSAidGhlIHNvdXJjZSByZWNvcmQgaGFzIG5vIHRyZWUgaGFzaCIKfQo=" }
+          ]
+        }
+      ]
+    }
+  }
+}

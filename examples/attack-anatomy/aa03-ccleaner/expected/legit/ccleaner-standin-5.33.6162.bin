@@ -1,0 +1,4 @@
+/* Stand-in source for the reviewed commit. Not CCleaner. */
+int main(void) { return 0; }
+/* Stand-in helper, same commit. */
+int clean(void) { return 1; }

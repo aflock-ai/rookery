@@ -1,0 +1,1 @@
+LIVEUPDATE-STANDIN, built 2018: checks for updates. Not the ASUS updater.

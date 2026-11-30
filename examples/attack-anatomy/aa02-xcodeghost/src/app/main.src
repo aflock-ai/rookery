@@ -1,0 +1,2 @@
+// Stand-in app source. It is the same in every build.
+int main(void) { return 0; }

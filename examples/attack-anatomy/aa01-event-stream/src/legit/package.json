@@ -1,0 +1,9 @@
+{
+  "name": "event-stream-standin",
+  "version": "3.3.5",
+  "description": "Inert stand-in for the last good event-stream release. Not event-stream.",
+  "main": "index.js",
+  "dependencies": {
+    "map-stream-standin": "0.0.7"
+  }
+}

@@ -1,0 +1,55 @@
+level=info msg="no platform anchor: principal issuance cannot be credited. Pin the platform root with --platform-anchor-sha256 / --platform-anchor, or verify from a `cilock login` session"
+level=info msg="no platform signer: an ALPS 2 node registration cannot be credited. Pin it with --platform-signer-san and --platform-signer-issuer beside a platform-anchor pin, or verify from a `cilock login` session"
+level=info msg="subject: sha256:267d0578bebb57132df006608a6f99f2f544bffbe4b8d932e069bae11330d447 (computed from /example/expected/limit/liveupdate-standin.bin)"
+level=info msg="Starting verify attestors stage..."
+level=info msg="Starting policyverify attestor..."
+level=info msg="policy signature verified"
+[verified-source] search collection="build" mode=slice scope_size=2 candidates=1 verified_ok=1 duration_ms=0
+[verified-source] search collection="sign" mode=slice scope_size=2 candidates=1 verified_ok=1 duration_ms=0
+level=info msg="Finished policyverify attestor... (0.002262375s)"
+level=info msg="Completed verify attestors stage..."
+level=info msg="Verification succeeded"
+level=info msg="Evidence:"
+level=info msg="Step: \"build\""
+level=info msg="0: \"/example/expected/limit/build-attestation.json\""
+level=info msg="Step: \"sign\""
+level=info msg="1: \"/example/expected/limit/attestation.json\""
+verified: sha256:267d0578bebb57132df006608a6f99f2f544bffbe4b8d932e069bae11330d447 bound to step "build" as a product/material leaf "dist/liveupdate-standin.bin" (Merkle inclusion, root-verified)
+verified: sha256:267d0578bebb57132df006608a6f99f2f544bffbe4b8d932e069bae11330d447 bound to step "sign" as a product/material leaf "signed/liveupdate-standin.bin" (Merkle inclusion, root-verified)
+standards: observed ceilings, NOT verified levels (a ceiling is the most a verifier could grant)
+  SLSA Build: ceiling none (the verified evidence carries no SLSA provenance)
+    to reach L1:
+      - Add the slsa attestor to the cilock run invocation.
+        $ cilock run --step build -a slsa -- <your build command>
+    to reach L2:
+      - Run the build on a provider-hosted runner (GitHub-hosted, gitlab.com SaaS, or Buildkite hosted), or decide that your runner operator counts as the build platform and record why.
+        | jobs:
+        |   build:
+        |     runs-on: ubuntu-latest
+      - Sign keyless with your CI's workload OIDC identity. GitHub Actions works with the platform Fulcio or public Sigstore (grant `id-token: write` and use cilock-action). gitlab.com, Buildkite hosted and CircleCI cloud work with the platform Fulcio from the CI/lock release after 4.5.0, which fetches their job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`); with CI/lock 4.5.0 or earlier, and on Kubernetes, sign through public Sigstore Fulcio.
+        | permissions:
+        |   id-token: write
+        |   contents: read
+        | steps:
+        |   - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
+        |     with:
+        |       step: build
+        |       command: "<your build command>"
+        |       attestations: environment git github slsa
+        |       platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
+        docs: https://cilock.dev/getting-started/quickstart-ci
+      - Sign with a timestamp authority.
+        $ cilock run --step build -a slsa --timestamp-servers <tsa-url> -- <your build command>
+    to reach L3:
+      - Coming: the isolated cilock provenance workflow. When it ships, add a `provenance` job that needs the build job and signs the build's subjects under its own identity.
+  ALPS 0.1: at most ALPS-0 in this setup (signed by a signing key, not a platform-issued non-human principal)
+    derived level ALPS-0 (by this verifier, from the evidence above; not a VSA)
+    to reach ALPS-1:
+      - Enroll an agent identity for this machine and approve it in the browser.
+        $ cilock enroll agent
+      - Sign with a timestamp authority.
+        $ cilock run --step <step> --timestamp-servers <tsa-url> -- <command>
+    to reach ALPS-2:
+      - Coming: a node outside the agent that records and signs the boundary. Until it is available, run the agent inside the recommended sandbox so the run already has the boundary the node will record.
+        docs: https://pushgate.dev/docs/agent-sandbox
+    ALPS-3: requires cilockd (not yet available)

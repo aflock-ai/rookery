@@ -1,0 +1,3 @@
+out/
+# expected/ keeps the inert stand-in tarballs; the repo-wide *.tgz ignore would drop them.
+!expected/**/*.tgz

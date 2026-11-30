@@ -1,0 +1,5 @@
+/* Stand-in source for the reviewed commit. Not CCleaner. */
+int main(void) { return 0; }
+/* Stand-in helper, same commit. */
+int clean(void) { return 1; }
+/* INERT MARKER (aa03-ccleaner): the real implant hooked the C runtime startup and phoned home. This stand-in is a comment and does nothing. */

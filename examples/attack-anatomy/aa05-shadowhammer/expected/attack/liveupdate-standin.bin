@@ -1,0 +1,2 @@
+LIVEUPDATE-STANDIN, built 2015: checks for updates. Not the ASUS updater.
+INERT MARKER (aa05-shadowhammer): the real patch hashed each network adapter MAC address, compared it with a hard-coded list and fetched a second stage on a match. This stand-in is text and does nothing.

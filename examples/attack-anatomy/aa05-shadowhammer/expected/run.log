@@ -1,0 +1,54 @@
+== 1. throwaway ed25519 keys
+build key       : the vendor's build workflow (what cilock signs build records with)
+ev-signer key   : stands in for the stricter (EV) code-signing certificate
+other-signer key: stands in for the vendor's other code-signing certificate, also genuine
+policy-owner key: signs the policy (the consumer's decision)
+attacker key    : used only in the hypothetical variant in step 4b
+== 2. the policy: an update needs a build record from the build workflow AND a signing record from the pinned signer
+policy.json written and signed by the policy-owner key
+== 3. legitimate update: built by the build workflow, signed by the pinned signer
+update: legit/liveupdate-standin.bin  (records: legit/build-attestation.json, legit/attestation.json)
+== 4. attack update: an old binary patched by hand, signed with the vendor's other (non-EV) signer, never built
+update: attack/liveupdate-standin.bin  (signing record: attack/attestation.json; no build record exists)
+== 4b. hypothetical variant: the same patched bytes, with a build record the attacker signs with their own key
+build record: attack-signed/build-attestation.json (attacker key)
+== 4c. not caught: the attacker holds the build workflow key and the pinned signer key
+update: limit/liveupdate-standin.bin  (records: limit/build-attestation.json, limit/attestation.json)
+== 5. signature check against the vendor's signing keys (the check the real update passed)
+signature on legit/liveupdate-standin.bin: valid under a vendor key
+signature on attack/liveupdate-standin.bin: valid under a vendor key
+signature on limit/liveupdate-standin.bin: valid under a vendor key
+== 6. cilock verify against the policy (same evidence store for every update)
+verify legit: exit code 0
+    verified: sha256:7b7536e3d1598ba77f97f2c69ec4bd179cebb9f75b5ab13f8066e8b1d5be9fb2 bound to step "build" as a product/material leaf "dist/liveupdate-standin.bin" (Merkle inclusion, root-verified)
+    verified: sha256:7b7536e3d1598ba77f97f2c69ec4bd179cebb9f75b5ab13f8066e8b1d5be9fb2 bound to step "sign" as a product/material leaf "signed/liveupdate-standin.bin" (Merkle inclusion, root-verified)
+verify attack: exit code 1
+    denied: 2 steps
+      step build:
+        - supplied artifact digest(s) [sha256:ef3a6d63fcd02156190c3188d7663e2e5d464c6dba67e1ea19feed68b8e3bc8d, sha256:6514a149e96c32af30784784bda9b16fb8b15d7016113f693561b1b4abb290dc] not present in any subject of step "build" collection. Subjects observed: [https://aflock.ai/attestations/material/v0.3/tree:materials (sha256:7205b738cb4c0244475d6aec0be78324c8ba2ed9ce21a2ec582b392c57a526be), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:68db4da113b88ddf819d8964bae025848eb24e99cc0b6a9bfb61094526f536da), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:6f1a37986d08beacd916d326b192dd85dc9e77a74a07a84727ed9dcb5fe41e72)]. This step commits its products in a Merkle tree (a "tree:" subject), so a plain file digest never equals the tree root. If you expected this artifact to match, the file was likely modified after it was attested; only if it is genuinely a member of that tree do you need its inclusion proof to bridge the file to the tree.
+        - failed to verify artifacts for step build: no passed collections present
+      step sign:
+        - no verifiers present to validate against collection verifiers
+        - failed to verify artifacts for step sign: no passed collections present
+-- hypothetical variant 4b (the same store, plus the attacker-signed build record)
+verify attack-signed: exit code 1
+    denied: 2 steps
+      step build:
+        - no verifiers present to validate against collection verifiers
+        - failed to verify artifacts for step build: no passed collections present
+      step sign:
+        - no verifiers present to validate against collection verifiers
+        - failed to verify artifacts for step sign: no passed collections present
+-- not caught (step 4c)
+verify limit: exit code 0
+    verified: sha256:267d0578bebb57132df006608a6f99f2f544bffbe4b8d932e069bae11330d447 bound to step "build" as a product/material leaf "dist/liveupdate-standin.bin" (Merkle inclusion, root-verified)
+    verified: sha256:267d0578bebb57132df006608a6f99f2f544bffbe4b8d932e069bae11330d447 bound to step "sign" as a product/material leaf "signed/liveupdate-standin.bin" (Merkle inclusion, root-verified)
+== 7. update gate: install only what verified
+update: legit/liveupdate-standin.bin installed
+patch in what installed from legit: absent
+update: attack/liveupdate-standin.bin BLOCKED, not installed
+update: limit/liveupdate-standin.bin installed
+patch in what installed from limit: PRESENT
+-- control: the attack update installed with no gate
+patch in ungated update: PRESENT (INERT MARKER (aa05-shadowhammer): the real patch hashed each network adapter MAC address, compared it with a hard-coded list and fetched a second stage on a match. This stand-in is text and does nothing.)
+RESULT: genuine update passed, patched update blocked (the stolen-keys case of step 4c is not caught)

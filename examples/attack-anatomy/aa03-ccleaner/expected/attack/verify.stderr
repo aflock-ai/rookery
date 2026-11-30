@@ -1,0 +1,20 @@
+level=info msg="no platform anchor: principal issuance cannot be credited. Pin the platform root with --platform-anchor-sha256 / --platform-anchor, or verify from a `cilock login` session"
+level=info msg="no platform signer: an ALPS 2 node registration cannot be credited. Pin it with --platform-signer-san and --platform-signer-issuer beside a platform-anchor pin, or verify from a `cilock login` session"
+level=info msg="subject: sha256:44c72a398ba2d0f2e24bb2cb6d58d8b89316809fde5ea06afb040c50fbade620 (computed from /example/expected/attack/ccleaner-standin-5.33.6162.bin)"
+level=info msg="Starting verify attestors stage..."
+level=info msg="Starting policyverify attestor..."
+level=info msg="policy signature verified"
+[verified-source] search collection="build" mode=slice scope_size=3 candidates=1 verified_ok=1 duration_ms=0
+level=info msg="Finished policyverify attestor... (0.002811291s)"
+level=info msg="Completed verify attestors stage..."
+level=error msg="Verification failed"
+level=error msg="Evidence:"
+level=error msg="Step: \"build\""
+level=error msg="collection rejected: \"build\", Reason: \"collection validation failed:\\n - rego policy evaluation failed for attestor type https://aflock.ai/attestations/git/v0.1: policy was denied due to: the build checkout differs from the reviewed commit: crt_hook.c\" "
+level=error msg="verification failure: Reason: \"failed to verify artifacts for step build: no passed collections present\""
+level=error msg="failed to verify policy: policy verification failed"
+denied: 1 step
+  step build:
+    - collection validation failed:
+      |  - rego policy evaluation failed for attestor type https://aflock.ai/attestations/git/v0.1: policy was denied due to: the build checkout differs from the reviewed commit: crt_hook.c
+    - failed to verify artifacts for step build: no passed collections present

@@ -1,0 +1,31 @@
+level=info msg="no platform anchor: principal issuance cannot be credited. Pin the platform root with --platform-anchor-sha256 / --platform-anchor, or verify from a `cilock login` session"
+level=info msg="no platform signer: an ALPS 2 node registration cannot be credited. Pin it with --platform-signer-san and --platform-signer-issuer beside a platform-anchor pin, or verify from a `cilock login` session"
+level=info msg="subject: sha256:ef3a6d63fcd02156190c3188d7663e2e5d464c6dba67e1ea19feed68b8e3bc8d (computed from /example/expected/attack/liveupdate-standin.bin)"
+level=info msg="Starting verify attestors stage..."
+level=info msg="Starting policyverify attestor..."
+level=info msg="policy signature verified"
+[verified-source] search collection="build" mode=slice scope_size=2 candidates=0 verified_ok=0 duration_ms=0
+[verified-source] search collection="build" mode=slice scope_size=0 candidates=2 verified_ok=2 duration_ms=0
+[verified-source] search collection="sign" mode=slice scope_size=2 candidates=1 verified_ok=0 duration_ms=0
+level=info msg="Finished policyverify attestor... (0.0023415s)"
+level=info msg="Completed verify attestors stage..."
+level=error msg="Verification failed"
+level=error msg="Evidence:"
+level=error msg="Step: \"build\""
+level=error msg="verification failure: Reason: \"supplied artifact digest(s) [sha256:ef3a6d63fcd02156190c3188d7663e2e5d464c6dba67e1ea19feed68b8e3bc8d, sha256:6514a149e96c32af30784784bda9b16fb8b15d7016113f693561b1b4abb290dc] not present in any subject of step \\\"build\\\" collection. Subjects observed: [https://aflock.ai/attestations/material/v0.3/tree:materials (sha256:7205b738cb4c0244475d6aec0be78324c8ba2ed9ce21a2ec582b392c57a526be), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:68db4da113b88ddf819d8964bae025848eb24e99cc0b6a9bfb61094526f536da), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:6f1a37986d08beacd916d326b192dd85dc9e77a74a07a84727ed9dcb5fe41e72)]. This step commits its products in a Merkle tree (a \\\"tree:\\\" subject), so a plain file digest never equals the tree root. If you expected this artifact to match, the file was likely modified after it was attested; only if it is genuinely a member of that tree do you need its inclusion proof to bridge the file to the tree.\""
+level=error msg="verification failure: Reason: \"failed to verify artifacts for step build: no passed collections present\""
+level=error msg="Step: \"sign\""
+level=error msg="collection rejected: \"sign\", Reason: \"no verifiers present to validate against collection verifiers\\nfailed to verify envelope: no valid signatures for the provided verifiers found for keyids:\\n  0dc99cadf57ee1bbd57043b6c62350764220f7391518302f9f3f7516936012a6: verification failed\\n  b223a5e17a94b60945714b0b37268c1f07030a06dc92bdad17d2c1395854aecc: verification failed\\n\" "
+level=error msg="verification failure: Reason: \"failed to verify artifacts for step sign: no passed collections present\""
+level=error msg="failed to verify policy: policy verification failed"
+denied: 2 steps
+  step build:
+    - supplied artifact digest(s) [sha256:ef3a6d63fcd02156190c3188d7663e2e5d464c6dba67e1ea19feed68b8e3bc8d, sha256:6514a149e96c32af30784784bda9b16fb8b15d7016113f693561b1b4abb290dc] not present in any subject of step "build" collection. Subjects observed: [https://aflock.ai/attestations/material/v0.3/tree:materials (sha256:7205b738cb4c0244475d6aec0be78324c8ba2ed9ce21a2ec582b392c57a526be), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:68db4da113b88ddf819d8964bae025848eb24e99cc0b6a9bfb61094526f536da), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:6f1a37986d08beacd916d326b192dd85dc9e77a74a07a84727ed9dcb5fe41e72)]. This step commits its products in a Merkle tree (a "tree:" subject), so a plain file digest never equals the tree root. If you expected this artifact to match, the file was likely modified after it was attested; only if it is genuinely a member of that tree do you need its inclusion proof to bridge the file to the tree.
+    - failed to verify artifacts for step build: no passed collections present
+  step sign:
+    - no verifiers present to validate against collection verifiers
+      | failed to verify envelope: no valid signatures for the provided verifiers found for keyids:
+      |   0dc99cadf57ee1bbd57043b6c62350764220f7391518302f9f3f7516936012a6: verification failed
+      |   b223a5e17a94b60945714b0b37268c1f07030a06dc92bdad17d2c1395854aecc: verification failed
+      | 
+    - failed to verify artifacts for step sign: no passed collections present

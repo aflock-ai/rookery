@@ -1,0 +1,35 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "0dc99cadf57ee1bbd57043b6c62350764220f7391518302f9f3f7516936012a6": {
+      "keyid": "0dc99cadf57ee1bbd57043b6c62350764220f7391518302f9f3f7516936012a6",
+      "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQUM1bDNDMW9Ea2IxODFGSldvVE9FemRiT2Q4cHRTVDNYSEYwTlRhWU0zOEE9Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo="
+    },
+    "b223a5e17a94b60945714b0b37268c1f07030a06dc92bdad17d2c1395854aecc": {
+      "keyid": "b223a5e17a94b60945714b0b37268c1f07030a06dc92bdad17d2c1395854aecc",
+      "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQXA1a1M1SHE4WnNCY0xBTDVTc25UVkJFdm16UDBRVVBDTGN3RUlIbkprckU9Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo="
+    }
+  },
+  "steps": {
+    "build": {
+      "name": "build",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "0dc99cadf57ee1bbd57043b6c62350764220f7391518302f9f3f7516936012a6" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    },
+    "sign": {
+      "name": "sign",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "b223a5e17a94b60945714b0b37268c1f07030a06dc92bdad17d2c1395854aecc" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    }
+  }
+}

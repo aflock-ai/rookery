@@ -1,0 +1,3 @@
+#!/bin/sh
+# Inert stand-in for the Xcode build driver. build.sh does the "compile and link".
+echo "xcodebuild-standin 7.0"

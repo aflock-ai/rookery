@@ -1,0 +1,39 @@
+== 1. throwaway ed25519 keys
+builder key     : the build host's attestation key (what cilock signs build records with)
+codesign key    : stands in for the vendor's real code-signing certificate
+policy-owner key: signs the policy (the consumer's decision)
+== 2. the reviewed source: one commit, with a fixed author and date so its hash is reproducible
+reviewed tree: 16d8ec1953b279a91bd1003419924486c323eec8
+== 3. the policy: a release must come from an attested build whose checkout is the reviewed tree, clean
+policy.json written and signed by the policy-owner key (rule.rego is the rule it carries)
+== 4. legitimate build: the reviewed commit, built on the build host under cilock, then signed
+built: legit/ccleaner-standin-5.33.6162.bin  (attestation: legit/attestation.json)
+== 4a. attack build: the implant on the build host adds a source file to the checkout, then the host builds and signs
+built: attack/ccleaner-standin-5.33.6162.bin  (attestation: attack/attestation.json)
+== 4b. not caught: a compromised compiler appends the payload at compile time; the checkout stays clean
+built: limit/ccleaner-standin-5.33.6162.bin  (attestation: limit/attestation.json)
+== 5. signature check against the vendor's code-signing key (the check the real installer passed)
+signature on legit/ccleaner-standin-5.33.6162.bin: valid
+signature on attack/ccleaner-standin-5.33.6162.bin: valid
+signature on limit/ccleaner-standin-5.33.6162.bin: valid
+== 6. cilock verify against the policy (same evidence store for every release)
+verify legit: exit code 0
+    verified: sha256:c4115571e93179fc692863cc35a765e7adb58dc4441d184b17b46acb49de8d76 bound to step "build" as a product/material leaf "dist/ccleaner-standin-5.33.6162.bin" (Merkle inclusion, root-verified)
+verify attack: exit code 1
+    denied: 1 step
+      step build:
+        - collection validation failed:
+          |  - rego policy evaluation failed for attestor type https://aflock.ai/attestations/git/v0.1: policy was denied due to: the build checkout differs from the reviewed commit: crt_hook.c
+        - failed to verify artifacts for step build: no passed collections present
+-- not caught (step 4b)
+verify limit: exit code 0
+    verified: sha256:03b727af310bddeabd06c91f060221cd0862c65b6000efc4d9142d289fed399b bound to step "build" as a product/material leaf "dist/ccleaner-standin-5.33.6162.bin" (Merkle inclusion, root-verified)
+== 7. ship gate: ship only what verified
+ship: legit/ccleaner-standin-5.33.6162.bin shipped
+implant in what shipped from legit: absent
+ship: attack/ccleaner-standin-5.33.6162.bin BLOCKED, not shipped
+ship: limit/ccleaner-standin-5.33.6162.bin shipped
+implant in what shipped from limit: PRESENT
+-- control: the attack release shipped with no gate
+implant in ungated release: PRESENT (/* INERT MARKER (aa03-ccleaner): the real implant hooked the C runtime startup and phoned home. This stand-in is a comment and does nothing. */)
+RESULT: legit build passed, attack build blocked (the compile-time injection of step 4b is not caught)

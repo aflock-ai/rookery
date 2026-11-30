@@ -1,0 +1,35 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "__VENDOR_KEYID__": {
+      "keyid": "__VENDOR_KEYID__",
+      "key": "__VENDOR_PUBKEY_B64__"
+    },
+    "__WORKSTATION_KEYID__": {
+      "keyid": "__WORKSTATION_KEYID__",
+      "key": "__WORKSTATION_PUBKEY_B64__"
+    }
+  },
+  "externalAttestations": {
+    "vendor-allowlist": {
+      "name": "vendor-allowlist",
+      "predicateType": "urn:attack-anatomy:toolchain-allowlist:v1",
+      "required": true,
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__VENDOR_KEYID__" }
+      ]
+    }
+  },
+  "steps": {
+    "fetch-toolchain": {
+      "name": "fetch-toolchain",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__WORKSTATION_KEYID__" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    }
+  }
+}

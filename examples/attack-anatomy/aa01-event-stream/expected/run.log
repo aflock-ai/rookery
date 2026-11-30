@@ -1,0 +1,36 @@
+== 1. throwaway ed25519 keys
+maintainer key  : the publish credential (handed to the new maintainer in step 4)
+reviewer key    : the second person, who is not the publisher
+policy-owner key: signs the policy (the consumer's decision)
+== 2. the policy: a release needs the publisher's provenance AND a second reviewer's signed review
+policy.json written and signed by the policy-owner key
+== 3. legitimate release: event-stream-standin 3.3.5, published by the maintainer, reviewed by a second person
+published release: legit/event-stream-standin-3.3.5.tgz  (attestations: legit/attestation.json, legit/review-attestation.json)
+== 4. attack release: event-stream-standin 3.3.6, published by the new maintainer, adds a dependency, reviewed by nobody
+published release: attack/event-stream-standin-3.3.6.tgz  (publish attestation exists; no review attestation exists)
+== 4b. hypothetical variant: the new maintainer reviews their own release, signing with the publish key
+self-review attestation: attack-self-reviewed/attestation.json
+== 5. cilock verify against the policy (same evidence store for every release)
+verify legit: exit code 0
+    verified: sha256:81eb2e7e741f55a75cf89eca402a7cd81eab0b4bd2490ff110899fd54d7ec15f bound to step "publish" as a product/material leaf "dist/event-stream-standin-3.3.5.tgz" (Merkle inclusion, root-verified)
+    verified: sha256:81eb2e7e741f55a75cf89eca402a7cd81eab0b4bd2490ff110899fd54d7ec15f bound to step "review" as a product/material leaf "approved/event-stream-standin-3.3.5.tgz" (Merkle inclusion, root-verified)
+verify attack: exit code 1
+    denied: 1 step
+      step review:
+        - supplied artifact digest(s) [sha256:5ca5bc1fe9dda7166f7a932c2b45f487f6b15f9e1b9bd62fb9ea8a7ffe3e6b49, sha256:703cbdca22452a866dfc8d8d2f23513e0939b0a827a532b614018467671e28f8] not present in any subject of step "review" collection. Subjects observed: [https://aflock.ai/attestations/material/v0.3/tree:materials (sha256:85824a8eea268dd2f2feaee2f29a4464f32d09ff21c9cb4da3f1b17312c3bee5), https://aflock.ai/attestations/product/v0.3/tree:products (sha256:5d5aaa36b0beeabe1a6a7e003865a1348d12ed73ce22d27fd885919db3882a28)]. This step commits its products in a Merkle tree (a "tree:" subject), so a plain file digest never equals the tree root. If you expected this artifact to match, the file was likely modified after it was attested; only if it is genuinely a member of that tree do you need its inclusion proof to bridge the file to the tree.
+        - failed to verify artifacts for step review: no passed collections present
+-- hypothetical variant 4b (store also holds the self-review)
+verify attack-self-reviewed: exit code 1
+    denied: 1 step
+      step review:
+        - no verifiers matched the allowed functionaries for step review: failed to validate functionary of KeyID <keyid> in step review: verifier with ID <keyid> is not a public key verifier or a x509 verifier
+        - failed to verify artifacts for step review: no passed collections present
+== 6. build gate: use only what verified
+install: event-stream-standin-3.3.5.tgz adds no new dependency
+marker file after legit: absent
+install: event-stream-standin-3.3.6.tgz BLOCKED, not unpacked
+marker file after attack: absent
+-- control: the same attack release installed with no gate
+install: event-stream-standin-3.3.6.tgz depends on flatmap-stream-standin; loading its minified file
+marker file after ungated install: PRESENT (INERT MARKER (aa01-event-stream): a real payload would have run in the app build here. Nothing else ran.)
+RESULT: reviewed release passed, unreviewed release blocked

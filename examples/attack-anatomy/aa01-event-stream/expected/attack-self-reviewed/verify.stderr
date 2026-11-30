@@ -1,0 +1,22 @@
+level=info msg="no platform anchor: principal issuance cannot be credited. Pin the platform root with --platform-anchor-sha256 / --platform-anchor, or verify from a `cilock login` session"
+level=info msg="no platform signer: an ALPS 2 node registration cannot be credited. Pin it with --platform-signer-san and --platform-signer-issuer beside a platform-anchor pin, or verify from a `cilock login` session"
+level=info msg="subject: sha256:5ca5bc1fe9dda7166f7a932c2b45f487f6b15f9e1b9bd62fb9ea8a7ffe3e6b49 (computed from /example/expected/attack/event-stream-standin-3.3.6.tgz)"
+level=info msg="Starting verify attestors stage..."
+level=info msg="Starting policyverify attestor..."
+level=info msg="policy signature verified"
+[verified-source] search collection="publish" mode=slice scope_size=2 candidates=1 verified_ok=1 duration_ms=0
+[verified-source] search collection="review" mode=slice scope_size=2 candidates=1 verified_ok=1 duration_ms=0
+level=info msg="Finished policyverify attestor... (0.001689542s)"
+level=info msg="Completed verify attestors stage..."
+level=error msg="Verification failed"
+level=error msg="Evidence:"
+level=error msg="Step: \"publish\""
+level=info msg="Passed with evidence: \"/example/expected/attack/attestation.json\""
+level=error msg="Step: \"review\""
+level=error msg="collection rejected: \"review\", Reason: \"no verifiers matched the allowed functionaries for step review: failed to validate functionary of KeyID 696efd8432f67d784c7276417231a04066975c8f100f124b92ee8b3e23bf5ab9 in step review: verifier with ID 3565192cdfec868d8a050871ca1216a6907653dae78dc27da7bdb74ced00efdd is not a public key verifier or a x509 verifier\" "
+level=error msg="verification failure: Reason: \"failed to verify artifacts for step review: no passed collections present\""
+level=error msg="failed to verify policy: policy verification failed"
+denied: 1 step
+  step review:
+    - no verifiers matched the allowed functionaries for step review: failed to validate functionary of KeyID 696efd8432f67d784c7276417231a04066975c8f100f124b92ee8b3e23bf5ab9 in step review: verifier with ID 3565192cdfec868d8a050871ca1216a6907653dae78dc27da7bdb74ced00efdd is not a public key verifier or a x509 verifier
+    - failed to verify artifacts for step review: no passed collections present

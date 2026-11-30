@@ -1,0 +1,34 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "__MAINTAINER_KEYID__": {
+      "keyid": "__MAINTAINER_KEYID__",
+      "key": "__MAINTAINER_PUBKEY_B64__"
+    },
+    "__REVIEWER_KEYID__": {
+      "keyid": "__REVIEWER_KEYID__",
+      "key": "__REVIEWER_PUBKEY_B64__"
+    }
+  },
+  "steps": {
+    "publish": {
+      "name": "publish",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__MAINTAINER_KEYID__" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    },
+    "review": {
+      "name": "review",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__REVIEWER_KEYID__" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" }
+      ]
+    }
+  }
+}

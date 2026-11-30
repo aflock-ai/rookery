@@ -1,0 +1,35 @@
+{
+  "expires": "2099-01-01T00:00:00Z",
+  "publickeys": {
+    "__BUILD_KEYID__": {
+      "keyid": "__BUILD_KEYID__",
+      "key": "__BUILD_PUBKEY_B64__"
+    },
+    "__EVSIGN_KEYID__": {
+      "keyid": "__EVSIGN_KEYID__",
+      "key": "__EVSIGN_PUBKEY_B64__"
+    }
+  },
+  "steps": {
+    "build": {
+      "name": "build",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__BUILD_KEYID__" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    },
+    "sign": {
+      "name": "sign",
+      "functionaries": [
+        { "type": "publickey", "publickeyid": "__EVSIGN_KEYID__" }
+      ],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ]
+    }
+  }
+}

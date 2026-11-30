@@ -1,0 +1,35 @@
+== 1. throwaway ed25519 keys
+vendor key      : signs the allowlist of toolchain digests the vendor ships
+workstation key : the developer machine that downloads the toolchain, under cilock
+policy-owner key: signs the policy (the consumer's decision)
+mirror key      : used only in the hypothetical variant in step 4b
+== 2. two stand-in toolchains: the vendor's, and the forum mirror's with two added files
+vendor-site: xcode-standin-7.0.tgz sha256:873b6b8bb9feb0a7a706a9f2f7269096628ef63e36dba6fac40271556eb82f0f
+forum-mirror: xcode-standin-7.0.tgz sha256:fe7dce3e1b8b4f5ac83ba83db3e2e13d8c95d9b379eded91b44c0d754c4f5031
+vendor-allowlist.json: signed by the vendor key, lists the vendor's toolchain digest only
+== 3. the policy: the toolchain's digest must be on a vendor-signed allowlist
+policy.json written and signed by the policy-owner key
+== 4. legitimate: the toolchain downloaded from the vendor, recorded by cilock
+downloaded: legit/xcode-standin-7.0.tgz  (attestation: legit/attestation.json)
+== 4a. attack: the same file name downloaded from a forum mirror, recorded by cilock
+downloaded: attack/xcode-standin-7.0.tgz  (attestation: attack/attestation.json; no vendor statement covers it)
+== 4b. hypothetical variant: the mirror publishes an allowlist naming its own file, signed with the mirror's key
+mirror allowlist: attack-signed/allowlist.json
+== 5. cilock verify against the policy (same evidence store for every toolchain)
+verify legit: exit code 0
+    verified: sha256:873b6b8bb9feb0a7a706a9f2f7269096628ef63e36dba6fac40271556eb82f0f bound to step "fetch-toolchain" as a product/material leaf "dist/xcode-standin-7.0.tgz" (Merkle inclusion, root-verified)
+verify attack: exit code 1
+    denied: 1 external refused
+        - required external attestation "vendor-allowlist" (predicateType=urn:attack-anatomy:toolchain-allowlist:v1) not found: searched for subjects [sha256:fe7dce3e1b8b4f5ac83ba83db3e2e13d8c95d9b379eded91b44c0d754c4f5031, sha256:96015b87464688b1f1cc006846b573e203398cdd693513f873b91acf5a03eb98]; 0 candidate(s) found
+-- hypothetical variant 4b (store also holds the mirror's own allowlist)
+verify attack-signed: exit code 1
+    denied: 1 external refused
+        - failed to verify envelope: no valid signatures for the provided verifiers found for keyids:
+== 6. build gate: build only with a toolchain that verified
+build: app built with the legit toolchain
+loader in app after legit: absent
+build: the attack toolchain BLOCKED, no app built
+loader in app after attack: absent
+-- control: the same toolchain from the forum mirror used with no gate
+loader in app after ungated build: PRESENT (INERT MARKER (aa02-xcodeghost): the real CoreServices object collected device data and sent it out. This stand-in is text and does nothing.)
+RESULT: vendor toolchain passed, forum-mirror toolchain blocked

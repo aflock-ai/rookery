@@ -1,0 +1,8 @@
+# expected/ is captured evidence that check.sh diffs and replays, and src/ holds the stand-in
+# sources the runs build from. Ignore rules above this directory (*.log, *.tgz, bin/, vendor/)
+# silently kept run logs, product tarballs and two stand-in sources out of the first commit of
+# these examples. Re-include them here.
+!*/expected/**/*.log
+!*/expected/**/*.tgz
+!*/src/**/bin/
+!*/src/**/vendor/
