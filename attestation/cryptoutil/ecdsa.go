@@ -85,6 +85,7 @@ func (v *ECDSAVerifier) Verify(data io.Reader, sig []byte) error {
 		return ErrVerifyFailed{}
 	}
 
+	observeAlgorithm(inferAlgorithm(v.pub, v.hash, ""))
 	return nil
 }
 

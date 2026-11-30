@@ -75,6 +75,7 @@ func (v *ED25519Verifier) Verify(r io.Reader, sig []byte) error {
 		return ErrVerifyFailed{}
 	}
 
+	observeAlgorithm(inferAlgorithm(v.pub, 0, ""))
 	return nil
 }
 

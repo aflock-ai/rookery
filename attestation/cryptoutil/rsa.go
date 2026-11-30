@@ -106,19 +106,20 @@ func (v *RSAVerifier) Verify(data io.Reader, sig []byte) error {
 	}
 	if v.pkcs1v15 {
 		err = rsa.VerifyPKCS1v15(v.pub, v.hash, digest, sig)
-		observeRSAVerified(v.pub, SchemeRSAPKCS1v15, err)
+		observeRSAVerified(v.pub, v.hash, SchemeRSAPKCS1v15, err)
 		return err
 	}
 	err = rsa.VerifyPSS(v.pub, v.hash, digest, sig, pssOptions(v.hash))
-	observeRSAVerified(v.pub, SchemeRSAPSS, err)
+	observeRSAVerified(v.pub, v.hash, SchemeRSAPSS, err)
 	return err
 }
 
 // observeRSAVerified reports a signature that verified; a failed attempt is
 // not a use of the key and is not counted.
-func observeRSAVerified(pub *rsa.PublicKey, scheme string, err error) {
+func observeRSAVerified(pub *rsa.PublicKey, hash crypto.Hash, scheme string, err error) {
 	if err == nil {
 		ObserveRSAVerify(pub, scheme)
+		observeAlgorithm(inferAlgorithm(pub, hash, scheme))
 	}
 }
 func (v *RSAVerifier) Bytes() ([]byte, error) {
