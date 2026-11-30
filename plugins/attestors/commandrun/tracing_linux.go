@@ -805,6 +805,12 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	return pctx.procInfoArray(), nil
 }
 
+// ptraceBaseOptions are the options every tracee runs under. The seccomp
+// filter's install adds PTRACE_O_TRACESECCOMP to them, and only once the
+// filter is on the root (seccompInstaller).
+const ptraceBaseOptions = unix.PTRACE_O_TRACESYSGOOD | unix.PTRACE_O_TRACEEXEC | unix.PTRACE_O_TRACEEXIT |
+	unix.PTRACE_O_TRACEVFORK | unix.PTRACE_O_TRACEFORK | unix.PTRACE_O_TRACECLONE | unix.PTRACE_O_EXITKILL
+
 func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loop has many distinct event branches that read clearer inline
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -839,7 +845,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	// tracee and the build runs on untraced and unrecorded. With it the
 	// kernel SIGKILLs them. Auto-attached tracees inherit it through
 	// TRACEFORK/TRACEVFORK/TRACECLONE (#13208).
-	if err := unix.PtraceSetOptions(p.parentPid, unix.PTRACE_O_TRACESYSGOOD|unix.PTRACE_O_TRACEEXEC|unix.PTRACE_O_TRACEEXIT|unix.PTRACE_O_TRACEVFORK|unix.PTRACE_O_TRACEFORK|unix.PTRACE_O_TRACECLONE|unix.PTRACE_O_EXITKILL); err != nil {
+	if err := unix.PtraceSetOptions(p.parentPid, ptraceBaseOptions); err != nil {
 		return err
 	}
 
