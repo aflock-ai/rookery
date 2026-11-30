@@ -32,8 +32,9 @@ type targetFault struct {
 // the rest, so one bad target never stops the others (a drafted name with a
 // capital letter used to stop all seven binaries of a repository). A target
 // is dropped when it is invalid by itself, when its name appears twice, when
-// it is part of a dependency cycle, or when it depends on a target that is
-// undefined or dropped. The kept policy is valid.
+// it is part of a dependency cycle, when its product overlaps the product of
+// a target it builds on, or when it depends on a target that is undefined or
+// dropped. The kept policy is valid.
 func splitPolicy(p buildinputs.Policy) (buildinputs.Policy, []targetFault) {
 	byName := map[string]buildinputs.Target{}
 	for _, t := range p.Targets {
@@ -41,6 +42,7 @@ func splitPolicy(p buildinputs.Policy) (buildinputs.Policy, []targetFault) {
 	}
 	bad := standaloneFaults(p.Targets)
 	markCycles(p.Targets, byName, bad)
+	markOverlaps(p.Targets, byName, bad)
 	for changed := true; changed; {
 		changed = dependencyFaults(p.Targets, byName, bad)
 	}
@@ -131,6 +133,44 @@ func markCycles(targets []buildinputs.Target, byName map[string]buildinputs.Targ
 			stack = append(stack, byName[n].Depends...)
 		}
 	}
+}
+
+// markOverlaps marks every target whose product overlaps the product of a
+// target it depends on, directly or through another (#21614). A dependent
+// builds with its dependencies' products copied into its tree: a product
+// that contains one (dist over dist/lib.a) would sign the dependency's bytes
+// as its own, and one inside or equal to it writes into a product that is
+// already done. Paths are compared case-folded, since a case-insensitive
+// filesystem holds DIST and dist/lib.a in one directory.
+func markOverlaps(targets []buildinputs.Target, byName map[string]buildinputs.Target, bad map[string]string) {
+	for _, t := range targets {
+		if _, dropped := bad[t.Name]; dropped {
+			continue
+		}
+		seen := map[string]bool{}
+		stack := append([]string(nil), t.Depends...)
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			d, defined := byName[n]
+			if seen[n] || !defined {
+				continue
+			}
+			seen[n] = true
+			if productsOverlap(t.Product, d.Product) {
+				bad[t.Name] = fmt.Sprintf("its product %q overlaps the product %q of %q, which it builds on", t.Product, d.Product, n)
+				break
+			}
+			stack = append(stack, d.Depends...)
+		}
+	}
+}
+
+// productsOverlap reports whether one repository path is the other or lies
+// under it, case-folded.
+func productsOverlap(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 func printFaults(w io.Writer, faults []targetFault) {
