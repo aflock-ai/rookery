@@ -102,7 +102,7 @@ func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (
 		if isKMSKey && len(key.Key) == 0 {
 			verifier, err = kmsVerifier(key.KeyID, ko)
 		} else {
-			verifier, err = cryptoutil.NewVerifierFromReader(bytes.NewReader(key.Key))
+			verifier, err = cryptoutil.NewVerifierFromPEM(key.Key)
 		}
 		if err != nil {
 			return nil, err

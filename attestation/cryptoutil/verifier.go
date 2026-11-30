@@ -15,11 +15,13 @@
 package cryptoutil
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"time"
@@ -96,4 +98,43 @@ func NewVerifierFromReader(r io.Reader, opts ...VerifierOption) (Verifier, error
 	}
 
 	return NewVerifier(key, opts...)
+}
+
+// SignatureSchemeHeader is the PEM header a PUBLIC KEY block uses to name the
+// signature scheme its key verifies under. Only an RSA key needs it, and only
+// for RSASSA-PKCS1-v1_5 (SchemeRSAPKCS1v15), the padding KMS and Vault RSA
+// keys sign with: a raw RSA key otherwise verifies RSASSA-PSS. The same header
+// and value are read by judge-api/pkg/evidencetrust.
+const SignatureSchemeHeader = "Signature-Scheme"
+
+// NewVerifierFromPEM builds a verifier from PEM bytes the way
+// NewVerifierFromReader does, honouring the block's Signature-Scheme header.
+// A key verifies under exactly one scheme. A header naming anything but
+// SchemeRSAPKCS1v15, or naming it on a block that is not an RSA public key,
+// is an error: a trust anchor's padding is never guessed.
+func NewVerifierFromPEM(pemBytes []byte, opts ...VerifierOption) (Verifier, error) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return NewVerifierFromReader(bytes.NewReader(pemBytes), opts...)
+	}
+	scheme, named := block.Headers[SignatureSchemeHeader]
+	if !named {
+		return NewVerifierFromReader(bytes.NewReader(pemBytes), opts...)
+	}
+	if scheme != SchemeRSAPKCS1v15 {
+		return nil, fmt.Errorf("unsupported %s %q", SignatureSchemeHeader, scheme)
+	}
+	key, err := TryParsePEMBlock(block)
+	if err != nil {
+		return nil, err
+	}
+	rsaPub, ok := key.(*rsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%s %q names an RSA scheme on a %T key", SignatureSchemeHeader, scheme, key)
+	}
+	options := &verifierOptions{hash: crypto.SHA256}
+	for _, opt := range opts {
+		opt(options)
+	}
+	return NewRSAVerifierWithOptions(rsaPub, options.hash, WithPKCS1v15()), nil
 }

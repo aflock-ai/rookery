@@ -862,7 +862,7 @@ func validatePublicKeys(policy *policyDocument, result *ValidationResult) {
 }
 
 // validatePublicKeyMaterial refuses an entry `cilock verify` cannot build a verifier
-// from, with the same parser it uses (cryptoutil.NewVerifierFromReader). An empty
+// from, with the same parser it uses (cryptoutil.NewVerifierFromPEM). An empty
 // key is not it: `cilock policy from-bundles` without -k writes a signer with no
 // key material, and verify then fails every artifact with "invalid pem block"
 // (#14636). The one empty key that verifies is a KMS key ID, which verify resolves
@@ -882,7 +882,7 @@ func validatePublicKeyMaterial(keyID string, keyEntry publicKeyEntry, result *Va
 		result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': no key material (pass -k to `cilock policy from-bundles`, or fill in the PEM)", keyID))
 		result.Valid = false
 	default:
-		if _, err := cryptoutil.NewVerifierFromReader(bytes.NewReader(raw)); err != nil {
+		if _, err := cryptoutil.NewVerifierFromPEM(raw); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key is not a PEM public key `cilock verify` can load: %v", keyID, err))
 			result.Valid = false
 		}
