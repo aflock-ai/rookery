@@ -50,6 +50,11 @@ func under(p, dir string) bool {
 
 // norm cuts Base from p, so equal trees at different paths share a key.
 func (s Spec) norm(p string) string {
+	for dir, name := range s.Alias {
+		if under(p, dir) {
+			return name + strings.TrimPrefix(p, strings.TrimSuffix(dir, "/"))
+		}
+	}
 	if s.Base == "" {
 		return p
 	}
@@ -63,6 +68,11 @@ func (s Spec) norm(p string) string {
 }
 
 func (s Spec) abs(p string) string {
+	for dir, name := range s.Alias {
+		if p == name || strings.HasPrefix(p, name+"/") {
+			return dir + strings.TrimPrefix(p, name)
+		}
+	}
 	if p == "." {
 		return s.Base
 	}

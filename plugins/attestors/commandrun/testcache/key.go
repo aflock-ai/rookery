@@ -46,6 +46,10 @@ type Spec struct {
 	// what is under them is not an input.
 	Base    string
 	Scratch []string
+	// Alias gives a directory a stable name, for one whose own name is random
+	// (a test binary built under a temp dir): a path under it is recorded as
+	// "<name>/rest" and its content is still hashed. Checked before Base.
+	Alias map[string]string
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
