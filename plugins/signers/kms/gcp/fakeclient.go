@@ -15,13 +15,11 @@
 package gcp
 
 import (
-	"bytes"
 	"context"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
-	"errors"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"time"
@@ -60,7 +58,7 @@ type fakeGCPClient struct {
 	keyName    string
 	version    string
 	kvCache    *ttlcache.Cache[string, cryptoKeyVersion]
-	signer     cryptoutil.Signer
+	priv       *rsa.PrivateKey
 }
 
 func newFakeGCPClient(_ context.Context, ksp *kms.KMSSignerProvider) (*fakeGCPClient, error) {
@@ -114,60 +112,12 @@ func (g *fakeGCPClient) keyVersionName(ctx context.Context) (*cryptoKeyVersion, 
 
 	g.version = "1"
 
-	// crv.Verifier is set here to enable storing the public key & hash algorithm together,
-	// as well as using the in memory Verifier to perform the verify operations.
-	switch crv.CryptoKeyVersion.Algorithm {
-	case kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256:
-		pub, ok := pubKey.(*ecdsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("public key is not rsa")
-		}
-		crv.Verifier = cryptoutil.NewECDSAVerifier(pub, crypto.SHA256)
-		crv.HashFunc = crypto.SHA256
-	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
-		pub, ok := pubKey.(*ecdsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("public key is not rsa")
-		}
-		crv.Verifier = cryptoutil.NewECDSAVerifier(pub, crypto.SHA384)
-		crv.HashFunc = crypto.SHA384
-	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_3072_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA256:
-		pub, ok := pubKey.(*rsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("public key is not rsa")
-		}
-		crv.Verifier = cryptoutil.NewRSAVerifier(pub, crypto.SHA256)
-		crv.HashFunc = crypto.SHA256
-	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512:
-		pub, ok := pubKey.(*rsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("public key is not rsa")
-		}
-		crv.Verifier = cryptoutil.NewRSAVerifier(pub, crypto.SHA384)
-		crv.HashFunc = crypto.SHA384
-	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
-		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256:
-		pub, ok := pubKey.(*rsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("public key is not rsa")
-		}
-		crv.Verifier = cryptoutil.NewRSAVerifier(pub, crypto.SHA256)
-		crv.HashFunc = crypto.SHA256
-	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
-		pub, ok := pubKey.(*rsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("public key is not rsa")
-		}
-		crv.Verifier = cryptoutil.NewRSAVerifier(pub, crypto.SHA512)
-		crv.HashFunc = crypto.SHA512
-	default:
-		return nil, errors.New("unknown algorithm specified by KMS")
-	}
+	// The fake signs the way the key version it reports does (PKCS#1 v1.5, see
+	// sign), and verifies with the production mapping from algorithm to verifier,
+	// so a verifier in the wrong padding fails TestVerify (#24606).
+	crv.HashFunc, crv.Verifier, err = keyVersionVerifier(crv.CryptoKeyVersion.Algorithm, pubKey)
 	if err != nil {
-		return nil, fmt.Errorf("initializing internal verifier: %w", err)
+		return nil, err
 	}
 
 	return &crv, nil
@@ -178,8 +128,7 @@ func (g *fakeGCPClient) fetchPublicKey(_ context.Context, _ string) (crypto.Publ
 	if err != nil {
 		return nil, err
 	}
-	sign := cryptoutil.NewRSASigner(priv, crypto.SHA256)
-	g.signer = sign
+	g.priv = priv
 
 	return pub, nil
 }
@@ -225,9 +174,10 @@ func (g *fakeGCPClient) sign(_ context.Context, digest []byte, _ crypto.Hash, _ 
 		return nil, err
 	}
 
-	reader := bytes.NewReader(digest)
-
-	return g.signer.Sign(reader)
+	// Like the real client's callers, the input is signed as a message: hash
+	// it, then sign RSASSA-PKCS1-v1_5 as RSA_SIGN_PKCS1_2048_SHA256 does.
+	d := sha256.Sum256(digest)
+	return rsa.SignPKCS1v15(rand.Reader, g.priv, crypto.SHA256, d[:])
 }
 
 // Seems like GCP doesn't support any remote verification, so we'll just use the local verifier
