@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -112,14 +113,16 @@ func TestOSProcessSourceReadsArgv(t *testing.T) {
 	pid := startHelperChild(t)
 	src := NewOSProcessSource()
 
+	// Between fork and execve the child still carries this test binary's argv,
+	// so a read in that window sees ours, not the helper's. Wait for the
+	// helper's own token; a read that never shows it fails after 10s.
+	const want = "-test.run=^TestALPSEvidenceHelperProcess$"
 	var info ProcessInfo
 	require.Eventually(t, func() bool {
 		var err error
 		info, err = src.ReadProcess(pid)
-		return err == nil && len(info.Argv) > 1
-	}, 10*time.Second, 25*time.Millisecond)
-
-	assert.Contains(t, info.Argv, "-test.run=^TestALPSEvidenceHelperProcess$")
+		return err == nil && len(info.Argv) > 1 && slices.Contains(info.Argv[1:], want)
+	}, 10*time.Second, 25*time.Millisecond, "helper argv never showed %q", want)
 }
 
 // TestOSProcessSourceReadsAnotherProcessEnvironment. The prototype's macOS
