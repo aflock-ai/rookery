@@ -63,7 +63,9 @@
 # each recipe the way a paste runs it:
 #   7. the POSIX recipes (installation.md "Manual download",
 #      verify-the-cilock-binary.md Path 1), under bash without errexit, once
-#      per digest tool as in case 11, and once with none;
+#      per digest tool as in case 11, and once with none. installation.md runs
+#      the cilock it extracted; Path 1 only extracts it, because that page
+#      runs it after the Sigstore check. A refused archive is never extracted;
 #   8. the Windows PowerShell recipe in installation.md: its shape on every
 #      run, and the recipe itself when INSTALL_TEST_PWSH names a pwsh.
 #
@@ -900,8 +902,10 @@ pack_tgz() { tar -C "$work/r/pack" -czf "$1" cilock; }
 pack_zip() { (cd "$work/r/pack" && python3 -m zipfile -c "$1" cilock.exe); }
 
 # --- 7. POSIX recipes: a failed check stops before anything runs -----------------
-posix_recipe() { # $1 = label, $2 = doc, $3 = digest tool (see digest_path)
-  local label="$1/$3" doc="$2" tool="$3" recipe="$work/recipe.sh" version archive mode modes rc
+# $4 is what the recipe does with a matching archive: "run" runs the cilock it
+# extracted, "extract" only extracts it and runs nothing.
+posix_recipe() { # $1 = label, $2 = doc, $3 = digest tool (see digest_path), $4 = run|extract
+  local label="$1/$3" doc="$2" tool="$3" expect="$4" recipe="$work/recipe.sh" version archive mode modes rc
   # shellcheck disable=SC2016 # the recipe's own text, matched literally
   if ! fence "$doc" bash 'curl -fsSLO "${BASE}/${ARCHIVE}"' > "$recipe"; then
     fail "$label" "$(basename "$doc") has no single bash fence that downloads \${ARCHIVE}"
@@ -921,12 +925,20 @@ posix_recipe() { # $1 = label, $2 = doc, $3 = digest tool (see digest_path)
     fi
     if (cd "$work/r/cwd" && PATH="$(digest_path "$tool")" "$bash_path" "$work/r/recipe.sh" > "$work/r/out" 2> "$work/err"); then rc=0; else rc=$?; fi
     { cat "$work/r/out"; echo; } >> "$work/err"
-    if [ "$mode" = good ]; then
+    if [ "$mode" = good ] && [ "$expect" = run ]; then
       if [ "$rc" -ne 0 ] || ! ran_only good || ! grep -qx 'cilock good' "$work/r/out"; then
         fail "$label/$mode" "a matching archive must run ITS cilock and only that (rc=$rc, ran: $(ls "$mark"))"
       else
         pass "$label/$mode" "ran the cilock from the archive that matched, not the one already there"
       fi
+    elif [ "$mode" = good ]; then
+      if [ "$rc" -ne 0 ] || ran || ! grep -qF '/good-ran"' "$work/r/cwd/cilock"; then
+        fail "$label/$mode" "a matching archive must extract ITS cilock over the one already there and run nothing (rc=$rc, ran: $(ls "$mark"))"
+      else
+        pass "$label/$mode" "extracted the cilock from the archive that matched and ran nothing"
+      fi
+    elif ! grep -qF '/stale-ran"' "$work/r/cwd/cilock"; then
+      fail "$label/$mode" "the recipe extracted an archive the checksum did not cover (rc=$rc)"
     elif [ ! -e "$work/r/cwd/$archive" ] || [ ! -e "$work/r/cwd/$archive.sha256" ]; then
       fail "$label/$mode" "the recipe never downloaded the archive and sidecar, so this proved nothing"
     elif ran || [ "$rc" -eq 0 ]; then
@@ -942,8 +954,8 @@ posix_recipe() { # $1 = label, $2 = doc, $3 = digest tool (see digest_path)
 }
 bash_path="$(command -v bash)"   # the restricted PATH holds no bash
 for tool in $digest_tools none; do
-  posix_recipe 7/installation "$DOCS/installation.md" "$tool"
-  posix_recipe 7/verify-path-1 "$DOCS/verify-the-cilock-binary.md" "$tool"
+  posix_recipe 7/installation "$DOCS/installation.md" "$tool" run
+  posix_recipe 7/verify-path-1 "$DOCS/verify-the-cilock-binary.md" "$tool" extract
 done
 
 # --- 8. the Windows recipe ------------------------------------------------------
