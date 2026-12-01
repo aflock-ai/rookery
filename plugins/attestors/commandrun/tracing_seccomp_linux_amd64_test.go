@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -240,13 +241,21 @@ rmdir src/deep 2>/dev/null || true
 for i in 1 2 3; do (echo "$i" >> out/loop.txt); done
 test -e /nonexistent/x || true
 sort out/loop.txt > out/sorted.txt
+"$0" > /dev/null
 `
+
+// procPidPath is the start of a /proc path that names a process by number.
+var procPidPath = regexp.MustCompile(`/proc/[0-9]+/`)
 
 // traceProjection is what a trace recorded, without what differs from run to
 // run: pids, times and the workspace's own path.
 func traceProjection(t *testing.T, rc *CommandRun, ws string) string {
 	t.Helper()
-	rel := func(p string) string { return strings.ReplaceAll(p, ws, "$WS") }
+	// A file under /proc/self is recorded under the process's own number
+	// (/proc/<pid>/maps), which differs from run to run like any pid.
+	rel := func(p string) string {
+		return procPidPath.ReplaceAllString(strings.ReplaceAll(p, ws, "$WS"), "/proc/$$PID/")
+	}
 	procs := make([]string, 0, len(rc.Processes))
 	for _, pi := range rc.Processes {
 		var b strings.Builder
@@ -294,9 +303,13 @@ func TestPtraceSeccompFilterRecordsWhatThePerSyscallPathRecords(t *testing.T) {
 	}
 	skipWithoutSeccompInstall(t)
 	noSetIDHelpers(t)
+	// A program of the test's own that reads its /proc/self/status, run by
+	// the workload as "$0" (a shell script must not read /proc/self itself,
+	// #14147).
+	selfReader := ownFilterCount(t)
 	run := func(mode string) string {
 		ws := seccompWorkspace(t)
-		rc, _ := seccompTraced(t, mode, ws, "/bin/sh", "-c", seccompWorkload)
+		rc, _ := seccompTraced(t, mode, ws, "/bin/sh", "-c", seccompWorkload, selfReader)
 		if rc.ExitCode != 0 {
 			t.Fatalf("%s: workload exit %d: %s", mode, rc.ExitCode, rc.Stderr)
 		}
@@ -308,6 +321,12 @@ func TestPtraceSeccompFilterRecordsWhatThePerSyscallPathRecords(t *testing.T) {
 	off, on := run("off"), run("on")
 	if !strings.Contains(off, "write $WS/out/sorted.txt") || !strings.Contains(off, "rename $WS/out/copy.txt -> $WS/out/moved.txt") {
 		t.Fatalf("the per-syscall trace does not hold the workload's own writes and rename; the projection is empty of what it compares:\n%s", off)
+	}
+	// The workload's last step reads /proc/self/status, as Ubuntu 26.04's coreutils
+	// read /proc/self/maps at start: the record is under the pid, and the
+	// projection must not carry it.
+	if !strings.Contains(off, "/proc/$PID/status") {
+		t.Fatalf("the per-syscall trace does not hold the workload's read of /proc/self/status under a normalised pid:\n%s", off)
 	}
 	if off != on {
 		t.Fatalf("the two modes recorded different traces.\n--- off ---\n%s\n--- on ---\n%s", off, on)
