@@ -40,15 +40,16 @@ import (
 // mounted through fusermount3, or mount(2) as root).
 
 const (
-	fuseLookup  = 1
-	fuseForget  = 2
-	fuseGetattr = 3
-	fuseOpen    = 14
-	fuseRead    = 15
-	fuseRelease = 18
-	fuseFlush   = 25
-	fuseInit    = 26
-	fuseDestroy = 38
+	fuseLookup   = 1
+	fuseForget   = 2
+	fuseGetattr  = 3
+	fuseOpen     = 14
+	fuseRead     = 15
+	fuseRelease  = 18
+	fuseGetxattr = 22
+	fuseFlush    = 25
+	fuseInit     = 26
+	fuseDestroy  = 38
 
 	fuseRootID = 1
 	fuseFileID = 2
@@ -58,7 +59,11 @@ const (
 // fuseMount mounts a FUSE file system at dir and returns its /dev/fuse
 // descriptor: with mount(2) as root (the kernel matrix's guests carry no
 // fusermount3), else through fusermount3, which hands it back over a socket.
+// This process's reaper unmounts it if the process ends first.
 func fuseMount(dir string) (int, error) {
+	if err := reapOnExit(dir); err != nil {
+		return -1, fmt.Errorf("start the FUSE reaper: %w", err)
+	}
 	if os.Geteuid() == 0 {
 		fd, err := unix.Open("/dev/fuse", unix.O_RDWR, 0)
 		if err != nil {
@@ -136,13 +141,7 @@ func fuseServe(fd int, backing string, blockTgid int) error {
 		}
 		switch op {
 		case fuseInit:
-			out := make([]byte, 64)
-			binary.LittleEndian.PutUint32(out[0:], 7)      // major
-			binary.LittleEndian.PutUint32(out[4:], 31)     // minor
-			binary.LittleEndian.PutUint32(out[8:], 1<<16)  // max_readahead
-			binary.LittleEndian.PutUint32(out[20:], 1<<16) // max_write
-			binary.LittleEndian.PutUint16(out[28:], 1)     // max_pages
-			fuseReply(fd, unique, 0, out)
+			fuseReplyInit(fd, unique)
 		case fuseLookup:
 			name := string(body[:max(0, len(body)-1)])
 			child := uint64(0)
@@ -240,6 +239,17 @@ func fuseAttr(b []byte, node uint64, backing string) {
 	binary.LittleEndian.PutUint32(b[68:], uint32(os.Getuid())) //nolint:gosec // G115: a uid
 	binary.LittleEndian.PutUint32(b[72:], uint32(os.Getgid())) //nolint:gosec // G115: a gid
 	binary.LittleEndian.PutUint32(b[80:], 4096)
+}
+
+// fuseReplyInit answers INIT: protocol 7.31, no optional features.
+func fuseReplyInit(fd int, unique uint64) {
+	out := make([]byte, 64)
+	binary.LittleEndian.PutUint32(out[0:], 7)      // major
+	binary.LittleEndian.PutUint32(out[4:], 31)     // minor
+	binary.LittleEndian.PutUint32(out[8:], 1<<16)  // max_readahead
+	binary.LittleEndian.PutUint32(out[20:], 1<<16) // max_write
+	binary.LittleEndian.PutUint16(out[28:], 1)     // max_pages
+	fuseReply(fd, unique, 0, out)
 }
 
 func fuseReply(fd int, unique uint64, errno int32, payload []byte) {

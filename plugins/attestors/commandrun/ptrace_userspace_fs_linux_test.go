@@ -19,13 +19,17 @@ package commandrun
 
 import (
 	"bufio"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,35 +120,135 @@ func fuseFixture(t *testing.T) string {
 	return parent
 }
 
-// testMount is a FUSE file system nobody serves. Anything that asks it
-// anything waits until its connection is aborted, so every check against it
-// runs under a deadline (within), and releasing it aborts the connection
-// first: a run that goes red by hanging fails in seconds and leaves no
-// mount behind.
+// testMount is a FUSE file system nobody serves. Its listener answers INIT
+// only, so a request waits on the connection where the listener sees it,
+// instead of waiting for the connection to start, and every request this
+// process sends is reported (asked). A check against it runs under within,
+// which fails on the first report, naming the request, or at a deadline;
+// releasing it aborts the connection first, so a check that asked fails in
+// moments and leaves no mount behind.
 type testMount struct {
 	dir  string
 	fd   int
 	once sync.Once
+	// asked carries each request this process sent, described.
+	asked chan string
+	// setup, while set, has the listener answer this process's GETXATTR with
+	// ENODATA, for a test's own landing on the mount (see landOn).
+	setup atomic.Bool
+	// stop ends the listener (closed by release); stopped is closed when it
+	// has returned, so the descriptor is closed after its last read.
+	stop, stopped chan struct{}
+	wake          [2]int
 }
 
 // mountFuse mounts a testMount at dir, released at cleanup.
 func mountFuse(t *testing.T, dir string) *testMount {
 	t.Helper()
-	fd, err := fuseMount(dir)
-	if err != nil {
+	var wake [2]int
+	if err := unix.Pipe2(wake[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
 		t.Fatal(err)
 	}
-	m := &testMount{dir: dir, fd: fd}
+	fd, err := fuseMount(dir)
+	if err != nil {
+		_, _ = unix.Close(wake[0]), unix.Close(wake[1])
+		t.Fatal(err)
+	}
+	m := &testMount{dir: dir, fd: fd, asked: make(chan string, 16), stop: make(chan struct{}), stopped: make(chan struct{}), wake: wake}
+	go m.listen()
 	t.Cleanup(m.release)
 	return m
 }
 
-// release aborts the connection (through /sys/fs/fuse/connections when this
-// process may write there, and by closing the last /dev/fuse descriptor,
-// which aborts it too), which fails every request still waiting, and then
-// detaches the mount.
+// fuseOpNames names the requests a lookup, stat or open can send.
+var fuseOpNames = map[uint32]string{
+	fuseLookup: "LOOKUP", fuseGetattr: "GETATTR", fuseOpen: "OPEN", fuseRead: "READ",
+	fuseGetxattr: "GETXATTR", 17: "STATFS", 27: "OPENDIR", 34: "ACCESS", 28: "READDIR",
+}
+
+// listen reads requests until release: answers INIT, reports each request
+// this process sends, and answers nothing else (another process's request, a
+// desktop's mount watcher say, waits for the abort).
+func (m *testMount) listen() {
+	defer close(m.stopped)
+	buf := make([]byte, 1<<17)
+	tgids := map[uint32]int{}
+	for {
+		fds := []unix.PollFd{{Fd: int32(m.fd), Events: unix.POLLIN}, {Fd: int32(m.wake[0]), Events: unix.POLLIN}} //nolint:gosec // G115: descriptors
+		if _, err := unix.Poll(fds, -1); err != nil && !errors.Is(err, unix.EINTR) {
+			return
+		}
+		select {
+		case <-m.stop:
+			return
+		default:
+		}
+		if fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return
+		}
+		if fds[0].Revents&unix.POLLIN == 0 {
+			continue
+		}
+		n, err := unix.Read(m.fd, buf)
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EAGAIN) {
+			continue
+		}
+		if err != nil || n < 40 {
+			return
+		}
+		req := buf[:n]
+		op := binary.LittleEndian.Uint32(req[4:])
+		unique := binary.LittleEndian.Uint64(req[8:])
+		switch {
+		case op == fuseInit:
+			fuseReplyInit(m.fd, unique)
+		case requesterTgid(tgids, binary.LittleEndian.Uint32(req[32:])) != os.Getpid():
+		case op == fuseGetxattr && m.setup.Load():
+			fuseReply(m.fd, unique, -int32(unix.ENODATA), nil)
+		default:
+			what := fuseOpNames[op]
+			if what == "" {
+				what = fmt.Sprintf("opcode %d", op)
+			}
+			if op == fuseGetxattr && n > 48 {
+				what += " " + strings.TrimRight(string(req[48:]), "\x00")
+			}
+			select {
+			case m.asked <- what:
+			default:
+			}
+		}
+	}
+}
+
+// landOn opens the mount's root O_PATH for a test's own use. With auditing
+// on that asks for the root's security.capability (#24676), which the
+// listener answers for this one call.
+func (m *testMount) landOn(t *testing.T) int {
+	t.Helper()
+	m.setup.Store(true)
+	defer m.setup.Store(false)
+	fd := -1
+	if !m.within(t, "the test's own O_PATH open of the mount", func() bool {
+		var err error
+		fd, err = unix.Open(m.dir, unix.O_PATH|unix.O_CLOEXEC, 0)
+		return err == nil
+	}) {
+		t.Fatalf("O_PATH open of %s failed", m.dir)
+	}
+	return fd
+}
+
+// release stops the listener, aborts the connection (through
+// /sys/fs/fuse/connections when this process may write there, and by
+// closing the last /dev/fuse descriptor, which aborts it too), which fails
+// every request still waiting, and then detaches the mount.
 func (m *testMount) release() {
 	m.once.Do(func() {
+		close(m.stop)
+		_, _ = unix.Write(m.wake[1], []byte{0})
+		<-m.stopped
+		_, _ = unix.Close(m.wake[0]), unix.Close(m.wake[1])
 		if conn, ok := fuseConnection(m.dir); ok {
 			_ = os.WriteFile(filepath.Join("/sys/fs/fuse/connections", conn, "abort"), []byte("1"), 0o200) //nolint:gosec // G306: a sysfs control file
 		}
@@ -175,8 +279,11 @@ func fuseConnection(dir string) (string, bool) {
 // 30-minute alarm.
 const fuseDeadline = 20 * time.Second
 
-// within runs check; if it has not returned by fuseDeadline it is waiting on
-// m, so m is released (which wakes it) and the test fails.
+// within runs check; if this process asks m anything meanwhile, or check has
+// not returned by fuseDeadline (it is waiting on m), m is released (which
+// wakes it) and the test fails. A GETXATTR of security.capability is the
+// kernel's audit reading an inode a lookup landed on: syscall auditing is on
+// (auditd), and the landing itself asked the server (#24676).
 func (m *testMount) within(t *testing.T, what string, check func() bool) bool {
 	t.Helper()
 	done := make(chan bool, 1)
@@ -184,6 +291,11 @@ func (m *testMount) within(t *testing.T, what string, check func() bool) bool {
 	select {
 	case ok := <-done:
 		return ok
+	case req := <-m.asked:
+		m.release()
+		<-done
+		t.Fatalf("%s asked a FUSE mount nobody serves: %s", what, req)
+		return false
 	case <-time.After(fuseDeadline):
 		m.release()
 		<-done
@@ -197,10 +309,16 @@ func (m *testMount) within(t *testing.T, what string, check func() bool) bool {
 // userspace-served mount, under m's deadline.
 func (m *testMount) lands(t *testing.T, pid int, path string) bool {
 	t.Helper()
-	return m.within(t, "the walk of "+path, func() bool {
+	landed := watchLandings(t)
+	defer func() { landingHook = nil }()
+	unnameable := m.within(t, "the walk of "+path, func() bool {
 		_, w := resolveForTracee(pid, fmt.Sprintf("/proc/%d/root", pid), path)
 		return w == walkUnnameable
 	})
+	if slices.Contains(landed(), filepath.Base(m.dir)) {
+		t.Fatalf("the walk of %s landed on the FUSE mount at %s before deciding it", path, m.dir)
+	}
+	return unnameable
 }
 
 // landsBare is lands with no mount in place: nothing to wait on.
@@ -422,10 +540,7 @@ func TestPinnedObjectSurvivesADup2OntoItsNumber(t *testing.T) {
 	}
 	defer func() { _ = unix.Close(pin) }()
 	m := mountFuse(t, mnt)
-	fuseRoot, err := unix.Open(mnt, unix.O_PATH|unix.O_CLOEXEC, 0) // lands on the mount, asks it nothing
-	if err != nil {
-		t.Fatal(err)
-	}
+	fuseRoot := m.landOn(t)
 	defer func() { _ = unix.Close(fuseRoot) }()
 	if err := unix.Dup3(fuseRoot, num, unix.O_CLOEXEC); err != nil {
 		t.Fatal(err)
@@ -562,5 +677,219 @@ func TestAMagicLinkWalkCarriesOnFromTheObjectNotItsOldName(t *testing.T) {
 	}
 	if want := filepath.Join(moved, "f"); got != want {
 		t.Fatalf("resolved %q, want %q (the object the descriptor names, not the replacement at its old name)", got, want)
+	}
+}
+
+// The guard decides a tracee's descriptor from the tracee's fdinfo before
+// it opens the descriptor's magic link: opening the link lands on the file,
+// and with syscall auditing on the landing asks a FUSE server for the
+// file's security.capability (#24676), from the stop thread.
+func TestPinOfADescriptorOnAFUSEMountAsksNothing(t *testing.T) {
+	mnt := filepath.Join(fuseFixture(t), "mnt")
+	if err := os.Mkdir(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := mountFuse(t, mnt)
+	fd := m.landOn(t)
+	defer func() { _ = unix.Close(fd) }()
+	link := fmt.Sprintf("/proc/self/fd/%d", fd)
+	landed := watchLandings(t)
+	if !m.within(t, "the guard of "+link, func() bool {
+		pin, ok, served := pinKernelServed(os.Getpid(), link)
+		if ok && !served {
+			_ = unix.Close(pin)
+		}
+		return ok && served
+	}) {
+		t.Fatalf("%s, a descriptor of a FUSE mount's root, came out kernel-served", link)
+	}
+	if got := landed(); len(got) != 0 {
+		t.Fatalf("the guard opened %q before it knew the descriptor was on a FUSE mount", got)
+	}
+}
+
+// watchLandings records every landing (landingHook) until the test ends.
+func watchLandings(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var got []string
+	landingHook = func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, what)
+	}
+	t.Cleanup(func() { landingHook = nil })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+// The walk crosses into a kernel-served mount (procfs at /proc) by asking
+// the mount table, after RESOLVE_NO_XDEV stopped it at the mount point.
+func TestTheWalkCrossesIntoAKernelMount(t *testing.T) {
+	pid := os.Getpid()
+	if _, w := resolveForTracee(pid, fmt.Sprintf("/proc/%d/root", pid), "/proc/sys"); w != walkResolved {
+		t.Fatalf("the walk of /proc/sys = %v, want resolved", w)
+	}
+}
+
+func TestMountsAtListsTheStackUnderTheParent(t *testing.T) {
+	tab := parseMountinfo([]byte(strings.Join([]string{
+		"20 1 0:1 / / rw - ext4 /dev/sda1 rw",
+		"30 20 0:2 / /proc rw - proc proc rw",
+		"40 20 0:3 / /home/a/mnt rw - fuse.sshfs host: rw",
+		"41 20 0:4 / /home/b/mnt rw - tmpfs tmpfs rw",
+		"50 20 0:5 / /data rw - tmpfs tmpfs rw",
+		"51 50 0:6 / /data rw - fuse.s3fs s3 rw", // stacked on 50
+		`60 20 0:7 / /with\040space rw - fuse.x x rw`,
+		"70 30 0:8 / /proc/mnt rw - tmpfs tmpfs rw",
+	}, "\n")))
+	for _, tc := range []struct {
+		parent int
+		name   string
+		want   []int
+	}{
+		{20, "proc", []int{30}},
+		{20, "mnt", []int{40, 41}}, // two directories of 20 hold an mnt; mountAt tells them apart
+		{20, "data", []int{50, 51}},
+		{20, "with space", []int{60}},
+		{30, "mnt", []int{70}},
+		{20, "nothing", nil},
+		{99, "proc", nil},
+	} {
+		got := tab.mountsAt(tc.parent, tc.name)
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("mountsAt(%d, %q) = %v; want %v", tc.parent, tc.name, got, tc.want)
+		}
+	}
+	if !tab.ids[40] || tab.ids[41] || tab.at[41].point != "/home/b/mnt" {
+		t.Fatalf("table: %v %v", tab.ids, tab.at)
+	}
+}
+
+// A FUSE mount named like a kernel mount under the same parent mount (here
+// <tmp>/proc beside /proc, both on the root mount) does not make the kernel
+// one unnameable: the walk tells them apart by the whole mount point, and
+// lands on neither the FUSE one nor anything below it.
+func TestAFUSEMountDoesNotShadowAKernelMountOfTheSameName(t *testing.T) {
+	parent := fuseFixture(t)
+	rootID, okR := mountIDOfPath("/")
+	tmpID, okT := mountIDOfPath(parent)
+	procParent, okP := parentMountOf("/proc")
+	if !okR || !okT || !okP || tmpID != rootID || procParent != rootID {
+		t.Skipf("needs the temp dir and /proc both on the root mount (root %d, temp %d, /proc's parent %d)", rootID, tmpID, procParent)
+	}
+	mnt := filepath.Join(parent, "proc")
+	if err := os.Mkdir(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := mountFuse(t, mnt)
+	pid := os.Getpid()
+	if !m.lands(t, pid, filepath.Join(mnt, "sys")) {
+		t.Fatalf("%s/sys: the walk went past a FUSE mount", mnt)
+	}
+	// Not m.lands: the walk lands on /proc, rightly, and m.lands refuses
+	// any landing named like the FUSE mount.
+	if !m.within(t, "the walk of /proc/sys", func() bool {
+		_, w := resolveForTracee(pid, fmt.Sprintf("/proc/%d/root", pid), "/proc/sys")
+		return w == walkResolved
+	}) {
+		t.Fatalf("/proc/sys did not resolve beside a FUSE mount named proc")
+	}
+}
+
+// mountIDOfPath is the mount id of path's own directory, from an O_PATH
+// open of it (the path must not be on a mount nobody serves).
+func mountIDOfPath(path string) (int, bool) {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return mountIDOf(os.Getpid(), fd)
+}
+
+// parentMountOf is the parent mount id of the mount at point.
+func parentMountOf(point string) (int, bool) {
+	tab, ok := mountsOf(os.Getpid(), true)
+	if !ok {
+		return 0, false
+	}
+	for _, p := range tab.at {
+		if p.point == point {
+			return p.parent, true
+		}
+	}
+	return 0, false
+}
+
+func TestPointInViewIsRelativeToTheTraceeRoot(t *testing.T) {
+	dir := t.TempDir()
+	fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := pointInView(os.Getpid(), fd, "mnt"); !ok || got != filepath.Join(real, "mnt") {
+		t.Fatalf("pointInView = %q, %v; want %q", got, ok, filepath.Join(real, "mnt"))
+	}
+}
+
+func TestFdinfoPathOfNamesOnlyDescriptorLinks(t *testing.T) {
+	for link, want := range map[string]string{
+		"/proc/12/fd/3":     "/proc/12/fdinfo/3",
+		"/proc/self/fd/7":   "/proc/self/fdinfo/7",
+		"/proc/12/exe":      "",
+		"/proc/12/root":     "",
+		"/proc/12/fd/x":     "",
+		"/proc/12/fd/3/sub": "",
+		"/tmp/fd/3":         "",
+	} {
+		got, ok := fdinfoPathOf(link)
+		if got != want || ok != (want != "") {
+			t.Errorf("fdinfoPathOf(%q) = %q, %v; want %q", link, got, ok, want)
+		}
+	}
+}
+
+// A lookup lands on the top of a mount stack. A kernel-served mount over a
+// FUSE one (a checkout bind-mounted over a FUSE workspace) is kernel-served
+// to the walk; a FUSE mount over a kernel one is served. Same-named mounts in
+// other directories of the parent are told apart by the whole mount point.
+func TestClassifyAnswersForTheTopOfTheStackAtThePoint(t *testing.T) {
+	tab := parseMountinfo([]byte(strings.Join([]string{
+		"20 1 0:1 / / rw - ext4 /dev/sda1 rw",
+		"40 20 0:3 / /home/a/mnt rw - fuse.sshfs host: rw",
+		"41 20 0:4 / /home/b/mnt rw - tmpfs tmpfs rw",
+		"50 20 0:5 / /ws rw - fuse.s3fs s3 rw",
+		"51 50 8:1 /src /ws rw - ext4 /dev/sda1 rw", // bind over the FUSE workspace
+		"60 20 0:6 / /up rw - tmpfs tmpfs rw",
+		"61 60 0:7 / /up rw - fuse.x x rw", // FUSE over tmpfs
+	}, "\n")))
+	for _, tc := range []struct {
+		name, point   string
+		pointOK       bool
+		served, known bool
+	}{
+		{"ws", "/ws", true, false, true},
+		{"ws", "", false, false, true},
+		{"up", "/up", true, true, true},
+		{"mnt", "/home/b/mnt", true, false, true},
+		{"mnt", "/home/a/mnt", true, true, true},
+		{"mnt", "", false, true, true}, // cannot tell them apart: served
+		{"mnt", "/home/c/mnt", true, false, false},
+		{"none", "/none", true, false, false},
+	} {
+		served, known := tab.classify(20, tc.name, tc.point, tc.pointOK)
+		if served != tc.served || known != tc.known {
+			t.Errorf("classify(%q, %q, %v) = %v, %v; want %v, %v", tc.name, tc.point, tc.pointOK, served, known, tc.served, tc.known)
+		}
 	}
 }

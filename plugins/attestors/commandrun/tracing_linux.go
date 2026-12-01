@@ -3943,11 +3943,23 @@ func (w *traceeWalk) close() {
 
 // step opens name c in the current directory, O_PATH and without following
 // a final link: the lookup is in the current directory's filesystem, which
-// the walk found kernel-served, and lands on any mount there without asking
-// the mounted filesystem anything. A landing on a userspace-served mount
-// ends the walk unnameable before anything looks below it (#15610).
+// the walk found kernel-served. A mount at c is not landed on until the
+// mount table says it is kernel-served: landing asks the mounted filesystem
+// for the inode's security.capability when syscall auditing is on (#24676).
+// A userspace-served mount ends the walk unnameable before anything looks
+// at or below it (#15610).
 func (w *traceeWalk) step(pid int, c string) (int, walkResult) {
-	fd, err := unix.Openat(w.top(), c, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := openatNoXDev(w.top(), c)
+	if crossing := errors.Is(err, unix.EXDEV); crossing || errors.Is(err, errNoOpenat2) {
+		// A crossing the table cannot explain is served. Without openat2
+		// c may be no mount at all, so only a mount the table puts there
+		// stops the walk.
+		if served, known := mountAt(pid, w.top(), c, crossing); served || (crossing && !known) {
+			return -1, walkUnnameable
+		}
+		landing(c)
+		fd, err = unix.Openat(w.top(), c, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	}
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
 			return -1, walkFailed

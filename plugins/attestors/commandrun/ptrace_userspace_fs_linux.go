@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -41,10 +42,14 @@ import (
 // it waits for the server, and the server waits for it. The build never ends.
 //
 // What the stop thread may still do with such a file is procfs only: read
-// /proc/<pid>/fdinfo and /proc/<pid>/mountinfo, open a /proc magic link
-// O_PATH, which jumps to the file without asking its filesystem anything, and
-// open a name in a kernel-served directory O_PATH, which lands on the mount
-// there without asking the mounted filesystem anything.
+// /proc/<pid>/fdinfo and /proc/<pid>/mountinfo. Landing on the file is not
+// free: an O_PATH open (of a magic link, or of a name a mount sits on) sends
+// no open, but with syscall auditing on (auditd running, the Ubuntu and RHEL
+// default) the kernel's audit_inode reads the landed inode's
+// security.capability, a GETXATTR request to its server (#24676). So the
+// mount is decided before the landing: a descriptor's from the tracee's own
+// fdinfo, a name's by stopping at the mount (RESOLVE_NO_XDEV) and asking the
+// mount table what is mounted there (mountAt).
 // Every use of a userspace-served file is recorded as an unhashed open with
 // reasonUserspaceFS (the opens-unhashed gap), never silently dropped.
 
@@ -63,6 +68,45 @@ func isUserspaceFSType(t string) bool {
 // a path, so no rename, chroot or bind can make an entry name the wrong one.
 type userspaceMounts struct {
 	ids map[int]bool
+	// at is where each mount sits: its parent mount and its mount point.
+	at map[int]mountPlace
+	// byName lists the mounts by the last component of their mount point.
+	byName map[string][]int
+}
+
+// mountPlace is a mountinfo line's parent mount id and mount point
+// (unescaped, as seen from the root of the process the table came from).
+type mountPlace struct {
+	parent int
+	point  string
+}
+
+// mountsAt lists the mounts a lookup of name in a directory of mount parent
+// can cross into: those whose mount point is named name and whose stack sits
+// on parent. A same name in another directory of parent is listed too; the
+// caller tells them apart by the whole mount point (mountAt).
+func (t userspaceMounts) mountsAt(parent int, name string) []int {
+	var ids []int
+	for _, id := range t.byName[name] {
+		if t.stackBase(id) == parent {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// stackBase is the parent of the bottom mount of the stack id sits in: a
+// mount stacked on another has that one as parent and the same mount point.
+func (t userspaceMounts) stackBase(id int) int {
+	p := t.at[id]
+	for range len(t.at) {
+		below, ok := t.at[p.parent]
+		if !ok || below.point != p.point || p.parent == id {
+			break
+		}
+		id, p = p.parent, below
+	}
+	return p.parent
 }
 
 // mountTable is a cached table and the open /proc/<pid>/mountinfo it was read
@@ -108,7 +152,7 @@ var mountTables = struct {
 // parseMountinfo reads a /proc/<pid>/mountinfo (proc(5)): "id parent
 // major:minor root point options [optional...] - fstype source super".
 func parseMountinfo(b []byte) userspaceMounts {
-	t := userspaceMounts{ids: map[int]bool{}}
+	t := userspaceMounts{ids: map[int]bool{}, at: map[int]mountPlace{}, byName: map[string][]int{}}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -128,8 +172,165 @@ func parseMountinfo(b []byte) userspaceMounts {
 			continue
 		}
 		t.ids[id] = isUserspaceFSType(f[sep+1])
+		if parent, err := strconv.Atoi(f[1]); err == nil {
+			point := unescapeMountinfo(f[4])
+			t.at[id] = mountPlace{parent: parent, point: point}
+			t.byName[filepath.Base(point)] = append(t.byName[filepath.Base(point)], id)
+		}
 	}
 	return t
+}
+
+// unescapeMountinfo undoes mountinfo's octal escapes (\040 for a space, and
+// tab, newline and backslash the same way).
+func unescapeMountinfo(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// openat2Missing is set once openat2 answered ENOSYS (before Linux 5.6).
+var openat2Missing atomic.Bool
+
+// errNoOpenat2 is openatNoXDev's answer when openat2 cannot be used.
+var errNoOpenat2 = errors.New("openat2 unavailable")
+
+// openatNoXDev opens name in dir O_PATH, not following a final link, and
+// fails with EXDEV instead of crossing into a mount there (RESOLVE_NO_XDEV,
+// which stops before the mounted root is reached). Without openat2 (ENOSYS
+// before Linux 5.6, or EPERM from a seccomp filter that refuses it) it opens
+// nothing and answers errNoOpenat2.
+func openatNoXDev(dir int, name string) (int, error) {
+	if openat2Missing.Load() {
+		return -1, errNoOpenat2
+	}
+	fd, err := unix.Openat2(dir, name, &unix.OpenHow{Flags: unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_XDEV})
+	switch {
+	case errors.Is(err, unix.ENOSYS):
+		openat2Missing.Store(true)
+		return -1, errNoOpenat2
+	case errors.Is(err, unix.EPERM):
+		return -1, errNoOpenat2
+	}
+	return fd, err
+}
+
+// landingHook, when set, is called before each open that lands on a
+// mount's or a magic link's target. Tests check it is never called for a
+// userspace-served one, on any host, auditing or not.
+var landingHook func(what string)
+
+func landing(what string) {
+	if landingHook != nil {
+		landingHook(what)
+	}
+}
+
+// mountAt reports what is mounted at name in directory dir (an O_PATH
+// descriptor of this process on a kernel-served mount), from pid's mount
+// table and without a lookup of name: with auditing on, landing there asks
+// the mounted filesystem for the inode's security.capability (#24676).
+// crossing says the kernel reported a mount there (EXDEV); without it name
+// may be no mount at all. known is false when the table has no mount there.
+// served is true when a userspace-served mount is what a lookup would land
+// on, or might be and cannot be told apart. A mount made at name after the
+// table was checked is not seen; the window is one syscall wide, as in
+// mountsOf.
+func mountAt(pid, dir int, name string, crossing bool) (served, known bool) {
+	parent, ok := mountIDOf(os.Getpid(), dir)
+	if !ok {
+		return true, true
+	}
+	t, ok := mountsOf(pid, false)
+	if !ok {
+		return true, true
+	}
+	served, known = t.classify(parent, name, "", false)
+	if (known && !served) || (!known && !crossing) {
+		return served, known
+	}
+	// A userspace mount of that name, or a crossing the table does not
+	// list: read afresh (a rename above a mount changes its mount point
+	// without a poll report) and match the whole mount point, the walk's
+	// directory as pid sees it.
+	if t, ok = mountsOf(pid, true); !ok {
+		return true, true
+	}
+	point, ok := pointInView(pid, dir, name)
+	return t.classify(parent, name, point, ok)
+}
+
+// classify answers mountAt from one table: from the mounts a lookup of name
+// in a directory of mount parent can land on (topsAt), those at point when
+// pointOK, else all of them. served when one of them is userspace-served;
+// known when there is one.
+func (t userspaceMounts) classify(parent int, name, point string, pointOK bool) (served, known bool) {
+	for _, id := range t.topsAt(parent, name) {
+		if pointOK && t.at[id].point != point {
+			continue
+		}
+		if t.ids[id] {
+			return true, true
+		}
+		known = true
+	}
+	return false, known
+}
+
+// topsAt is mountsAt without the mounts another covers: a lookup lands on
+// the top of a stack and asks the mounts below it nothing (a checkout
+// bind-mounted over a FUSE workspace is read from the bind mount). A mount
+// stacked on another has the same mount point, so it is in the same list.
+func (t userspaceMounts) topsAt(parent int, name string) []int {
+	all := t.mountsAt(parent, name)
+	var tops []int
+	for _, id := range all {
+		covered := false
+		for _, o := range all {
+			if o != id && t.at[o].parent == id && t.at[o].point == t.at[id].point {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			tops = append(tops, id)
+		}
+	}
+	return tops
+}
+
+// pointInView is the mount point name in directory dir would be, as pid's
+// mountinfo writes it: relative to pid's root. Both paths come from procfs
+// readlinks (d_path), which ask no filesystem.
+func pointInView(pid, dir int, name string) (string, bool) {
+	d, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dir))
+	if err != nil || !filepath.IsAbs(d) {
+		return "", false
+	}
+	root, err := os.Readlink(fmt.Sprintf("/proc/%d/root", pid))
+	if err != nil || !filepath.IsAbs(root) {
+		return "", false
+	}
+	if root != "/" {
+		rel, ok := strings.CutPrefix(d, root)
+		if !ok || (rel != "" && rel[0] != '/') {
+			return "", false
+		}
+		d = "/" + strings.TrimPrefix(rel, "/")
+	}
+	return filepath.Join(d, name), true
 }
 
 // mountsOf returns pid's mount table, current as of this call: a cached
@@ -230,28 +431,56 @@ func mountIDOf(pid, fd int) (int, bool) {
 // 5.14 on; 0 when the kernel does not write it) of descriptor fd of process
 // pid from procfs. Neither read asks the file's filesystem anything.
 func fdinfoOf(pid, fd int) (mntID int, ino uint64, ok bool) {
-	b, err := procReadFdinfo(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))
-	if err != nil {
-		return 0, 0, false
+	mntID, ino, err := fdinfoAt(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))
+	return mntID, ino, err == nil
+}
+
+// fdinfoPathOf is the fdinfo entry of a descriptor magic link
+// (/proc/<pid>/fd/<n>, /proc/self/fd/<n>); false for any other link.
+func fdinfoPathOf(magicLink string) (string, bool) {
+	rest, ok := strings.CutPrefix(magicLink, "/proc/")
+	if !ok {
+		return "", false
 	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] != "fd" {
+		return "", false
+	}
+	if _, err := strconv.Atoi(parts[2]); err != nil {
+		return "", false
+	}
+	return "/proc/" + parts[0] + "/fdinfo/" + parts[2], true
+}
+
+// fdinfoAt reads the mnt_id and inode number from an fdinfo entry; an entry
+// with no mnt_id line is an error.
+func fdinfoAt(path string) (mntID int, ino uint64, err error) {
+	b, err := procReadFdinfo(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	found := false
 	for _, line := range strings.Split(string(b), "\n") {
-		if v, found := strings.CutPrefix(line, "mnt_id:"); found {
+		if v, ok := strings.CutPrefix(line, "mnt_id:"); ok {
 			id, err := strconv.Atoi(strings.TrimSpace(v))
 			if err != nil {
-				return 0, 0, false
+				return 0, 0, err
 			}
-			mntID, ok = id, true
-		} else if v, found := strings.CutPrefix(line, "ino:"); found {
+			mntID, found = id, true
+		} else if v, ok := strings.CutPrefix(line, "ino:"); ok {
 			ino, _ = strconv.ParseUint(strings.TrimSpace(v), 10, 64)
 		}
 	}
-	return mntID, ino, ok
+	if !found {
+		return 0, 0, fmt.Errorf("%s: no mnt_id", path)
+	}
+	return mntID, ino, nil
 }
 
 // servedByUserspace reports whether the file a /proc magic link of tracee pid
 // names (/proc/<pid>/fd/<n>, /proc/<pid>/exe) is on a userspace-served
-// filesystem. It opens the link O_PATH, which reaches the file without a
-// request to its filesystem, and reads the mount id from its own fdinfo. When
+// filesystem: for a descriptor's link from the tracee's fdinfo, for any
+// other from the fdinfo of an O_PATH open of the link. When
 // it cannot tell, it says served: the cost of a wrong yes is a counted gap,
 // of a wrong no a hung build. A caller that goes on to use the file takes
 // pinKernelServed's pin instead.
@@ -284,6 +513,25 @@ func pinKernelServed(pid int, magicLink string) (pin int, ok, served bool) {
 // (ktorio/ktor, 29.6M events dropped). Without the "ino:" line (before
 // Linux 5.14) the table answers as before.
 func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok, served bool) {
+	// A descriptor's link is decided from the tracee's fdinfo before it is
+	// opened: the open lands on the file, which under auditing asks a
+	// userspace server for its security.capability (#24676). The pin's own
+	// fdinfo below re-checks what the open reached; a sibling's dup2 onto
+	// the number between the two is the one-syscall window mountsOf names.
+	cleared := -1 // the mount id the tracee's fdinfo showed kernel-served
+	if info, isFD := fdinfoPathOf(magicLink); isFD {
+		id, ino, err := fdinfoAt(info)
+		switch {
+		case err != nil:
+			return -1, false, servedOnOpenError(err)
+		case wantIno != 0 && ino != 0 && ino != wantIno:
+			return -1, false, false
+		case servedByMountID(pid, id):
+			return -1, true, true
+		}
+		cleared = id
+	}
+	landing(magicLink)
 	fd, err := unix.Open(magicLink, unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, false, servedOnOpenError(err)
@@ -293,7 +541,7 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 		_ = unix.Close(fd)
 		return -1, false, false
 	}
-	if !idOK || servedByMountID(pid, id) {
+	if !idOK || (id != cleared && servedByMountID(pid, id)) {
 		_ = unix.Close(fd)
 		return -1, true, true
 	}
