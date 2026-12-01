@@ -84,6 +84,23 @@ func waitNotRunning(pid int) bool {
 	return false
 }
 
+// needPidfdOpen skips a test that drives the real scan where the kernel has
+// no pidfd_open (Linux 5.3; RHEL 8's 4.18 returns ENOSYS). killEBPFSurvivors
+// runs only under the eBPF tracer, which needs BPF task storage (Linux 5.11),
+// so no kernel that runs it lacks pidfd_open; there the scan fails closed on
+// its first pidfd and every assertion below would test that failure instead.
+func needPidfdOpen(t *testing.T) {
+	t.Helper()
+	fd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if errors.Is(err, unix.ENOSYS) {
+		t.Skip("no pidfd_open on this kernel (before 5.3), so no eBPF survivor scan runs here: the eBPF tracer needs Linux 5.11")
+	}
+	if err != nil {
+		t.Fatalf("pidfd_open self: %v", err)
+	}
+	_ = unix.Close(fd)
+}
+
 // still counts forks: the fork counter of a kernel where nothing forks.
 func still() (uint64, uint64, error) { return 7, 0, nil }
 
@@ -93,6 +110,7 @@ func still() (uint64, uint64, error) { return 7, 0, nil }
 // that parent): the traced command is the only process cilock starts while
 // the filter is on. A process without lineage is never touched (#15935).
 func TestKillEBPFSurvivorsKillsEveryLineageProcessButCilock(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	adopted := exec.Command("sleep", "30")
 	if err := adopted.Start(); err != nil {
@@ -128,6 +146,7 @@ func TestKillEBPFSurvivorsKillsEveryLineageProcessButCilock(t *testing.T) {
 // child is hidden from the first scan (its lineage reads false, as if the
 // listing had passed it) and the count moves across it.
 func TestKillEBPFSurvivorsRescansWhenALineageForkRacedTheScan(t *testing.T) {
+	needPidfdOpen(t)
 	child := startOrphan(t)
 	calls, visible := 0, false
 	forks := func() (uint64, uint64, error) {
@@ -154,6 +173,7 @@ func TestKillEBPFSurvivorsRescansWhenALineageForkRacedTheScan(t *testing.T) {
 // With no readable fork count the scan cannot prove it missed nothing: it is
 // unconfirmed, never clean.
 func TestKillEBPFSurvivorsWithoutAForkCountIsUnconfirmed(t *testing.T) {
+	needPidfdOpen(t)
 	k := killEBPFSurvivors(func(int) (bool, error) { return false, nil },
 		func() (uint64, uint64, error) { return 0, 0, errors.New("no counted lineage fork hook") }, time.Now().Add(time.Second))
 	if k.unconfirmed == 0 {
@@ -180,6 +200,7 @@ func TestKillEBPFSurvivorsPidfdOpenDeniedIsUnconfirmed(t *testing.T) {
 // A process whose lineage cannot be read is not killed and is not called
 // clean: it is counted unconfirmed (fail closed).
 func TestKillEBPFSurvivorsCountsAnUnreadableLineage(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	k := killEBPFSurvivors(func(fd int) (bool, error) {
 		if pidOfPidfd(t, fd) == orphan {
@@ -215,6 +236,7 @@ func TestEBPFDescendantsUnconfirmedIsAGap(t *testing.T) {
 // A lineage fork whose child the kernel could not mark leaves a child no
 // lineage read finds: an otherwise empty, steady scan is still unconfirmed.
 func TestKillEBPFSurvivorsUnmarkedForkIsUnconfirmed(t *testing.T) {
+	needPidfdOpen(t)
 	k := killEBPFSurvivors(func(int) (bool, error) { return false, nil },
 		func() (uint64, uint64, error) { return 9, 1, nil }, time.Now().Add(time.Second))
 	if k.unconfirmed == 0 {
@@ -225,6 +247,7 @@ func TestKillEBPFSurvivorsUnmarkedForkIsUnconfirmed(t *testing.T) {
 // A /proc that may hide live processes (hidepid, another pid namespace) makes
 // the scan unconfirmed, and what it can see is still killed.
 func TestKillEBPFSurvivorsIncompleteListingIsUnconfirmed(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	old := procListingComplete
 	procListingComplete = func() error { return errors.New("hidepid=invisible") }
@@ -253,6 +276,7 @@ func TestProcHidepidReadsTheProcMount(t *testing.T) {
 // pidfd_send_signal) is one unconfirmed process however many times the scan
 // runs: the count is processes, not retries.
 func TestKillEBPFSurvivorsRefusedKillCountsOnce(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	old := pidfdSendSignal
 	pidfdSendSignal = func(int, unix.Signal, *unix.Siginfo, int) error { return unix.EPERM }
@@ -266,6 +290,7 @@ func TestKillEBPFSurvivorsRefusedKillCountsOnce(t *testing.T) {
 // With no fork count the scan still kills the survivors it can see, and is
 // unconfirmed.
 func TestKillEBPFSurvivorsWithoutAForkCountStillKills(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	k := killEBPFSurvivors(func(fd int) (bool, error) { return pidOfPidfd(t, fd) == orphan, nil },
 		func() (uint64, uint64, error) { return 0, 0, errors.New("no counted lineage fork hook") }, time.Now().Add(5*time.Second))
@@ -281,6 +306,7 @@ func TestKillEBPFSurvivorsWithoutAForkCountStillKills(t *testing.T) {
 // pool) still kills the survivors it found before the failure, and is
 // unconfirmed.
 func TestKillEBPFSurvivorsScanFailureStillKillsWhatItFound(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	old := pidfdOpen
 	seen, failed := false, false
@@ -309,6 +335,7 @@ func TestKillEBPFSurvivorsScanFailureStillKillsWhatItFound(t *testing.T) {
 // which frees them, and lists again: the next batch is killed too, and the
 // relisting settles on its own.
 func TestKillEBPFSurvivorsOutOfDescriptorsKillsInBatches(t *testing.T) {
+	needPidfdOpen(t)
 	first, second := startOrphan(t), startOrphan(t)
 	old := pidfdOpen
 	held, tripped := false, false
@@ -342,6 +369,7 @@ func TestKillEBPFSurvivorsOutOfDescriptorsKillsInBatches(t *testing.T) {
 // When /proc cannot be shown to be cilock's own pid namespace's, a survivor is
 // named by pid only: /proc/<pid> may describe some other process.
 func TestKillEBPFSurvivorsUnverifiedProcNamesPidsOnly(t *testing.T) {
+	needPidfdOpen(t)
 	orphan := startOrphan(t)
 	old := procListingComplete
 	procListingComplete = func() error { return errors.New("procfs of another pid namespace") }

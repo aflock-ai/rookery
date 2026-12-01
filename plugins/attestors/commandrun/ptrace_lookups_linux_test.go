@@ -1158,6 +1158,13 @@ func TestPtraceReapingAThreadInsideALookupCountsItLost(t *testing.T) {
 // record's reader would resolve in another: such a lookup is lost (review,
 // 2026-11-29). Needs root for chroot(2).
 func TestPtraceLookupsInAChrootAreLost(t *testing.T) {
+	eff, err := threadEffectiveCaps()
+	if err != nil {
+		t.Fatalf("read this thread's capabilities: %v", err)
+	}
+	if eff&(1<<unix.CAP_SYS_CHROOT) == 0 {
+		t.Skip("chroot needs CAP_SYS_CHROOT, which this test process lacks; the matrix runs it as root")
+	}
 	w := newLookupWorld(t)
 	src, err := os.ReadFile("testdata/lookup_probe.c")
 	if err != nil {
@@ -1176,12 +1183,17 @@ func TestPtraceLookupsInAChrootAreLost(t *testing.T) {
 	forceEBPFUnavailable(t)
 	t.Setenv(EnvVarTraceMode, "")
 	t.Setenv(EnvVarFanotify, "off")
+	// The probe calls chroot, which needs CAP_SYS_CHROOT: a traced build under
+	// a root tracer keeps it only when the operator says so (#17639). Root
+	// otherwise execs the build with no capabilities (or as SUDO_UID), so the
+	// chroot was refused and the test skipped on every matrix cell.
+	t.Setenv(traceeUserEnv, traceeUserInherit)
 	rc, err := runAutoTraced(t, w.dir, []string{bin, "chroot-list", root, "/d"})
 	if rc == nil || rc.Summary == nil || rc.Summary.Coverage == nil {
-		t.Skipf("the traced run did not complete (the tracee drops its capabilities, so chroot(2) may be refused): %v", err)
+		t.Fatalf("the traced run recorded no coverage: %v", err)
 	}
 	if rc.ExitCode == 5 {
-		t.Skip("the tracee has no CAP_SYS_CHROOT: the tracer drops it")
+		t.Fatal("the tracee's chroot was refused though the tracer holds CAP_SYS_CHROOT and the build keeps it")
 	}
 	for _, l := range allListings(rc) {
 		if strings.HasSuffix(l.Path, "/d") || l.Path == "/d" {
