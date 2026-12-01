@@ -159,7 +159,7 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 		d := payloadDigest(other.Envelope.Payload)
 		// A digest is counted once it passed: a copy of the same payload under
 		// a signer no functionary accepts must not hide an accepted copy.
-		if counted[d] || !signedTypeIs(other.Envelope.Payload, ext.PredicateType) || !carriesSubject(other.Envelope.Payload, ext.Related.SubjectPrefix+key, digest) || !signedByFunctionary(other, ext.Functionaries, trustBundles) {
+		if counted[d] || !signedTypeIs(other.Envelope.Payload, ext.PredicateType) || !carriesSubject(other.Envelope.Payload, ext.Related.SubjectPrefix+key, digest) || !signedByFunctionary(other, ext.PredicateType, ext.Functionaries, trustBundles) {
 			continue
 		}
 		counted[d] = true
@@ -296,16 +296,15 @@ func signedTypeIs(payload []byte, predicateType string) bool {
 }
 
 // signedByFunctionary reports whether a verifier of env satisfies one of the
-// external's functionaries, as the candidate's own must.
-func signedByFunctionary(env source.StatementEnvelope, functionaries []Functionary, trustBundles map[string]TrustBundle) bool {
+// external's functionaries, as the candidate's own must, node-record rule
+// included (boundary_signer.go).
+func signedByFunctionary(env source.StatementEnvelope, predicateType string, functionaries []Functionary, trustBundles map[string]TrustBundle) bool {
 	if len(env.Errors) > 0 && len(env.Verifiers) == 0 {
 		return false
 	}
 	for _, v := range env.Verifiers {
-		for _, f := range functionaries {
-			if f.Validate(v, trustBundles) == nil {
-				return true
-			}
+		if len(admitExternalSigner(predicateType, functionaries, v, trustBundles)) == 0 {
+			return true
 		}
 	}
 	return false

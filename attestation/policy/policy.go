@@ -502,6 +502,10 @@ func (p Policy) validateStepShape(name string, step Step) error {
 	warnMaxAgePublicKey(name, step)
 	warnURIGlobMissingRef(fmt.Sprintf("step %q", name), step.Functionaries)
 
+	if err := validateNodeObservedStep(name, step); err != nil {
+		return err
+	}
+
 	if err := validateThreshold(step); err != nil {
 		return fmt.Errorf("step %q: %w", name, err)
 	}
@@ -2058,17 +2062,16 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 
 			// Functionary validation — at least one verifier must match at
-			// least one functionary.
+			// least one functionary, and a node record's signer must be the
+			// node (boundary_signer.go).
 			var validFunctionaries []cryptoutil.Verifier
 			var functionaryErrs []error
 			for _, verifier := range env.Verifiers {
-				for _, functionary := range ext.Functionaries {
-					if err := functionary.Validate(verifier, trustBundles); err != nil {
-						functionaryErrs = append(functionaryErrs, err)
-						continue
-					}
-					validFunctionaries = append(validFunctionaries, verifier)
+				if causes := admitExternalSigner(ext.PredicateType, ext.Functionaries, verifier, trustBundles); len(causes) > 0 {
+					functionaryErrs = append(functionaryErrs, causes...)
+					continue
 				}
+				validFunctionaries = append(validFunctionaries, verifier)
 			}
 
 			if len(validFunctionaries) == 0 {

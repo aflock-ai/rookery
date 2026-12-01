@@ -618,15 +618,12 @@ func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustB
 		var valid []cryptoutil.Verifier
 		var causes []error
 		for _, v := range c.Verifiers {
-			for _, f := range ext.Functionaries {
-				if err := f.Validate(v, trustBundles); err != nil {
-					causes = append(causes, err)
-					continue
-				}
-				// Once per verifier, however many functionaries admit it.
-				valid = append(valid, v)
-				break
+			// Once per verifier, however many functionaries admit it.
+			if errs := admitExternalSigner(ext.PredicateType, ext.Functionaries, v, trustBundles); len(errs) > 0 {
+				causes = append(causes, errs...)
+				continue
 			}
+			valid = append(valid, v)
 		}
 		if len(valid) == 0 {
 			reject(ErrNoFunctionaryMatched{External: name, Causes: causes})
