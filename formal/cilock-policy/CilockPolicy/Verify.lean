@@ -377,7 +377,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:1956-2238 sha256:1b82e43062ce6d6cc8b9b2072e0cfad4c0c5c5666ce1a4c68baa5e3aee40f7cf
+  -- cite: attestation/policy/policy.go:1960-2249 sha256:1fa8f7deb956794bee863ced8fd796923852ffdf703ad2c3d29dcc9217fe80cb
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard

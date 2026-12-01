@@ -57,3 +57,20 @@ func TestAttestor_ServedMainReachesTheEngine(t *testing.T) {
 		t.Fatalf("optionalVerifyOpts: %d options, want %d", got, before+1)
 	}
 }
+
+// The merge base (docs/design/planned/review-base-binding.md) reaches the
+// engine the same way.
+func TestAttestor_MergeBaseReachesTheEngine(t *testing.T) {
+	a := New()
+	before := len(a.optionalVerifyOpts())
+	var att any = a
+	mb, ok := att.(interface{ SetMergeBase(policy.MergeBase) })
+	if !ok {
+		t.Fatal("*Attestor does not satisfy interface{ SetMergeBase(policy.MergeBase) }; " +
+			"attestation/workflow/verify.go asserts exactly this shape")
+	}
+	mb.SetMergeBase(func(context.Context) (string, error) { return "", nil })
+	if got := len(a.optionalVerifyOpts()); got != before+1 {
+		t.Fatalf("optionalVerifyOpts: %d options, want %d", got, before+1)
+	}
+}

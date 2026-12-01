@@ -75,6 +75,7 @@ type verifyOptions struct {
 	commitBinding                string
 	reachableFromMain            policy.MainReachability
 	servedMain                   policy.ServedMain
+	mergeBase                    policy.MergeBase
 	classScope                   *policy.ClassScope
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
@@ -234,6 +235,16 @@ func VerifyWithServedMain(f policy.ServedMain) VerifyOption {
 	}
 }
 
+// VerifyWithMergeBase supplies policy.WithMergeBase: the merge base of the
+// commit under evaluation and main, as the caller holds them. An external that
+// declares mergeBase refuses to verify without it, and an attestor that cannot
+// take it refuses rather than drops it.
+func VerifyWithMergeBase(f policy.MergeBase) VerifyOption {
+	return func(vo *verifyOptions) {
+		vo.mergeBase = f
+	}
+}
+
 // VerifyWithMaterialManifests supplies legacy manifests and modern inventories
 // to policy.WithMaterialManifests. Legacy digests bind compact JSON; modern
 // digests bind exact predicate bytes.
@@ -321,6 +332,24 @@ func applyOptionalVerifyCapabilities(att attestation.Attestor, vo *verifyOptions
 		}
 		cs.SetClassScope(*vo.classScope)
 	}
+	if err := applyMainAnswers(att, vo); err != nil {
+		return err
+	}
+	cb, ok := att.(interface{ SetCommitBinding(string) })
+	if !ok {
+		if vo.commitBinding != "" {
+			return fmt.Errorf("policyverify attestor %T cannot bind a verify to commit %s; refusing to verify unbound", att, vo.commitBinding)
+		}
+		return nil
+	}
+	cb.SetCommitBinding(vo.commitBinding)
+	return nil
+}
+
+// applyMainAnswers hands the attestor the caller's answers about main:
+// reachability, served mains and the merge base. Each is refused, never
+// dropped, by an attestor that cannot take it.
+func applyMainAnswers(att attestation.Attestor, vo *verifyOptions) error {
 	if vo.reachableFromMain != nil {
 		rf, ok := att.(interface{ SetReachableFromMain(policy.MainReachability) })
 		if !ok {
@@ -335,14 +364,13 @@ func applyOptionalVerifyCapabilities(att attestation.Attestor, vo *verifyOptions
 		}
 		sm.SetServedMain(vo.servedMain)
 	}
-	cb, ok := att.(interface{ SetCommitBinding(string) })
-	if !ok {
-		if vo.commitBinding != "" {
-			return fmt.Errorf("policyverify attestor %T cannot bind a verify to commit %s; refusing to verify unbound", att, vo.commitBinding)
+	if vo.mergeBase != nil {
+		mb, ok := att.(interface{ SetMergeBase(policy.MergeBase) })
+		if !ok {
+			return fmt.Errorf("policyverify attestor %T cannot take a merge base; refusing to verify without it", att)
 		}
-		return nil
+		mb.SetMergeBase(vo.mergeBase)
 	}
-	cb.SetCommitBinding(vo.commitBinding)
 	return nil
 }
 

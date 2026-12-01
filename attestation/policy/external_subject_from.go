@@ -154,6 +154,10 @@ func (p Policy) hasSubjectFrom() bool {
 // attestationsFrom or artifactsFrom (that step would be judged on collections
 // this external later drops).
 func (p Policy) validateSubjectFrom() error { //nolint:gocognit,gocyclo // one refusal per malformed shape; the list is the specification
+	// mergeBase first: it refuses its own combination with subjectFrom by name.
+	if err := p.validateMergeBase(); err != nil {
+		return err
+	}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		ext := p.ExternalAttestations[name]
 		sf := ext.SubjectFrom

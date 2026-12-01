@@ -240,6 +240,12 @@ type ExternalAttestation struct {
 	// own predicate type that share a key read from the candidate's signed
 	// predicate, as input.related, and the candidate's own place as
 	// input.self (external_related.go). It needs SignerInput.
+	// MergeBase hands this external's Rego the verifier's merge base of the
+	// commit under evaluation and main, as input.mergeBase.commit
+	// (external_merge_base.go). It needs SignerInput, and a verify without
+	// the answer refuses the policy.
+	MergeBase bool `json:"mergeBase,omitempty" jsonschema:"title=Merge Base,description=When true the external's Rego reads the verifier's merge base of the commit under evaluation and main as input.mergeBase.commit; requires signerInput, and a verify with no answer is refused"`
+
 	Related *Related `json:"related,omitempty" jsonschema:"title=Related,description=Hand the Rego the other functionary-signed statements of this type whose subject is subjectPrefix plus the key joined from paths of the candidate's predicate; requires signerInput"`
 }
 

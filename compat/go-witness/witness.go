@@ -53,3 +53,4 @@ var VerifyWithCommitBinding = workflow.VerifyWithCommitBinding
 var VerifyWithClassScope = workflow.VerifyWithClassScope
 var VerifyWithReachableFromMain = workflow.VerifyWithReachableFromMain
 var VerifyWithServedMain = workflow.VerifyWithServedMain
+var VerifyWithMergeBase = workflow.VerifyWithMergeBase

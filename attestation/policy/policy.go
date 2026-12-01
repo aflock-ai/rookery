@@ -262,6 +262,10 @@ type verifyOptions struct {
 	// every one that declares it (WithServedMain).
 	servedMain ServedMain
 
+	// mergeBase answers an external that declares mergeBase; nil refuses
+	// every one that does (WithMergeBase).
+	mergeBase MergeBase
+
 	// gateMemo, set by verifySteps for an attestationsFrom policy, replays gate
 	// verdicts across fixed-point rounds; stepGate is that memo scoped to the
 	// step and context currently being gated (withStepGate). Both nil means
@@ -1994,6 +1998,10 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			continue
 		}
 		er := ExternalResult{Name: name}
+		mergeBase, err := externalMergeBase(ctx, vo, name, ext)
+		if err != nil {
+			return results, err
+		}
 		// Nested semantics (external_latest.go): admitted candidates, latest decides.
 		var cands []latestCandidate
 		now := time.Now()
@@ -2121,6 +2129,9 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 
 			regoCtx := externalSignerContext(ext, validFunctionaries, steps)
+			if mergeBase != nil {
+				regoCtx[mergeBaseContextKey] = mergeBase
+			}
 			if err := stepAttestationsInto(ext, steps, regoCtx); err != nil {
 				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				mark(false)

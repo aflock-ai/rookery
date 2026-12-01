@@ -74,6 +74,7 @@ type Attestor struct {
 	commitBinding      string
 	reachableFromMain  policy.MainReachability
 	servedMain         policy.ServedMain
+	mergeBase          policy.MergeBase
 	classScope         *policy.ClassScope
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
@@ -191,6 +192,12 @@ func (a *Attestor) SetReachableFromMain(f policy.MainReachability) {
 // servedMain requires (policy.WithServedMain).
 func (a *Attestor) SetServedMain(f policy.ServedMain) {
 	a.servedMain = f
+}
+
+// SetMergeBase supplies the merge base an external with mergeBase reads
+// (policy.WithMergeBase).
+func (a *Attestor) SetMergeBase(f policy.MergeBase) {
+	a.mergeBase = f
 }
 
 // SetClassScope supplies the review classes the change touches
@@ -391,6 +398,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	}
 	if a.reachableFromMain != nil {
 		opts = append(opts, policy.WithReachableFromMain(a.reachableFromMain))
+	}
+	if a.mergeBase != nil {
+		opts = append(opts, policy.WithMergeBase(a.mergeBase))
 	}
 	if a.servedMain != nil {
 		opts = append(opts, policy.WithServedMain(a.servedMain))

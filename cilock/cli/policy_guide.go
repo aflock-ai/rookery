@@ -410,6 +410,8 @@ program.digest.sha256, the build's step name, its product path): it is judged af
 and a collection whose digest no signed build records as that product, from a commit the verifier answers
 reachable from main, is rejected. The external's rego reads that collection as input.collection, and with
 servedMain {attestation, path} the verifier's answer for the main that collection recorded as input.servedMain. cilock verify has no reachability answer, so it refuses such a policy.
+An external with "mergeBase": true (and signerInput) reads the verifier's merge base of the commit and main as
+input.mergeBase.commit (attestation/policy/external_merge_base.go); cilock verify has no such answer, so it refuses that policy too.
 Add a chained step: cilock policy template -p <draft> --add-step test-built --goal tests --artifacts-from app-build
 Record producers first: a step's artifactsFrom and attestationsFrom read evidence its upstream already recorded.`
 
