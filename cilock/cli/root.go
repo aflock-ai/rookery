@@ -317,7 +317,7 @@ func preRoot(cmd *cobra.Command, ro *options.RootOptions, logger *logrusLogger, 
 
 	// The shared-session path is deleted (decision 29, 2026-12-01); say so
 	// to a caller that still sets its flag (design CLI-10).
-	warnRetiredSharedSession()
+	warnRetiredSharedSessionFn()
 
 	if len(ro.CpuProfileFile) > 0 {
 		f, err := os.Create(ro.CpuProfileFile)
@@ -416,10 +416,21 @@ func setArchivistaUserAgent(cmd *cobra.Command) {
 	archivista.SetProcessUserAgent(archivista.UserAgent("cilock", Version, sub))
 }
 
-// warnRetiredSharedSession names JUDGE_SHARED_SESSION as retired when the
-// environment still sets it, to any value.
+// warnRetiredSharedSessionFn is what the root pre-run calls; a test replaces
+// it to see that every command reaches it.
+var warnRetiredSharedSessionFn = warnRetiredSharedSession
+
+// warnRetiredSharedSession tells a caller whose environment still sets
+// JUDGE_SHARED_SESSION, to any value, that it is retired, where credentials
+// are read from now, and how to check which account is active: a session
+// saved while the flag was on went to the shared store, which is not read.
 func warnRetiredSharedSession() {
-	if _, set := os.LookupEnv(auth.RetiredSharedSessionEnv); set {
-		log.Warnf("%s is retired and no longer read: credentials stay in cilock's own store", auth.RetiredSharedSessionEnv)
+	if _, set := os.LookupEnv(auth.RetiredSharedSessionEnv); !set {
+		return
 	}
+	path, err := auth.StorePath()
+	if err != nil {
+		path = "cilock's own credential store"
+	}
+	log.Warnf("%s is retired; credentials are read from %s; if you logged in or switched accounts while it was set, run `cilock whoami` to check the active account", auth.RetiredSharedSessionEnv, path)
 }

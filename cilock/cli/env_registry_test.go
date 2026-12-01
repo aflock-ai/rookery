@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -273,11 +274,14 @@ func TestRenamedSwitchWarnsAndNamesItsReplacement(t *testing.T) {
 }
 
 // TestRetiredSharedSessionFlagWarns: decision 29 deleted the shared-session
-// path, so a caller that still sets JUDGE_SHARED_SESSION, to any value, is
-// told once per command that it is no longer read (the root pre-run calls
-// this for every command); a caller that does not set it hears nothing.
+// path. A caller that still sets JUDGE_SHARED_SESSION, to any value, is told
+// that it is retired, which file credentials are read from, and the command
+// that shows the active account; a caller that does not set it hears nothing.
 func TestRetiredSharedSessionFlagWarns(t *testing.T) {
 	const name = "JUDGE_SHARED_SESSION"
+	isolateAgentConfig(t)
+	path, err := auth.StorePath()
+	require.NoError(t, err)
 	warned := func(t *testing.T) []string {
 		logs := useCaptureLogger(t)
 		warnRetiredSharedSession()
@@ -288,10 +292,26 @@ func TestRetiredSharedSessionFlagWarns(t *testing.T) {
 	require.Empty(t, warned(t))
 	for _, v := range []string{"1", "true", ""} {
 		require.NoError(t, os.Setenv(name, v))
-		require.Equal(t, []string{name + " is retired and no longer read: credentials stay in cilock's own store"}, warned(t), "%s=%q", name, v)
+		got := warned(t)
+		require.Len(t, got, 1, "%s=%q", name, v)
+		require.Contains(t, got[0], name+" is retired; credentials are read from "+path+";")
+		require.Contains(t, got[0], "run `cilock whoami` to check the active account")
 	}
 	require.NoError(t, os.Unsetenv(name))
-	// The flag changes no command: one still runs with it set.
-	t.Setenv(name, "1")
+}
+
+// TestEveryCommandReachesTheRetiredSharedSessionWarning: the root pre-run
+// calls the warning once for a command, so taking the call out of preRoot
+// fails here.
+func TestEveryCommandReachesTheRetiredSharedSessionWarning(t *testing.T) {
+	calls := 0
+	prev := warnRetiredSharedSessionFn
+	warnRetiredSharedSessionFn = func() { calls++ }
+	t.Cleanup(func() { warnRetiredSharedSessionFn = prev })
 	require.NoError(t, executeCmd("version"))
+	require.Equal(t, 1, calls)
+	// `cilock whoami`, which the warning names, is a real command.
+	whoami, _, err := New().Find([]string{"whoami"})
+	require.NoError(t, err)
+	require.Equal(t, "whoami", whoami.Name())
 }
