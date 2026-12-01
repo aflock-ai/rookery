@@ -25,6 +25,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/keyguard"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/telemetry"
@@ -314,6 +315,10 @@ func preRoot(cmd *cobra.Command, ro *options.RootOptions, logger *logrusLogger, 
 		return err
 	}
 
+	// The shared-session path is deleted (decision 29, 2026-12-01); say so
+	// to a caller that still sets its flag (design CLI-10).
+	warnRetiredSharedSession()
+
 	if len(ro.CpuProfileFile) > 0 {
 		f, err := os.Create(ro.CpuProfileFile)
 		if err != nil {
@@ -409,4 +414,12 @@ func closeOutfile(f *os.File) {
 func setArchivistaUserAgent(cmd *cobra.Command) {
 	sub := strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name())
 	archivista.SetProcessUserAgent(archivista.UserAgent("cilock", Version, sub))
+}
+
+// warnRetiredSharedSession names JUDGE_SHARED_SESSION as retired when the
+// environment still sets it, to any value.
+func warnRetiredSharedSession() {
+	if _, set := os.LookupEnv(auth.RetiredSharedSessionEnv); set {
+		log.Warnf("%s is retired and no longer read: credentials stay in cilock's own store", auth.RetiredSharedSessionEnv)
+	}
 }

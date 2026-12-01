@@ -68,23 +68,10 @@ type CapabilityError = platformauth.CapabilityError
 // Resolve walks the credential sources in precedence order and returns the first
 // credential found for platformURL under mode, or (nil, nil) if none holds one.
 //
-// It routes through the SINGLE useShared() predicate, identical to every mutating
-// op, so reads and writes never diverge on which store they consult:
-//
-//   - useShared() true (flag on AND migration succeeded) → the platformauth
-//     keyring-backed store, with the jctl read-through kept as a fallback provider.
-//   - useShared() false (flag off, OR migration failed) → the legacy cilock seam
-//     (cilock cleartext store first, then the jctl read-through).
-//
-// Because a migration failure now drops the WHOLE store (read and write) to the
-// legacy seam, a Resolve that returns a legacy credential with CapCanPinTrust is
-// matched by a SetTrustBundleSPKI that also writes the legacy store — so the pin
-// actually persists. A jctl-sourced credential declares nothing either way, so the
-// verify trust gate's fail-closed behavior is identical.
+// The sources are cilock's own credential store first, then the jctl
+// read-through. A jctl-sourced credential declares no capabilities, so the
+// verify trust gate stays fail-closed against it.
 func Resolve(platformURL string, mode ResolveMode) (*Resolved, error) {
-	if useShared() {
-		return resolveShared(platformURL, mode)
-	}
 	return resolveLegacy(platformURL, mode)
 }
 

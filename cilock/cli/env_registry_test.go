@@ -271,3 +271,27 @@ func TestRenamedSwitchWarnsAndNamesItsReplacement(t *testing.T) {
 	require.True(t, strings.HasPrefix(purpose[newName], "Hardening (Linux): "), purpose[newName])
 	require.NotContains(t, retiredEnv, newName, "the supported name must not be one that was retired")
 }
+
+// TestRetiredSharedSessionFlagWarns: decision 29 deleted the shared-session
+// path, so a caller that still sets JUDGE_SHARED_SESSION, to any value, is
+// told once per command that it is no longer read (the root pre-run calls
+// this for every command); a caller that does not set it hears nothing.
+func TestRetiredSharedSessionFlagWarns(t *testing.T) {
+	const name = "JUDGE_SHARED_SESSION"
+	warned := func(t *testing.T) []string {
+		logs := useCaptureLogger(t)
+		warnRetiredSharedSession()
+		return logs.snapshot()
+	}
+	t.Setenv(name, "")
+	require.NoError(t, os.Unsetenv(name))
+	require.Empty(t, warned(t))
+	for _, v := range []string{"1", "true", ""} {
+		require.NoError(t, os.Setenv(name, v))
+		require.Equal(t, []string{name + " is retired and no longer read: credentials stay in cilock's own store"}, warned(t), "%s=%q", name, v)
+	}
+	require.NoError(t, os.Unsetenv(name))
+	// The flag changes no command: one still runs with it set.
+	t.Setenv(name, "1")
+	require.NoError(t, executeCmd("version"))
+}

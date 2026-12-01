@@ -3,18 +3,9 @@
 // JWT, stored for subsequent platform calls (Archivista reads, Fulcio
 // signing-token exchange). See docs/design/cilock-platform-identity-signing.md.
 //
-// The session/credential model and the keyring-backed store live in the shared
-// github.com/aflock-ai/rookery/platformauth library so cilock and jctl resolve
-// the same session. This package is cilock's adapter over it: the session model
-// types are aliases, and every store function routes through ONE predicate
-// (useShared) that delegates to platformauth's keyring-backed store only when the
-// shared-session flag is on AND the one-time legacy→keyring migration has
-// succeeded; otherwise it stays on cilock's legacy cleartext store for that
-// operation. Routing reads and writes through the same predicate keeps them
-// consistent: a migration failure drops the whole store (resolve, scope, trust-pin,
-// active-platform, delete) to legacy together rather than mixing sources. The flag
-// (JUDGE_SHARED_SESSION) makes the cutover reversible; the legacy store stays a
-// readable fallback during the transition. See platformauth/DESIGN.md (phase 3).
+// The session/credential model (types, token validation, capabilities) lives in
+// the shared github.com/aflock-ai/rookery/platformauth library; the model types
+// here are aliases. The store is cilock's own credential file.
 package auth
 
 import (
@@ -22,8 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/aflock-ai/rookery/platformauth"
@@ -51,149 +40,11 @@ const (
 // platformauth session type.
 type Credential = platformauth.Credential
 
-// sharedSessionEnvVar gates the cutover to the platformauth keyring-backed store.
-// When set to "1" / "true" AND the one-time legacy→keyring migration has
-// succeeded, the shared store becomes authoritative for EVERY operation (see
-// useShared). Until migration succeeds — or whenever the flag is unset — every
-// operation stays on the legacy cilock cleartext store, preserving prior behavior
-// consistently across reads and writes. The flip is reversible: the legacy file
-// stays readable so a flag flip back still finds it.
-const sharedSessionEnvVar = "JUDGE_SHARED_SESSION"
-
-// sharedSessionFlagOn reports only whether the operator turned the cutover flag
-// on. It has no side effects — it does NOT attempt migration. Use useShared for
-// the actual store-selection decision; this exists so the flag check and the
-// migration attempt are separable.
-func sharedSessionFlagOn() bool {
-	v := os.Getenv(sharedSessionEnvVar)
-	return v == "1" || v == "true"
-}
-
-// useShared is the SINGLE source-of-truth predicate every Store operation routes
-// through to decide shared-keyring vs legacy-cleartext. It returns true ONLY when
-// (a) the operator turned the flag on AND (b) the one-time legacy→keyring
-// migration has actually SUCCEEDED. Calling it attempts the migration (via the
-// retryable once-guard) as a side effect, so a transient migration failure is
-// retried on the next operation.
-//
-// This collapses the former per-operation inconsistency: previously every method
-// keyed off "flag on?" alone and routed unconditionally to the shared store, while
-// only Resolve carried a legacy fallback — so on a migration failure a read could
-// still resolve the legacy credential (with CapCanPinTrust) but a write
-// (SetTrustBundleSPKI, SetScope, Delete) hit the empty shared store and failed or
-// reported "unpinnable". With this predicate the three states are coherent:
-//
-//   - flag off                        → legacy everywhere (prior behavior, unchanged).
-//   - flag on  + migration SUCCEEDED  → shared everywhere.
-//   - flag on  + migration FAILED     → legacy everywhere, consistently — full
-//     no-relogin: Resolve, ActivePlatformURL, SetScope, SetTrustBundleSPKI, Save,
-//     and Delete all operate on the legacy store, so the trust-pin actually
-//     persists (no false "unpinnable") and the active platform is preserved.
-//
-// Once migration succeeds the legacy store is never consulted again.
-func useShared() bool {
-	if isolatedStateEnabled() || !sharedSessionFlagOn() {
-		return false
-	}
-	migrateLegacyOnce() // retryable; sets the guard only on success
-	return migrated.Load()
-}
-
-// migration guard. Unlike a sync.Once (which is consumed even when the work it
-// guards fails), this pair marks the migration "done" ONLY on success, so a
-// failed migration is retried on the next read instead of leaving the process
-// wedged on fallbacks until restart. migrated is the fast-path flag; migrateMu
-// serializes the retries so a thundering herd of concurrent reads runs the
-// migration once at a time rather than all at once.
-var (
-	migrated  atomic.Bool
-	migrateMu sync.Mutex
-)
-
-// resetMigrateOnceForTest re-arms the one-shot legacy migration so a test can
-// exercise the migration path from a clean slate. Test-only.
-func resetMigrateOnceForTest() {
-	migrateMu.Lock()
-	defer migrateMu.Unlock()
-	migrated.Store(false)
-}
-
-// doMigrateLegacy runs the actual legacy import once. It is a package var so a
-// test can substitute a failing or succeeding migration to exercise the
-// retry-on-failure guard without standing up a real keyring backend.
-var doMigrateLegacy = func() error {
-	store, err := platformauth.DefaultStore()
-	if err != nil {
-		return err
-	}
-	if _, err := platformauth.MigrateLegacyCilock(store); err != nil {
-		return err
-	}
-	return nil
-}
-
-// migrateLegacyOnce imports the legacy cilock cleartext store into the shared
-// keyring store at most once SUCCESSFULLY per process. It is best-effort and
-// retryable: a failure (e.g. a keyring write error, or the shared store being
-// momentarily unavailable) leaves the guard UNSET, so the next read path retries
-// the migration. The legacy file stays in place and the session keeps working off
-// the fallbacks meanwhile — the token is never dropped. A successful run sets the
-// guard so subsequent reads skip the work.
-//
-// Double-checked locking: the lock-free fast path skips the mutex once migration
-// has succeeded; otherwise the mutex serializes concurrent retries (one attempt at
-// a time, not a thundering herd), and the second check under the lock collapses a
-// race where another goroutine just succeeded.
-func migrateLegacyOnce() {
-	if migrated.Load() {
-		return
-	}
-	migrateMu.Lock()
-	defer migrateMu.Unlock()
-	if migrated.Load() {
-		return
-	}
-	if err := doMigrateLegacy(); err != nil {
-		// Leave the guard unset so the next read retries. Warn at most once would be
-		// nicer, but a per-attempt warning keeps a persistently-failing keyring
-		// visible; it is on stderr, not the program's output.
-		fmt.Fprintf(os.Stderr, "cilock: warning: legacy session migration incomplete (will retry): %v\n", err)
-		return
-	}
-	migrated.Store(true)
-}
-
-// sharedResolver builds a resolver over the shared keyring store with the jctl
-// read-through as its sole fallback (so a prior `jctl login` works for cilock
-// too — a jctl credential declares no capabilities, keeping the verify trust gate
-// fail-closed against it exactly as before).
-//
-// useShared() is the gate to reach this path, and it is true only once the legacy
-// session has actually migrated INTO the shared store — so the migration-failure
-// "resolve legacy with full capabilities" job is no longer this resolver's
-// concern. On migration failure useShared() is false and resolution runs through
-// the legacy seam instead (resolveLegacy), keeping read AND write consistently on
-// the legacy store. The legacy cilock provider is therefore intentionally NOT a
-// fallback here.
-func sharedResolver() (*platformauth.Resolver, error) {
-	store, err := platformauth.DefaultStore()
-	if err != nil {
-		return nil, err
-	}
-	return platformauth.NewResolver(store, jctlProvider{})
-}
-
-// sharedStore returns the platformauth keyring-backed store.
-func sharedStore() (*platformauth.Store, error) { return platformauth.DefaultStore() }
-
-// resolveShared runs resolution through the shared keyring-backed store.
-func resolveShared(platformURL string, mode ResolveMode) (*Resolved, error) {
-	r, err := sharedResolver()
-	if err != nil {
-		return nil, err
-	}
-	return r.Resolve(platformURL, mode)
-}
+// RetiredSharedSessionEnv is the flag that once moved cilock's credentials to
+// a keyring-backed store shared with jctl. The shared-session path was never
+// turned on and is deleted (decision 29, 2026-12-01): cilock reads and writes
+// its own credential file whatever this variable says.
+const RetiredSharedSessionEnv = "JUDGE_SHARED_SESSION"
 
 // TokenCredential builds a session credential from an explicit --token, validating
 // the JWT audience and deriving expiry from its `exp` claim (GHSA #5991). It is the
@@ -307,17 +158,9 @@ func writeStoreFile0600(path string, data []byte) error {
 	return nil
 }
 
-// Save writes (or replaces) the credential for its platform URL. With the shared
-// session flag on it goes to the platformauth keyring store; otherwise to the
-// legacy cilock cleartext file at 0600.
+// Save writes (or replaces) the credential for its platform URL in cilock's
+// credential file, at 0600.
 func Save(c Credential) error {
-	if useShared() {
-		store, err := sharedStore()
-		if err != nil {
-			return err
-		}
-		return store.Save(c)
-	}
 	c.PlatformURL = NormalizeURL(c.PlatformURL)
 	s, err := load()
 	if err != nil {
@@ -351,13 +194,6 @@ func Save(c Credential) error {
 // arguments are left unchanged, so a caller can rebind product alone or tenant
 // alone. This is the mechanism behind `cilock use` and the headless binding path.
 func SetScope(platformURL, tenantID, tenantName, productID, productName string) error {
-	if useShared() {
-		store, err := sharedStore()
-		if err != nil {
-			return err
-		}
-		return store.SetScope(platformURL, tenantID, tenantName, productID, productName)
-	}
 	key := NormalizeURL(platformURL)
 	s, err := load()
 	if err != nil {
@@ -393,13 +229,6 @@ func SetScope(platformURL, tenantID, tenantName, productID, productName string) 
 // UN-PINNABLE for this session and the caller MUST treat that as a hard security
 // stop for silent first-use adoption. A non-nil error is a real store I/O failure.
 func SetTrustBundleSPKI(platformURL, spki string) (persisted bool, err error) {
-	if useShared() {
-		store, sErr := sharedStore()
-		if sErr != nil {
-			return false, sErr
-		}
-		return store.SetTrustBundleSPKI(platformURL, spki)
-	}
 	key := NormalizeURL(platformURL)
 	s, err := load()
 	if err != nil {
@@ -424,13 +253,6 @@ func SetTrustBundleSPKI(platformURL, spki string) (persisted bool, err error) {
 // credential, else the sole stored credential's URL, else "" (callers fall back to
 // the compiled default).
 func ActivePlatformURL() string {
-	if useShared() {
-		store, err := sharedStore()
-		if err != nil {
-			return ""
-		}
-		return store.ActivePlatformURL()
-	}
 	s, err := load()
 	if err != nil {
 		return ""
@@ -450,13 +272,6 @@ func ActivePlatformURL() string {
 
 // Delete removes the credential for a platform URL. Returns whether one existed.
 func Delete(platformURL string) (bool, error) {
-	if useShared() {
-		store, err := sharedStore()
-		if err != nil {
-			return false, err
-		}
-		return store.Delete(platformURL)
-	}
 	s, err := load()
 	if err != nil {
 		return false, err

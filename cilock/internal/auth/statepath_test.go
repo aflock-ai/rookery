@@ -42,11 +42,6 @@ func TestExplicitStateDirectoryStoresOnlyDedicatedCredentials(t *testing.T) {
 	dir := privateStateDirectory(t)
 	t.Setenv("CILOCK_STATE_DIR", dir)
 	t.Setenv("JUDGE_SHARED_SESSION", "true")
-	old := doMigrateLegacy
-	doMigrateLegacy = func() error { t.Fatal("isolated state attempted ambient migration"); return nil }
-	t.Cleanup(func() { doMigrateLegacy = old })
-	resetMigrateOnceForTest()
-	t.Cleanup(resetMigrateOnceForTest)
 
 	path, err := StorePath()
 	require.NoError(t, err)
@@ -103,11 +98,6 @@ func TestExplicitStateDirectoryChildRead(t *testing.T) {
 }
 
 func TestExplicitStateDirectoryRefusesInvalidPathsWithoutFallback(t *testing.T) {
-	old := doMigrateLegacy
-	doMigrateLegacy = func() error { t.Fatal("invalid isolated state attempted ambient migration"); return nil }
-	t.Cleanup(func() { doMigrateLegacy = old })
-	resetMigrateOnceForTest()
-	t.Cleanup(resetMigrateOnceForTest)
 	root := privateStateDirectory(t)
 	public := filepath.Join(root, "public")
 	require.NoError(t, os.Mkdir(public, 0o755))
@@ -125,7 +115,6 @@ func TestExplicitStateDirectoryRefusesInvalidPathsWithoutFallback(t *testing.T) 
 		t.Run(filepath.Base(value), func(t *testing.T) {
 			t.Setenv("CILOCK_STATE_DIR", value)
 			t.Setenv("JUDGE_SHARED_SESSION", "true")
-			require.False(t, useShared())
 			_, err := StorePath()
 			require.Error(t, err)
 			_, err = AgentStorePath()
@@ -135,14 +124,6 @@ func TestExplicitStateDirectoryRefusesInvalidPathsWithoutFallback(t *testing.T) 
 			require.Error(t, Save(Credential{PlatformURL: "https://isolated.example.test"}))
 		})
 	}
-}
-
-func TestExplicitStateDirectoryIgnoresCompletedAmbientMigration(t *testing.T) {
-	t.Setenv("CILOCK_STATE_DIR", privateStateDirectory(t))
-	t.Setenv("JUDGE_SHARED_SESSION", "true")
-	migrated.Store(true)
-	t.Cleanup(resetMigrateOnceForTest)
-	require.False(t, useShared(), "a previous migration does not override explicit state")
 }
 
 func TestExplicitStateDirectoryNeverReadsJctlHome(t *testing.T) {

@@ -17,15 +17,11 @@ import (
 
 // TestSave_ReloginKeepsTrustPin: a login builds a fresh credential
 // that knows nothing of the discovery TOFU trust pin. Save must carry the stored
-// pin forward for the same platform, in both backends, or every re-login
+// pin forward for the same platform, or every re-login
 // resets verify to trust-on-first-use. Logout (Delete) stays the reset.
 func TestSave_ReloginKeepsTrustPin(t *testing.T) {
 	for name, setup := range map[string]func(*testing.T){
-		"legacy-file": func(t *testing.T) {
-			isolateHome(t, t.TempDir())
-			t.Setenv(sharedSessionEnvVar, "")
-		},
-		"shared-store": enableSharedSession,
+		"credential-file": func(t *testing.T) { isolateHome(t, t.TempDir()) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			setup(t)
@@ -41,7 +37,6 @@ func TestSave_ReloginKeepsTrustPin(t *testing.T) {
 			}
 
 			login("first")
-			require.Equal(t, name == "shared-store", useShared(), "the subtest must exercise the backend it names")
 			persisted, err := SetTrustBundleSPKI(platform, "pinned-spki")
 			require.NoError(t, err)
 			require.True(t, persisted)
