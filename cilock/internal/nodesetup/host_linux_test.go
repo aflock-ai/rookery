@@ -34,6 +34,7 @@ import (
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,12 +60,12 @@ type fakeHost struct {
 
 func newHost(t *testing.T) *fakeHost {
 	t.Helper()
-	root := t.TempDir()
+	root := testhome.OwnedDir(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "dev"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "var/lib"), 0o755)) // as on a real host
 	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/tpmrm0"), nil, 0o600))
-	self := filepath.Join(t.TempDir(), "cilock")
+	self := filepath.Join(testhome.OwnedDir(t), "cilock")
 	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
 	f := &fakeHost{users: map[string]*user.User{}, groups: map[string][]string{}, fail: map[string]bool{},
 		failCall: map[string]bool{}, show: map[string]string{}}
@@ -192,7 +193,7 @@ func runSetup(t *testing.T, f *fakeHost, d Defaults) (string, error) {
 func runWith(t *testing.T, f *fakeHost, d Defaults, a *fakeApprover) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	t.Setenv("CILOCK_STATE_DIR", t.TempDir()) // restored after: setup points it at root's store
+	t.Setenv("CILOCK_STATE_DIR", testhome.OwnedDir(t)) // restored after: setup points it at root's store
 	verify := a.verify
 	if verify == nil {
 		verify = notRecorded

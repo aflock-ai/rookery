@@ -29,6 +29,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeapprove"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -202,8 +203,7 @@ func TestHandOffNeverLeavesAHalfWrittenStore(t *testing.T) {
 
 // agentStoreFile names the file auth writes.
 func TestAgentStoreFileIsTheStoresName(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700)) // the store refuses a directory others can read
+	dir := testhome.OwnedDir(t)
 	t.Setenv("CILOCK_STATE_DIR", dir)
 	p, err := auth.AgentStorePath()
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ func TestHandableAdmitsOnlyThisApprovalsLivePrincipal(t *testing.T) {
 		"none":         {want: "reading the node's agent principal"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "setup", "agent")
+			dir := filepath.Join(testhome.OwnedDir(t), "setup", "agent")
 			require.NoError(t, os.MkdirAll(dir, 0o700))
 			t.Setenv("CILOCK_STATE_DIR", dir)
 			for _, c := range tc.agents {

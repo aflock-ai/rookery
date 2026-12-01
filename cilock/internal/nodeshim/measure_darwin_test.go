@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/sbcheck"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,7 +45,7 @@ func trustAll(t *testing.T) {
 
 func exeIn(t *testing.T, body []byte) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "agent")
+	p := filepath.Join(testhome.OwnedDir(t), "agent")
 	require.NoError(t, os.WriteFile(p, body, 0o755))
 	return p
 }

@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,7 +40,7 @@ func sum(b []byte) string {
 // agentFile is an ELF agent: a copy of true(1).
 func agentFile(t *testing.T) (string, string) {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "agent")
+	p := filepath.Join(testhome.OwnedDir(t), "agent")
 	body, err := os.ReadFile("/bin/true")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(p, body, 0o700))
@@ -50,7 +51,7 @@ var agentUID = uint32(os.Getuid()) // #nosec G115 -- a uid fits
 
 func TestMeasureHashesAnELFThroughItsDescriptor(t *testing.T) {
 	agent, want := agentFile(t)
-	link := filepath.Join(t.TempDir(), "link")
+	link := filepath.Join(testhome.OwnedDir(t), "link")
 	require.NoError(t, os.Symlink(agent, link))
 	for _, p := range []string{agent, link} {
 		m, err := measure(p, agentUID)
@@ -65,7 +66,7 @@ func TestMeasureRefusesWhatItCannotBindOrTrust(t *testing.T) {
 	agent, _ := agentFile(t)
 	b, err := os.ReadFile(agent)
 	require.NoError(t, err)
-	dir := t.TempDir()
+	dir := testhome.OwnedDir(t)
 	put := func(name string, body []byte, mode os.FileMode) string {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.WriteFile(p, body, 0o700))

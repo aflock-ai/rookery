@@ -34,7 +34,7 @@ import (
 
 func writeExe(t *testing.T, name, body string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), name)
+	p := filepath.Join(testhome.OwnedDir(t), name)
 	require.NoError(t, os.WriteFile(p, []byte(body), 0o755))
 	return p
 }
@@ -59,7 +59,7 @@ func openWithin(t *testing.T, name string) (*os.File, error) {
 }
 
 func TestOpenExecutableRefusesEverythingButAnExecutableRegularFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.OwnedDir(t)
 	fifo := filepath.Join(dir, "fifo")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o755))
 	t.Cleanup(func() { // release an open that blocked despite O_NONBLOCK
@@ -144,7 +144,7 @@ const id = "0b6a3d1e-2f4c-4a5b-8c7d-9e0f1a2b3c4d"
 
 func openWS(t *testing.T) (Dir, string) {
 	t.Helper()
-	ws := t.TempDir()
+	ws := testhome.OwnedDir(t)
 	d, err := OpenDir(ws)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
@@ -181,7 +181,7 @@ func TestMakeLaunchDirCreatesOwnerOnlyDirsAndRemoveDeletesIt(t *testing.T) {
 }
 
 func TestMakeLaunchDirRefusesAPlantedPathAndLeavesIt(t *testing.T) {
-	elsewhere := t.TempDir()
+	elsewhere := testhome.OwnedDir(t)
 	for name, plant := range map[string]func(root string){
 		".cilock symlink": func(r string) { require.NoError(t, os.Symlink(elsewhere, filepath.Join(r, ".cilock"))) },
 		".cilock file":    func(r string) { require.NoError(t, os.WriteFile(filepath.Join(r, ".cilock"), nil, 0o600)) },

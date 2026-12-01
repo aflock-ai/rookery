@@ -32,6 +32,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/aflock-ai/rookery/cilock/internal/sbcheck"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -47,7 +48,7 @@ type darwinExec struct {
 // box is a directory holding a Mach-O agent and the shim's own image.
 func box(t *testing.T, agent []byte) (dir string) {
 	t.Helper()
-	dir = t.TempDir()
+	dir = testhome.OwnedDir(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "agent"), agent, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "cilock"), machOBytes, 0o755))
 	return dir
@@ -164,7 +165,7 @@ func TestTheDarwinShimEntersTheSandboxKeepingTheConnection(t *testing.T) {
 	}()
 	var call darwinExec
 	var cloexec int
-	s := shimIn(t.TempDir(), &call)
+	s := shimIn(testhome.OwnedDir(t), &call)
 	s.Dial = func() (net.Conn, error) { return net.Dial("unix", filepath.Join(sockDir, "ctl.sock")) }
 	s.Exec = func(p string, argv, env []string) error {
 		call = darwinExec{p, argv, env, true}

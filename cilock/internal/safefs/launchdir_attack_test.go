@@ -32,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/rootgate"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -221,7 +222,7 @@ func TestLaunchDirDescriptorOutlivesARenameOfItsPath(t *testing.T) {
 	l, err := ws.MakeLaunchDir(id)
 	require.NoError(t, err)
 	defer func() { _ = l.Close() }()
-	elsewhere := t.TempDir()
+	elsewhere := testhome.OwnedDir(t)
 	require.NoError(t, os.Rename(filepath.Join(root, ".cilock"), filepath.Join(root, ".moved")))
 	require.NoError(t, os.Symlink(elsewhere, filepath.Join(root, ".cilock")))
 	fd, err := unix.Openat(l.Fd(), "x", unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,7 +77,7 @@ func TestRunHostRefusesARerunItCannotVerifyAsLive(t *testing.T) {
 			var out strings.Builder
 			var err error
 			if tc.nilVer {
-				t.Setenv("CILOCK_STATE_DIR", t.TempDir())
+				t.Setenv("CILOCK_STATE_DIR", testhome.OwnedDir(t))
 				err = RunHost(Env{Ctx: context.Background(), Host: f.Host, Out: &out, Approve: a.wait, Activate: a.activate,
 					ReadEK: func() (EK, error) { return EK{PublicDER: ekDER}, nil }}, defaults())
 			} else {

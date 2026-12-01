@@ -42,6 +42,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -152,7 +153,7 @@ func tampered(t *testing.T, env []byte) []byte {
 
 // fakeNode answers one connection with lines and records the request and how
 // many connections it saw. The socket sits under /tmp: macOS caps a unix
-// socket path at 104 bytes, which t.TempDir() exceeds.
+// socket path at 104 bytes, which testhome.OwnedDir(t) exceeds.
 type fakeNode struct {
 	path  string
 	conns atomic.Int32
@@ -196,7 +197,7 @@ func opts(n *fakeNode, outfile string) Options {
 func TestLaunchPrintsTheFrozenLineAndWritesTheExactBytes(t *testing.T) {
 	env := stamped(t, nil)
 	n := newNode(t, goodResult(env))
-	out := filepath.Join(t.TempDir(), "receipt.json")
+	out := filepath.Join(testhome.OwnedDir(t), "receipt.json")
 	var stdout bytes.Buffer
 	_, err := Launch(context.Background(), opts(n, out), &stdout)
 	require.NoError(t, err)
@@ -217,7 +218,7 @@ func TestLaunchPrintsTheFrozenLineAndWritesTheExactBytes(t *testing.T) {
 // The caller's file is claimed before the node is asked: an existing file or
 // a symlink at the path (dangling or not) is a refusal with no connection.
 func TestOutfileIsRefusedBeforeTheNodeIsContacted(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.OwnedDir(t)
 	existing := filepath.Join(dir, "existing")
 	require.NoError(t, os.WriteFile(existing, []byte("keep"), 0o600))
 	target := filepath.Join(dir, "target")
@@ -250,7 +251,7 @@ func TestOutfileIsRefusedBeforeTheNodeIsContacted(t *testing.T) {
 // A peer that is not the node's uid is refused before a request is sent.
 func TestLaunchRefusesAPeerThatIsNotTheNode(t *testing.T) {
 	n := newNode(t, goodResult(stamped(t, nil)))
-	o := opts(n, filepath.Join(t.TempDir(), "receipt.json"))
+	o := opts(n, filepath.Join(testhome.OwnedDir(t), "receipt.json"))
 	o.NodeUID = os.Getuid() + 1
 	var stdout bytes.Buffer
 	_, err := Launch(context.Background(), o, &stdout)
@@ -265,7 +266,7 @@ func TestLaunchRefusesAPeerThatIsNotTheNode(t *testing.T) {
 // unlink. A shared directory is refused before the node is asked.
 func TestOutfileInADirectoryOthersCanWriteIsRefused(t *testing.T) {
 	for _, mode := range []os.FileMode{0o770, 0o707, 0o777, 0o1777} {
-		dir := filepath.Join(t.TempDir(), "shared")
+		dir := filepath.Join(testhome.OwnedDir(t), "shared")
 		require.NoError(t, os.Mkdir(dir, 0o700))
 		require.NoError(t, os.Chmod(dir, mode))
 		n := newNode(t, goodResult(stamped(t, nil)))
@@ -280,7 +281,7 @@ func TestOutfileInADirectoryOthersCanWriteIsRefused(t *testing.T) {
 // A write that fails leaves the directory open, so the refusal's cleanup
 // still removes the partial file.
 func TestFailedCommitIsStillDiscarded(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "receipt.json")
+	path := filepath.Join(testhome.OwnedDir(t), "receipt.json")
 	o, err := claimOutfile(path)
 	require.NoError(t, err)
 	require.NoError(t, o.f.Close())
@@ -296,7 +297,7 @@ func TestFailedCommitIsStillDiscarded(t *testing.T) {
 // after the file is closed (a failed write closes it), and leaves a file that
 // replaced ours alone.
 func TestDiscardRemovesOnlyTheClaimedInode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "receipt.json")
+	path := filepath.Join(testhome.OwnedDir(t), "receipt.json")
 	o, err := claimOutfile(path)
 	require.NoError(t, err)
 	require.NoError(t, o.f.Close())
@@ -362,7 +363,7 @@ func TestLaunchRefusesAnyReceiptButThisOne(t *testing.T) {
 		"no node key": bad(goodResult(env), func(r *nodeevidence.LaunchResult) { r.NodeKeySPKIDERB64 = "" }),
 	} {
 		n := newNode(t, res)
-		out := filepath.Join(t.TempDir(), "receipt.json")
+		out := filepath.Join(testhome.OwnedDir(t), "receipt.json")
 		var stdout bytes.Buffer
 		_, err := Launch(context.Background(), opts(n, out), &stdout)
 		require.Error(t, err, name)

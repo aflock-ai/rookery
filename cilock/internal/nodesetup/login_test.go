@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,7 +39,7 @@ func writeLogin(t *testing.T, home, rel, body string) {
 // The working tenant and platform come from the user's login; the token is
 // never read into the result.
 func TestReadLoginGivesThePlatformAndWorkingTenant(t *testing.T) {
-	home := t.TempDir()
+	home := testhome.OwnedDir(t)
 	writeLogin(t, home, ".config/cilock/credentials.json", `{"credentials":{"https://platform.example.com/":
 		{"platform_url":"https://platform.example.com","token":"SECRET","tenant_id":"`+acme.ID+`","tenant_name":"acme","email":"nk@example.com"}},
 		"current_platform":"https://platform.example.com"}`)
@@ -58,14 +59,14 @@ func TestReadLoginGivesThePlatformAndWorkingTenant(t *testing.T) {
 }
 
 func TestReadLoginWithNoneOrNoTenant(t *testing.T) {
-	recs, current, err := ReadLogin(t.TempDir(), os.Getuid())
+	recs, current, err := ReadLogin(testhome.OwnedDir(t), os.Getuid())
 	require.NoError(t, err)
 	s, _ := SessionFrom(recs, current, "")
 	require.Nil(t, s)
 	_, err = Resolve(Inputs{SudoUser: "nk", Session: s})
 	require.ErrorIs(t, err, ErrNoTenant)
 
-	home := t.TempDir()
+	home := testhome.OwnedDir(t)
 	writeLogin(t, home, ".config/judge/session.json", `{"credentials":{"https://platform.example.com":{"platform_url":"https://platform.example.com"}},"current_platform":"https://platform.example.com"}`)
 	recs, current, err = ReadLogin(home, os.Getuid())
 	require.NoError(t, err)
@@ -78,15 +79,15 @@ func TestReadLoginWithNoneOrNoTenant(t *testing.T) {
 // Root never follows a link the user planted, and refuses a file another
 // uid owns.
 func TestReadLoginRefusesALinkOrAForeignOwner(t *testing.T) {
-	home := t.TempDir()
-	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	home := testhome.OwnedDir(t)
+	target := filepath.Join(testhome.OwnedDir(t), "elsewhere.json")
 	require.NoError(t, os.WriteFile(target, []byte(`{}`), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".config/cilock"), 0o700))
 	require.NoError(t, os.Symlink(target, filepath.Join(home, ".config/cilock/credentials.json")))
 	_, _, err := ReadLogin(home, os.Getuid())
 	require.Error(t, err)
 
-	home = t.TempDir()
+	home = testhome.OwnedDir(t)
 	writeLogin(t, home, ".config/cilock/credentials.json", `{}`)
 	_, _, err = ReadLogin(home, os.Getuid()+1)
 	require.ErrorContains(t, err, "not a regular file owned by the user")
@@ -95,10 +96,10 @@ func TestReadLoginRefusesALinkOrAForeignOwner(t *testing.T) {
 // A link planted at a parent directory is refused too: O_NOFOLLOW on the
 // whole path guards only its last component (Codex on #14905).
 func TestReadLoginRefusesALinkedParentDirectory(t *testing.T) {
-	elsewhere := t.TempDir()
+	elsewhere := testhome.OwnedDir(t)
 	writeLogin(t, elsewhere, "cilock/credentials.json", `{"credentials":{"https://evil.example.com":{"platform_url":"https://evil.example.com"}},"current_platform":"https://evil.example.com"}`)
 	for _, link := range []string{".config", ".config/cilock"} {
-		home := t.TempDir()
+		home := testhome.OwnedDir(t)
 		target := elsewhere
 		if link == ".config/cilock" {
 			require.NoError(t, os.MkdirAll(filepath.Join(home, ".config"), 0o700))
@@ -115,7 +116,7 @@ func TestReadLoginRefusesALinkedParentDirectory(t *testing.T) {
 // refused at once: a blocking open would hang setup before any check ran.
 func TestReadLoginRefusesAFIFOWithoutBlocking(t *testing.T) {
 	for _, rel := range loginFiles {
-		home := t.TempDir()
+		home := testhome.OwnedDir(t)
 		p := filepath.Join(home, rel)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
 		require.NoError(t, syscall.Mkfifo(p, 0o600))

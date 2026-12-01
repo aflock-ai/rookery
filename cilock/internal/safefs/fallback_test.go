@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -99,7 +100,7 @@ func TestENOSYSOpenExecutableRefusesEveryMagicLink(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = held.Close() })
 	fdName := strconv.Itoa(int(held.Fd()))
-	hidden := filepath.Join(t.TempDir(), "to-proc-fd")
+	hidden := filepath.Join(testhome.OwnedDir(t), "to-proc-fd")
 	require.NoError(t, os.Symlink("/proc/self/fd/"+fdName, hidden))
 
 	failOpenat2(t, unix.ENOSYS)
@@ -121,7 +122,7 @@ func TestENOSYSOpenExecutableRefusesEveryMagicLink(t *testing.T) {
 // (an npm bin), an absolute one, and a chain. A loop and a trailing slash
 // on a file are refused.
 func TestENOSYSOpenExecutableResolvesOrdinarySymlinks(t *testing.T) {
-	root := t.TempDir()
+	root := testhome.OwnedDir(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "lib/pkg"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "bin"), 0o755))
 	exe := filepath.Join(root, "lib/pkg/agent")
@@ -154,7 +155,7 @@ func TestENOSYSOpenExecutableResolvesOrdinarySymlinks(t *testing.T) {
 // symlink's target carries them. Paths are concatenated, never
 // filepath.Join'ed, which would clean these components away.
 func TestENOSYSOpenExecutableMatchesOpenat2OnRawPaths(t *testing.T) {
-	root := t.TempDir()
+	root := testhome.OwnedDir(t)
 	require.NoError(t, os.MkdirAll(root+"/lib/pkg", 0o755))
 	require.NoError(t, os.MkdirAll(root+"/bin", 0o755))
 	require.NoError(t, os.WriteFile(root+"/lib/pkg/agent", []byte("#!/bin/sh\n"), 0o755))
@@ -215,7 +216,7 @@ func pathFD(t *testing.T, dir string) int {
 // slash-bearing name, a mount crossing, and a flag set the fallback cannot
 // keep.
 func TestENOSYSOpenBeneathRefusesWhatItsFlagsRefuse(t *testing.T) {
-	base := t.TempDir()
+	base := testhome.OwnedDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(base, "sub"), 0o700))
 	require.NoError(t, os.Symlink("sub", filepath.Join(base, "link")))
 	require.NoError(t, os.Symlink("/nonexistent/safefs", filepath.Join(base, "dangling")))

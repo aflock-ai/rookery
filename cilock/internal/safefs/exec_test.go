@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -64,7 +65,7 @@ func TestExecReportsItsExe(t *testing.T) {
 func TestExecRunsTheOpenedInode(t *testing.T) {
 	self, err := os.ReadFile(os.Args[0])
 	require.NoError(t, err)
-	p := filepath.Join(t.TempDir(), "safefs.test")
+	p := filepath.Join(testhome.OwnedDir(t), "safefs.test")
 	require.NoError(t, os.WriteFile(p, self, 0o755))
 	cmd := exec.Command(os.Args[0], "-test.run=^TestExecHelper$", "-test.count=1") // #nosec G204 -- this test binary
 	cmd.Env = append(os.Environ(), "SAFEFS_EXEC_HELPER="+p)
@@ -107,7 +108,7 @@ func openOwned(t *testing.T, p string) error {
 }
 
 func TestCheckOwnedWalksTheRealChain(t *testing.T) {
-	base := t.TempDir()
+	base := testhome.OwnedDir(t)
 	mk := func(rel string, mode os.FileMode) string {
 		d := filepath.Join(base, rel)
 		require.NoError(t, os.Mkdir(d, 0o700))

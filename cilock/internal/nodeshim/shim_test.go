@@ -30,6 +30,7 @@ import (
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/safefs"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,7 +47,7 @@ type execCall struct {
 // one when verdict is nil. Exec returns execErr.
 func harness(t *testing.T, execErr error, spec, verdict any, beforeVerdict ...func()) (Shim, *nodectl.Hello, *execCall, chan error) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testhome.OwnedDir(t)
 	shimEnd, nodeEnd := net.Pipe()
 	hello, call := &nodectl.Hello{}, &execCall{}
 	done := make(chan error, 1)
@@ -194,7 +195,7 @@ func TestShimUndoesTheLaunchWhenExecFails(t *testing.T) {
 
 func TestShimRefusesASpecItWouldHaveToInterpret(t *testing.T) {
 	agent, _ := agentFile(t)
-	script := filepath.Join(t.TempDir(), "script")
+	script := filepath.Join(testhome.OwnedDir(t), "script")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho hi\n"), 0o700))
 	for name, spec := range map[string]any{
 		"relative":       nodectl.Spec{Type: nodectl.TypeSpec, LaunchID: lid, Argv: []string{"agent"}},

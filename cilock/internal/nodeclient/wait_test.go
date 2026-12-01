@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,7 +43,7 @@ func TestWaitPrintsTheFrozenEndLineAndTheAgentsStatus(t *testing.T) {
 	for _, status := range []int{0, 3, 137} {
 		env := stamped(t, nil)
 		n := newNode(t, goodResult(env), ended(launchID, status))
-		o := opts(n, filepath.Join(t.TempDir(), "receipt.json"))
+		o := opts(n, filepath.Join(testhome.OwnedDir(t), "receipt.json"))
 		o.Wait = true
 		var stdout bytes.Buffer
 		_, err := Launch(context.Background(), o, &stdout)
@@ -95,7 +96,7 @@ func TestWaitRefusesAnEndItCannotTrust(t *testing.T) {
 
 // A node that closes without answering, or a dead socket, is a refusal too.
 func TestLaunchRefusesWhenTheNodeDoesNotAnswer(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "receipt.json")
+	out := filepath.Join(testhome.OwnedDir(t), "receipt.json")
 	n := newNode(t)
 	_, err := Launch(context.Background(), opts(n, out), &bytes.Buffer{})
 	require.Error(t, err)
