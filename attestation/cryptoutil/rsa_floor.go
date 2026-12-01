@@ -16,6 +16,7 @@ package cryptoutil
 
 import (
 	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"sync"
 	"time"
@@ -62,6 +63,39 @@ func ObserveRSAVerify(pub *rsa.PublicKey, scheme string) {
 		log.WarnEvery(rsaFloorWarnInterval, fmt.Sprintf(
 			"rsa verification below floor (observe only, #24608): modulus_bits=%d floor_bits=%d scheme=%s",
 			k.Bits, MinRSABits, k.Scheme))
+	}
+}
+
+// ObserveRSAChains counts the RSA certificate signatures crypto/x509 checked to
+// build chains, which a Certificate.Verify returns. Each link child->issuer
+// whose issuer key is RSA counts once, by the issuer's modulus and the child's
+// signature scheme, however many returned chains share it. The root's own
+// self-signature is never checked by crypto/x509, so it is not counted. Pass
+// only chains a successful Verify returned.
+func ObserveRSAChains(chains [][]*x509.Certificate) {
+	// Keyed by content: the roots and intermediates pools may hold separate
+	// parses of one certificate, and the link is still one signature.
+	seen := map[[2]string]bool{}
+	for _, chain := range chains {
+		for i := 0; i+1 < len(chain); i++ {
+			link := [2]string{string(chain[i].Raw), string(chain[i+1].Raw)}
+			if seen[link] {
+				continue
+			}
+			seen[link] = true
+			if pub, ok := chain[i+1].PublicKey.(*rsa.PublicKey); ok {
+				ObserveRSAVerify(pub, certSignatureScheme(chain[i].SignatureAlgorithm))
+			}
+		}
+	}
+}
+
+func certSignatureScheme(alg x509.SignatureAlgorithm) string {
+	switch alg {
+	case x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
+		return SchemeRSAPSS
+	default:
+		return SchemeRSAPKCS1v15
 	}
 }
 

@@ -126,7 +126,7 @@ def x509Verify (p : Path) (t : Time) : Bool :=
     usage (`checkSigningLeaf`), then Go's chain check (`verifyChain`). The
     whole verifier adds the CT check: `x509VerifyCT`. -/
 -- cite: attestation/cryptoutil/x509.go:65-79 sha256:d9d3f0fd484ca053
--- cite: attestation/cryptoutil/x509.go:101-113 sha256:905682691cbbbae8
+-- cite: attestation/cryptoutil/x509.go:107-119 sha256:905682691cbbbae8
 -- cite: attestation/cryptoutil/x509_keyusage.go:27-54 sha256:8c93d0ffdb62bcf4
 def x509VerifyReq (p : Path) (t : Time) : Bool :=
   x509Verify p t && p.leaf.kuDigSig
@@ -154,7 +154,7 @@ def Ct.ok (c : Ct) : Bool :=
 /-- `X509Verifier.Verify` as built now: the path checks, then CT. (The code
     runs CT only after the chain verified; a conjunction has the same
     verdict.) The signature itself is a separate, ideal check. -/
--- cite: attestation/cryptoutil/x509.go:81-99 sha256:2cb9726f265ed3f0
+-- cite: attestation/cryptoutil/x509.go:81-104 sha256:221979fb5a055d3a
 def x509VerifyCT (p : Path) (t : Time) (c : Ct) : Bool :=
   x509VerifyReq p t && c.ok
 

@@ -108,7 +108,7 @@ def ins (k : Key) (acc : List Key) : List Key := if k ∈ acc then acc else acc 
 -- cite: attestation/dsse/verify.go:307-325 sha256:9403f9d04d5b74d2
 -- cite: attestation/dsse/verify.go:343-349 sha256:600eebabb9690009
 -- cite: attestation/dsse/verify.go:401-410 sha256:b15fcde6aaa288b5
--- cite: attestation/cryptoutil/x509.go:65-113 sha256:4b32c08e843dc66d
+-- cite: attestation/cryptoutil/x509.go:65-119 sha256:a57f94c941ae04f2
 def certPasses (o : Opts) (m : Bytes) (s : EnvSig) : Option Key :=
   match s.cert with
   | none => none

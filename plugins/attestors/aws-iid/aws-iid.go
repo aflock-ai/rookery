@@ -273,6 +273,7 @@ func (a *Attestor) Verify() error {
 		log.Debugf("(attestation/aws-iid) failed to verify signature: %v", err)
 		return err
 	}
+	cryptoutil.ObserveRSAVerify(pubKey, cryptoutil.SchemeRSAPKCS1v15) // RSA floor, observe only (#24608)
 
 	return nil
 }

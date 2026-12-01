@@ -17,8 +17,11 @@ package aws_iid
 import (
 	"context"
 	"crypto"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -225,6 +228,50 @@ func TestAttestor_Attest(t *testing.T) {
 				require.Contains(t, err.Error(), test.errText)
 			}
 		})
+	}
+}
+
+// TestAttestor_Attest_ObservesRSA (#24608, observe only): the instance
+// identity document is signed by AWS's regional RSA key and verified with
+// crypto/rsa directly, so the attestor reports it to the floor counter; a
+// signature that fails verification counts nothing.
+func TestAttestor_Attest_ObservesRSA(t *testing.T) {
+	blk, _ := pem.Decode([]byte(testCert))
+	require.NotNil(t, blk)
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	require.NoError(t, err)
+	pub, ok := cert.PublicKey.(*rsa.PublicKey)
+	require.True(t, ok)
+	kind := cryptoutil.RSAVerifyKind{Bits: pub.N.BitLen(), Scheme: cryptoutil.SchemeRSAPKCS1v15}
+
+	for _, tc := range []struct {
+		sig     string
+		wantErr string
+		counted int64
+	}{
+		{sig, "", 1},
+		{badsig, "crypto/rsa: verification error", 0},
+	} {
+		server := initTestServer(t, []testresp{
+			{"/latest/dynamic/instance-identity/document", iid},
+			{"/latest/dynamic/instance-identity/signature", tc.sig},
+			{"/latest/api/token", "testtoken"},
+		})
+		cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithEC2IMDSEndpoint(server.URL+"/latest"))
+		require.NoError(t, err)
+		a := New(WithAWSRegionCert(testCert))
+		a.cfg, a.cfgSet = cfg, true
+		ctx, err := attestation.NewContext("test", []attestation.Attestor{a})
+		require.NoError(t, err)
+		before := cryptoutil.RSAVerifications()[kind]
+		err = a.Attest(ctx)
+		server.Close()
+		if tc.wantErr == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.wantErr)
+		}
+		require.Equal(t, before+tc.counted, cryptoutil.RSAVerifications()[kind], "wantErr=%q", tc.wantErr)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -124,9 +125,9 @@ func (p *ctTestPKI) precertTBS(t *testing.T) []byte {
 }
 
 // signSCT produces a TLS-serialized v1 SCT over a precert entry, per RFC 6962 §3.2.
-func signSCT(t *testing.T, logKey *ecdsa.PrivateKey, issuer *x509.Certificate, tbs []byte, ts time.Time) []byte {
+func signSCT(t *testing.T, logKey crypto.Signer, issuer *x509.Certificate, tbs []byte, ts time.Time) []byte {
 	t.Helper()
-	spki, err := x509.MarshalPKIXPublicKey(&logKey.PublicKey)
+	spki, err := x509.MarshalPKIXPublicKey(logKey.Public())
 	require.NoError(t, err)
 	logID := sha256.Sum256(spki)
 	millis := uint64(ts.UnixMilli()) //nolint:gosec // test timestamps are positive
@@ -142,8 +143,12 @@ func signSCT(t *testing.T, logKey *ecdsa.PrivateKey, issuer *x509.Certificate, t
 	signed.Write(tbs)
 	signed.Write([]byte{0, 0}) // no extensions
 	digest := sha256.Sum256(signed.Bytes())
-	sig, err := ecdsa.SignASN1(rand.Reader, logKey, digest[:])
+	sig, err := logKey.Sign(rand.Reader, digest[:], crypto.SHA256) // ECDSA: ASN.1; RSA: PKCS#1 v1.5
 	require.NoError(t, err)
+	sigAlg := byte(3) // ecdsa
+	if _, ok := logKey.Public().(*rsa.PublicKey); ok {
+		sigAlg = 1 // rsa
+	}
 
 	var sct bytes.Buffer
 	sct.WriteByte(0)
@@ -151,7 +156,7 @@ func signSCT(t *testing.T, logKey *ecdsa.PrivateKey, issuer *x509.Certificate, t
 	_ = binary.Write(&sct, binary.BigEndian, millis)
 	sct.Write([]byte{0, 0})
 	sct.WriteByte(4) // sha256
-	sct.WriteByte(3) // ecdsa
+	sct.WriteByte(sigAlg)
 	_ = binary.Write(&sct, binary.BigEndian, uint16(len(sig)))
 	sct.Write(sig)
 	return sct.Bytes()

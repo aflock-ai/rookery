@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"io"
@@ -493,8 +494,23 @@ func (v TSPVerifier) Verify(ctx context.Context, tsrData, signedData io.Reader) 
 	if err := p7.VerifyWithOpts(verifyOpts); err != nil {
 		return time.Time{}, err
 	}
+	observeTSARSA(p7.GetOnlySigner(), verifyOpts)
 
 	return genTime, nil
+}
+
+// observeTSARSA counts the RSA signatures a verified token carried (#24608,
+// observe only): the CMS signer signature, which the pkcs7 library verifies as
+// PKCS#1 v1.5 (it has no RSASSA-PSS), and the chain's certificate signatures.
+// pkcs7 does not return the chain it built, so it is rebuilt with the same
+// options; that build cannot fail where pkcs7's just held.
+func observeTSARSA(signer *x509.Certificate, opts x509.VerifyOptions) {
+	if pub, ok := signer.PublicKey.(*rsa.PublicKey); ok {
+		cryptoutil.ObserveRSAVerify(pub, cryptoutil.SchemeRSAPKCS1v15)
+	}
+	if chains, err := signer.Verify(opts); err == nil {
+		cryptoutil.ObserveRSAChains(chains)
+	}
 }
 
 // timestampingIsSoleEKU reports whether id-kp-timeStamping is the certificate's

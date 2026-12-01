@@ -95,7 +95,13 @@ func (v *X509Verifier) Verify(body io.Reader, sig []byte) error {
 		return err
 	}
 
-	return v.verifier.Verify(body, sig)
+	if err := v.verifier.Verify(body, sig); err != nil {
+		return err
+	}
+	// The chain's certificate signatures were checked by crypto/x509, not by
+	// RSAVerifier; count the RSA ones once the whole verification held (#24608).
+	ObserveRSAChains(chains)
+	return nil
 }
 
 func (v *X509Verifier) verifyChain() ([][]*x509.Certificate, error) {
