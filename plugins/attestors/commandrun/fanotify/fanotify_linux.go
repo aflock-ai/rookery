@@ -3326,24 +3326,32 @@ var harvestHash = hashFD
 // (the zero fileID where the filesystem gives none), even when it could not
 // hash it, and says whether the name led to nothing at all.
 func hashRegularFileID(path string) (digest [32]byte, id fileID, res rehashResult) {
+	digest, id, _, res = hashRegularFileAfter(path)
+	return digest, id, res
+}
+
+// hashRegularFileAfter is hashRegularFileID that also returns the file's state
+// taken after the hash, so a write that put the bytes back during the re-read
+// still shows in its mtime (#24600).
+func hashRegularFileAfter(path string) (digest [32]byte, id fileID, after unix.Stat_t, res rehashResult) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return digest, id, rehashGone
+		return digest, id, after, rehashGone
 	}
 	if err != nil {
-		return digest, id, rehashFailed
+		return digest, id, after, rehashFailed
 	}
 	defer func() { _ = unix.Close(fd) }()
 	id, _ = fdFileID(int32(fd))
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return digest, id, rehashFailed
+		return digest, id, after, rehashFailed
 	}
 	digest, _, err = harvestHash(fd)
-	if err != nil {
-		return digest, id, rehashFailed
+	if err != nil || unix.Fstat(fd, &after) != nil {
+		return digest, id, after, rehashFailed
 	}
-	return digest, id, rehashed
+	return digest, id, after, rehashed
 }
 
 // RunStarted bounds the permission-wait clock to the build's run from now,

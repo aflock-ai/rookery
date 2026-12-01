@@ -28,15 +28,36 @@ import (
 // file at harvest, once per path (the verifier caches), unmeasured: D-8's
 // budget applies, and the write watch (design 2.4) would make it free.
 
-// hashSnap is what identifies the file a digest was taken from.
+// The bytes at harvest cannot show a write that put the hashed bytes back (A
+// to B to A, #24600): the build may have read B. The write moves the file's
+// modification time, so the harvest also compares the mtime the hash saw, and
+// a held file written after its hash is not credited, whatever it holds
+// (whyWritten). That is fail closed against a write the handler never sees
+// (truncate by path, an unmarked mount) and costs a false gap for a utimes(2)
+// of an input. It cannot see a store through a writable MAP_SHARED mapping
+// into an already dirty page, which moves no timestamp, or a writer that sets
+// the mtime back: those stay for the write watch (design 2.4, RD-0003).
+
+// hashSnap is what identifies the file a digest was taken from, and its
+// modification time at the hash.
 type hashSnap struct {
-	set bool
-	ino uint64
+	set       bool
+	ino       uint64
+	mtimeSec  int64
+	mtimeNsec int64
 }
 
-// snapOf is the identity of the file st describes.
+// snapOf is the identity and mtime of the file st describes.
 func snapOf(st *syscall.Stat_t) hashSnap {
-	return hashSnap{set: true, ino: uint64(st.Ino)} //nolint:unconvert,gosec // Stat_t field widths differ across GOARCH
+	return hashSnap{set: true, ino: uint64(st.Ino), //nolint:unconvert,gosec // Stat_t field widths differ across GOARCH
+		mtimeSec: int64(st.Mtim.Sec), mtimeNsec: int64(st.Mtim.Nsec)} //nolint:unconvert // Timespec field widths differ across GOARCH
+}
+
+// writtenSince reports whether a file whose mtime is now sec.nsec was modified
+// after snap. The harvest asks it of its stat and of the state after its
+// re-read, so a write between the two is not missed.
+func (snap hashSnap) writtenSince(sec, nsec int64) bool {
+	return sec != snap.mtimeSec || nsec != snap.mtimeNsec
 }
 
 // boundHeld is a bound open's digest's file: the path it was read under, the
@@ -59,7 +80,8 @@ type verifier struct {
 	// changed: the file no longer holds the bytes hashed.
 	// unverified: the check could not decide (not a regular file, unreadable).
 	// removed: the file was gone, or another file, so it could not be re-checked.
-	changed, unverified, removed map[string]bool
+	// written: the file holds the bytes hashed, but was written after the hash (#24600).
+	changed, unverified, removed, written map[string]bool
 	// boundWhy: the same for each bound open, by its FanSeq. Two opens of one
 	// name can fail differently (an older open of a replaced file, a newer one
 	// of the replacement), so a reason is kept per open, not per path.
@@ -74,6 +96,7 @@ const (
 	whyChanged    = "changed"
 	whyUnverified = "unverified"
 	whyRemoved    = "removed"
+	whyWritten    = "written"
 )
 
 type statNow struct {
@@ -84,12 +107,14 @@ type statNow struct {
 type hashNow struct {
 	digest [32]byte
 	id     fileID
+	after  unix.Timespec // the file's mtime after the re-read
 	res    rehashResult
 }
 
 func newVerifier(live bool) *verifier {
 	return &verifier{live: live, stat: map[string]statNow{}, hash: map[string]hashNow{},
-		changed: map[string]bool{}, unverified: map[string]bool{}, removed: map[string]bool{}, boundWhy: map[uint32]string{}}
+		changed: map[string]bool{}, unverified: map[string]bool{}, removed: map[string]bool{}, written: map[string]bool{},
+		boundWhy: map[uint32]string{}}
 }
 
 func (v *verifier) statPath(path string) statNow {
@@ -108,7 +133,9 @@ func (v *verifier) rehash(path string) hashNow {
 		return h
 	}
 	var h hashNow
-	h.digest, h.id, h.res = hashRegularFileID(path)
+	var st unix.Stat_t
+	h.digest, h.id, st, h.res = hashRegularFileAfter(path)
+	h.after = st.Mtim
 	v.hash[path] = h
 	return h
 }
@@ -148,6 +175,8 @@ func (v *verifier) check(path string, id fileID, snap hashSnap, digest [32]byte,
 		why = whyUnverified
 	case holdRemoved:
 		why = whyRemoved
+	case holdWritten:
+		why = whyWritten
 	}
 	switch {
 	case why == "":
@@ -157,6 +186,8 @@ func (v *verifier) check(path string, id fileID, snap hashSnap, digest [32]byte,
 		v.changed[path] = true
 	case why == whyUnverified:
 		v.unverified[path] = true
+	case why == whyWritten:
+		v.written[path] = true
 	default:
 		v.removed[path] = true
 	}
@@ -170,6 +201,7 @@ const (
 	holdChanged
 	holdUnverified
 	holdRemoved
+	holdWritten
 )
 
 func (v *verifier) verdict(path string, id fileID, snap hashSnap, digest [32]byte) holdVerdict {
@@ -203,10 +235,13 @@ func (v *verifier) verdict(path string, id fileID, snap hashSnap, digest [32]byt
 		return holdUnverified
 	case id != (fileID{}) && h.id != (fileID{}) && h.id != id:
 		return holdRemoved // another file by the time it was read again
-	case h.digest == digest:
-		return holdOK
-	default:
+	case h.digest != digest:
 		return holdChanged
+	case snap.writtenSince(s.stx.Mtime.Sec, int64(s.stx.Mtime.Nsec)) ||
+		snap.writtenSince(int64(h.after.Sec), int64(h.after.Nsec)): //nolint:unconvert // Timespec field widths differ across GOARCH
+		return holdWritten
+	default:
+		return holdOK
 	}
 }
 
@@ -214,8 +249,8 @@ func (v *verifier) verdict(path string, id fileID, snap hashSnap, digest [32]byt
 // harvest replaces the last one's, so a file renamed away for one harvest and
 // restored for the next is not still called removed.
 type harvestVerdicts struct {
-	changed, unverified, removed map[string]bool
-	boundWhy                     map[uint32]string
+	changed, unverified, removed, written map[string]bool
+	boundWhy                              map[uint32]string
 }
 
 // ChangedAfterHash is the paths whose digest by path the last harvest dropped
@@ -241,6 +276,15 @@ func (h *Handler) RemovedBeforeHarvest() map[string]bool {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	return copySet(h.verdicts.removed)
+}
+
+// WrittenAfterHash is the paths whose digest by path was dropped because the
+// file was written after the hash (its modification time moved), though it
+// held the hashed bytes again at harvest (#24600).
+func (h *Handler) WrittenAfterHash() map[string]bool {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	return copySet(h.verdicts.written)
 }
 
 // BoundVerdicts is, for each bound open (an open record's FanSeq) whose digest
@@ -270,6 +314,7 @@ func (h *Handler) newVerifierFor(live bool) *verifier { return newVerifier(live)
 func (h *Handler) noteVerdicts(v *verifier) {
 	v.mu.Lock()
 	hv := harvestVerdicts{changed: copySet(v.changed), unverified: copySet(v.unverified), removed: copySet(v.removed),
+		written:  copySet(v.written),
 		boundWhy: make(map[uint32]string, len(v.boundWhy))}
 	for k, w := range v.boundWhy {
 		hv.boundWhy[k] = w

@@ -154,17 +154,14 @@ func TestARacyFileIsHashedAgainNotTrustedOnItsTimestamps(t *testing.T) {
 
 // What changes the file's state and not its bytes keeps the digest: a chmod
 // or a hard link moves ctime, and the harvest hashes again and finds the same
-// bytes.
+// bytes. A write that puts the same bytes back, or a touch, moves the mtime and
+// is not kept (#24600, TestAFileChangedAndRestoredAfterTheHashIsNotCredited).
 func TestAFileWhoseBytesAreUnchangedKeepsItsDigest(t *testing.T) {
 	want := sha256.Sum256(holdsA)
 	for name, change := range map[string]func(t *testing.T, p string){
 		"chmod":     func(t *testing.T, p string) { must(t, os.Chmod(p, 0o640)) },
 		"hard link": func(t *testing.T, p string) { must(t, os.Link(p, p+".ln")) },
-		"touch":     func(t *testing.T, p string) { must(t, os.Chtimes(p, time.Now(), time.Now())) },
 		"nothing":   func(t *testing.T, p string) {},
-		"rewritten with the same bytes": func(t *testing.T, p string) {
-			must(t, os.WriteFile(p, holdsA, 0o600))
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, ws := holdsHandler(t)

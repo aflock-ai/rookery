@@ -77,6 +77,10 @@ func TestAnUnpromotedFanotifyOpenSaysWhyTheMergeDeclinedIt(t *testing.T) {
 		{"unverified, the only digest dropped", map[string][32]byte{},
 			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, unverified: map[string]bool{out: true}},
 			2, "fanotify dropped its digest of the path: the file it hashed could not be checked at harvest, being removed, replaced or unreadable (#18315)"},
+		// #24600: written after the hash, the hashed bytes back by harvest (A to B to A)
+		{"written, the only digest dropped", map[string][32]byte{},
+			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, written: map[string]bool{out: true}},
+			2, reasonDigestWritten},
 		{"compile's own read-back", map[string][32]byte{out: built},
 			&fanotifyOrder{readers: map[string]map[int]bool{out: {2: true}}, closed: map[string]uint64{out: 5},
 				opens: map[string]map[int][]fanotify.Open{out: {1: {{Seq: 2}}}}},
@@ -114,6 +118,17 @@ func TestAnUnpromotedFanotifyOpenSaysWhyTheMergeDeclinedIt(t *testing.T) {
 			if r := procs[i].UnhashedOpens[0].Reason; !strings.Contains(r, want) {
 				t.Errorf("pid %d reason %q, want it to carry %q", procs[i].ProcessID, r, want)
 			}
+		}
+	}
+
+	// A bound open whose file was written after the hash names that (#24600).
+	{
+		w := ProcessInfo{ProcessID: 8, UnhashedOpens: []UnhashedOpen{{Path: out, Reason: holds}}}
+		w.noteOpenOrder(out, openOrder{read: true, fanSeq: 4})
+		procs := []ProcessInfo{w}
+		mergeFanotifyDigests(procs, map[string][32]byte{}, &fanotifyOrder{boundWhy: map[uint32]string{4: "written"}})
+		if r := procs[0].UnhashedOpens[0].Reason; !strings.Contains(r, "merge declined: "+reasonDigestWritten) {
+			t.Errorf("bound written reason %q, want %q", r, reasonDigestWritten)
 		}
 	}
 

@@ -464,6 +464,7 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.order.changed = recordedKeys(s.h.ChangedAfterHash())
 	s.order.unverified = recordedKeys(s.h.UnverifiedAtHarvest())
 	s.order.removed = recordedKeys(s.h.RemovedBeforeHarvest())
+	s.order.written = recordedKeys(s.h.WrittenAfterHash())
 	s.order.boundWhy = s.h.BoundVerdicts()
 	if files := s.h.DigestFiles(); len(files) > 0 {
 		s.order.digestFiles = make(map[string]fileID, len(files))
@@ -583,7 +584,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		}
 		fanDigests = kept
 	}
-	if len(fanDigests) == 0 && (order == nil || len(order.removed)+len(order.changed)+len(order.unverified)+len(order.boundWhy) == 0) {
+	if len(fanDigests) == 0 && (order == nil || len(order.removed)+len(order.changed)+len(order.unverified)+len(order.written)+len(order.boundWhy) == 0) {
 		return 0, nil, nil
 	}
 	// Pre-convert to cryptoutil.DigestSet once per path.
@@ -644,6 +645,8 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 			return reasonDigestRemoved
 		case order != nil && order.unverified[path]:
 			return reasonDigestUnverified
+		case order != nil && order.written[path]:
+			return reasonDigestWritten
 		case dsCache[path] == nil:
 			return "fanotify kept no digest of the path"
 		case writeOpenClaimed[path]:
@@ -802,6 +805,10 @@ type fanotifyOrder struct {
 	// file was gone or another file (fanotify.Handler.RemovedBeforeHarvest);
 	// the merge takes them out of the digests it credits.
 	removed map[string]bool
+	// written: paths whose digest the handler dropped because the file was
+	// written after the hash, though it held the hashed bytes again at
+	// harvest (fanotify.Handler.WrittenAfterHash, #24600).
+	written map[string]bool
 	// boundWhy: why a bound open's digest was not credited, by FanSeq
 	// (fanotify.Handler.BoundVerdicts).
 	boundWhy map[uint32]string
@@ -1054,6 +1061,7 @@ func (rec *ProcessInfo) recordsOpenOf(path string) bool {
 const (
 	reasonDigestChanged    = "fanotify dropped its digest of the path: the file no longer held the bytes it hashed (#18315)"
 	reasonDigestUnverified = "fanotify dropped its digest of the path: the file it hashed could not be checked at harvest, being removed, replaced or unreadable (#18315)"
+	reasonDigestWritten    = "fanotify dropped its digest of the path: the file was written after it hashed it, so a read may have seen other bytes, though it held the hashed bytes again at harvest (#24600)"
 	reasonDigestRemoved    = "removed-before-harvest: fanotify's digest of the path could not be re-checked, the file being gone or replaced, and a write the handler cannot see may have come before the read (#18315)"
 )
 
@@ -1069,7 +1077,7 @@ func boundReason(p *ProcessInfo, path string, order *fanotifyOrder) string {
 		}
 	}
 	var out []string
-	for _, w := range []string{"removed", "changed", "unverified"} {
+	for _, w := range []string{"removed", "changed", "written", "unverified"} {
 		if !seen[w] {
 			continue
 		}
@@ -1078,6 +1086,8 @@ func boundReason(p *ProcessInfo, path string, order *fanotifyOrder) string {
 			out = append(out, reasonDigestRemoved)
 		case "changed":
 			out = append(out, reasonDigestChanged)
+		case "written":
+			out = append(out, reasonDigestWritten)
 		default:
 			out = append(out, reasonDigestUnverified)
 		}
