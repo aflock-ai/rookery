@@ -42,7 +42,6 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"CILOCK_DEV_BPF_SKIP_PROGRAMS":     refused("removes programs from the load"),
 	"CILOCK_DEV_KNAME_LOOP":            refused("selects an eBPF program variant"),
 	"CILOCK_DEV_EBPF_NO_FD_CAPTURE":    refused("development switch on the eBPF consumer"),
-	"CILOCK_DEV_DISABLE_SURVIVOR_WALK": refused("development switch on the trace"),
 	"CILOCK_DIAGNOSE":                  refused("loads every eBPF program alone, outside the tracer's plan"),
 	"CILOCK_OPEN_CAPTURE":              refused("selects which open-capture programs load"),
 	"CILOCK_EBPF_EVENTS_RINGBUF_BYTES": refused("sizes a kernel ring buffer"),
@@ -55,7 +54,6 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"COMMANDRUN_TEST_TRACING_HOST": refused("test switch that permits host-wide tracing marks"),
 	// ptrace and accounting.
 	"CILOCK_PTRACE_STATS":         refused("writes a file at a path the caller names"),
-	"CILOCK_PTRACE_ASYNC_HASH":    refused("tuning of the ptrace tracer"),
 	"CILOCK_PTRACE_IOURING":       refused("tuning of the ptrace tracer"),
 	"CILOCK_PTRACE_OPENAT2":       refused("tuning of the ptrace tracer"),
 	"CILOCK_PTRACE_SECCOMP":       refused("installs a seccomp filter in the traced command"),

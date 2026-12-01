@@ -512,7 +512,9 @@ func splitCaptureModeSuffix(s string) (mode, backend string) {
 // one says so once (design CLI-10: nothing disappears silently). An entry, and
 // its `cilock help environment` row, goes once a GA release has carried it.
 var retiredSwitches = []struct{ name, now string }{
+	{"CILOCK_DEV_DISABLE_SURVIVOR_WALK", "the walk for product files that outlive the traced command always runs"},
 	{"CILOCK_FANO_IGNORE_ONCE", "fanotify hashes a file the build cannot rewrite once, and again after it is modified"},
+	{"CILOCK_PTRACE_ASYNC_HASH", "the ptrace tracer hashes off its own thread, with the process held"},
 	{"CILOCK_SETTLE_PROBE", "the settle window is measured on each filesystem, and is the full 50 ms where it cannot be"},
 }
 

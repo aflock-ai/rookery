@@ -168,6 +168,7 @@ func TestFileCapEnvDoesNotRefuseRetiredNames(t *testing.T) {
 	for _, n := range []string{
 		"CILOCK_BPF_OBJECT_PATH", "CILOCK_BPF_REBUILD", "CILOCK_BPF_SKIP_PROGRAMS", "CILOCK_BPF_DIAGNOSE", "CILOCK_EBPF_DEBUG",
 		"CILOCK_SETTLE_PROBE", "CILOCK_FANO_IGNORE_ONCE",
+		"CILOCK_PTRACE_ASYNC_HASH", "CILOCK_DEV_DISABLE_SURVIVOR_WALK",
 	} {
 		if err := FileCapEnvError(func(k string) (string, bool) { return "/tmp/evil.bpf.o", k == n }); err != nil {
 			t.Errorf("%s: FileCapEnvError = %v, want nil: nothing reads it", n, err)

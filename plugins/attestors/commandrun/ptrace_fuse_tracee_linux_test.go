@@ -45,6 +45,9 @@ const (
 	// fuseTracerPIDEnv names the tracer's process to the server, which then
 	// never answers it (fuseServe).
 	fuseTracerPIDEnv = "COMMANDRUN_FUSE_TRACER_PID"
+	// fuseInlineHashEnv makes the re-executed tracer hash inline
+	// (hashInlineForTest), the path a hash takes past parkMaxInflight.
+	fuseInlineHashEnv = "COMMANDRUN_FUSE_INLINE_HASH"
 	// fuseUntracedEnv runs the scenario without the tracer: the control that
 	// shows the FUSE server and the reader finish on their own.
 	fuseUntracedEnv = "COMMANDRUN_FUSE_UNTRACED"
@@ -56,6 +59,7 @@ func TestPtraceHashOfAFileATraceeServesNeverDeadlocks(t *testing.T) {
 		return
 	}
 	if dir := os.Getenv(fuseTracerEnv); dir != "" {
+		hashInlineForTest = os.Getenv(fuseInlineHashEnv) != ""
 		forceEBPFUnavailable(t)
 		t.Setenv(EnvVarTraceMode, "")
 		t.Setenv(EnvVarFanotify, "off")
@@ -132,17 +136,21 @@ func TestPtraceHashOfAFileATraceeServesNeverDeadlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every way the tracer can come to hash on its stop-serving thread: the
-	// default, and the async-hash kill switch, which hashes inline.
-	for _, mode := range []string{"untraced", "", "off"} {
-		t.Run("async_hash="+mode, func(t *testing.T) {
+	// Every way the tracer can come to hash on its stop-serving thread:
+	// parked, the default, and inline, as a hash past parkMaxInflight runs.
+	for _, mode := range []string{"untraced", "parked", "inline"} {
+		t.Run("hash="+mode, func(t *testing.T) {
 			dir := t.TempDir()
 			mnt := filepath.Join(dir, "mnt")
 			if err := os.Mkdir(mnt, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			tracer := exec.Command(self, "-test.run=^TestPtraceHashOfAFileATraceeServesNeverDeadlocks$", "-test.count=1", "-test.v") //nolint:gosec // re-exec of this test binary
-			tracer.Env = append(os.Environ(), fuseTracerEnv+"="+dir, EnvVarPtraceAsyncHash+"="+mode)
+			inline := ""                                                                                                             // set for every child, so an inherited value never picks the path
+			if mode == "inline" {
+				inline = "1"
+			}
+			tracer.Env = append(os.Environ(), fuseTracerEnv+"="+dir, fuseInlineHashEnv+"="+inline)
 			if mode == "untraced" {
 				tracer.Env = append(tracer.Env, fuseUntracedEnv+"=1")
 			}

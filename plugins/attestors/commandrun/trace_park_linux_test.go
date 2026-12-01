@@ -204,23 +204,27 @@ func TestParkedHashEvidenceMatchesInlineHashing(t *testing.T) {
 		"./no-such-program 2>/dev/null; true",
 	}, "; ")
 
-	run := func(mode string) ([]string, int64) {
-		t.Setenv(EnvVarPtraceAsyncHash, mode)
+	run := func(inline bool) ([]string, int64) {
+		hashInlineForTest = inline
+		defer func() { hashInlineForTest = false }()
 		before := parkedHashJobs.Load()
 		rc, err := runAutoTraced(t, dir, []string{sh, "-c", script})
 		if err != nil {
-			t.Fatalf("traced run (async hash %q): %v", mode, err)
+			t.Fatalf("traced run (inline hash %v): %v", inline, err)
 		}
 		return normalizedEvidence(rc), parkedHashJobs.Load() - before
 	}
-	inline, nInline := run("off")
-	parked, nParked := run("")
+	inline, nInline := run(true)
+	// The retired kill switch is set for the parked run: nothing reads it,
+	// so the run parks all the same.
+	t.Setenv("CILOCK_PTRACE_ASYNC_HASH", "off")
+	parked, nParked := run(false)
 
 	if nInline != 0 {
-		t.Errorf("CILOCK_PTRACE_ASYNC_HASH=off parked %d hashes; it must hash inline", nInline)
+		t.Errorf("the inline control parked %d hashes; it must hash inline", nInline)
 	}
 	if nParked == 0 {
-		t.Error("the default run parked no hash: the test is not exercising the parked path")
+		t.Error("a run with CILOCK_PTRACE_ASYNC_HASH=off parked no hash: the retired switch is still read, or the test is not exercising the parked path")
 	}
 	if len(inline) != len(parked) {
 		t.Fatalf("process count differs: inline %d, parked %d", len(inline), len(parked))

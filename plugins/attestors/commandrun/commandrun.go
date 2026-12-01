@@ -4200,8 +4200,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// GapProductsUnproven), and a policy that wants only products the trace
 	// saw written can refuse them. Digest comes from the write-tap when it
 	// was captured; otherwise nil and the product attestor hashes the
-	// surviving file. CILOCK_DEV_DISABLE_SURVIVOR_WALK skips the walk
-	// (dev/experiments only).
+	// surviving file.
 	//
 	// A file the walk finds may still be one the kernel saw written, under a
 	// name no event used: written as out/d1/f and then its directory renamed
@@ -4212,7 +4211,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// bytes hashed through the descriptor that was checked
 	// (trace-write-identity), and unguarded against an outside writer like
 	// any product proven by identity. Everything else is unproven as before.
-	if base != "" && !rc.traceStartTime.IsZero() && os.Getenv("CILOCK_DEV_DISABLE_SURVIVOR_WALK") == "" {
+	if base != "" && !rc.traceStartTime.IsZero() {
 		_ = filepath.Walk(base, func(raw string, info os.FileInfo, walkErr error) error {
 			path := recordedPath(raw) // the walk reads raw names; out is keyed by recorded ones
 			if walkErr != nil {

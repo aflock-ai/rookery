@@ -17,9 +17,7 @@
 package commandrun
 
 import (
-	"os"
 	"runtime/debug"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -50,9 +48,12 @@ import (
 // SA_RESTART), so while any tracee is parked the tracer polls wait4 with
 // WNOHANG and a short sleep instead of blocking.
 
-// EnvVarPtraceAsyncHash set to "off" keeps the ptrace tracer hashing opened
-// files and exec'd images on the tracer thread. The kill switch for parking.
-const EnvVarPtraceAsyncHash = "CILOCK_PTRACE_ASYNC_HASH"
+// hashInlineForTest keeps the ptrace tracer hashing opened files and exec'd
+// images on the tracer thread, the path a hash also takes past
+// parkMaxInflight. Only a test sets it, to compare the two paths' evidence;
+// every real run parks (CILOCK_PTRACE_ASYNC_HASH=off, which once chose this,
+// is read by nothing).
+var hashInlineForTest bool
 
 // parkPoll is how long an idle tracer with parked tracees sleeps between
 // looks at the kernel's wait queue; it bounds how long a finished hash waits
@@ -131,13 +132,9 @@ type parker struct {
 	peekFn   func(pid int) (int, unix.WaitStatus, error)
 }
 
-func parkEnabled() bool {
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv(EnvVarPtraceAsyncHash)), "off")
-}
-
 // initPark enables parking for the event loop that is about to start.
 func (p *ptraceContext) initPark() {
-	if !parkEnabled() {
+	if hashInlineForTest {
 		return
 	}
 	// PR_SET_TIMERSLACK applies to the calling thread: the tracer's.
