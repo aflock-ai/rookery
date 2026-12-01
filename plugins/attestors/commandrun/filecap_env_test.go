@@ -32,6 +32,7 @@ import (
 // name is a parameter, with every name their callers pass.
 var indirectEnvReads = map[string][]string{
 	"resizeRingbufFromEnv": {"CILOCK_EBPF_EVENTS_RINGBUF_BYTES"},
+	"compileSwitchedOff":   {"CILOCK_BPF_COMPILE", "CILOCK_DEV_BPF_REBUILD"},
 }
 
 // TestFileCapEnvClassifiesEveryRead parses the module's non-test source (the

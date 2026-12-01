@@ -716,12 +716,13 @@ func Open() (*Consumer, error) {
 
 	// Rebuild-on-CO-RE-failure: try the embedded .bpf.o first; if it
 	// poisons (kernel BTF mismatch), rebuild from the embedded source
-	// against /sys/kernel/btf/vmlinux. Auto-on unless explicitly off
-	// via CILOCK_DEV_BPF_REBUILD=off. Requires clang + bpftool + libbpf
+	// against /sys/kernel/btf/vmlinux. Auto-on unless switched off with
+	// CILOCK_BPF_COMPILE=off (EnvVarBPFCompile). Requires clang + bpftool + libbpf
 	// headers on the runner — cilock-action's shim installs them.
 	// Never under file capabilities (RebuildAllowed): it runs clang from the
 	// caller's PATH and loads what comes out.
-	tryRebuild := RebuildAllowed() && os.Getenv("CILOCK_DEV_BPF_REBUILD") != "off" && os.Getenv("CILOCK_DEV_BPF_OBJECT_PATH") == ""
+	compileOff, _ := CompileSwitchedOff()
+	tryRebuild := RebuildAllowed() && !compileOff && os.Getenv("CILOCK_DEV_BPF_OBJECT_PATH") == ""
 
 	// Programs that depend on kernel features which may not exist /
 	// not be allowlisted on every kernel. We attempt-attach them

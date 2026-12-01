@@ -49,6 +49,9 @@ func rebuildBPFAgainstHostKernel() ([]byte, error) {
 	if !RebuildAllowed() {
 		return nil, errors.New("the rebuild is off under file capabilities: it would load what the caller's PATH compiles")
 	}
+	if off, by := CompileSwitchedOff(); off {
+		return nil, fmt.Errorf("the rebuild is off (%s): nothing on PATH is run to compile the eBPF object", by)
+	}
 	clang, err := exec.LookPath("clang")
 	if err != nil {
 		return nil, fmt.Errorf("clang not on PATH: %w (install: apt install -y clang)", err)

@@ -38,7 +38,7 @@ type FileCapEnvRule struct {
 var FileCapEnv = map[string]FileCapEnvRule{
 	// What eBPF loads, and how.
 	"CILOCK_DEV_BPF_OBJECT_PATH":       refused("loads an eBPF object from a path the caller names"),
-	"CILOCK_DEV_BPF_REBUILD":           refused("selects the rebuild of the eBPF object, which runs clang from PATH"),
+	"CILOCK_DEV_BPF_REBUILD":           refused("the deprecated name of CILOCK_BPF_COMPILE"),
 	"CILOCK_DEV_BPF_SKIP_PROGRAMS":     refused("removes programs from the load"),
 	"CILOCK_DEV_KNAME_LOOP":            refused("selects an eBPF program variant"),
 	"CILOCK_DEV_EBPF_NO_FD_CAPTURE":    refused("development switch on the eBPF consumer"),
@@ -66,6 +66,7 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"CILOCK_FANOTIFY":                  {Values: []string{"", "auto", "1", "on", "0", "off"}, Why: "whether fanotify is used or required"},
 	"CILOCK_COMMAND_RUN_SKELETON_NEXT": {Values: []string{"", "0", "1"}, Why: "which of two fixed command-run skeleton shapes is signed"},
 	"CILOCK_FSVERITY":                  {Values: []string{"", "auto", "1", "on", "0", "off"}, Why: "whether products are fs-verity sealed"},
+	"CILOCK_BPF_COMPILE":               {Values: []string{"", "on", "off"}, Why: "whether a failed eBPF load may compile the object from PATH; file capabilities never do, whatever it says"},
 	// Not knobs.
 	"SUDO_UID":                {Why: "read only when cilock is root, which file capabilities are not"},
 	"SUDO_GID":                {Why: "read only when cilock is root, which file capabilities are not"},

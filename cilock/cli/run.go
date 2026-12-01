@@ -516,6 +516,23 @@ var retiredSwitches = []struct{ name, now string }{
 	{"CILOCK_SETTLE_PROBE", "the settle window is measured on each filesystem, and is the full 50 ms where it cannot be"},
 }
 
+// renamedSwitches are environment names cilock still reads under an old
+// spelling, each with the name to set instead. A run that sets the old one says
+// so once (design CLI-10); the old name is read for one minor release, then its
+// entry moves to retiredSwitches.
+var renamedSwitches = []struct{ old, now string }{
+	{"CILOCK_DEV_BPF_REBUILD", "CILOCK_BPF_COMPILE"},
+}
+
+// warnRenamedSwitches names each old spelling the environment still sets.
+func warnRenamedSwitches() {
+	for _, s := range renamedSwitches {
+		if _, set := os.LookupEnv(s.old); set {
+			log.Warnf("%s is deprecated: set %s instead. The old name is read for one more minor release.", s.old, s.now)
+		}
+	}
+}
+
 // warnRetiredSwitches names each retired switch the environment still sets,
 // an empty value included: empty was not "off" for either, and the name is
 // what has to leave the caller's configuration.
@@ -784,6 +801,7 @@ Exit-code policy (finding #221):
 			// --diagnose into the single CILOCK_DIAGNOSE env var that
 			// downstream subpackages read.
 			warnRetiredSwitches()
+			warnRenamedSwitches()
 			if o.Diagnose {
 				_ = os.Setenv("CILOCK_DIAGNOSE", "1")
 			}

@@ -229,3 +229,45 @@ func TestRetiredSwitchesWarnAndAreListed(t *testing.T) {
 		require.NoError(t, os.Unsetenv(s.name))
 	}
 }
+
+// TestRenamedSwitchWarnsAndNamesItsReplacement: a run that sets
+// CILOCK_DEV_BPF_REBUILD warns once and names CILOCK_BPF_COMPILE; a run that
+// sets only the new name says nothing; and help lists both, the old one as
+// deprecated.
+func TestRenamedSwitchWarnsAndNamesItsReplacement(t *testing.T) {
+	const oldName, newName = "CILOCK_DEV_BPF_REBUILD", "CILOCK_BPF_COMPILE"
+	deprecations := func(t *testing.T) []string {
+		isolateAgentConfig(t)
+		logs := useCaptureLogger(t)
+		dir := t.TempDir()
+		cmd := RunCmd()
+		cmd.SetArgs([]string{"--offline", "--step", "build", "-k", generateTestKey(t, dir), "-d", dir, "--validate-only", "--", "true"})
+		_, _, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
+		require.NoError(t, err)
+		var got []string
+		for _, w := range logs.snapshot() {
+			if strings.Contains(w, oldName) {
+				got = append(got, w)
+			}
+		}
+		return got
+	}
+	for _, n := range []string{oldName, newName} {
+		t.Setenv(n, "")
+		require.NoError(t, os.Unsetenv(n))
+	}
+	require.Empty(t, deprecations(t))
+	require.NoError(t, os.Setenv(newName, "off"))
+	require.Empty(t, deprecations(t), "the supported name is not warned about")
+	require.NoError(t, os.Unsetenv(newName))
+	require.NoError(t, os.Setenv(oldName, "off"))
+	require.Equal(t, []string{oldName + " is deprecated: set " + newName + " instead. The old name is read for one more minor release."}, deprecations(t))
+
+	purpose := map[string]string{}
+	for _, v := range envRegistry {
+		purpose[v.Name] = v.Purpose
+	}
+	require.True(t, strings.HasPrefix(purpose[oldName], "Deprecated: "), purpose[oldName])
+	require.True(t, strings.HasPrefix(purpose[newName], "Hardening (Linux): "), purpose[newName])
+	require.NotContains(t, retiredEnv, newName, "the supported name must not be one that was retired")
+}
