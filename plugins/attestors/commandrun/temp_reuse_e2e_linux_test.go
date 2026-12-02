@@ -25,8 +25,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"golang.org/x/sys/unix"
@@ -166,6 +168,85 @@ type errSkipRewrite struct{ why string }
 
 func (e errSkipRewrite) Error() string { return e.why }
 
+// traceBesideTest runs trace on its own goroutine, for a test that acts while
+// the build is paused on a FIFO, and delivers its result. A trace that ends
+// without one (runUnderEBPFRun fails the test with t.Fatal, which ends the
+// goroutine it is called on) delivers nil instead of nothing, and opens both
+// ends of each of fifos first: the test may be in, or not yet at, an open of
+// one that only the build would have completed. Those descriptors stay open
+// for the rest of the process, so an open the test makes later completes too.
+func traceBesideTest(trace func() *CommandRun, fifos ...string) <-chan *CommandRun {
+	done := make(chan *CommandRun, 1)
+	go func() {
+		defer close(done)
+		returned := false
+		defer func() {
+			if returned {
+				return
+			}
+			for _, f := range fifos {
+				// O_RDWR on a FIFO never waits for a partner (fifo(7)).
+				if fd, err := unix.Open(f, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
+					_, _ = unix.Write(fd, []byte("\n"))
+				}
+			}
+		}()
+		rc := trace()
+		returned = true
+		done <- rc
+	}()
+	return done
+}
+
+// A trace that fails off the test goroutine ends that goroutine without a
+// result (t.Fatal is runtime.Goexit). The test must then come back at once
+// with nil, wherever it was in the FIFO handshake, and not wait for a build
+// that will never answer: on ubuntu2204 one stuck trace, which fails by
+// itself after ebpfTraceBound, held the package to its 15-minute timeout and
+// took every other result with it (#24765).
+func TestTraceBesideTestReleasesTheTestWhenTheTraceGivesNoResult(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ready, resume := filepath.Join(dir, "ready"), filepath.Join(dir, "resume")
+	for _, f := range []string{ready, resume} {
+		if err := unix.Mkfifo(f, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := traceBesideTest(func() *CommandRun {
+		runtime.Goexit() // what t.Fatal does to the goroutine it is called on
+		return &CommandRun{}
+	}, ready, resume)
+
+	got := make(chan *CommandRun, 1)
+	go func() {
+		// The handshake of the test below, with no build at the other end.
+		if r, err := os.Open(ready); err == nil { //nolint:gosec // the test's own FIFO
+			_, _ = r.Read(make([]byte, 1))
+			_ = r.Close()
+		}
+		_ = os.WriteFile(resume, []byte("\n"), 0)
+		got <- <-done
+	}()
+	select {
+	case rc := <-got:
+		if rc != nil {
+			t.Fatalf("a trace that gave no result delivered %+v", rc)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the test is still waiting for a trace that ended without a result")
+	}
+}
+
+// A trace that returns delivers its result.
+func TestTraceBesideTestDeliversTheTracesResult(t *testing.T) {
+	t.Parallel()
+	want := &CommandRun{}
+	if got := <-traceBesideTest(func() *CommandRun { return want }); got != want {
+		t.Fatalf("got %p, want the trace's own result %p", got, want)
+	}
+}
+
 // The attacker the generation must not let through. The build writes its
 // temporary and, before it reads it back, a process outside the trace (this
 // test) rewrites it: in place, or by unlinking it and creating its own file
@@ -230,8 +311,9 @@ echo > %[2]s
 read _ < %[3]s
 cat %[1]s > /dev/null
 `, tmp, ready, resume)
-			done := make(chan *CommandRun, 1)
-			go func() { done <- runUnderEBPFRun(t, []string{"/bin/sh", "-c", script}) }()
+			done := traceBesideTest(func() *CommandRun {
+				return runUnderEBPFRun(t, []string{"/bin/sh", "-c", script})
+			}, ready, resume)
 
 			r, err := os.Open(ready) // blocks until the build has written tmp
 			if err != nil {
@@ -248,7 +330,9 @@ cat %[1]s > /dev/null
 					// returns rather than skips: the kernel matrix counts every
 					// skip as a finding. Let the build finish so the trace ends.
 					_ = os.WriteFile(resume, []byte("\n"), 0)
-					<-done
+					if <-done == nil {
+						t.Fatal("the trace ended without a result; its own failure is logged above")
+					}
 					t.Logf("not staged: %s", skip.why)
 					return
 				}
@@ -258,6 +342,9 @@ cat %[1]s > /dev/null
 				t.Fatal(err)
 			}
 			rc := <-done
+			if rc == nil {
+				t.Fatal("the trace ended without a result; its own failure is logged above")
+			}
 			if rc.ExitCode != 0 {
 				t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
 			}
