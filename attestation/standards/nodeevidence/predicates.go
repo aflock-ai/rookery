@@ -177,6 +177,19 @@ const (
 	EKTrustAWSEC2Verified    = "aws-ec2-ekpub-verified"
 )
 
+// ek.key_type values: the EK's TCG default template (EK Credential Profile
+// 2.6, B.3.3 L-1, B.3.4 L-2, B.4.4.3 H-3), the three the platform admits.
+// The platform derives it from the EK it wrapped the credential to; the node
+// never states it (docs/design/planned/node-ek-key-type-policy.md).
+const (
+	EKKeyRSA2048     = "rsa-2048"
+	EKKeyECCNistP256 = "ecc-nist-p256"
+	EKKeyECCNistP384 = "ecc-nist-p384"
+)
+
+// EKKeyTypes is every ek.key_type value, in template order.
+var EKKeyTypes = []string{EKKeyRSA2048, EKKeyECCNistP256, EKKeyECCNistP384}
+
 // Endorsement says why the EK is trusted. Comparand and ApprovedBy are set
 // for both approved values (EKTrustTenantAllowlist, EKTrustAWSEC2Verified).
 type Endorsement struct {
@@ -188,6 +201,10 @@ type Endorsement struct {
 	// (node-approval-ceremony.md section 3). Optional until the ceremony
 	// ships; when present B3 verifies it through Policy.VerifyApproval.
 	ApprovalGitoid string `json:"approval_gitoid,omitempty" jsonschema:"pattern=^gitoid:blob:sha256:[0-9a-f]{64}$"`
+	// KeyType is the EK's TCG template (EKKeyTypes). Optional: a
+	// registration minted before it records none, which satisfies only a
+	// policy that requires no key type (Policy.AcceptedEKKeyTypes).
+	KeyType string `json:"key_type,omitempty" jsonschema:"enum=rsa-2048,enum=ecc-nist-p256,enum=ecc-nist-p384"`
 }
 
 type Approval struct {

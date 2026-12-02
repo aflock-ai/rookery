@@ -217,6 +217,22 @@ func checkEKTrust(f *failures, reg NodeRegistration, p Policy) {
 		f.add(CheckTPMAttested, "EK trust %q needs comparand aws-ec2-api, not %q", reg.EK.Trust, reg.EK.Comparand)
 	}
 	checkApprovalGitoid(f, p, ApprovalRef{reg.EK.ApprovalGitoid, "ek", reg.EK.SPKISHA256, reg.Node.TenantID})
+	checkEKKeyType(f, reg.EK.KeyType, p.AcceptedEKKeyTypes)
+}
+
+// checkEKKeyType: a recorded key type is one of the TCG templates the
+// platform admits, under any policy; a policy that lists types requires a
+// recorded one in the list, and an unrecorded type is never a match.
+func checkEKKeyType(f *failures, keyType string, accepted []string) {
+	switch {
+	case keyType != "" && !slices.Contains(EKKeyTypes, keyType):
+		f.add(CheckTPMAttested, "EK key type %q is not a TCG EK template the platform admits (%v)", keyType, EKKeyTypes)
+	case accepted == nil:
+	case keyType == "":
+		f.add(CheckTPMAttested, "the registration records no EK key type, and this verifier requires one of %v", accepted)
+	case !slices.Contains(accepted, keyType):
+		f.add(CheckTPMAttested, "EK key type %q is not accepted by this verifier (accepted: %v)", keyType, accepted)
+	}
 }
 
 var approvalGitoidRe = regexp.MustCompile(`^gitoid:blob:sha256:[0-9a-f]{64}$`)

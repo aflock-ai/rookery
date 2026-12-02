@@ -125,8 +125,14 @@ type RegistrationFacts struct {
 // rule for (dropinRules) is refused even when listed, because an admitted key
 // whose value nobody checks admits any value.
 type Policy struct {
-	PublishedTemplates []string  `json:"published_templates"`
-	AcceptedEKTrust    []string  `json:"accepted_ek_trust"`
+	PublishedTemplates []string `json:"published_templates"`
+	AcceptedEKTrust    []string `json:"accepted_ek_trust"`
+	// AcceptedEKKeyTypes are the ek.key_type values B3 credits. Nil requires
+	// none, so a verifier that never set it judges as before the member
+	// existed; a list (empty included) requires a recorded type in it, so
+	// {ecc-nist-p256, ecc-nist-p384} requires an ECC EK. No omitempty, as
+	// for AcceptedAppleEnvironments: [] must not round-trip to nil.
+	AcceptedEKKeyTypes []string  `json:"accepted_ek_key_types"`
 	AllowedDropinKeys  []string  `json:"allowed_dropin_keys"`
 	Now                time.Time `json:"now"`
 	// PublishedPlistTemplates and PublishedSeatbeltProfiles are the darwin
