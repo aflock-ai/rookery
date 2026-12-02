@@ -35,9 +35,9 @@ import (
 // A TPM with no EK certificate (swtpm unprovisioned, many fTPMs) is not an
 // error: the request goes without one and the page says so.
 func TestReadEKCertAbsentIsNil(t *testing.T) {
-	cert, err := ReadEKCert(openTestTPM(t))
+	cert, err := readEKCert(openTestTPM(t), specCertIndex[rsaEK])
 	if err != nil || cert != nil {
-		t.Fatalf("ReadEKCert on a TPM with no certificate = %x, %v; want nil, nil", cert, err)
+		t.Fatalf("readEKCert on a TPM with no certificate = %x, %v; want nil, nil", cert, err)
 	}
 }
 
@@ -50,12 +50,12 @@ func TestReadEKCertReadsAPaddedCertificateInChunks(t *testing.T) {
 		t.Fatalf("test certificate is %d bytes; it must span more than one %d-byte read", len(der), nvChunk)
 	}
 	provision(t, tpm, append(append([]byte{}, der...), make([]byte, 64)...))
-	got, err := ReadEKCert(tpm)
+	got, err := readEKCert(tpm, specCertIndex[rsaEK])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, der) {
-		t.Fatalf("ReadEKCert returned %d bytes, want the %d-byte certificate", len(got), len(der))
+		t.Fatalf("readEKCert returned %d bytes, want the %d-byte certificate", len(got), len(der))
 	}
 }
 
@@ -110,7 +110,7 @@ func (s *smallNVBufferTPM) Send(cmd []byte) ([]byte, error) {
 	return s.TPM.Send(cmd)
 }
 
-// ReadEKCert itself reads in the TPM's own buffer size (#15373): through a
+// readEKCert itself reads in the TPM's own buffer size (#15373): through a
 // TPM that reports 512 and refuses larger reads, a certificate spanning
 // several chunks still reads whole, and no read asked for more than 512.
 func TestReadEKCertReadsInTheTPMsBufferSize(t *testing.T) {
@@ -118,12 +118,12 @@ func TestReadEKCertReadsInTheTPMsBufferSize(t *testing.T) {
 	der := selfSignedDER(t)
 	provision(t, sim, append(append([]byte{}, der...), make([]byte, 64)...))
 	small := &smallNVBufferTPM{TPM: sim, limit: 512}
-	got, err := ReadEKCert(small)
+	got, err := readEKCert(small, specCertIndex[rsaEK])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, der) {
-		t.Fatalf("ReadEKCert returned %d bytes, want the %d-byte certificate", len(got), len(der))
+		t.Fatalf("readEKCert returned %d bytes, want the %d-byte certificate", len(got), len(der))
 	}
 	if len(small.reads) < 2 {
 		t.Fatalf("NV reads %v: the certificate should span more than one 512-byte read", small.reads)
@@ -147,17 +147,17 @@ func TestReadEKCertNeedsNoOwnerPassword(t *testing.T) {
 	}).Execute(tpm); err != nil {
 		t.Fatalf("set an owner password: %v", err)
 	}
-	got, err := ReadEKCert(tpm)
+	got, err := readEKCert(tpm, specCertIndex[rsaEK])
 	if err != nil || !bytes.Equal(got, der) {
-		t.Fatalf("ReadEKCert with an owner password = %d bytes, %v; want the certificate", len(got), err)
+		t.Fatalf("readEKCert with an owner password = %d bytes, %v; want the certificate", len(got), err)
 	}
 }
 
 func TestReadEKCertRefusesAnIndexThatIsNotDER(t *testing.T) {
 	tpm := openTestTPM(t)
 	provision(t, tpm, bytes.Repeat([]byte{0xff}, 32))
-	if _, err := ReadEKCert(tpm); err == nil {
-		t.Fatal("ReadEKCert accepted an index that holds no DER certificate")
+	if _, err := readEKCert(tpm, specCertIndex[rsaEK]); err == nil {
+		t.Fatal("readEKCert accepted an index that holds no DER certificate")
 	}
 }
 
@@ -188,23 +188,29 @@ func selfSignedDER(t *testing.T) []byte {
 	return must(x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k))(t)
 }
 
-// provision defines the profile's index as a manufacturer would and writes data.
+// provision defines the profile's L-1 index as a manufacturer would and writes data.
 func provision(t *testing.T, tpm transport.TPM, data []byte) {
+	t.Helper()
+	provisionAt(t, tpm, specCertIndex[rsaEK], data)
+}
+
+// provisionAt defines index as a manufacturer would and writes data.
+func provisionAt(t *testing.T, tpm transport.TPM, index tpm2.TPMHandle, data []byte) {
 	t.Helper()
 	owner := tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)}
 	def := tpm2.NVDefineSpace{AuthHandle: owner, PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{
-		NVIndex: EKCertIndex, NameAlg: tpm2.TPMAlgSHA256,
+		NVIndex: index, NameAlg: tpm2.TPMAlgSHA256,
 		Attributes: tpm2.TPMANV{OwnerWrite: true, OwnerRead: true, AuthRead: true, NoDA: true, NT: tpm2.TPMNTOrdinary},
 		DataSize:   uint16(len(data)), // #nosec G115 -- test data under 2 KiB
 	})}
 	if _, err := def.Execute(tpm); err != nil {
 		t.Fatalf("define EK certificate index: %v", err)
 	}
-	pub := must(tpm2.NVReadPublic{NVIndex: EKCertIndex}.Execute(tpm))(t)
+	pub := must(tpm2.NVReadPublic{NVIndex: index}.Execute(tpm))(t)
 	for off := 0; off < len(data); off += nvChunk {
 		end := min(off+nvChunk, len(data))
 		_, err := tpm2.NVWrite{
-			AuthHandle: owner, NVIndex: tpm2.NamedHandle{Handle: EKCertIndex, Name: pub.NVName},
+			AuthHandle: owner, NVIndex: tpm2.NamedHandle{Handle: index, Name: pub.NVName},
 			Data: tpm2.TPM2BMaxNVBuffer{Buffer: data[off:end]}, Offset: uint16(off), // #nosec G115 -- under 2 KiB
 		}.Execute(tpm)
 		if err != nil {

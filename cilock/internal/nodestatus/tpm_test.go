@@ -35,13 +35,19 @@ import (
 type fakeTPM struct {
 	ek      string
 	ekErr   error
+	ekAsked *string
 	key     NodeKey
 	keyErr  error
 	signer  crypto.Signer
 	signErr error
 }
 
-func (f fakeTPM) EKSHA256() (string, error)                 { return f.ek, f.ekErr }
+func (f fakeTPM) EKSHA256(enrolled string) (string, string, error) {
+	if f.ekAsked != nil {
+		*f.ekAsked = enrolled
+	}
+	return "rsa-2048", f.ek, f.ekErr
+}
 func (f fakeTPM) ReadNodeKey(nodetpm.Blob) (NodeKey, error) { return f.key, f.keyErr }
 func (f fakeTPM) NodeSigner(nodetpm.Blob) (crypto.Signer, func(), error) {
 	return f.signer, func() {}, f.signErr
@@ -191,5 +197,48 @@ func TestTPMFactsEnrollThatDidNotFinish(t *testing.T) {
 	m := byID(t, TPMFacts("/dev/tpmrm0", goodTPM, nil, stateDir(t, &nodeenroll.State{})))
 	if m["registration"].State != StateIncomplete {
 		t.Errorf("registration is %s, want incomplete", m["registration"].State)
+	}
+}
+
+// The EK fact is read for the type the node enrolled with: a registration
+// from before the type was recorded is rsa-2048, and a node that has not
+// enrolled lets the TPM choose (#24800).
+func TestTPMFactsAsksForTheEnrolledEKType(t *testing.T) {
+	for _, c := range []struct {
+		st   *nodeenroll.State
+		want string
+	}{
+		{nil, ""},
+		{&nodeenroll.State{}, ""},
+		{&nodeenroll.State{RegistrationGitoid: "g"}, "rsa-2048"},
+		{&nodeenroll.State{RegistrationGitoid: "g", EKKeyType: "ecc-nist-p384"}, "ecc-nist-p384"},
+	} {
+		asked := "unasked"
+		tpm := goodTPM
+		tpm.ekAsked = &asked
+		m := byID(t, TPMFacts("/dev/tpmrm0", tpm, nil, stateDir(t, c.st)))
+		if asked != c.want {
+			t.Errorf("state %+v: the EK was asked for %q, want %q", c.st, asked, c.want)
+		}
+		if v, _ := evidence(m["ek"], KeyEKType); v != "rsa-2048" {
+			t.Errorf("the ek fact names key type %q, want the TPM's answer", v)
+		}
+	}
+}
+
+// An unreadable node.json leaves the EK unknown and the TPM unasked: the
+// TPM's own choice could be another EK than the one the node enrolled with,
+// and status must not print it as the fingerprint to compare.
+func TestTPMFactsUnreadableStateLeavesTheEKUnknown(t *testing.T) {
+	dir := stateDir(t, &nodeenroll.State{RegistrationGitoid: "g", EKKeyType: "ecc-nist-p384"})
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asked := "unasked"
+	tpm := goodTPM
+	tpm.ekAsked = &asked
+	m := byID(t, TPMFacts("/dev/tpmrm0", tpm, nil, dir))
+	if m["ek"].State != StateUnknown || asked != "unasked" {
+		t.Fatalf("ek is %s with the TPM asked for %q; want unknown and unasked", m["ek"].State, asked)
 	}
 }

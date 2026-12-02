@@ -54,8 +54,8 @@ func hostFacts(r nodestatus.Reader) []nodestatus.Fact {
 
 // nodeStatusOptions are the status command's flags.
 type nodeStatusOptions struct {
-	device, stateDir, platformURL string
-	offline, asJSON               bool // asJSON has no flag yet; --json joins with its own surface regeneration
+	device, stateDir, platformURL, ekType string
+	offline, asJSON                       bool // asJSON has no flag yet; --json joins with its own surface regeneration
 }
 
 // statusFacts is every fact status reads: the TPM ones, each of which is
@@ -90,20 +90,32 @@ func platformAsker(ctx context.Context, o nodeStatusOptions) func(nodestatus.TPM
 }
 
 func openDeviceTPM(device string) (nodestatus.TPM, func(), error) {
-	t, err := nodetpm.OpenDevice(device)
-	if err != nil {
-		return nil, nil, err
+	return openDeviceTPMWith("")(device)
+}
+
+// openDeviceTPMWith opens the device for status with --ek-type ekType.
+func openDeviceTPMWith(ekType string) func(string) (nodestatus.TPM, func(), error) {
+	return func(device string) (nodestatus.TPM, func(), error) {
+		t, err := nodetpm.OpenDevice(device)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nodestatus.DeviceTPM{T: t, EKType: ekType}, func() { _ = t.Close() }, nil
 	}
-	return nodestatus.DeviceTPM{T: t}, func() { _ = t.Close() }, nil
 }
 
 // awsCompare is printed after a readable EK: the approver's independent
-// source for the fingerprint on AWS NitroTPM.
+// source for the fingerprint on AWS NitroTPM, for an EK type EC2 reports.
 const awsCompare = `
 compare the EK from a machine with IAM access to this instance:
-  aws ec2 get-instance-tpm-ek-pub --instance-id <instance-id> --key-type rsa-2048 --key-format der \
+  aws ec2 get-instance-tpm-ek-pub --instance-id <instance-id> --key-type %s --key-format der \
     --query KeyValue --output text | base64 -d | sha256sum
 `
+
+// awsKeyType is EC2's GetInstanceTpmEkPub --key-type for an EK type, "" for
+// one EC2 does not report (P-256). A fact without a type is a node from
+// before the type was recorded: rsa-2048.
+var awsKeyType = map[string]string{"": "rsa-2048", nodeevidence.EKKeyRSA2048: "rsa-2048", nodeevidence.EKKeyECCNistP384: "ecc-sec-p384"}
 
 // pageCompare is printed after a readable EK off EC2, where no outside
 // source reports the EK: the approver compares it with the approval page.
@@ -131,8 +143,8 @@ func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON, ec2 bool) err
 	for _, f := range facts {
 		if f.ID == nodestatus.IDEK && f.State == nodestatus.StateRead {
 			compare := pageCompare
-			if ec2 {
-				compare = awsCompare
+			if kt := awsKeyType[factItem(f, nodestatus.KeyEKType)]; ec2 && kt != "" {
+				compare = fmt.Sprintf(awsCompare, kt)
 			}
 			_, err := fmt.Fprint(w, compare)
 			return err
@@ -142,6 +154,16 @@ func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON, ec2 bool) err
 }
 
 func runNodeStatus(ctx context.Context, w io.Writer, o nodeStatusOptions) error {
-	facts := statusFacts(nodestatus.Reader{Root: "/"}, o.device, o.stateDir, openDeviceTPM, platformAsker(ctx, o))
+	facts := statusFacts(nodestatus.Reader{Root: "/"}, o.device, o.stateDir, openDeviceTPMWith(o.ekType), platformAsker(ctx, o))
 	return writeNodeStatus(w, facts, o.asJSON, onEC2("/"))
+}
+
+// factItem is f's evidence item key, "" when it has none.
+func factItem(f nodestatus.Fact, key string) string {
+	for _, it := range f.Evidence {
+		if it.Key == key {
+			return it.Value
+		}
+	}
+	return ""
 }

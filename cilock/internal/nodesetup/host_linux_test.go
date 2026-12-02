@@ -383,3 +383,28 @@ func TestRunHostRecordsTheAgentHomeOnlyWhenItMadeIt(t *testing.T) {
 		require.Equal(t, []nodeinstall.CreatedWorkspace{{Path: "/srv/" + DefaultAgent, UID: f.users[DefaultAgent].Uid}}, rec.Workspaces)
 	}
 }
+
+// The node account enrolls with the EK type root read for approval: an
+// --ek-type is handed on, and without one enroll chooses from the same
+// TPM's certificates as root did (#24800).
+func TestRunHostHandsTheEKTypeToEnroll(t *testing.T) {
+	for _, kt := range []string{"", "ecc-nist-p384"} {
+		f := newHost(t)
+		d := defaults()
+		d.EKType = kt
+		_, err := runSetup(t, f, d)
+		require.NoError(t, err)
+		var enroll string
+		for _, c := range f.calls {
+			if strings.Contains(c, " node enroll ") {
+				enroll = c
+			}
+		}
+		require.NotEmpty(t, enroll, "no enroll ran")
+		if kt == "" {
+			require.NotContains(t, enroll, "--ek-type", "enroll was handed a type nobody chose")
+		} else {
+			require.True(t, strings.HasSuffix(enroll, " --ek-type "+kt), "enroll %q was not handed --ek-type %s", enroll, kt)
+		}
+	}
+}

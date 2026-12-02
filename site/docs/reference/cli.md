@@ -628,6 +628,19 @@ reuses the saved keys. The state directory must be owner-only (`0700`, file
 | `--platform-url <url>` | `https://platform.testifysec.com` | Platform to register with. |
 | `--tpm-device <path>` | `/dev/tpmrm0` | TPM device (the kernel resource manager). |
 | `--state-dir <dir>` | `/var/lib/cilockd/node` | Private directory for the key blobs and registration. |
+| `--ek-type <type>` | see below | `rsa-2048`, `ecc-nist-p256` or `ecc-nist-p384`: which endorsement key to present. |
+
+The EK type is the one the node enrolled with, recorded in `node.json`,
+whatever certificates the TPM holds; a flag naming another type is refused, because the EK a human approved must be
+the one the node presents. A node that has not enrolled uses the strongest
+type the TPM holds a manufacturer certificate for (P-384, then P-256, then
+RSA-2048), at the TCG EK Credential Profile's indexes `0x01c00016`,
+`0x01c0000a` and `0x01c00002`. A flag may pick another type only if the TPM
+holds its certificate. A TPM with no EK certificate at any of the profile's
+indexes, such as NitroTPM, uses
+RSA-2048 unless the flag names another type. A certificate whose key is not
+the EK is refused. `cilock node setup` and `cilock node status` take the same
+flag and choose the same way.
 
 ```bash
 sudo -u cilockd cilock node enroll --tenant <tenant-id>
@@ -640,7 +653,8 @@ AWS command that prints the same value for a NitroTPM instance, and, once
 enrolled, the node key fingerprint, the registration and the tenant. An
 approver compares the EK hash before approving. A state directory that group
 or other can read is an error, never shown as "not enrolled". Takes
-`--tpm-device` and `--state-dir` as above.
+`--tpm-device`, `--state-dir` and `--ek-type` as above, and names the EK's
+type beside its hash.
 
 ```bash
 cilock node status

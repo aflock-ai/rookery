@@ -24,6 +24,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2"
@@ -41,7 +42,7 @@ func swtpm(t *testing.T) transport.TPM {
 func TestDeviceTPMReadsTheLoadedKeyBack(t *testing.T) {
 	tpm := swtpm(t)
 	d := DeviceTPM{T: tpm}
-	ek, err := d.EKSHA256()
+	_, ek, err := d.EKSHA256("")
 	if err != nil || len(ek) != 64 {
 		t.Fatalf("ek %q: %v", ek, err)
 	}
@@ -83,4 +84,36 @@ func (f failLoad) Send(cmd []byte) ([]byte, error) {
 		return nil, errors.New("transport: connection reset by peer")
 	}
 	return f.TPM.Send(cmd)
+}
+
+// Status reads the EK enroll presents: the enrolled type wins, --ek-type
+// chooses on a node that has not enrolled, and a flag naming another type
+// than the enrolled one is refused rather than printing an EK nobody
+// approved (#24800).
+func TestDeviceTPMReadsTheEKOfTheChosenType(t *testing.T) {
+	tpm := swtpm(t)
+	const rsa, p384 = nodeevidence.EKKeyRSA2048, nodeevidence.EKKeyECCNistP384
+	sumOf := func(kt string) string {
+		ek, err := nodetpm.CreateEK(tpm, kt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nodetpm.Flush(tpm, ek)
+		sum, err := nodetpm.SPKISHA256(ek.Public)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	for _, c := range []struct{ flag, enrolled, want string }{
+		{"", "", rsa}, {p384, "", p384}, {"", p384, p384}, {p384, p384, p384}, {"", rsa, rsa},
+	} {
+		kt, sum, err := DeviceTPM{T: tpm, EKType: c.flag}.EKSHA256(c.enrolled)
+		if err != nil || kt != c.want || sum != sumOf(c.want) {
+			t.Errorf("flag %q enrolled %q: %s %s %v; want the %s EK", c.flag, c.enrolled, kt, sum, err, c.want)
+		}
+	}
+	if kt, _, err := (DeviceTPM{T: tpm, EKType: rsa}).EKSHA256(p384); err == nil {
+		t.Errorf("--ek-type rsa-2048 on a node enrolled with ecc-nist-p384 read the %s EK", kt)
+	}
 }

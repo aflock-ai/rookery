@@ -132,3 +132,21 @@ func TestStatusOffersTheAWSComparisonOnlyOnEC2(t *testing.T) {
 		t.Error("an unreadable sys_vendor reads as EC2")
 	}
 }
+
+// On EC2 the AWS comparison names the EK type status read, in EC2's own
+// spelling; a P-256 EK, which EC2 does not report, is compared with the
+// approval page instead (#24800).
+func TestStatusAWSComparisonNamesTheEKType(t *testing.T) {
+	for kt, want := range map[string]string{
+		"": "--key-type rsa-2048 ", "rsa-2048": "--key-type rsa-2048 ", "ecc-nist-p384": "--key-type ecc-sec-p384 ", "ecc-nist-p256": "approval page",
+	} {
+		f := nodestatus.Fact{ID: "ek", State: nodestatus.StateRead}
+		if kt != "" {
+			f.Evidence = []nodestatus.Item{{Key: nodestatus.KeyEKType, Value: kt}}
+		}
+		var out bytes.Buffer
+		if err := writeNodeStatus(&out, []nodestatus.Fact{f}, false, true); err != nil || !strings.Contains(out.String(), want) {
+			t.Errorf("ek type %q on EC2: want %q in\n%s (%v)", kt, want, out.String(), err)
+		}
+	}
+}

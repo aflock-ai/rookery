@@ -30,7 +30,9 @@ import (
 // and the node key's public area as the TPM reports it after loading the blob
 // (never as the blob says it is).
 type TPM interface {
-	EKSHA256() (string, error)
+	// EKSHA256 creates the EK of the type the node enrolled with (enrolled,
+	// "" when it has not) and names its type and SPKI digest.
+	EKSHA256(enrolled string) (keyType, sum string, err error)
 	ReadNodeKey(b nodetpm.Blob) (NodeKey, error)
 	// NodeSigner loads b and signs with it inside the TPM; close flushes it.
 	NodeSigner(b nodetpm.Blob) (signer crypto.Signer, close func(), err error)
@@ -52,6 +54,9 @@ const (
 	StateRecorded   = "recorded"
 	StateIncomplete = "incomplete"
 )
+
+// KeyEKType is the EK fact's key type item (a nodeevidence ek.key_type).
+const KeyEKType = "key_type"
 
 var errNoTPM = errors.New("the TPM could not be opened, so it was not asked")
 
@@ -86,10 +91,16 @@ func TPMFactsAsking(device string, tpm TPM, openErr error, stateDir string, ask 
 	default:
 		facts = append(facts, unknown(IDTPM, openErr, dev...))
 	}
-	facts = append(facts, ekFact(tpm))
-
 	stateFile := []Item{{"state", stateDir + "/node.json"}}
 	st, err := nodeenroll.LoadState(stateDir)
+	// The EK is the one the node enrolled with. An unreadable node.json
+	// leaves it unknown: the TPM's choice could be another EK than the one
+	// approved, and an approver would compare the wrong fingerprint.
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		facts = append(facts, unknown(IDEK, err, stateFile...))
+	} else {
+		facts = append(facts, ekFact(tpm, st.EKType()))
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist) || (err == nil && st == nil):
 		facts = append(facts, describe(IDNodeKey, StateAbsent, stateFile), describe(IDRegistration, StateAbsent, stateFile))
@@ -106,15 +117,15 @@ func TPMFactsAsking(device string, tpm TPM, openErr error, stateDir string, ask 
 	return facts
 }
 
-func ekFact(tpm TPM) Fact {
+func ekFact(tpm TPM, enrolled string) Fact {
 	if tpm == nil {
 		return unknown(IDEK, errNoTPM)
 	}
-	sum, err := tpm.EKSHA256()
+	kt, sum, err := tpm.EKSHA256(enrolled)
 	if err != nil {
 		return unknown(IDEK, err)
 	}
-	return describe(IDEK, StateRead, []Item{{keySHA256, sum}})
+	return describe(IDEK, StateRead, []Item{{keySHA256, sum}, {KeyEKType, kt}})
 }
 
 func nodeKeyFact(tpm TPM, st *nodeenroll.State, ev []Item) Fact {

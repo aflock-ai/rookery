@@ -18,6 +18,7 @@ package cli
 
 import (
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -27,7 +28,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeapprove"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
@@ -85,7 +85,7 @@ func nodeSetupCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			client := &nodeapprove.Client{BaseURL: d.Platform.Value}
-			return nodesetup.RunHost(nodesetup.Env{Ctx: ctx, Host: h, Out: cmd.OutOrStdout(), ReadEK: readEK, Approve: client.Wait, Activate: auth.ActivateEnrolledAgent, Verify: verifyNode}, d)
+			return nodesetup.RunHost(nodesetup.Env{Ctx: ctx, Host: h, Out: cmd.OutOrStdout(), ReadEK: readEK(h.Root, d.EKType), Approve: client.Wait, Activate: auth.ActivateEnrolledAgent, Verify: verifyNode}, d)
 		},
 	}
 	f := cmd.Flags()
@@ -93,6 +93,7 @@ func nodeSetupCmd() *cobra.Command {
 	f.StringVar(&in.Tenant, "tenant", "", "tenant id to look this TPM's approval up in (default: your cilock login's working tenant)")
 	f.StringVar(&in.Agent, "agent", "", "dedicated agent account, created if absent (default: "+nodesetup.DefaultAgent+")")
 	f.StringVar(&in.Workspace, "workspace", "", "the agent's workspace (default: /srv/<agent>)")
+	f.StringVar(&in.EKType, "ek-type", "", ekTypeUsage)
 	return cmd
 }
 
@@ -126,30 +127,33 @@ func configuredNode(root string) nodesetup.Configured {
 	return c
 }
 
-// readEK reads the EK as the platform will see it: the DER SPKI of the
-// default-template RSA EK and, when the TPM holds one, its certificate.
-func readEK() (nodesetup.EK, error) {
-	t, err := nodetpm.OpenDevice("/dev/tpmrm0")
-	if err != nil {
-		return nodesetup.EK{}, err
+// readEK reads the EK as the platform will see it, the one enroll will
+// present (nodeenroll.SelectEK): its DER SPKI, its
+// type and, when the TPM holds one, its certificate.
+func readEK(root, ekType string) func() (nodesetup.EK, error) {
+	return func() (nodesetup.EK, error) {
+		st, err := nodeenroll.LoadState(filepath.Join(root, defaultNodeStateDir))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nodesetup.EK{}, err
+		}
+		t, err := nodetpm.OpenDevice("/dev/tpmrm0")
+		if err != nil {
+			return nodesetup.EK{}, err
+		}
+		defer func() { _ = t.Close() }()
+		sel, err := nodeenroll.SelectEK(t, ekType, st)
+		if err != nil {
+			return nodesetup.EK{}, err
+		}
+		defer nodetpm.Flush(t, sel.EK)
+		pub, err := tpm2.Pub(sel.EK.Public)
+		if err != nil {
+			return nodesetup.EK{}, err
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			return nodesetup.EK{}, err
+		}
+		return nodesetup.EK{PublicDER: der, CertDER: sel.CertDER, KeyType: sel.KeyType}, nil
 	}
-	defer func() { _ = t.Close() }()
-	ek, err := nodetpm.CreateEK(t, nodeevidence.EKKeyRSA2048)
-	if err != nil {
-		return nodesetup.EK{}, err
-	}
-	defer nodetpm.Flush(t, ek)
-	pub, err := tpm2.Pub(ek.Public)
-	if err != nil {
-		return nodesetup.EK{}, err
-	}
-	der, err := x509.MarshalPKIXPublicKey(pub)
-	if err != nil {
-		return nodesetup.EK{}, err
-	}
-	cert, err := nodetpm.ReadEKCert(t)
-	if err != nil {
-		return nodesetup.EK{}, err
-	}
-	return nodesetup.EK{PublicDER: der, CertDER: cert}, nil
 }

@@ -63,6 +63,8 @@ type Configured struct{ TenantID, Agent, Workspace string }
 // the top; empty means "no flag".
 type Inputs struct {
 	Platform, Tenant, Agent, Workspace string
+	// EKType is --ek-type, "" to let the TPM's certificates choose.
+	EKType string
 
 	// SudoUser is $SUDO_USER: whose login supplies the defaults. Empty when
 	// root ran setup directly, which leaves no login to read.
@@ -88,6 +90,10 @@ type Defaults struct {
 	TenantName string
 	Agent      Choice
 	Workspace  Choice
+	// EKType is --ek-type, handed to enroll so the EK the node account
+	// presents is the one root read for approval; "" lets both choose
+	// from the same TPM's certificates.
+	EKType string
 }
 
 // Resolve decides the defaults or refuses with the exact next command. The
@@ -104,6 +110,7 @@ func Resolve(in Inputs) (Defaults, error) {
 		return Defaults{}, err
 	}
 	d.Tenant, d.TenantName = tenant, name
+	d.EKType = in.EKType
 
 	d.Agent = pick(in.Agent, in.Configured.Agent, "", DefaultAgent)
 	if err := checkAgent(d.Agent.Value, in.SudoUser); err != nil {

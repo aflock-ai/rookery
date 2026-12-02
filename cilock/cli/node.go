@@ -26,8 +26,11 @@ func nodeFlags(cmd *cobra.Command, device, stateDir *string) {
 	cmd.Flags().StringVar(stateDir, "state-dir", defaultNodeStateDir, "private (0700) directory for the node's key blobs and registration")
 }
 
+// ekTypeUsage is --ek-type's help, the same on setup, status and enroll.
+const ekTypeUsage = "endorsement key: rsa-2048, ecc-nist-p256 or ecc-nist-p384 (default: the type this node enrolled with, else the strongest the TPM holds a certificate for, else rsa-2048)"
+
 func nodeEnrollCmd() *cobra.Command {
-	var device, stateDir, platformURL, tenant string
+	var device, stateDir, platformURL, tenant, ekType string
 	cmd := &cobra.Command{
 		Use:   cmdEnroll,
 		Short: "Register this host's TPM with the platform (the EK must already be approved)",
@@ -41,23 +44,24 @@ func nodeEnrollCmd() *cobra.Command {
 			if platformURL == "" {
 				platformURL = config.DefaultPlatformURL
 			}
-			st, err := nodeenroll.Enroll(cmd.Context(), tpm, &nodeenroll.Client{BaseURL: platformURL}, stateDir, tenant)
+			st, err := nodeenroll.Enroll(cmd.Context(), tpm, &nodeenroll.Client{BaseURL: platformURL}, stateDir, tenant, ekType)
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "registered in tenant %s: node-registration %s\n", st.TenantID, st.RegistrationGitoid)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "registered in tenant %s with the %s EK: node-registration %s\n", st.TenantID, st.EKKeyType, st.RegistrationGitoid)
 			return err
 		},
 	}
 	nodeFlags(cmd, &device, &stateDir)
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL (default "+config.DefaultPlatformURL+")")
 	cmd.Flags().StringVar(&tenant, "tenant", "", "ID of the tenant the EK was approved in (required)")
+	cmd.Flags().StringVar(&ekType, "ek-type", "", ekTypeUsage)
 	_ = cmd.MarkFlagRequired("tenant")
 	return cmd
 }
 
 func nodeStatusCmd() *cobra.Command {
-	var device, stateDir, platformURL string
+	var device, stateDir, platformURL, ekType string
 	var offline bool
 	// The Short text and flags are the published CLI surface (cli_surface.json,
 	// proved in formal/cilock-cli); --json joins them with its own regeneration.
@@ -70,11 +74,12 @@ func nodeStatusCmd() *cobra.Command {
 				platformURL = config.DefaultPlatformURL
 			}
 			return runNodeStatus(cmd.Context(), cmd.OutOrStdout(), nodeStatusOptions{device: device, stateDir: stateDir,
-				platformURL: platformURL, offline: offline})
+				platformURL: platformURL, offline: offline, ekType: ekType})
 		},
 	}
 	nodeFlags(cmd, &device, &stateDir)
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "platform this node registered with, asked about the registration (default "+config.DefaultPlatformURL+")")
 	cmd.Flags().BoolVar(&offline, "offline", false, "do not ask the platform; the platform line reads unknown")
+	cmd.Flags().StringVar(&ekType, "ek-type", "", ekTypeUsage)
 	return cmd
 }

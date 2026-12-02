@@ -35,6 +35,40 @@ type State struct {
 	// (#14972). A node enrolled before it was kept has none until it
 	// enrolls again.
 	RegistrationID string `json:"registration_id,omitempty"`
+	// EKKeyType is the nodeevidence ek.key_type of the EK this node enrolled
+	// with (#24800). A registration recorded before it was kept enrolled
+	// with rsa-2048, the only EK nodes then used.
+	EKKeyType string `json:"ek_key_type,omitempty"`
+}
+
+// EKType is the EK type this node must keep presenting: the one it enrolled
+// with, or "" when it has not enrolled, so the TPM's certificates or a flag
+// may choose. st may be nil.
+func (st *State) EKType() string {
+	switch {
+	case st == nil:
+		return ""
+	case st.EKKeyType != "":
+		return st.EKKeyType
+	case st.RegistrationGitoid != "":
+		return nodeevidence.EKKeyRSA2048
+	}
+	return ""
+}
+
+// EKTypeFor is the EK type to ask the TPM for: the one st enrolled with, or
+// flag ("" lets the TPM's certificates choose). A flag naming another type
+// than the enrolled one is refused: the EK a human approved must be the EK
+// the node presents.
+func EKTypeFor(flag string, st *State) (string, error) {
+	enrolled := st.EKType()
+	if enrolled != "" && flag != "" && flag != enrolled {
+		return "", fmt.Errorf("this node enrolled with its %s EK; --ek-type %s would present another EK. Leave --ek-type out, or enroll again from an empty state directory", enrolled, flag)
+	}
+	if enrolled != "" {
+		return enrolled, nil
+	}
+	return flag, nil
 }
 
 const stateFile = "node.json"
@@ -142,7 +176,9 @@ func loadKeys(tpm transport.TPM, dir string) (st *State, ak, key *nodetpm.Object
 // them; the registration is saved only after a successful activate. tenantID,
 // the tenant a human approved the EK in, is the ?tenant_id= lookup scope on
 // both begin and activate; judge-api answers a request without it 404.
-func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID string) (*State, error) {
+// ekType is the operator's --ek-type, "" to let EKTypeFor and the TPM's
+// certificates choose; the type used is recorded with the registration.
+func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID, ekType string) (*State, error) {
 	if tenantID == "" {
 		return nil, errors.New("nodeenroll: tenant id is required (the tenant the EK was approved in)")
 	}
@@ -155,10 +191,11 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID str
 	}
 	defer nodetpm.Flush(tpm, ak)
 	defer nodetpm.Flush(tpm, key)
-	ek, err := nodetpm.CreateEK(tpm, nodeevidence.EKKeyRSA2048)
+	sel, err := SelectEK(tpm, ekType, st)
 	if err != nil {
 		return nil, err
 	}
+	ek := sel.EK
 	defer nodetpm.Flush(tpm, ek)
 	ekKey, err := tpm2.Pub(ek.Public)
 	if err != nil {
@@ -202,8 +239,23 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID str
 	if err := checkActivated(act, begin.AttemptID); err != nil {
 		return nil, err
 	}
-	st.RegistrationGitoid, st.TenantID, st.RegistrationID = act.RegistrationGitoid, tenantID, act.RegistrationID
+	st.RegistrationGitoid, st.TenantID, st.RegistrationID, st.EKKeyType = act.RegistrationGitoid, tenantID, act.RegistrationID, sel.KeyType
 	return st, saveState(dir, st)
+}
+
+// SelectEK creates the EK this node presents, the same for setup, status
+// and enroll: the one it enrolled with (nodetpm.EnrolledEK, which needs no
+// certificate, since a human approved it), else the one flag and the TPM's
+// certificates choose (nodetpm.SelectEK). st may be nil.
+func SelectEK(tpm transport.TPM, flag string, st *State) (*nodetpm.SelectedEK, error) {
+	kt, err := EKTypeFor(flag, st)
+	if err != nil {
+		return nil, err
+	}
+	if st.EKType() != "" {
+		return nodetpm.EnrolledEK(tpm, kt)
+	}
+	return nodetpm.SelectEK(tpm, kt)
 }
 
 // checkActivated admits an activate answer only when it names a registration

@@ -20,24 +20,30 @@ import (
 	"crypto"
 	"errors"
 
-	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 )
 
-// DeviceTPM reads a real TPM.
-type DeviceTPM struct{ T transport.TPM }
+// DeviceTPM reads a real TPM. EKType is the operator's --ek-type, "" to let
+// the node's enrolled type or the TPM's certificates choose.
+type DeviceTPM struct {
+	T      transport.TPM
+	EKType string
+}
 
-// EKSHA256 creates the default-template EK and hashes its SPKI.
-func (d DeviceTPM) EKSHA256() (string, error) {
-	ek, err := nodetpm.CreateEK(d.T, nodeevidence.EKKeyRSA2048)
+// EKSHA256 creates the EK enroll would present (nodeenroll.SelectEK) and
+// hashes its SPKI.
+func (d DeviceTPM) EKSHA256(enrolled string) (string, string, error) {
+	sel, err := nodeenroll.SelectEK(d.T, d.EKType, &nodeenroll.State{EKKeyType: enrolled})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	defer nodetpm.Flush(d.T, ek)
-	return nodetpm.SPKISHA256(ek.Public)
+	defer nodetpm.Flush(d.T, sel.EK)
+	sum, err := nodetpm.SPKISHA256(sel.EK.Public)
+	return sel.KeyType, sum, err
 }
 
 // NodeSigner loads b under a fresh SRK; the key signs inside the TPM and

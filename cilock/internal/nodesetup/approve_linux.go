@@ -41,9 +41,13 @@ import (
 // open approval request waits here between runs of setup.
 const SetupStateDir = nodeinstall.SetupStateDir
 
-// EK is this TPM's endorsement key: its DER SubjectPublicKeyInfo and, when
-// the TPM holds one, the manufacturer's certificate for it.
-type EK struct{ PublicDER, CertDER []byte }
+// EK is this TPM's endorsement key: its DER SubjectPublicKeyInfo, its
+// nodeevidence key type and, when the TPM holds one, the manufacturer's
+// certificate for it.
+type EK struct {
+	PublicDER, CertDER []byte
+	KeyType            string
+}
 
 // Approver waits for a human to approve the EK: nodeapprove.Client.Wait.
 type Approver func(ctx context.Context, dir string, ev nodeapprove.Evidence, prompt func(nodeapprove.Pending)) (*nodeapprove.Approval, error)
@@ -67,6 +71,9 @@ func approve(ctx context.Context, env Env, d Defaults) (*nodeapprove.Approval, e
 	}
 	sum := sha256.Sum256(ek.PublicDER)
 	fp := hex.EncodeToString(sum[:])
+	if ek.KeyType != "" {
+		say(w, "  EK type     %s (--ek-type)\n", ek.KeyType)
+	}
 	say(w, "  EK sha256   %s\n", groupHex(fp))
 	say(w, "  Compare     first %s, last %s, with the approval page\n", fp[:8], fp[len(fp)-8:])
 	ev := nodeapprove.Evidence{

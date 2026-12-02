@@ -27,8 +27,8 @@ import (
 var errNodeLinuxOnly = errors.New("cilock node status: the node is a systemd unit and a TPM key, so it runs on Linux only")
 
 type nodeStatusOptions struct {
-	device, stateDir, platformURL string
-	offline                       bool
+	device, stateDir, platformURL, ekType string
+	offline                               bool
 }
 
 func runNodeStatus(context.Context, io.Writer, nodeStatusOptions) error { return errNodeLinuxOnly }

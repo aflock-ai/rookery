@@ -50,7 +50,7 @@ const (
 
 type verifyTPM struct{ signer crypto.Signer }
 
-func (verifyTPM) EKSHA256() (string, error) { return "ee11", nil }
+func (verifyTPM) EKSHA256(string) (string, string, error) { return "rsa-2048", "ee11", nil }
 func (verifyTPM) ReadNodeKey(nodetpm.Blob) (nodestatus.NodeKey, error) {
 	return nodestatus.NodeKey{SHA256: vKey, Attributes: []string{"fixedTPM", "sign"}}, nil
 }
