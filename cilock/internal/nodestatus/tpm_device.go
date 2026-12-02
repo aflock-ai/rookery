@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"errors"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/google/go-tpm/tpm2"
@@ -31,7 +32,7 @@ type DeviceTPM struct{ T transport.TPM }
 
 // EKSHA256 creates the default-template EK and hashes its SPKI.
 func (d DeviceTPM) EKSHA256() (string, error) {
-	ek, err := nodetpm.CreateEK(d.T)
+	ek, err := nodetpm.CreateEK(d.T, nodeevidence.EKKeyRSA2048)
 	if err != nil {
 		return "", err
 	}

@@ -131,7 +131,7 @@ func certifyOK(akPub, keyPub tpm2.TPMTPublic, nonce, attest, sig []byte) bool {
 
 func setup(t *testing.T) (transport.TPM, *fakePlatform, *Client, string) {
 	tpm := openSWTPM(t)
-	ek, err := nodetpm.CreateEK(tpm)
+	ek, err := nodetpm.CreateEK(tpm, nodeevidence.EKKeyRSA2048)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -49,7 +50,7 @@ func newNode(t *testing.T, tpm transport.TPM) *node {
 	keyBlob := must(CreateKey(tpm, srk, SigningKeyTemplate()))(t)
 	n := &node{ak: must(Load(tpm, srk, akBlob))(t), key: must(Load(tpm, srk, keyBlob))(t)}
 	Flush(tpm, srk)
-	n.ek = must(CreateEK(tpm))(t)
+	n.ek = must(CreateEK(tpm, nodeevidence.EKKeyRSA2048))(t)
 	return n
 }
 
@@ -66,9 +67,9 @@ func makeCredential(t *testing.T, ek tpm2.TPMTPublic, name tpm2.TPM2BName, secre
 
 func TestEKIsDeterministicAndRSA2048(t *testing.T) {
 	tpm := openTestTPM(t)
-	a := must(CreateEK(tpm))(t)
+	a := must(CreateEK(tpm, nodeevidence.EKKeyRSA2048))(t)
 	Flush(tpm, a)
-	b := must(CreateEK(tpm))(t)
+	b := must(CreateEK(tpm, nodeevidence.EKKeyRSA2048))(t)
 	ha, hb := must(SPKISHA256(a.Public))(t), must(SPKISHA256(b.Public))(t)
 	if ha != hb || len(ha) != 64 || a.Public.Type != tpm2.TPMAlgRSA {
 		t.Fatalf("EK not a stable RSA key: %q vs %q, type %v", ha, hb, a.Public.Type)

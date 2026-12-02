@@ -25,7 +25,7 @@ import (
 )
 
 // EKCertIndex is where the TCG EK Credential Profile (2.5, §2.2.1.4) puts
-// the certificate of the RSA-2048 EK that CreateEK makes.
+// the certificate of the RSA-2048 EK that CreateEK makes for rsa-2048 (L-1).
 const EKCertIndex tpm2.TPMHandle = 0x01C00002
 
 // nvChunk is the read size when the TPM does not report its

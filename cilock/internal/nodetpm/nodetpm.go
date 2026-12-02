@@ -5,6 +5,7 @@
 package nodetpm
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	"golang.org/x/crypto/cryptobyte"
@@ -90,11 +92,55 @@ func createPrimary(t transport.TPM, hierarchy tpm2.TPMHandle, tmpl tpm2.TPMTPubl
 	return o, nil
 }
 
-// CreateEK recreates the RSA-2048 EK from the TCG default template (L-1). It is
-// derived from the endorsement seed; on NitroTPM it equals GetInstanceTpmEkPub (T2).
-func CreateEK(t transport.TPM) (*Object, error) {
+// ErrNotEK: a key type or public area that is none of the TCG EK templates
+// CreateEK makes. Nothing is created or activated for it.
+var ErrNotEK = errors.New("not a TCG default EK template this node uses (want rsa-2048 L-1, ecc-nist-p256 L-2 or ecc-nist-p384 H-3)")
+
+// ekTemplates are the TCG EK Credential Profile 2.6 default templates, one
+// per nodeevidence ek.key_type: B.3.3 L-1 (RSA-2048) and B.3.4 L-2 (P-256),
+// both SHA-256, AES-128-CFB and authPolicy PolicyA, userWithAuth clear; and
+// B.4.4.3 H-3 (P-384), SHA-384, AES-256-CFB, authPolicy PolicyB-SHA384,
+// userWithAuth set and an empty unique. NitroTPM's `ecc-sec-p384` EK is
+// assumed to be H-3; that is unverified on hardware.
+var ekTemplates = map[string]tpm2.TPMTPublic{
+	nodeevidence.EKKeyRSA2048:     tpm2.RSAEKTemplate,
+	nodeevidence.EKKeyECCNistP256: tpm2.ECCEKTemplate,
+	nodeevidence.EKKeyECCNistP384: {
+		Type:    tpm2.TPMAlgECC,
+		NameAlg: tpm2.TPMAlgSHA384,
+		ObjectAttributes: tpm2.TPMAObject{FixedTPM: true, FixedParent: true, SensitiveDataOrigin: true,
+			UserWithAuth: true, AdminWithPolicy: true, Restricted: true, Decrypt: true},
+		AuthPolicy: tpm2.TPM2BDigest{Buffer: []byte{ // PolicyB-SHA384
+			0xB2, 0x6E, 0x7D, 0x28, 0xD1, 0x1A, 0x50, 0xBC, 0x53, 0xD8, 0x82, 0xBC,
+			0xF5, 0xFD, 0x3A, 0x1A, 0x07, 0x41, 0x48, 0xBB, 0x35, 0xD3, 0xB4, 0xE4,
+			0xCB, 0x1C, 0x0A, 0xD9, 0xBD, 0xE4, 0x19, 0xCA, 0xCB, 0x47, 0xBA, 0x09,
+			0x69, 0x96, 0x46, 0x15, 0x0F, 0x9F, 0xC0, 0x00, 0xF3, 0xF8, 0x0E, 0x12,
+		}},
+		Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{
+			Symmetric: tpm2.TPMTSymDefObject{
+				Algorithm: tpm2.TPMAlgAES,
+				KeyBits:   tpm2.NewTPMUSymKeyBits(tpm2.TPMAlgAES, tpm2.TPMKeyBits(256)),
+				Mode:      tpm2.NewTPMUSymMode(tpm2.TPMAlgAES, tpm2.TPMAlgCFB),
+			},
+			Scheme:  tpm2.TPMTECCScheme{Scheme: tpm2.TPMAlgNull},
+			CurveID: tpm2.TPMECCNistP384,
+			KDF:     tpm2.TPMTKDFScheme{Scheme: tpm2.TPMAlgNull},
+		}),
+		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgECC, &tpm2.TPMSECCPoint{}),
+	},
+}
+
+// CreateEK recreates the EK of keyType (a nodeevidence ek.key_type) from its
+// TCG default template. It is derived from the endorsement seed, so the same
+// TPM always gives the same key; on NitroTPM the RSA one equals
+// GetInstanceTpmEkPub (T2). Any other key type is refused (ErrNotEK).
+func CreateEK(t transport.TPM, keyType string) (*Object, error) {
+	tmpl, ok := ekTemplates[keyType]
+	if !ok {
+		return nil, fmt.Errorf("create EK %q: %w", keyType, ErrNotEK)
+	}
 	t = retrying(t)
-	return createPrimary(t, tpm2.TPMRHEndorsement, tpm2.RSAEKTemplate)
+	return createPrimary(t, tpm2.TPMRHEndorsement, tmpl)
 }
 
 // CreateSRK creates the ECC P-256 storage root key, the parent of AK and key.
@@ -146,14 +192,62 @@ func Flush(t transport.TPM, o *Object) {
 	}
 }
 
+// ekKeyType names the template ek was made from: its public area equals that
+// template in everything but the unique field, the public key itself. A
+// public area matching no template is ErrNotEK.
+func ekKeyType(ek tpm2.TPMTPublic) (string, error) {
+	if _, ok := marshalPublic(ek); !ok {
+		return "", ErrNotEK // its own unique union disagrees with its type
+	}
+	for keyType, tmpl := range ekTemplates {
+		if ek.Type != tmpl.Type {
+			continue
+		}
+		ek.Unique = tmpl.Unique
+		if got, ok := marshalPublic(ek); ok && bytes.Equal(got, tpm2.Marshal(tmpl)) {
+			return keyType, nil
+		}
+	}
+	return "", ErrNotEK
+}
+
+// marshalPublic is tpm2.Marshal without its panic: a public area whose union
+// tags disagree with its type cannot be marshalled, and is not an EK.
+func marshalPublic(p tpm2.TPMTPublic) (b []byte, ok bool) {
+	defer func() {
+		if recover() != nil {
+			b, ok = nil, false
+		}
+	}()
+	return tpm2.Marshal(p), true
+}
+
+// ekAuth is the authorization ActivateCredential's keyHandle takes for each
+// template. L-1 and L-2 have userWithAuth clear and authPolicy PolicyA, so
+// they are used through PolicySecret(TPM_RH_ENDORSEMENT) in a SHA-256 policy
+// session. H-3 has userWithAuth set and the empty authValue every EK is
+// created with, so the empty password authorizes it; a SHA-256 PolicySecret
+// session there fails with TPM_RC_POLICY_FAIL against its SHA-384 PolicyB.
+func ekAuth(keyType string) tpm2.Session {
+	if keyType == nodeevidence.EKKeyECCNistP384 {
+		return tpm2.PasswordAuth(nil)
+	}
+	return tpm2.Policy(tpm2.TPMAlgSHA256, 16, endorsementPolicy)
+}
+
 // ActivateCredential recovers the server's MakeCredential secret. The TPM
-// releases it only if ek decrypts the seed and the blob names ak.
+// releases it only if ek decrypts the seed and the blob names ak. ek must be
+// one of the templates CreateEK makes (ErrNotEK otherwise, before the TPM is
+// asked); its template chooses the authorization.
 func ActivateCredential(t transport.TPM, ak, ek *Object, credentialBlob, encryptedSecret []byte) ([]byte, error) {
+	keyType, err := ekKeyType(ek.Public)
+	if err != nil {
+		return nil, fmt.Errorf("activate credential: %w", err)
+	}
 	t = retrying(t)
 	rsp, err := tpm2.ActivateCredential{
 		ActivateHandle: tpm2.AuthHandle{Handle: ak.Handle, Name: ak.Name, Auth: tpm2.PasswordAuth(nil)},
-		KeyHandle: tpm2.AuthHandle{Handle: ek.Handle, Name: ek.Name,
-			Auth: tpm2.Policy(tpm2.TPMAlgSHA256, 16, endorsementPolicy)},
+		KeyHandle:      tpm2.AuthHandle{Handle: ek.Handle, Name: ek.Name, Auth: ekAuth(keyType)},
 		CredentialBlob: tpm2.TPM2BIDObject{Buffer: credentialBlob},
 		Secret:         tpm2.TPM2BEncryptedSecret{Buffer: encryptedSecret},
 	}.Execute(t)

@@ -155,7 +155,7 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID str
 	}
 	defer nodetpm.Flush(tpm, ak)
 	defer nodetpm.Flush(tpm, key)
-	ek, err := nodetpm.CreateEK(tpm)
+	ek, err := nodetpm.CreateEK(tpm, nodeevidence.EKKeyRSA2048)
 	if err != nil {
 		return nil, err
 	}

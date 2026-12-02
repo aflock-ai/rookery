@@ -27,6 +27,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeapprove"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
@@ -133,7 +134,7 @@ func readEK() (nodesetup.EK, error) {
 		return nodesetup.EK{}, err
 	}
 	defer func() { _ = t.Close() }()
-	ek, err := nodetpm.CreateEK(t)
+	ek, err := nodetpm.CreateEK(t, nodeevidence.EKKeyRSA2048)
 	if err != nil {
 		return nodesetup.EK{}, err
 	}
