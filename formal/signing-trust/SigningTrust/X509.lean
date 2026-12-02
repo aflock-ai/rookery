@@ -154,7 +154,7 @@ def Ct.ok (c : Ct) : Bool :=
 /-- `X509Verifier.Verify` as built now: the path checks, then CT. (The code
     runs CT only after the chain verified; a conjunction has the same
     verdict.) The signature itself is a separate, ideal check. -/
--- cite: attestation/cryptoutil/x509.go:81-104 sha256:221979fb5a055d3a
+-- cite: attestation/cryptoutil/x509.go:81-104 sha256:abf742682ac592a6
 def x509VerifyCT (p : Path) (t : Time) (c : Ct) : Bool :=
   x509VerifyReq p t && c.ok
 

@@ -506,10 +506,10 @@ func (v TSPVerifier) Verify(ctx context.Context, tsrData, signedData io.Reader) 
 // options; that build cannot fail where pkcs7's just held.
 func observeTSARSA(signer *x509.Certificate, opts x509.VerifyOptions) {
 	if pub, ok := signer.PublicKey.(*rsa.PublicKey); ok {
-		cryptoutil.ObserveRSAVerify(pub, cryptoutil.SchemeRSAPKCS1v15)
+		cryptoutil.ObserveRSAVerify(tsaRSASite, pub, cryptoutil.SchemeRSAPKCS1v15)
 	}
 	if chains, err := signer.Verify(opts); err == nil {
-		cryptoutil.ObserveRSAChains(chains)
+		cryptoutil.ObserveRSAChains(tsaRSASite, chains)
 	}
 }
 
@@ -536,3 +536,6 @@ func isCollisionResistantTimestampHash(h crypto.Hash) bool {
 		return false
 	}
 }
+
+// tsaRSASite counts RSA in verified RFC 3161 tokens (#24608).
+var tsaRSASite = cryptoutil.NewRSASite("rfc3161-tsa")

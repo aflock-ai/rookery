@@ -100,7 +100,7 @@ func (v *X509Verifier) Verify(body io.Reader, sig []byte) error {
 	}
 	// The chain's certificate signatures were checked by crypto/x509, not by
 	// RSAVerifier; count the RSA ones once the whole verification held (#24608).
-	ObserveRSAChains(chains)
+	ObserveRSAChains(x509VerifierSite, chains)
 	return nil
 }
 

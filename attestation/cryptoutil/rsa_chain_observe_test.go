@@ -99,17 +99,21 @@ func TestObserveRSAChainsSkipsECDSAAndDuplicateLinks(t *testing.T) {
 	leaf := chainCert(t, leafTmpl, inter, &ecRoot.PublicKey, rsaInter)
 
 	rsaLink := RSAVerifyKind{Bits: 1088, Scheme: SchemeRSAPKCS1v15}
+	site := NewRSASite("test-chain")
+	siteLink := RSASiteVerifyKind{Site: site.Name(), RSAVerifyKind: rsaLink}
 	before := RSAVerifications()
+	beforeSite := RSAVerificationsBySite()[siteLink]
 	// The second chain carries separately parsed copies, as when a trusted
 	// intermediate also arrives in the supplied pool: still one signature.
 	leaf2, err := x509.ParseCertificate(leaf.Raw)
 	require.NoError(t, err)
 	inter2, err := x509.ParseCertificate(inter.Raw)
 	require.NoError(t, err)
-	ObserveRSAChains([][]*x509.Certificate{{leaf, inter, root}, {leaf2, inter2}})
-	ObserveRSAChains([][]*x509.Certificate{{inter, root}}) // ECDSA issuer only
+	ObserveRSAChains(site, [][]*x509.Certificate{{leaf, inter, root}, {leaf2, inter2}})
+	ObserveRSAChains(site, [][]*x509.Certificate{{inter, root}}) // ECDSA issuer only
 	after := RSAVerifications()
 	require.Equal(t, before[rsaLink]+1, after[rsaLink])
+	require.Equal(t, beforeSite+1, RSAVerificationsBySite()[siteLink], "the link is credited to the site that verified it")
 	for k, n := range after {
 		if k != rsaLink && k.Bits == 1088 {
 			require.Equal(t, before[k], n, "unexpected kind %+v", k)

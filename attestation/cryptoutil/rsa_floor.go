@@ -18,6 +18,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,28 +42,69 @@ type RSAVerifyKind struct {
 	Scheme string
 }
 
+// RSASiteVerifyKind is one RSA verification shape at one site.
+type RSASiteVerifyKind struct {
+	Site string
+	RSAVerifyKind
+}
+
+// RSASite names one place in code that verifies RSA signatures, so the counts
+// say who a refusal below the floor would break. Declare each site once, in a
+// package-level var, with NewRSASite: the set of sites is then fixed by what
+// the binary links, never by input, and every site is listed (RSASites) from
+// process start, before it verifies anything.
+type RSASite struct{ name string }
+
+// Name is the site's name, as RSASites and RSAVerificationsBySite report it.
+func (s RSASite) Name() string { return s.name }
+
 var (
 	rsaVerificationsMu sync.Mutex
-	rsaVerifications   = map[RSAVerifyKind]int64{}
+	rsaVerifications   = map[RSASiteVerifyKind]int64{}
+	rsaSites           = map[string]bool{}
 )
+
+// NewRSASite declares a verification site. Declaring a name twice names the
+// same site. An empty name panics: it is a programming error, made at init.
+func NewRSASite(name string) RSASite {
+	if name == "" {
+		panic("cryptoutil.NewRSASite: empty site name")
+	}
+	rsaVerificationsMu.Lock()
+	rsaSites[name] = true
+	rsaVerificationsMu.Unlock()
+	return RSASite{name: name}
+}
+
+// RSASites returns every declared site's name, sorted.
+func RSASites() []string {
+	rsaVerificationsMu.Lock()
+	out := make([]string, 0, len(rsaSites))
+	for name := range rsaSites {
+		out = append(out, name)
+	}
+	rsaVerificationsMu.Unlock()
+	slices.Sort(out)
+	return out
+}
 
 // rsaFloorWarnInterval bounds the below-floor warning to one line per kind per
 // interval; the line carries the suppressed count, so the rate stays readable.
 const rsaFloorWarnInterval = time.Minute
 
-// ObserveRSAVerify counts one RSA signature that verified, by modulus size and
-// scheme, and warns when the modulus is below MinRSABits. It never refuses.
+// ObserveRSAVerify counts one RSA signature that verified at site, by modulus
+// size and scheme, and warns when the modulus is below MinRSABits. It never refuses.
 // Call it only after the signature verified: a failed attempt against a key
 // says nothing about what signers use.
-func ObserveRSAVerify(pub *rsa.PublicKey, scheme string) {
-	k := RSAVerifyKind{Bits: pub.N.BitLen(), Scheme: scheme}
+func ObserveRSAVerify(site RSASite, pub *rsa.PublicKey, scheme string) {
+	k := RSASiteVerifyKind{Site: site.name, RSAVerifyKind: RSAVerifyKind{Bits: pub.N.BitLen(), Scheme: scheme}}
 	rsaVerificationsMu.Lock()
 	rsaVerifications[k]++
 	rsaVerificationsMu.Unlock()
 	if k.Bits < MinRSABits {
 		log.WarnEvery(rsaFloorWarnInterval, fmt.Sprintf(
-			"rsa verification below floor (observe only, #24608): modulus_bits=%d floor_bits=%d scheme=%s",
-			k.Bits, MinRSABits, k.Scheme))
+			"rsa verification below floor (observe only, #24608): site=%s modulus_bits=%d floor_bits=%d scheme=%s",
+			k.Site, k.Bits, MinRSABits, k.Scheme))
 	}
 }
 
@@ -72,7 +114,7 @@ func ObserveRSAVerify(pub *rsa.PublicKey, scheme string) {
 // signature scheme, however many returned chains share it. The root's own
 // self-signature is never checked by crypto/x509, so it is not counted. Pass
 // only chains a successful Verify returned.
-func ObserveRSAChains(chains [][]*x509.Certificate) {
+func ObserveRSAChains(site RSASite, chains [][]*x509.Certificate) {
 	// Keyed by content: the roots and intermediates pools may hold separate
 	// parses of one certificate, and the link is still one signature.
 	seen := map[[2]string]bool{}
@@ -84,7 +126,7 @@ func ObserveRSAChains(chains [][]*x509.Certificate) {
 			}
 			seen[link] = true
 			if pub, ok := chain[i+1].PublicKey.(*rsa.PublicKey); ok {
-				ObserveRSAVerify(pub, certSignatureScheme(chain[i].SignatureAlgorithm))
+				ObserveRSAVerify(site, pub, certSignatureScheme(chain[i].SignatureAlgorithm))
 			}
 		}
 	}
@@ -100,13 +142,33 @@ func certSignatureScheme(alg x509.SignatureAlgorithm) string {
 }
 
 // RSAVerifications returns how many RSA signatures this process has verified,
-// by modulus size and scheme.
+// by modulus size and scheme, summed over every site.
 func RSAVerifications() map[RSAVerifyKind]int64 {
 	rsaVerificationsMu.Lock()
 	defer rsaVerificationsMu.Unlock()
-	out := make(map[RSAVerifyKind]int64, len(rsaVerifications))
+	out := map[RSAVerifyKind]int64{}
+	for k, n := range rsaVerifications {
+		out[k.RSAVerifyKind] += n
+	}
+	return out
+}
+
+// RSAVerificationsBySite returns how many RSA signatures this process has
+// verified, by site, modulus size and scheme.
+func RSAVerificationsBySite() map[RSASiteVerifyKind]int64 {
+	rsaVerificationsMu.Lock()
+	defer rsaVerificationsMu.Unlock()
+	out := make(map[RSASiteVerifyKind]int64, len(rsaVerifications))
 	for k, n := range rsaVerifications {
 		out[k] = n
 	}
 	return out
 }
+
+// RSA floor sites in this package (#24608): RSAVerifier, the X509Verifier
+// chain, and CT log SCTs.
+var (
+	rsaVerifierSite  = NewRSASite("rsa-verifier")
+	x509VerifierSite = NewRSASite("x509-verifier")
+	ctSCTSite        = NewRSASite("ct-sct")
+)

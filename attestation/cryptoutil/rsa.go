@@ -120,7 +120,7 @@ func (v *RSAVerifier) Verify(data io.Reader, sig []byte) error {
 // not a use of the key and is not counted.
 func observeRSAVerified(pub *rsa.PublicKey, hash crypto.Hash, scheme string, err error) {
 	if err == nil {
-		ObserveRSAVerify(pub, scheme)
+		ObserveRSAVerify(rsaVerifierSite, pub, scheme)
 		observeAlgorithm(inferAlgorithm(pub, hash, scheme))
 	}
 }

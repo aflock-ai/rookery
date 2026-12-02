@@ -273,7 +273,7 @@ func (a *Attestor) Verify() error {
 		log.Debugf("(attestation/aws-iid) failed to verify signature: %v", err)
 		return err
 	}
-	cryptoutil.ObserveRSAVerify(pubKey, cryptoutil.SchemeRSAPKCS1v15) // RSA floor, observe only (#24608)
+	cryptoutil.ObserveRSAVerify(awsIIDRSASite, pubKey, cryptoutil.SchemeRSAPKCS1v15) // RSA floor, observe only (#24608)
 
 	return nil
 }
@@ -342,3 +342,6 @@ func getAWSCAPublicKey(awsRegion, awsCert string) (*rsa.PublicKey, error) {
 	}
 	return pubKey, nil
 }
+
+// awsIIDRSASite counts the RSA instance identity document signature (#24608).
+var awsIIDRSASite = cryptoutil.NewRSASite("aws-iid")
