@@ -66,7 +66,10 @@ type Request struct {
 	Nonce          string `json:"nonce"`
 	Proof          string `json:"proof"`
 	SealPub        string `json:"seal_pub"`
-	State          string `json:"state"`
+	// SealKEM asks for the hybrid seal (suite 0x02), sent only to a platform
+	// whose discovery lists it; its P-256 half is SealPub.
+	SealKEM string `json:"seal_kem,omitempty"`
+	State   string `json:"state"`
 }
 
 // claims is the proof's payload; the door requires every one.
@@ -170,6 +173,12 @@ func (r *Renewer) Renew(ctx context.Context, node crypto.Signer, tenant, reg, ag
 
 // request asks for a nonce and builds and signs a new request.
 func (r *Renewer) request(ctx context.Context, node crypto.Signer, base, tenant, reg, agentID string) (*kept, error) {
+	// The seal suite is settled before a nonce is spent; an unreadable
+	// discovery asks for nothing (#24618).
+	hybrid, err := config.HybridEnrollmentSeal(base)
+	if err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(map[string]string{"tenant_id": tenant, "registration_id": reg})
 	if err != nil {
 		return nil, err
@@ -201,10 +210,14 @@ func (r *Renewer) request(ctx context.Context, node crypto.Signer, base, tenant,
 	if err != nil {
 		return nil, fmt.Errorf("signing the renewal with the node key: %w", err)
 	}
-	body, err = json.Marshal(Request{
+	req := Request{
 		TenantID: tenant, RegistrationID: reg, AgentID: agentID,
 		Nonce: n.Nonce, Proof: proof, SealPub: seal.PublicKeyB64(), State: seal.State(),
-	})
+	}
+	if hybrid {
+		req.SealKEM = seal.OfferHybrid()
+	}
+	body, err = json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}

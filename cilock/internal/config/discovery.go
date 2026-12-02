@@ -10,11 +10,13 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -53,6 +55,30 @@ type Discovery struct {
 	GraphQLURL    string            `json:"graphql_url"`
 	PushgateURL   string            `json:"pushgate_url"`
 	Signing       *SigningDiscovery `json:"signing"`
+	// EnrollmentSealSuites are the seal suites the node approval and renewal
+	// doors seal a credential with (#24618). A platform that predates suite 2
+	// publishes none.
+	EnrollmentSealSuites []int `json:"enrollment_seal_suites,omitempty"`
+}
+
+// ErrNoDiscovery is a platform that answered 404 for its discovery document.
+var ErrNoDiscovery = errors.New("the platform serves no discovery document")
+
+// HybridEnrollmentSeal reports whether platformURL's discovery lists seal
+// suite 2, the hybrid ML-KEM seal. Only the platform's own answer decides
+// false: a document without suite 2, or a 404 for the document. Anything else
+// (no answer, a 5xx, a document that does not decode) is an error and the
+// caller asks for nothing, because reading it as "suite 1" would let whoever
+// can break the discovery fetch downgrade the seal to P-256 alone.
+func HybridEnrollmentSeal(platformURL string) (bool, error) {
+	d, err := Discover(platformURL)
+	switch {
+	case errors.Is(err, ErrNoDiscovery):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("reading which seal suites the platform offers: %w", err)
+	}
+	return slices.Contains(d.EnrollmentSealSuites, 2), nil
 }
 
 // Discover fetches and parses the platform discovery document. platformURL is
@@ -87,6 +113,9 @@ func Discover(platformURL string) (*Discovery, error) {
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("discovery returned %d: %w", resp.StatusCode, ErrNoDiscovery)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("discovery returned %d", resp.StatusCode)
 	}

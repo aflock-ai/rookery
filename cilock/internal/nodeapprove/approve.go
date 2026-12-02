@@ -293,6 +293,16 @@ func (c *Client) request(ctx context.Context, ev Evidence, ekSum string, seal *a
 		"name":              ev.Agent.Name,
 		"ttl_seconds":       ev.Agent.TTLSeconds,
 	}
+	// The hybrid seal (#24618) only where discovery lists it: an older door
+	// decodes the approval strictly and refuses seal_kem. A discovery that
+	// cannot be read asks for no code at all, rather than a P-256-only seal.
+	hybrid, err := config.HybridEnrollmentSeal(c.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("asking %s for an approval code: %w", c.BaseURL, err)
+	}
+	if hybrid {
+		approval["seal_kem"] = seal.OfferHybrid()
+	}
 	if len(ev.EKCertDER) > 0 {
 		approval["ek_cert_der_b64"] = base64.StdEncoding.EncodeToString(ev.EKCertDER)
 	}

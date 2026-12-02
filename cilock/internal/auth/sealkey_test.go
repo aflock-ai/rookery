@@ -52,3 +52,34 @@ func TestSealKeyOpensOnlyItsOwnCeremony(t *testing.T) {
 		t.Fatal("two ceremonies share a key or a state")
 	}
 }
+
+// #24618: a key that offered seal_kem opens suite 0x02 and refuses a 0x01
+// answer as a downgrade; one that never offered opens both, so an old
+// platform's answer still opens.
+func TestSealKeyOfferHybridBindsOpenToSuite2(t *testing.T) {
+	plain, err := NewSealKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eph, sealed := sealHybridForTest(t, plain.key.HybridPublicKeyB64(), plain.State(), "c2")
+	if got, err := plain.Open(eph, sealed); err != nil || got != "c2" {
+		t.Fatalf("a key that did not offer must still open 0x02: %q, %v", got, err)
+	}
+
+	k, err := NewSealKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kem := k.OfferHybrid()
+	if kem != k.key.HybridPublicKeyB64() {
+		t.Fatal("OfferHybrid is not the key's seal_kem")
+	}
+	eph, sealed = sealHybridForTest(t, kem, k.State(), "c2")
+	if got, err := k.Open(eph, sealed); err != nil || got != "c2" {
+		t.Fatalf("Open 0x02 = %q, %v", got, err)
+	}
+	eph, sealed = sealForTest(t, k.PublicKeyB64(), "c1", k.State())
+	if _, err := k.Open(eph, sealed); err != errSealOpen {
+		t.Fatalf("a 0x01 answer after offering 0x02 opened: %v", err)
+	}
+}

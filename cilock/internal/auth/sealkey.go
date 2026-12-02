@@ -23,6 +23,8 @@ package auth
 type SealKey struct {
 	key   *enrollSealKey
 	state string
+	// hybrid is set once OfferHybrid handed out seal_kem.
+	hybrid bool
 }
 
 // NewSealKey mints the per-ceremony keypair and the state bound into the seal.
@@ -45,8 +47,18 @@ func (s *SealKey) PublicKeyB64() string { return s.key.PublicKeyB64() }
 // State is the request's state, the seal's additional authenticated data.
 func (s *SealKey) State() string { return s.state }
 
+// OfferHybrid is the request's seal_kem, the suite 0x02 public key
+// (agentenrollseal_hybrid.go). Send it only to a platform that lists suite 2
+// in enrollment_seal_suites: an older door refuses the field. Once offered,
+// Open accepts only a 0x02 answer, because a platform that took seal_kem
+// seals 0x02 and a 0x01 answer is a downgrade.
+func (s *SealKey) OfferHybrid() string {
+	s.hybrid = true
+	return s.key.HybridPublicKeyB64()
+}
+
 // Open decrypts the credential the platform sealed to this key and state.
 // Every failure is the same error, as for agent enrollment.
 func (s *SealKey) Open(ephemeralPubB64, sealedB64 string) (string, error) {
-	return s.key.openSealedCredential(ephemeralPubB64, sealedB64, s.state)
+	return s.key.openSealedCredentialSuite(ephemeralPubB64, sealedB64, s.state, s.hybrid)
 }

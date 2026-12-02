@@ -10,6 +10,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -72,6 +73,8 @@ var errSealOpen = errors.New("the sealed credential could not be opened")
 // held only in the enrolling process's memory.
 type enrollSealKey struct {
 	priv *ecdh.PrivateKey
+	// kem is the ML-KEM-768 half of suite 0x02 (agentenrollseal_hybrid.go).
+	kem *mlkem.DecapsulationKey768
 }
 
 // newEnrollSealKey mints the per-ceremony recipient keypair.
@@ -80,7 +83,11 @@ func newEnrollSealKey() (*enrollSealKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate the enrollment sealing key: %w", err)
 	}
-	return &enrollSealKey{priv: priv}, nil
+	kem, err := mlkem.GenerateKey768()
+	if err != nil {
+		return nil, fmt.Errorf("generate the enrollment sealing key: %w", err)
+	}
+	return &enrollSealKey{priv: priv, kem: kem}, nil
 }
 
 // PublicKeyB64 is the value published in the enroll URL: the uncompressed
@@ -98,8 +105,22 @@ func (k *enrollSealKey) PublicKeyB64() string {
 // enrollment. Every failure returns one shape: a caller cannot learn from the
 // error WHICH part was wrong.
 func (k *enrollSealKey) openSealedCredential(ephemeralPubB64, sealedB64, state string) (string, error) {
+	return k.openSealedCredentialSuite(ephemeralPubB64, sealedB64, state, false)
+}
+
+// openSealedCredentialSuite opens a suite 0x01 or 0x02 seal, telling them
+// apart by ephemeral_pub (agentenrollseal_hybrid.go). requireHybrid refuses a
+// 0x01 seal: a caller whose seal_kem the platform accepted knows that platform
+// seals 0x02, so a 0x01 answer there is a downgrade.
+func (k *enrollSealKey) openSealedCredentialSuite(ephemeralPubB64, sealedB64, state string, requireHybrid bool) (string, error) {
 	peerBytes, err := base64.RawURLEncoding.DecodeString(ephemeralPubB64)
 	if err != nil {
+		return "", errSealOpen
+	}
+	if len(peerBytes) > 0 && peerBytes[0] == sealSuiteHybrid {
+		return k.openHybrid(peerBytes[1:], sealedB64, state)
+	}
+	if requireHybrid {
 		return "", errSealOpen
 	}
 	peer, err := ecdh.P256().NewPublicKey(peerBytes)

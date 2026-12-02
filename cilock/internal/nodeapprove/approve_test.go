@@ -80,6 +80,10 @@ type fakePlatform struct {
 	userCode string
 	// refuse, when set, is the code request's whole answer: no code issued.
 	refuse *refusal
+	// suites is discovery's enrollment_seal_suites; nil serves no discovery.
+	suites []int
+	// discoveryDown answers discovery 503.
+	discoveryDown bool
 }
 
 type refusal struct {
@@ -109,6 +113,8 @@ func (f *fakePlatform) serve(t *testing.T) *httptest.Server {
 			f.code(w, r)
 		case tokenPath:
 			f.token(w, r)
+		case "/.well-known/judge-configuration":
+			f.discovery(w)
 		default:
 			http.NotFound(w, r)
 		}

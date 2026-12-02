@@ -62,6 +62,13 @@ type fakeDoor struct {
 	refuseNext int    // answer the next renewals 401 without minting
 	tenantOut  string // the tenant the envelope names; "" is the request's
 	minted     int
+	// suites is discovery's enrollment_seal_suites; nil serves no discovery,
+	// as a platform that predates suite 2 lists none.
+	suites []int
+	// legacyOnly answers suite 0x01 even to a request with seal_kem.
+	legacyOnly bool
+	// discoveryDown answers discovery 503.
+	discoveryDown bool
 }
 
 const renewedTo = "7d1c5a52-0000-4000-8000-000000000002"
@@ -72,6 +79,7 @@ func newFakeDoor(t *testing.T, key *ecdsa.PublicKey, now func() time.Time) *fake
 	mux := http.NewServeMux()
 	mux.HandleFunc(PathNonce, f.nonce)
 	mux.HandleFunc(Path, f.renew)
+	mux.HandleFunc("/.well-known/judge-configuration", f.discovery)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -185,6 +193,9 @@ func (f *fakeDoor) verify(req Request) (time.Time, bool) {
 // envelope seals a fresh credential to the request's seal key, with its
 // state as additional data: judge-api's device.SealRenewal.
 func (f *fakeDoor) envelope(req Request) []byte {
+	if req.SealKEM != "" && !f.legacyOnly {
+		return f.envelopeHybrid(req)
+	}
 	peerBytes, err := base64.RawURLEncoding.DecodeString(req.SealPub)
 	if err != nil {
 		f.t.Fatal(err)
