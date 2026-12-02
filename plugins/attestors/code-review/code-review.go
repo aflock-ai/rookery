@@ -92,6 +92,12 @@ const (
 	// A result carrying it is signed as v0.6; one without it keeps its older
 	// type, so a gate bound to v0.6 reads only reviews that name what they read.
 	TypeV06 = "https://aflock.ai/attestations/code-review/v0.6"
+	// TypeV07 is v0.6 plus TargetRef, the branch the signer found the review's
+	// base and configuration commit on, read from Pushgate's own copy of the
+	// repository Repository names, never the requester's word (judge
+	// docs/design/planned/code-review-target-ref.md). A result carrying it
+	// carries Repository too, with or without a change.
+	TypeV07 = "https://aflock.ai/attestations/code-review/v0.7"
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -111,6 +117,10 @@ const (
 	SourceDefaultBranch = "default-branch"
 )
 
+// refComponent is one component of a ref: no control, space, ~ ^ : ? * [
+// backslash or slash, and no leading dot.
+const refComponent = `[^\x00-\x20\x7f~^:?*\[\\/.][^\x00-\x20\x7f~^:?*\[\\/]*`
+
 var (
 	_ attestation.Attestor  = &Attestor{}
 	_ attestation.Subjecter = &Attestor{}
@@ -122,6 +132,10 @@ var (
 	// change subject is keyed by.
 	repositoryRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9._-]{1,100}$`)
 	digestRe     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// targetRefRe is a full branch ref whose components check-ref-format
+	// allows: none empty, none starting with a dot (workerV07 also refuses
+	// "..", "@{", a trailing dot and a component ending in .lock).
+	targetRefRe = regexp.MustCompile(`^refs/heads/(` + refComponent + `/)*` + refComponent + `$`)
 	// zeroBlob is git's object id for a side that has no file.
 	zeroBlob = strings.Repeat("0", 40)
 )
@@ -276,6 +290,7 @@ type Attestor struct {
 	v04        bool
 	v05        bool
 	v06        bool
+	v07        bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -333,6 +348,11 @@ type Attestor struct {
 	// partial, the diff without excluded files when excluded is set). A carry
 	// signs interdiffDigest instead, and a person's approval carries neither.
 	DiffDigest string `json:"diffDigest,omitempty"`
+	// TargetRef is v0.7's (TypeV07): the full ref of the branch of Repository
+	// that held both base and config.mainSha when the review was signed, as
+	// the signer read that branch from Pushgate. It needs Repository and
+	// DiffDigest; a carry and a person's approval never carry it.
+	TargetRef string `json:"targetRef,omitempty"`
 	// Lineage is v0.3's too: the requester's claim, shape-checked only. A
 	// person's approval never carries it.
 	Lineage *Lineage `json:"lineage,omitempty"`
@@ -380,6 +400,10 @@ func WithV05() Option { return func(a *Attestor) { a.v05 = true } }
 // TypeV06. Every older field still needs its own switch.
 func WithV06() Option { return func(a *Attestor) { a.v06 = true } }
 
+// WithV07 lets a result carry v0.7's targetRef and signs one that does as
+// TypeV07. Every older field still needs its own switch.
+func WithV07() Option { return func(a *Attestor) { a.v07 = true } }
+
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
 
@@ -398,6 +422,7 @@ func init() {
 	defer attestation.RegisterLegacyAlias(TypeV04, Type)
 	defer attestation.RegisterLegacyAlias(TypeV05, Type)
 	defer attestation.RegisterLegacyAlias(TypeV06, Type)
+	defer attestation.RegisterLegacyAlias(TypeV07, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -419,6 +444,7 @@ func init() {
 		versionSwitch("v04", "Allow a result carrying predicate v0.4's decisions, signed as "+TypeV04+". The runner signs it before the statement the bound gate reads.", func(a *Attestor, on bool) { a.v04 = on }),
 		versionSwitch("v05", "Allow a result carrying predicate v0.5's changeId and priors, and sign every result but a carry as "+TypeV05+"; one that names its change has a second subject naming it.", func(a *Attestor, on bool) { a.v05 = on }),
 		versionSwitch("v06", "Allow a result carrying predicate v0.6's diffDigest and sign it as "+TypeV06+". The runner signs it as one more copy beside the statement the bound gate reads.", func(a *Attestor, on bool) { a.v06 = on }),
+		versionSwitch("v07", "Allow a result carrying predicate v0.7's targetRef and sign it as "+TypeV07+". The signer adds it, from Pushgate's copy of the branch, as one more copy beside the statement the bound gate reads.", func(a *Attestor, on bool) { a.v07 = on }),
 	)
 }
 
@@ -438,13 +464,13 @@ func versionSwitch(name, help string, set func(*Attestor, bool)) registry.Config
 
 func (a *Attestor) Name() string { return Name }
 
-// Type is v0.6 for a result that carries diffDigest, v0.5 for one that names its change, v0.4 for one that carries decisions, v0.3 for one that lists
+// Type is v0.7 for a result that carries targetRef, v0.6 for one that carries diffDigest, v0.5 for one that names its change, v0.4 for one that carries decisions, v0.3 for one that lists
 // excluded files, v0.2 for one that carries v0.2's fields, v0.1 otherwise.
 func (a *Attestor) Type() string { return a.signedAs() }
 
 func (a *Attestor) signedAs() string {
-	if a.DiffDigest != "" {
-		return TypeV06
+	if typ := a.namesItsBytes(); typ != "" {
+		return typ
 	}
 	// Under v0.5 every result but a carry is v0.5, a person's approval too, so
 	// a gate bound to v0.5 reads a review that names no change and every
@@ -466,6 +492,19 @@ func (a *Attestor) signedAs() string {
 	}
 	return Type
 }
+
+// namesItsBytes is v0.7 for a result that names its target, v0.6 for one
+// that names only the diff it read, "" for one that names neither.
+func (a *Attestor) namesItsBytes() string {
+	switch {
+	case a.TargetRef != "":
+		return TypeV07
+	case a.DiffDigest != "":
+		return TypeV06
+	}
+	return ""
+}
+
 func (a *Attestor) RunType() attestation.RunType { return RunType }
 func (a *Attestor) Schema() *jsonschema.Schema   { return jsonschema.Reflect(&a) }
 
@@ -526,13 +565,16 @@ func (a *Attestor) Load(raw []byte) error {
 	if err := a.workerV06(raw, &r); err != nil {
 		return err
 	}
+	if err := a.workerV07(raw, &r); err != nil {
+		return err
+	}
 	if err := a.workerCarry(raw, &r); err != nil {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03, v04, v05, v06 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06
+	flag, v02, v03, v04, v05, v06, v07 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07
 	*a = r
-	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06 = flag, v02, v03, v04, v05, v06
+	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07 = flag, v02, v03, v04, v05, v06, v07
 	return nil
 }
 
@@ -584,9 +626,9 @@ func (a *Attestor) loadApproval(raw []byte) error {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag, v02, v03, v04, v05, v06 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06
+	flag, v02, v03, v04, v05, v06, v07 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07
 	*a = r
-	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06 = flag, v02, v03, v04, v05, v06
+	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07 = flag, v02, v03, v04, v05, v06, v07
 	return nil
 }
 
@@ -818,6 +860,54 @@ func (a *Attestor) workerV06(raw []byte, r *Attestor) error {
 	return nil
 }
 
+// workerV07 is a worker result's v0.7 check: targetRef given as null or empty
+// would decode as absent and select an older type, v0.7 must be enabled, the
+// ref is a full branch ref, it names a branch of Repository over the bytes
+// DiffDigest names, and a carry never carries it.
+func (a *Attestor) workerV07(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "targetRef"); err != nil {
+		return err
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return fmt.Errorf("result is not an object: %w", err)
+	}
+	if !hasKeyFold(probe, "targetRef") && r.TargetRef == "" {
+		return nil
+	}
+	switch {
+	case !a.v07:
+		return errors.New("targetRef is a v0.7 field; v0.7 is not enabled (--attestor-code-review-v07)")
+	case !branchRef(r.TargetRef):
+		return errors.New("targetRef must be a full branch ref, refs/heads/<branch>")
+	case r.Repository == "":
+		return errors.New("targetRef needs repository: a branch is a branch of one repository")
+	case r.DiffDigest == "":
+		return errors.New("targetRef needs diffDigest: v0.7 is v0.6 plus the target")
+	case r.Scope == ScopeCarry:
+		return errors.New("targetRef is not for scope carry: a carry review is signed only as v0.3")
+	}
+	return nil
+}
+
+// hasKeyFold reports whether m has key in any casing: encoding/json fills a
+// field from any casing of its key, so an empty "TARGETREF" is the field too.
+func hasKeyFold(m map[string]json.RawMessage, key string) bool {
+	for k := range m {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// branchRef reports whether ref is a full branch ref check-ref-format admits:
+// targetRefRe's components, no "..", "@{", trailing dot or .lock component.
+func branchRef(ref string) bool {
+	return targetRefRe.MatchString(ref) && !strings.Contains(ref, "..") && !strings.Contains(ref, "@{") &&
+		!strings.HasSuffix(ref, ".") && !strings.HasSuffix(ref, ".lock") && !strings.Contains(ref, ".lock/")
+}
+
 // explicitV05 refuses a v0.5 member given as null or as an empty string: either
 // would decode as absent and select an older type.
 func explicitV05(raw []byte, r *Attestor) error {
@@ -865,8 +955,8 @@ func (a *Attestor) v05Change() error {
 		return errors.New("changeId is not a v4 UUID in lower case")
 	case a.ChangeID != "" && a.Findings == "" && a.FindingsDigest != emptySHA256:
 		return errors.New("a review that names its change carries its findings")
-	case (a.ChangeID == "") != (a.Repository == ""):
-		return errors.New("changeId and repository come together: the change is keyed by both")
+	case a.ChangeID != "" && a.Repository == "", a.ChangeID == "" && a.Repository != "" && a.TargetRef == "":
+		return errors.New("changeId and repository come together: the change is keyed by both (only v0.7's targetRef names repository alone)")
 	case a.Repository != "" && !repositoryRe.MatchString(a.Repository):
 		return errors.New("repository is not owner/name in lower case")
 	}
@@ -1108,7 +1198,7 @@ func ChangeSubject(repository, changeID string) string {
 // the signed type, as the head subject is, so a v0.5 search by change never
 // returns a v0.6 statement.
 func (a *Attestor) changeSubject() string {
-	if typ := a.signedAs(); typ == TypeV06 {
+	if typ := a.signedAs(); typ == TypeV06 || typ == TypeV07 {
 		return changeSubjectOf(typ, a.Repository, a.ChangeID)
 	}
 	return ChangeSubject(a.Repository, a.ChangeID)
