@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/agentdevicekey"
@@ -184,7 +183,7 @@ var agentNonceRetryDelays = []time.Duration{0, 250 * time.Millisecond, 750 * tim
 // droppedConnection reports a connection that closed or reset before an
 // answer, the failure a stopped pod gives, and nothing else.
 func droppedConnection(err error) bool {
-	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || connectionReset(err)
 }
 
 // wellFormedNonce admits a non-empty, bounded base64url string. The nonce is
