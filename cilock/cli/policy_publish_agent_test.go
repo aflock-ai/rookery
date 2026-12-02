@@ -8,6 +8,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,6 +51,8 @@ type ceremonyPlatform struct {
 	sentPoll401  bool
 	pollBearers  []string
 	mintedTokens int
+	hydrated     string   // the hydrated document; agentPublishHydrated when empty
+	deviceBodies []string // each device-flow request body, as sent
 }
 
 func newCeremonyPlatform(t *testing.T) *ceremonyPlatform {
@@ -75,7 +78,11 @@ func newCeremonyPlatform(t *testing.T) *ceremonyPlatform {
 		p.mu.Unlock()
 		var req draftReqWire
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		_ = json.NewEncoder(w).Encode(okHydration(req, agentPublishHydrated))
+		hydrated := agentPublishHydrated
+		if p.hydrated != "" {
+			hydrated = p.hydrated
+		}
+		_ = json.NewEncoder(w).Encode(okHydration(req, hydrated))
 	})
 	view := func(status string) map[string]any {
 		v := map[string]any{"id": "c-1", "kind": "policy-release", "status": status, "tenant_id": p.viewTenant, "payload_type": p.viewType,
@@ -119,6 +126,8 @@ func newCeremonyPlatform(t *testing.T) *ceremonyPlatform {
 		// but the unauthenticated discovery document the next-step line reads.
 		if r.URL.Path != "/.well-known/judge-configuration" {
 			p.deviceHits++
+			body, _ := io.ReadAll(r.Body)
+			p.deviceBodies = append(p.deviceBodies, string(body))
 		}
 		p.mu.Unlock()
 		http.NotFound(w, r)

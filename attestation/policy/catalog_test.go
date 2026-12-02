@@ -51,6 +51,11 @@ func TestPolicyCatalogRoundTrips(t *testing.T) {
 	}
 }
 
+// A correctly spelled optional field holding an empty value is a catalog.
+func TestPolicyCatalogAcceptsEmptyOptionalFields(t *testing.T) {
+	mustCatalog(t, `{"namespace":"p","codes":{"p/a":{"params":[],"title":"","doc":"","remediation":null}}}`)
+}
+
 // Fail closed: every malformed catalog is refused whole.
 func TestPolicyCatalogRefusesMalformed(t *testing.T) {
 	cases := map[string]string{
@@ -71,6 +76,10 @@ func TestPolicyCatalogRefusesMalformed(t *testing.T) {
 		"oversize":            `{"namespace":"p","codes":{"p/a":{"params":[],"title":"` + strings.Repeat("x", MaxPolicyCatalogBytes) + `"}}}`,
 		"duplicate codes":     `{"namespace":"p","codes":{"p/a":{"params":[]}},"codes":{"p/b":{"params":[]}}}`,
 		"duplicate code":      `{"namespace":"p","codes":{"p/a":{"params":[]},"p/a":{"params":["x"]}}}`,
+		"codes and Codes":     `{"namespace":"p","codes":{"p/a":{"params":[]}},"Codes":{"p/b":{"params":[]}}}`,
+		"capitalised field":   `{"Namespace":"p","codes":{"p/a":{"params":[]}}}`,
+		"capitalised entry":   `{"namespace":"p","codes":{"p/a":{"Params":[]}}}`,
+		"capitalised remedy":  `{"namespace":"p","codes":{"p/a":{"params":[],"remediation":{"Action":"x"}}}}`,
 		"stray delimiter":     `{"namespace":"p","codes":{"p/a":{"params":[]}}}]`,
 		"code with a newline": `{"namespace":"p","codes":{"p/a\nb":{"params":[]}}}`,
 	}
@@ -190,6 +199,22 @@ func TestCatalogConformance(t *testing.T) {
 		{
 			name:   "an alias chain of assignments is text",
 			mods:   []string{`deny contains msg if { base := "denied"; msg := base }`},
+			unused: []string{"judge-reviewed-push/review.stale", "judge-reviewed-push/review.unsigned"},
+		},
+		{
+			name:   "an import in a sibling module shadows nothing here",
+			mods:   []string{`deny contains msg if { msg := concat("", ["x"]) }`, "import data.lib.obj as concat\n\nx := 1"},
+			unused: []string{"judge-reviewed-push/review.stale", "judge-reviewed-push/review.unsigned"},
+		},
+		{
+			name:   "with input keeps sprintf text",
+			mods:   []string{`deny contains msg if { msg := sprintf("%v", [input.r]) with input as {"r": 1} }`},
+			unused: []string{"judge-reviewed-push/review.stale", "judge-reviewed-push/review.unsigned"},
+		},
+		{
+			name:   "a binding under with is computed",
+			mods:   []string{"f(_, _) := {\"code\": \"judge-reviewed-push/review.gone\"}\n\ndeny contains msg if { msg := concat(\"\", [\"x\"]) with concat as f }"},
+			errs:   []string{"computed at runtime"},
 			unused: []string{"judge-reviewed-push/review.stale", "judge-reviewed-push/review.unsigned"},
 		},
 		{

@@ -78,6 +78,7 @@ type policyPublishOpts struct {
 	platformURL string
 	datatype    string
 	asHuman     bool
+	catalog     string
 }
 
 // publishHumanSignIn is --as-human's identity: a fresh browser sign-in the
@@ -103,6 +104,10 @@ type policyPublishApproval struct {
 	PolicySHA256 string   `json:"policy_sha256"`
 	Summary      []string `json:"summary,omitempty"`
 	Description  string   `json:"description,omitempty"`
+	// CatalogSHA256 names the --catalog sidecar's exact bytes, so the
+	// person's approval binds the catalog as it binds the policy. Absent: the
+	// release carries no catalog, and an older platform sees no new key.
+	CatalogSHA256 string `json:"catalog_sha256,omitempty"`
 }
 
 type policyPublishResult struct {
@@ -191,6 +196,7 @@ Pushgate.`,
 	f.StringVarP(&o.tag, "tag", "t", "", "Release tag, e.g. v1 (required)")
 	f.StringVar(&o.description, "description", "", "Description used only when the ceremony creates a new PolicyDefinition")
 	f.StringVar(&o.platformURL, "platform-url", "", "TestifySec platform URL (default: the logged-in platform)")
+	f.StringVar(&o.catalog, "catalog", "", "Path to the policy catalog to publish beside the release: the refusal codes its rego denies emit. Checked against the policy before anyone is asked to approve")
 	f.BoolVar(&o.asHuman, "as-human", false, "Run the ceremony with your own cilock login even though an agent is enrolled here (you approve a fresh sign-in in your browser first)")
 	f.StringVar(&o.datatype, datatypeFlag, policy.PolicyPredicate, "Policy payload type (unset: "+policy.PolicyPredicateV02+" when a step declares about)")
 	_ = cmd.MarkFlagRequired("file")
@@ -209,38 +215,31 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	// and proven by a sign-in they approve now, never by a stored session
 	// (docs/design/planned/policy-terminal-ux.md, B1).
 	platformURL := resolvePolicyPlatformURL(o.platformURL)
+	catalog, err := readPublishCatalog(o.catalog, cmd.Flags().Changed("catalog"))
+	if err != nil {
+		return err
+	}
 	sess, source, agent, err := selectPublishIdentity(cmd, &o, platformURL)
 	if err != nil {
 		return err
 	}
 	if agent != nil {
+		if catalog != nil {
+			return errCatalogWithAgent
+		}
 		return runAgentPolicyPublish(cmd, o, platformURL, agent)
 	}
 
 	// 1. HYDRATE — the same call `policy draft` makes, so what the human
 	// approves is the document the platform itself completed, and the summary
 	// on the approve page is the platform's own reading of it.
-	_, _ = fmt.Fprintf(out, "Hydrating %s against %s ...\n", o.file, sess.platformURL)
-	hyd, err := hydratePolicySource(ctx, sess, o.datatype, source)
+	hyd, err := hydrateForPublish(cmd, sess, o, source)
 	if err != nil {
 		return err
 	}
-	if !hyd.Valid {
-		return refusedHydrationError(cmd.ErrOrStderr(), o.file, hyd)
-	}
-	if hyd.HydratedSource == "" {
-		return fmt.Errorf("platform reported %s valid but returned no hydrated policy", o.file)
-	}
-	if err := verifyHydratedDigest(hyd); err != nil {
+	if err := checkPublishCatalog(out, catalog, o.datatype, hyd.HydratedSource); err != nil {
 		return err
 	}
-	if err := verifySourceDigest(hyd, source); err != nil {
-		return err
-	}
-	if err := verifyResponseTenant(hyd, sess.cred.TenantID); err != nil {
-		return err
-	}
-	printDraftSummary(out, hyd.Summary)
 
 	// 2. THE APPROVAL — what the human will be shown and what binds their
 	// signature. The sha256 is computed over the hydrated bytes this process
@@ -256,6 +255,7 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 		Summary:      publishSummaryLines(hyd.Summary),
 		Description:  o.description,
 	}
+	catalogBytes := catalog.bind(&approval)
 	approvalJSON, err := json.Marshal(approval)
 	if err != nil {
 		return err
@@ -281,13 +281,42 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	}
 
 	// 4. PUBLISH. The credential signs as the human, for this document only.
-	res, err := postPolicyPublish(ctx, sess.platformURL, approved.Token, approvalJSON, hyd.HydratedSource)
+	res, err := postPolicyPublish(ctx, sess.platformURL, approved.Token, approvalJSON, hyd.HydratedSource, catalogBytes)
 	if err != nil {
 		return err
 	}
 
 	printPublishResult(out, res, sess.platformURL)
 	return nil
+}
+
+// hydrateForPublish hydrates the source and holds the answer to the bytes
+// sent, the bytes returned and the session's tenant, then prints the
+// platform's summary.
+func hydrateForPublish(cmd *cobra.Command, sess *policySession, o policyPublishOpts, source string) (*policyHydrateResponse, error) {
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "Hydrating %s against %s ...\n", o.file, sess.platformURL)
+	hyd, err := hydratePolicySource(cmdContext(cmd), sess, o.datatype, source)
+	if err != nil {
+		return nil, err
+	}
+	if !hyd.Valid {
+		return nil, refusedHydrationError(cmd.ErrOrStderr(), o.file, hyd)
+	}
+	if hyd.HydratedSource == "" {
+		return nil, fmt.Errorf("platform reported %s valid but returned no hydrated policy", o.file)
+	}
+	if err := verifyHydratedDigest(hyd); err != nil {
+		return nil, err
+	}
+	if err := verifySourceDigest(hyd, source); err != nil {
+		return nil, err
+	}
+	if err := verifyResponseTenant(hyd, sess.cred.TenantID); err != nil {
+		return nil, err
+	}
+	printDraftSummary(out, hyd.Summary)
+	return hyd, nil
 }
 
 // selectPublishIdentity is who publishes: --as-human's fresh sign-in, else an
@@ -412,8 +441,14 @@ func publishSummaryLines(s *policyHydrateSummary) []string {
 	return lines
 }
 
-func postPolicyPublish(ctx context.Context, platformURL, bearer string, approval json.RawMessage, hydrated string) (*policyPublishResult, error) {
-	body, err := json.Marshal(map[string]any{"approval": approval, "source": hydrated})
+// catalog is the --catalog bytes exactly as read, "" for none; the platform
+// stores them only when they hash to the approval's catalog_sha256.
+func postPolicyPublish(ctx context.Context, platformURL, bearer string, approval json.RawMessage, hydrated, catalog string) (*policyPublishResult, error) {
+	fields := map[string]any{"approval": approval, "source": hydrated}
+	if catalog != "" {
+		fields["catalog"] = catalog
+	}
+	body, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}

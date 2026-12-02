@@ -109,22 +109,89 @@ func ParsePolicyCatalog(raw []byte) (*PolicyCatalog, error) {
 		return nil, fmt.Errorf("policy catalog declares %d codes, over the %d Pushgate reads", len(c.Codes), maxCatalogCodes)
 	}
 	for code, entry := range c.Codes {
-		if !denialCodeRe.MatchString(code) || !strings.HasPrefix(code, c.Namespace+"/") {
-			return nil, fmt.Errorf("policy catalog code %q is not a code in namespace %q (%s/<code>)", code, c.Namespace, c.Namespace)
-		}
-		if entry.Params == nil {
-			return nil, fmt.Errorf("policy catalog code %q has no params list; write \"params\": [] for none", code)
-		}
-		if len(entry.Params) > maxCatalogParams {
-			return nil, fmt.Errorf("policy catalog code %q lists %d params, over %d", code, len(entry.Params), maxCatalogParams)
-		}
-		for _, p := range entry.Params {
-			if !denialParamRe.MatchString(p) {
-				return nil, fmt.Errorf("policy catalog code %q param %q is not a parameter name", code, p)
-			}
+		if err := checkCatalogCode(c.Namespace, code, entry); err != nil {
+			return nil, err
 		}
 	}
+	if err := exactFieldNames(raw); err != nil {
+		return nil, err
+	}
 	return &c, nil
+}
+
+// checkCatalogCode holds one declared code to the gate's reading: inside the
+// namespace, with a params list of at most maxCatalogParams parameter names.
+func checkCatalogCode(namespace, code string, entry CatalogCode) error {
+	if !denialCodeRe.MatchString(code) || !strings.HasPrefix(code, namespace+"/") {
+		return fmt.Errorf("policy catalog code %q is not a code in namespace %q (%s/<code>)", code, namespace, namespace)
+	}
+	if entry.Params == nil {
+		return fmt.Errorf("policy catalog code %q has no params list; write \"params\": [] for none", code)
+	}
+	if len(entry.Params) > maxCatalogParams {
+		return fmt.Errorf("policy catalog code %q lists %d params, over %d", code, len(entry.Params), maxCatalogParams)
+	}
+	for _, p := range entry.Params {
+		if !denialParamRe.MatchString(p) {
+			return fmt.Errorf("policy catalog code %q param %q is not a parameter name", code, p)
+		}
+	}
+	return nil
+}
+
+// paramsKey is the field naming parameters, in a catalog entry and a deny object.
+const paramsKey = "params"
+
+// The exact field names at each level. Go's decoder matches a field name
+// case-insensitively (Namespace for namespace); the gate's JSON.parse reads
+// only the exact name, so it would see another catalog.
+var (
+	catalogFields     = []string{"namespace", "codes"}
+	codeFields        = []string{paramsKey, "title", "message", "actor", "retry_same_sha", "doc", "remediation"}
+	remediationFields = []string{"actor", "action", "args"}
+)
+
+// exactFieldNames refuses a catalog with a field name not spelled exactly as
+// one of its level's fields. The strict decode has already refused unknown
+// names, so what remains is casing.
+func exactFieldNames(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	if err := onlyFields("catalog", top, catalogFields); err != nil {
+		return err
+	}
+	var codes map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(top["codes"], &codes); err != nil {
+		return err
+	}
+	for code, entry := range codes {
+		if err := onlyFields("code "+code, entry, codeFields); err != nil {
+			return err
+		}
+		rem, ok := entry["remediation"]
+		if !ok {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rem, &fields); err != nil {
+			return err
+		}
+		if err := onlyFields("code "+code+" remediation", fields, remediationFields); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func onlyFields(where string, obj map[string]json.RawMessage, allowed []string) error {
+	for name := range obj {
+		if !slices.Contains(allowed, name) {
+			return fmt.Errorf("policy catalog %s: field %q is not spelled as one of %q", where, name, allowed)
+		}
+	}
+	return nil
 }
 
 // rejectDuplicateKeys refuses a JSON object, at any depth, that names one key
@@ -168,6 +235,9 @@ func walkJSONObject(dec *json.Decoder) error {
 			return err
 		}
 		key, _ := tok.(string)
+		// Go's decoder matches field names case-insensitively, so codes and
+		// Codes would merge; the gate reads only the exact key.
+		key = strings.ToLower(key)
 		if seen[key] {
 			return fmt.Errorf("key %q appears twice in one object", key)
 		}
@@ -236,10 +306,10 @@ func (c *conformance) checkSet(where string, modules []RegoPolicy) {
 		}
 		parsed[i] = mod
 	}
-	textCalls := textBuiltins(parsed)
+	pkgNames := packageRuleNames(parsed)
 	for i, mod := range parsed {
 		if mod != nil {
-			c.checkModule(fmt.Sprintf("%s, rego policy %q", where, modules[i].Name), mod, textCalls)
+			c.checkModule(fmt.Sprintf("%s, rego policy %q", where, modules[i].Name), mod, textBuiltins(mod, pkgNames))
 		}
 	}
 }
@@ -311,26 +381,40 @@ func rowOf(t *ast.Term, rule *ast.Rule) int {
 // emitting one is a legacy text deny and carries no code.
 var stringCalls = []string{"sprintf", "concat"}
 
-// textBuiltins is stringCalls less any name a module of the set binds itself,
-// as a rule, a function or an import, which may shadow the builtin and return
-// an object.
-func textBuiltins(modules []*ast.Module) map[string]bool {
-	out := map[string]bool{}
-	for _, name := range stringCalls {
-		out[name] = true
-	}
-	for _, m := range modules {
+// packageRuleNames is, per package path, the name of every rule and function
+// any module of the set defines in it.
+func packageRuleNames(set []*ast.Module) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, m := range set {
 		if m == nil {
 			continue
 		}
+		pkg := m.Package.Path.String()
+		if out[pkg] == nil {
+			out[pkg] = map[string]bool{}
+		}
 		for _, r := range m.Rules {
 			if ref := r.Head.Ref(); len(ref) > 0 {
-				delete(out, ref[0].String())
+				out[pkg][ref[0].String()] = true
 			}
 		}
-		for _, imp := range m.Imports {
-			delete(out, importName(imp))
+	}
+	return out
+}
+
+// textBuiltins is stringCalls less any name mod's scope binds, which may
+// shadow the builtin and return an object: a rule or function of its package
+// (in any module of the set) and an import of mod itself (imports are
+// file-scoped).
+func textBuiltins(mod *ast.Module, pkgNames map[string]map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, name := range stringCalls {
+		if !pkgNames[mod.Package.Path.String()][name] {
+			out[name] = true
 		}
+	}
+	for _, imp := range mod.Imports {
+		delete(out, importName(imp))
 	}
 	return out
 }
@@ -389,8 +473,20 @@ func bindingOf(v ast.Var, body ast.Body) *ast.Term {
 	return found
 }
 
+// replacesTextBuiltin reports a `with` that replaces sprintf or concat, so the
+// call it binds may not return text. `with input as ...` and data
+// replacements change what the call reads, never what it returns.
+func replacesTextBuiltin(expr *ast.Expr) bool {
+	for _, w := range expr.With {
+		if w.Target != nil && slices.Contains(stringCalls, w.Target.String()) {
+			return true
+		}
+	}
+	return false
+}
+
 func boundBy(expr *ast.Expr, v ast.Var) *ast.Term {
-	if expr.Negated || (!expr.IsAssignment() && !expr.IsEquality()) {
+	if expr.Negated || replacesTextBuiltin(expr) || (!expr.IsAssignment() && !expr.IsEquality()) {
 		return nil
 	}
 	l, r := expr.Operand(0), expr.Operand(1)
@@ -411,7 +507,7 @@ func boundBy(expr *ast.Expr, v ast.Var) *ast.Term {
 func checkDenyObject(obj ast.Object, catalog *PolicyCatalog) (string, string) {
 	for _, k := range obj.Keys() {
 		key, ok := k.Value.(ast.String)
-		if !ok || (key != "code" && key != "params") {
+		if !ok || (key != "code" && key != paramsKey) {
 			return "", fmt.Sprintf("deny object key %s is not \"code\" or \"params\"", k)
 		}
 	}
@@ -428,7 +524,7 @@ func checkDenyObject(obj ast.Object, catalog *PolicyCatalog) (string, string) {
 	if !ok {
 		return "", fmt.Sprintf("deny code %q is not declared in the catalog (namespace %q)", code, catalog.Namespace)
 	}
-	paramsTerm := obj.Get(ast.StringTerm("params"))
+	paramsTerm := obj.Get(ast.StringTerm(paramsKey))
 	if paramsTerm == nil {
 		return code, ""
 	}
