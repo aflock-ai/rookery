@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/agentdevicekey"
@@ -119,6 +120,28 @@ func openAgentDeviceKey(cred AgentCredential) (crypto.Signer, func(), error) {
 func fetchAgentExchangeNonce(platformURL string, cred AgentCredential) (string, error) {
 	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + agentExchangeNoncePath
 	query := url.Values{agentFieldTenantID: {cred.TenantID}, agentFieldAgentID: {cred.AgentID}}
+	// A dropped connection (a pod stopped mid-rollout answers "unexpected EOF",
+	// before the headers or partway through the body) is asked again: the GET
+	// is idempotent, carries no credential, and comes before any exchange, so
+	// a second ask cannot spend or rotate anything. A timeout keeps its type
+	// for the exchange's own retry loop, and an HTTP answer is the platform's
+	// and is not repeated here.
+	var nonce string
+	var err error
+	for attempt, delay := range agentNonceRetryDelays {
+		if attempt != 0 {
+			time.Sleep(delay)
+		}
+		nonce, err = fetchAgentExchangeNonceOnce(endpoint, query)
+		if err == nil || !droppedConnection(err) {
+			break
+		}
+	}
+	return nonce, err
+}
+
+// fetchAgentExchangeNonceOnce is one GET of the nonce, read to the end.
+func fetchAgentExchangeNonceOnce(endpoint string, query url.Values) (string, error) {
 	req, err := http.NewRequest(http.MethodGet, endpoint+"?"+query.Encode(), nil)
 	if err != nil {
 		return "", fmt.Errorf("build agent exchange nonce request: %w", err)
@@ -152,6 +175,16 @@ func fetchAgentExchangeNonce(platformURL string, cred AgentCredential) (string, 
 		return "", fmt.Errorf("the platform answered an agent exchange nonce that is empty, longer than %d characters, or not base64url", maxAgentExchangeNonceLen)
 	}
 	return out.Nonce, nil
+}
+
+// agentNonceRetryDelays paces the nonce GET's attempts: the first at once,
+// then the exchange loop's own spacing.
+var agentNonceRetryDelays = []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond}
+
+// droppedConnection reports a connection that closed or reset before an
+// answer, the failure a stopped pod gives, and nothing else.
+func droppedConnection(err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // wellFormedNonce admits a non-empty, bounded base64url string. The nonce is
