@@ -176,6 +176,21 @@ cilock whoami --platform-url https://platform.example.com
 cilock whoami --json
 ```
 
+### `cilock token`
+
+> New; not yet in a released CI/lock.
+
+The one bearer verb for scripts and agents. It writes the credential this machine presents to the platform, and nothing else, to stdout. An enrolled agent for the platform wins, as it does for signing: its credential is exchanged and the short-lived bearer is written, exactly as `cilock agent bearer` does. An agent that is stored but cannot be used (pending, expired, refused) is an error, never a switch to a person's session. With no agent, the token of your login session is written: `cilock login`, or a `jctl auth login` read through. The command **refuses to write to a terminal**: pipe it, or capture it with `$(...)`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform to present the bearer to. |
+| `--agent-only` | off | Write the enrolled agent's bearer or fail; never a person's token. `cilock agent bearer` is the same command. |
+
+```bash
+tok=$(cilock token) && printf 'Authorization: Bearer %s\n' "$tok" | curl -H @- https://platform.testifysec.com/api/goal?...
+```
+
 ### `cilock logout`
 
 Remove the stored platform session credential for one platform. It does not look up which platform you logged into: with no flag it removes the public-platform session, and a session on any other platform stays on disk while the command exits 0.
@@ -293,7 +308,7 @@ cilock agent remove 22222222-2222-2222-2222-222222222222
 
 > Not in CI/lock 4.6.2 or earlier; first in 4.7.0.
 
-Exchange this machine's enrolled agent credential and write the platform bearer the exchange returns, and nothing else, to stdout, for a program reading the pipe (jade uses it to read evidence as the agent). The bearer uploads evidence and reads the evidence of exactly the tenant the agent was enrolled in; it expires with the exchange, two hours at most. The command **refuses to write to a terminal**, so the bearer does not land on a screen. A missing, pending, expired or refused agent exits non-zero with an error naming the agent and its tenant, and writes nothing to stdout. The refresh credential is never written.
+The same command as `cilock token --agent-only`. Exchange this machine's enrolled agent credential and write the platform bearer the exchange returns, and nothing else, to stdout, for a program reading the pipe (jade uses it to read evidence as the agent). The bearer uploads evidence and reads the evidence of exactly the tenant the agent was enrolled in; it expires with the exchange, two hours at most. The command **refuses to write to a terminal**, so the bearer does not land on a screen. A missing, pending, expired or refused agent exits non-zero with an error naming the agent and its tenant, and writes nothing to stdout. The refresh credential is never written.
 
 | Flag | Default | Description |
 |---|---|---|

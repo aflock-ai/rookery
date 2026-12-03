@@ -1,7 +1,7 @@
 {
   "agent bearer": {
     "class": "deferred",
-    "reason": "redeems the agent credential and prints a bearer (cli/agent_bearer.go:61-81)"
+    "reason": "redeems the agent credential and prints a bearer (cli/agent_bearer.go enrolledAgentBearer)"
   },
   "agent event": {
     "class": "deferred",
@@ -310,6 +310,10 @@
     "allow": [
       "args"
     ]
+  },
+  "token": {
+    "class": "deferred",
+    "reason": "redeems the agent credential or reads the human session store and prints a bearer (cli/agent_bearer.go writeToken)"
   },
   "tools list": {
     "class": "live",

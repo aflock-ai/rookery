@@ -167,6 +167,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	cmd.AddCommand(AgentCmd())
 	cmd.AddCommand(LogoutCmd())
 	cmd.AddCommand(WhoamiCmd())
+	cmd.AddCommand(TokenCmd())
 	cmd.AddCommand(UseCmd())
 	cmd.AddCommand(TrustCmd())
 	cmd.AddCommand(DoctorCmd())
