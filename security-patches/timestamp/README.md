@@ -19,6 +19,15 @@ No library change: `CreateResponseWithOpts` with a SHA-1 `opts` is refused by
 the pkcs7 fork (`pkcs7.ErrSHA1Refused`), and so is parsing a token whose
 SignerInfo is SHA-1 (tested in the pkcs7 fork). Tests: `sha1_test.go`.
 
+### ML-DSA tokens (RFC 9882 SignerInfo)
+
+No library change: `CreateResponseWithOpts` with an ML-DSA `crypto.Signer`
+produces an ML-DSA SignerInfo whose digestAlgorithm is the `opts` hash, and
+`Parse`/`ParseResponse` verify it, through the pkcs7 fork. An `opts` digest
+RFC 9882 Table 1 does not allow for the key is refused there. Tests:
+`mldsa_test.go` (all three parameter sets, a token signed by another key, a
+flipped signature bit).
+
 ### CreateRequest hashes all of its input
 
 `timestamp.go`: `CreateRequest` uses `io.Copy`. Upstream broke on `io.EOF`

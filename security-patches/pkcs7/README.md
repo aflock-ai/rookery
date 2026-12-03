@@ -24,7 +24,7 @@ expected SHA-1 to work.
 - Verify refuses (`ErrSHA1Refused`) a SignerInfo whose digestAlgorithm is
   id-sha1 or whose signatureAlgorithm is sha1WithRSAEncryption,
   ecdsa-with-SHA1 or dsa-with-sha1, in any pairing.
-- Sign refuses SHA-1, and `NewSignedData` defaults to SHA-256 (upstream:
+- Sign refuses SHA-1 (a SHA-1 `SetEncryptionAlgorithm` included), and `NewSignedData` defaults to SHA-256 (upstream:
   SHA-1). `GetDigestOIDForSignatureAlgorithm` refuses the SHA-1 algorithms.
 - DSA signing is refused (`ErrDSARefused`): upstream produced dsa-with-sha1
   in practice and never verified DSA.

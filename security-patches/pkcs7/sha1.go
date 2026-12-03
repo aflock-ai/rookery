@@ -7,7 +7,15 @@ package pkcs7
 // the same reason, and crypto/x509 stopped verifying SHA-1 certificate
 // signatures in Go 1.18.
 
-import "errors"
+import (
+	"encoding/asn1"
+	"errors"
+)
+
+// isSHA1SignatureOID reports a SHA-1 based signatureAlgorithm OID.
+func isSHA1SignatureOID(oid asn1.ObjectIdentifier) bool {
+	return oid.Equal(OIDEncryptionAlgorithmRSASHA1) || oid.Equal(OIDDigestAlgorithmECDSASHA1) || oid.Equal(OIDDigestAlgorithmDSASHA1)
+}
 
 // ErrSHA1Refused is returned for a SignerInfo whose digestAlgorithm or
 // signatureAlgorithm is SHA-1 based: id-sha1, sha1WithRSAEncryption,

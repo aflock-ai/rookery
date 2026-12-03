@@ -212,6 +212,11 @@ func (sd *SignedData) AddSignerChain(ee *x509.Certificate, keyOrSigner interface
 // shouldn't do unless you're maintaining backward compatibility for old
 // applications. The signer can be either a crypto.Signer or crypto.PrivateKey.
 func (sd *SignedData) SignWithoutAttr(ee *x509.Certificate, keyOrSigner interface{}, config SignerInfoConfig) error {
+	// TestifySec fork (#24619): SetEncryptionAlgorithm is written as is, so a
+	// SHA-1 signatureAlgorithm is refused here whatever the digest (sha1.go).
+	if isSHA1SignatureOID(sd.encryptionOid) {
+		return ErrSHA1Refused
+	}
 	var signature []byte
 	sd.sd.DigestAlgorithmIdentifiers = append(sd.sd.DigestAlgorithmIdentifiers, pkix.AlgorithmIdentifier{Algorithm: sd.digestOid})
 	hash, err := getHashForOID(sd.digestOid)

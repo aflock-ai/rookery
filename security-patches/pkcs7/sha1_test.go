@@ -60,6 +60,34 @@ func TestSHA1SignerInfoIsNotProduced(t *testing.T) {
 
 // Each SignerInfo below is a correct SHA-1 signature by the certified key:
 // the only reason to refuse it is SHA-1.
+// SetEncryptionAlgorithm names the signatureAlgorithm SignWithoutAttr writes
+// as is; a SHA-1 one must be refused there too, whatever the digest.
+func TestSHA1SignatureAlgorithmIsNotProducedWithoutAttributes(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		key crypto.Signer
+		oid asn1.ObjectIdentifier
+	}{
+		{rsaKey, OIDEncryptionAlgorithmRSASHA1},
+		{ecKey, OIDDigestAlgorithmECDSASHA1},
+		{rsaKey, OIDDigestAlgorithmDSASHA1},
+	} {
+		sd, _ := NewSignedData(testContent)
+		sd.SetDigestAlgorithm(OIDDigestAlgorithmSHA256)
+		sd.SetEncryptionAlgorithm(c.oid)
+		if err := sd.SignWithoutAttr(selfSigned(t, c.key), c.key, SignerInfoConfig{}); !errors.Is(err, ErrSHA1Refused) {
+			t.Errorf("SignWithoutAttr with signatureAlgorithm %v: err = %v, want ErrSHA1Refused", c.oid, err)
+		}
+	}
+}
+
 func TestSHA1SignerInfoIsNotVerified(t *testing.T) {
 	sum := sha1.Sum(testContent)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
