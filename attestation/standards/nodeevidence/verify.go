@@ -82,7 +82,8 @@ type CollectionFacts struct {
 // verified TSA time over its signature. Verify decodes
 // registration.key.spki_der_b64, requires SHA-256 of the DER to equal
 // key.spki_sha256 and the registration's node-key subject, refuses anything
-// but P-256, verifies the envelope under that key (B1, B2), and only then
+// but a key on the curve key.algorithm names (P-256 or P-384), verifies the
+// envelope under that key over the hash its curve signs with (B1, B2), and only then
 // reads the statement's subjects and predicate from the verified payload.
 type ReceiptFacts struct {
 	Envelope      dsse.Envelope `json:"envelope"`
@@ -132,9 +133,16 @@ type Policy struct {
 	// existed; a list (empty included) requires a recorded type in it, so
 	// {ecc-nist-p256, ecc-nist-p384} requires an ECC EK. No omitempty, as
 	// for AcceptedAppleEnvironments: [] must not round-trip to nil.
-	AcceptedEKKeyTypes []string  `json:"accepted_ek_key_types"`
-	AllowedDropinKeys  []string  `json:"allowed_dropin_keys"`
-	Now                time.Time `json:"now"`
+	AcceptedEKKeyTypes []string `json:"accepted_ek_key_types"`
+	// AcceptedNodeKeyAlgorithms are the key.algorithm (and, on a TPM
+	// registration, ak.algorithm) values B3 credits, from NodeKeyAlgorithms.
+	// Nil requires none, as for AcceptedEKKeyTypes; a list (empty included)
+	// requires the recorded values in it, and an unrecorded ak.algorithm never
+	// matches. ["ecdsa-p384"] requires the post-advisory keys and credits no
+	// Mac, whose Secure Enclave key is P-256 only.
+	AcceptedNodeKeyAlgorithms []string  `json:"accepted_node_key_algorithms"`
+	AllowedDropinKeys         []string  `json:"allowed_dropin_keys"`
+	Now                       time.Time `json:"now"`
 	// PublishedPlistTemplates and PublishedSeatbeltProfiles are the darwin
 	// published sets (B4 for a launch-boundary/v5 receipt). Empty publishes
 	// nothing, so a verifier without them credits no Mac.

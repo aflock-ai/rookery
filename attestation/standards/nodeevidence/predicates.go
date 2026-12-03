@@ -139,10 +139,11 @@ type RegisteredNode struct {
 // TPM key, or a Secure Enclave key on a Mac. SPKIDERB64 is the key itself
 // (standard base64 of the DER SubjectPublicKeyInfo): the verifier checks
 // SHA-256 of those bytes equals SPKISHA256 and the statement's node-key
-// subject, refuses anything but P-256, and only then verifies a receipt under
-// it. TPMName and Attributes are present iff the format is TPM.
+// subject, requires the curve Algorithm names (NodeKeyAlgorithms), and only
+// then verifies a receipt under it, over the hash that curve signs with. TPMName
+// and Attributes are present iff the format is TPM.
 type NodeKey struct {
-	Algorithm  string         `json:"algorithm" jsonschema:"enum=ecdsa-p256"`
+	Algorithm  string         `json:"algorithm" jsonschema:"enum=ecdsa-p256,enum=ecdsa-p384"`
 	SPKIDERB64 string         `json:"spki_der_b64" jsonschema:"pattern=^[A-Za-z0-9+/]+=*$"`
 	SPKISHA256 string         `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
 	TPMName    string         `json:"tpm_name,omitempty" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
@@ -150,10 +151,26 @@ type NodeKey struct {
 }
 
 // AttestationKey is the restricted AK that certified the node key.
+// Algorithm (NodeKeyAlgorithms) is derived by the platform from the AK public
+// area it verified the certification under. Optional: a registration minted
+// before it existed carries none, and a policy that lists algorithms
+// (Policy.AcceptedNodeKeyAlgorithms) never matches an unrecorded one.
 type AttestationKey struct {
 	Name       string        `json:"name" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
 	Attributes KeyAttributes `json:"attributes"`
+	Algorithm  string        `json:"algorithm,omitempty" jsonschema:"enum=ecdsa-p256,enum=ecdsa-p384"`
 }
+
+// key.algorithm and ak.algorithm values. P-384 is the TPM template where the
+// TPM has the curve (2026-12-02 NSA advisory); P-256 is the fallback, and the
+// only curve a Mac's Secure Enclave signs with.
+const (
+	NodeKeyECDSAP256 = "ecdsa-p256"
+	NodeKeyECDSAP384 = "ecdsa-p384"
+)
+
+// NodeKeyAlgorithms is every key.algorithm and ak.algorithm value.
+var NodeKeyAlgorithms = []string{NodeKeyECDSAP256, NodeKeyECDSAP384}
 
 // KeyAttributes are TPMA_OBJECT bits, all five always present on both keys.
 type KeyAttributes struct {

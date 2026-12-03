@@ -157,6 +157,7 @@ func checkCustody(f *failures, reg NodeRegistration, p Policy) {
 		f.add(CheckTPMAttested, "node-key-custody-declared: the node is %s/%s/%s, a key whose custody someone declared and nothing attested", tuple...)
 		return
 	}
+	checkNodeKeyAlgorithm(f, reg, p.AcceptedNodeKeyAlgorithms)
 	if checkVendor(f, reg, p) {
 		return
 	}
@@ -192,8 +193,37 @@ func checkTPMKey(f *failures, reg NodeRegistration) {
 	if reg.Key.TPMName == "" {
 		f.add(CheckTPMAttested, `the TPM node key names no "tpm_name"`)
 	}
-	if k := reg.Key.Attributes; reg.Key.Algorithm != "ecdsa-p256" || k == nil || !k.FixedTPM || !k.FixedParent || !k.SensitiveDataOrigin || !k.Sign || k.Restricted {
-		f.add(CheckTPMAttested, "the node key is %s %+v, want ecdsa-p256 fixedTPM fixedParent sensitiveDataOrigin sign, not restricted", reg.Key.Algorithm, k)
+	if k := reg.Key.Attributes; !slices.Contains(NodeKeyAlgorithms, reg.Key.Algorithm) || k == nil || !k.FixedTPM || !k.FixedParent || !k.SensitiveDataOrigin || !k.Sign || k.Restricted {
+		f.add(CheckTPMAttested, "the node key is %s %+v, want ecdsa-p384 or ecdsa-p256 fixedTPM fixedParent sensitiveDataOrigin sign, not restricted", reg.Key.Algorithm, k)
+	}
+}
+
+// checkNodeKeyAlgorithm: a recorded AK algorithm is one the platform mints,
+// under any policy; a policy that lists algorithms requires the node key's in
+// it and, when the registration has an AK, the AK's too, and an unrecorded AK
+// algorithm is never a match. A Mac's Secure Enclave key is always
+// ecdsa-p256, so ["ecdsa-p384"] credits no Mac.
+func checkNodeKeyAlgorithm(f *failures, reg NodeRegistration, accepted []string) {
+	ak := ""
+	if reg.AK != nil {
+		ak = reg.AK.Algorithm
+		if ak != "" && !slices.Contains(NodeKeyAlgorithms, ak) {
+			f.add(CheckTPMAttested, "AK algorithm %q is not an AK algorithm the platform mints (%v)", ak, NodeKeyAlgorithms)
+			return
+		}
+	}
+	if accepted == nil {
+		return
+	}
+	if !slices.Contains(accepted, reg.Key.Algorithm) {
+		f.add(CheckTPMAttested, "node key algorithm %q is not accepted by this verifier (accepted: %v)", reg.Key.Algorithm, accepted)
+	}
+	switch {
+	case reg.AK == nil:
+	case ak == "":
+		f.add(CheckTPMAttested, "the registration records no AK algorithm, and this verifier requires one of %v", accepted)
+	case !slices.Contains(accepted, ak):
+		f.add(CheckTPMAttested, "AK algorithm %q is not accepted by this verifier (accepted: %v)", ak, accepted)
 	}
 }
 

@@ -16,7 +16,6 @@ package nodeevidence
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
@@ -639,7 +638,7 @@ func openPrivilege(env dsse.Envelope, key *ecdsa.PublicKey) (LaunchPrivilege, ma
 	if key == nil {
 		return LaunchPrivilege{}, nil, errors.New("the registration names no usable node key")
 	}
-	v := cryptoutil.NewECDSAVerifier(key, crypto.SHA256)
+	v := cryptoutil.NewECDSAVerifier(key, NodeKeyHash(key))
 	if _, err := env.Verify(dsse.VerifyWithVerifiers(v)); err != nil {
 		return LaunchPrivilege{}, nil, fmt.Errorf("it does not verify under the registered node key: %w", err)
 	}

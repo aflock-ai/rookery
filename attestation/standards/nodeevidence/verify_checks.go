@@ -62,7 +62,32 @@ type receipt struct {
 	Darwin    *LaunchBoundaryV5
 }
 
-// nodeKey (B2): the DER key hashes to spki_sha256 and node-key, and is P-256.
+// nodeKeyCurve is the curve a node key of alg is on, or false for any other alg.
+func nodeKeyCurve(alg string) (elliptic.Curve, bool) {
+	switch alg {
+	case NodeKeyECDSAP256:
+		return elliptic.P256(), true
+	case NodeKeyECDSAP384:
+		return elliptic.P384(), true
+	}
+	return nil, false
+}
+
+// NodeKeyHash is the hash a node key signs with: SHA-384 for P-384, SHA-256
+// for P-256, and 0 for any other key. The key decides, never a field: DSSE
+// carries no authenticated hash name.
+func NodeKeyHash(k *ecdsa.PublicKey) crypto.Hash {
+	switch k.Curve {
+	case elliptic.P256():
+		return crypto.SHA256
+	case elliptic.P384():
+		return crypto.SHA384
+	}
+	return 0
+}
+
+// nodeKey (B2): the DER key hashes to spki_sha256 and node-key, and is on the
+// curve key.algorithm names (P-256 or P-384).
 func nodeKey(f *failures, rg RegistrationFacts) (*ecdsa.PublicKey, string) {
 	der, err := base64.StdEncoding.DecodeString(rg.Predicate.Key.SPKIDERB64)
 	sum := sha256.Sum256(der)
@@ -72,10 +97,11 @@ func nodeKey(f *failures, rg RegistrationFacts) (*ecdsa.PublicKey, string) {
 		return nil, ""
 	}
 	pub, err := x509.ParsePKIXPublicKey(der)
-	if k, ok := pub.(*ecdsa.PublicKey); err == nil && ok && k.Curve == elliptic.P256() {
+	curve, known := nodeKeyCurve(rg.Predicate.Key.Algorithm)
+	if k, ok := pub.(*ecdsa.PublicKey); err == nil && ok && known && k.Curve == curve {
 		return k, digest
 	}
-	f.add(CheckRegistration, "the registration's node key is not a P-256 public key")
+	f.add(CheckRegistration, "the registration's node key is not a public key on the curve its algorithm %q names (want ecdsa-p256 or ecdsa-p384)", rg.Predicate.Key.Algorithm)
 	return nil, ""
 }
 
@@ -90,7 +116,7 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 		f.add(CheckReceiptSignature, "the receipt cannot be verified: the registration names no usable node key")
 		return receipt{}
 	}
-	v := cryptoutil.NewECDSAVerifier(key, crypto.SHA256)
+	v := cryptoutil.NewECDSAVerifier(key, NodeKeyHash(key))
 	if _, err := env.Verify(dsse.VerifyWithVerifiers(v)); err != nil {
 		f.add(CheckReceiptSignature, "the receipt does not verify under the registered node key: %v", err)
 		// The keyid is unsigned, so it only names the failure, never passes one.
