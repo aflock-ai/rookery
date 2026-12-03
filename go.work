@@ -122,3 +122,9 @@ replace github.com/wk8/go-ordered-map/v2 => ./security-patches/wk8-orderedmap/v2
 // spf13/viper, mholt/archives, Masterminds/sprig clusters — ~46 modules
 // from the linked binary. See security-patches/gitleaks-slim/README.md.
 replace github.com/zricethezav/gitleaks/v8 => ./security-patches/gitleaks-slim
+
+// TestifySec forks of digitorus pkcs7 and timestamp (#24619). See
+// security-patches/pkcs7/README.md and security-patches/timestamp/README.md.
+replace github.com/digitorus/pkcs7 => ./security-patches/pkcs7
+
+replace github.com/digitorus/timestamp => ./security-patches/timestamp

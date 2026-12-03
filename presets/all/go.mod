@@ -507,3 +507,10 @@ replace github.com/aflock-ai/rookery/plugins/attestors/go-build => ../../plugins
 replace github.com/aflock-ai/rookery/plugins/attestors/haskell-build => ../../plugins/attestors/haskell-build
 
 replace github.com/aflock-ai/rookery/plugins/attestors/semgrep => ../../plugins/attestors/semgrep
+
+// TestifySec forks of digitorus pkcs7 and timestamp (#24619), so CMS and RFC 3161
+// changes (ML-DSA SignerInfo, no SHA-1) land in one place for every consumer.
+// See security-patches/pkcs7/README.md and security-patches/timestamp/README.md.
+replace github.com/digitorus/pkcs7 => ../../security-patches/pkcs7
+
+replace github.com/digitorus/timestamp => ../../security-patches/timestamp

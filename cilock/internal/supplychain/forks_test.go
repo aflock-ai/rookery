@@ -54,6 +54,14 @@ func TestSecurityForkReplacesPinnedInGoMod(t *testing.T) {
 			name:    "wk8 ordered-map fork",
 			replace: "replace github.com/wk8/go-ordered-map/v2 => ../security-patches/wk8-orderedmap/v2",
 		},
+		{
+			name:    "digitorus pkcs7 fork (#24619)",
+			replace: "replace github.com/digitorus/pkcs7 => ../security-patches/pkcs7",
+		},
+		{
+			name:    "digitorus timestamp fork (#24619)",
+			replace: "replace github.com/digitorus/timestamp => ../security-patches/timestamp",
+		},
 	}
 
 	for _, r := range required {

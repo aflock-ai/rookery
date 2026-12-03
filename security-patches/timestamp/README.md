@@ -1,0 +1,49 @@
+# Vendored fork: github.com/digitorus/timestamp
+
+TestifySec-maintained fork of upstream `github.com/digitorus/timestamp` at
+**v0.0.0-20250524132541-c45532741eea** (BSD-2-Clause, `LICENSE` kept).
+Upstream's own README is `README.upstream.md`.
+
+## Why it exists
+
+Issue #24619 (post-quantum migration). This package creates and parses RFC
+3161 timestamp tokens for Judge's TSA and for cilock and the rookery
+attestation library. The fork lets a token's SignerInfo be ML-DSA (RFC 9882)
+or composite ML-DSA (RFC 10082), on top of the pkcs7 fork beside it.
+
+## Patches
+
+None to the library yet. Fork-owned files:
+
+- `go.mod`: upstream's, plus `replace github.com/digitorus/pkcs7 => ../pkcs7`
+  so the fork's own tests build against the pkcs7 fork, as every consumer
+  does. `go mod tidy` then leaves no `go.sum`.
+- `timestamp_example_test.go`: `ExampleCreateRequest_ParseResponse` renamed
+  `Example_createRequestParseResponse`. `go vet` (which `go test` runs)
+  refuses upstream's name because `CreateRequest` is a function with no
+  `ParseResponse` method, so upstream's package fails `go test`. Its
+  `Output:` block is removed too, so `go test` compiles the example without
+  running it: it posts to freetsa.org and compared that TSA's live
+  certificate names.
+- `go.sum`: none (not vendored); with the replace there is nothing to sum.
+
+Every patch is listed here, with the files it touches, when it lands.
+
+## Not vendored
+
+Upstream's `.github/` (upstream CI, no Go code) and `go.sum` (above).
+
+## How it is held to upstream
+
+As for the pkcs7 fork: `jade/internal/forkpin` checks `UPSTREAM.json`
+against the published module checksum, and every file here against it
+except those `forkpin.Pins` lists as fork-owned.
+
+Baseline (go1.27.4, upstream as published): `go test .` fails to build
+because `go vet` rejects `timestamp_example_test.go`
+(`ExampleCreateRequest_ParseResponse refers to unknown field or method`);
+with `-vet=off` every test passes. With the rename above, `go test .` passes.
+
+## Wiring
+
+Same consumers and `replace` lines as `../pkcs7/README.md` lists.

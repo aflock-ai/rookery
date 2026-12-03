@@ -1,0 +1,30 @@
+{
+  "module": "github.com/digitorus/pkcs7",
+  "version": "v0.0.0-20250730155240-ffadbf3f398c",
+  "note": "sha256 of every file in the upstream module zip. jade/internal/forkpin checks that they hash to the published h1 (forkpin.Pins) and that this fork differs from them only as forkpin.Pins allows.",
+  "upstream_sha256": {
+    ".github/dependabot.yml": "8be58adcaec08fc3daeb3d6d0149d76a6d31a44c407aee251543f594593bc6e5",
+    ".github/workflows/ci.yml": "22e046734b107007c6228f341f81dd30c596289d719c9c9d730a1a2d81f5bb50",
+    ".gitignore": "d4f302977376b17d4bf586f76c300c93b1258be80cb8cff901aa9e011c78a94d",
+    ".golangci.yml": "c2cc142717da70616546ab420eb924ad58d48d0533362cd34c66721608fe0646",
+    "LICENSE": "d01c6d371866b3c7a1a7e20994d88d2ce83f22974ec6d3596a6125b44495813d",
+    "Makefile": "3531b50fd3841a44d8443c483e6b639093181d52b16e598243359ea7b7bb96a2",
+    "README.md": "72317f0f038d8fe80b9a68a55b6b1e1add73d1b0115ec8d8f05b0289a0aafdc5",
+    "ber.go": "2c93a570b68b10db2ab7d9bdc245e7bccae89275c0f93f6a8df827aaf1608bc3",
+    "ber_test.go": "61a5e2aa258407546212ddcf9e283ce63e593a20ee0631b8701b314cd0077cda",
+    "decrypt.go": "03a2e45e4daf5c42c9f1c4afffdbfa25fe27700fdf07b1908d3a776c27b66cdb",
+    "decrypt_test.go": "945846ecf947df214c850d76aa5ffd41adce3479703e98312d25c73489161ed8",
+    "dsa_test.go": "4ab6b4d9a364258b983c3c4da7a8e063931f48c38acb6c59fbd8662d0c305f88",
+    "encrypt.go": "81156e626e820b2915b0610b04fe0722771b0e1f7bf860f383d5e4d5e3a5894e",
+    "encrypt_test.go": "53bdd854cfc457f80be16dcc4e2788a23a40ae141291599a3f0952c74ed2464c",
+    "go.mod": "15fd2df705047b8aaea6b4b12fa1670fcf251cf551ae755605ad6076d7482c59",
+    "pkcs7.go": "8a9110f5688ce01d0b4c24ebeb58ee8e189fb8de970829f0c10333654034947b",
+    "pkcs7_test.go": "0f795fa26ec58dca9390d0b2576d3452d581324b79402fb534e243a949acad73",
+    "sign.go": "0bdbba5bfb4e6400e836e0f7792a62d1896453069d136a8bcd935c9fb3213403",
+    "sign_legacy_test.go": "1fabacf69e88007b6968badcb3c3533403f9abc0533656465c74f7016b935a98",
+    "sign_test.go": "01c18f4af97a2c1bf9d74130242e09040df3c9a1911deb29b6026c181d5a286b",
+    "verify.go": "032efc8f8ae4e2edbe7f9c1a992f9ac4cc0627bd04d4a17aee69a2838eba265d",
+    "verify_legacy_test.go": "313321a3ba89fc188b9cc3fba506026915d496bb273b592d602393c194808035",
+    "verify_test.go": "7ecb99637c1cb9bd5aa76d2677f7819274a0dc21282a8a850a1410ffae7f00f3"
+  }
+}

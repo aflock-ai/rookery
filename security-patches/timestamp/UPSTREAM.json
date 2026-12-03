@@ -1,0 +1,21 @@
+{
+  "module": "github.com/digitorus/timestamp",
+  "version": "v0.0.0-20250524132541-c45532741eea",
+  "note": "sha256 of every file in the upstream module zip. jade/internal/forkpin checks that they hash to the published h1 (forkpin.Pins) and that this fork differs from them only as forkpin.Pins allows.",
+  "upstream_sha256": {
+    ".github/dependabot.yml": "8be58adcaec08fc3daeb3d6d0149d76a6d31a44c407aee251543f594593bc6e5",
+    ".github/workflows/go.yml": "a9cdb3d6f1390308dbbe95efc629049deb385dee317e62da2b50702de4a42dbd",
+    ".github/workflows/golangci-lint.yml": "937cffeeda89b965f6695abd9354dbcf37650584be40a36d5dfa728279d64c40",
+    "LICENSE": "431c937429b055c82e915716bd6be955b5b01d25d7932f219ec89e3af228bade",
+    "README.md": "88e43675f98053d3abdc64e22a49ae42016d481d6075cf474ae1e100b6308d68",
+    "borrowed.go": "23c3d6d7ab71df7ca4fd50f7209c04f5e0ea07092150b71b11aac7a18df15825",
+    "go.mod": "e3757f9764a2a8cef24777cd2bbc1be95d98260364551b91843d9c59cfdeb08f",
+    "go.sum": "5e7dee57735fe147abe6bcdbd5b0168a8b1aed470fd91da21dc0b83d8d6cc23d",
+    "rfc3161_struct.go": "04bf82246fe35007ad6cee75ed34fff69b3fd4f7f21b5d07bb13915e4522784a",
+    "signing_cert_v2_struct.go": "55e687c6261a4bc2df327cbac63b8f50d2a758b610aca8e16453a8cf5eb25235",
+    "signing_cert_v2_struct_test.go": "ecd2a5bde005b80ee0d9031a2d46d2e5d28d101722424bff6aaf439b799e1aa2",
+    "timestamp.go": "6e476a9d9a5f761033a2246853fa1cd0ff5e477e81247a19a2367b2191131fe6",
+    "timestamp_example_test.go": "2d376ab31267f771e196ef7f791baef523882c948d5ef83f3ce6628888bd67c4",
+    "timestamp_test.go": "4d3e167377bb5bae9711e47c5eeadb0d9c8cf5cf1383ed5651d03baf47061675"
+  }
+}

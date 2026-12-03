@@ -1,0 +1,68 @@
+# Vendored fork: github.com/digitorus/pkcs7
+
+TestifySec-maintained fork of upstream `github.com/digitorus/pkcs7` at
+**v0.0.0-20250730155240-ffadbf3f398c** (MIT, `LICENSE` kept). Upstream's own
+README is `README.upstream.md`.
+
+## Why it exists
+
+Issue #24619 (post-quantum migration). CMS SignedData is what RFC 3161
+timestamp tokens are made of, and every Judge and cilock path that creates or
+verifies a timestamp goes through this package. The fork is where ML-DSA
+SignerInfo (RFC 9882), composite ML-DSA SignerInfo (RFC 10082) and the removal
+of SHA-1 SignerInfo land, once, for every consumer.
+
+## Patches
+
+None yet. This commit is the upstream code verbatim. Planned, each in its own
+change with tests:
+
+1. ML-DSA SignerInfo, produce and verify (RFC 9882).
+2. Refuse SHA-1 SignerInfo on verify and sign.
+3. Composite ML-DSA SignerInfo (RFC 10082) on top of `rookery/compositesig`.
+
+Every patch is listed here, with the files it touches, when it lands.
+
+## Not vendored
+
+Upstream's `.github/`, `.golangci.yml`, `.gitignore` and `Makefile` (upstream
+CI and tooling, no Go code), and `sign_legacy_test.go` and
+`verify_legacy_test.go`: SHA-1 tests behind `-tags=legacy` that cannot pass
+on Go 1.24+ (below) and that no ring has a runner for.
+
+## How it is held to upstream
+
+`UPSTREAM.json` records the sha256 of every file in the upstream module zip.
+`jade/internal/forkpin` (`TestForksAreUpstream`, in the local ring whenever a
+file here changes) recomputes the Go module checksum (`dirhash` h1) from those
+hashes and requires the h1 pinned in `forkpin.Pins`, the checksum database's
+record for the version (`curl https://sum.golang.org/lookup/<module>@<version>`).
+A file edited together with its recorded hash therefore fails. How the fork
+may differ from upstream is listed in `forkpin.Pins`, not here: `ForkOwned`
+(patched or new files, each pinned to the sha256 of the content review
+approved), `Docs` (this README and `UPSTREAM.json`, not pinned), `NotVendored`
+and `Renamed` (`README.upstream.md` is upstream's `README.md`). Every other
+file must be upstream's byte for byte, at its upstream path, as a regular
+file, and every upstream file must be accounted for. A patch pins its files
+in `ForkOwned` in the same change, and `TestEveryReplaceNamesTheFork` holds
+every module that requires the upstream module to a replace naming this
+directory. This is a drift check, not a security boundary: it runs from the
+tree under test like any test. What stops a hostile fork change is the review
+every push to main requires, and Pins puts every patch in front of it.
+
+Baseline (go1.27.4, upstream as published): `go test .` passes; `-tags=legacy`
+fails three SHA-1 tests (`TestLegacySign`, `TestLegacySignWithoutAttributes`,
+`TestLegacySignWithOpenSSLAndVerify`) because crypto/x509 no longer verifies
+SHA-1 certificate signatures and `GODEBUG=x509sha1=1` was removed in Go 1.24.
+
+## Wiring
+
+A `replace github.com/digitorus/pkcs7 => <relative path>/security-patches/pkcs7`
+in every module that builds it: `subtrees/rookery/go.work`, judge-api,
+judge-api/internal/archivista, jade (mirroring judge-api, #8174),
+jade/factory/edge/git (the Pushgate edge Worker), subtrees/cilock-action,
+and the rookery modules cilock, attestation, presets/all, presets/cicd, compat/go-witness, sigstore-go-slim, the timestamp
+fork, and the attestor plugins dagger, instruction-file, policyverify,
+alps-evidence and test-results. Import paths are unchanged.
+`grep -rn digitorus --include=go.mod .` lists the requirers; a new one needs
+the replace too, or it builds upstream.
