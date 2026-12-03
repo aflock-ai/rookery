@@ -54,6 +54,8 @@ func inferStepName(o *options.RunOptions, args []string) error {
 		Argv: args,
 		Env:  envSliceToMap(os.Environ()),
 		Cwd:  cwd,
+		// A step name comes from the command, never from where it runs.
+		NoNetworkProbes: true,
 	})
 	inf := detection.InferStep(detection.Default(), plan)
 

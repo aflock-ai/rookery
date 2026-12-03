@@ -65,7 +65,7 @@ func TestSemgrepRoutesByOutputMode(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			wd := t.TempDir()
-			ran := detectCatalogAttestors(tc.argv, wd, false)
+			ran := detectCatalogAttestors(tc.argv, wd, false, true)
 			other := "sarif"
 			if tc.want == "sarif" {
 				other = "semgrep"

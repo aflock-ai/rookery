@@ -108,18 +108,25 @@ func shouldAutoDetect(attestationsSet, workloadSet bool, workload string) bool {
 //
 // traced is the run's --trace flag, which the traced predicate reads: a
 // traced run attaches content-facts by default (its detector.yaml).
-func detectCatalogAttestors(argv []string, workdir string, traced bool) []string {
-	return detectCatalogAttestorsIn(argv, workdir, envSliceToMap(os.Environ()), traced)
+// runIsOffline reports whether the operator told this run to stay off the
+// network: --offline, whatever --platform-url holds beside it, or
+// --platform-url "".
+func runIsOffline(cmd *cobra.Command, o *options.RunOptions) bool {
+	return o.Offline || (cmd.Flags().Changed("platform-url") && o.PlatformURL == "")
+}
+
+func detectCatalogAttestors(argv []string, workdir string, traced, offline bool) []string {
+	return detectCatalogAttestorsIn(argv, workdir, envSliceToMap(os.Environ()), traced, offline)
 }
 
 // DetectCatalogAttestorsIn is detectCatalogAttestors for an untraced run over
 // an explicit environment, so a test can run the real detectors against a
 // GitHub job's and a GitLab job's environment side by side.
 func DetectCatalogAttestorsIn(argv []string, workdir string, env map[string]string) []string {
-	return detectCatalogAttestorsIn(argv, workdir, env, false)
+	return detectCatalogAttestorsIn(argv, workdir, env, false, false)
 }
 
-func detectCatalogAttestorsIn(argv []string, workdir string, env map[string]string, traced bool) []string {
+func detectCatalogAttestorsIn(argv []string, workdir string, env map[string]string, traced, offline bool) []string {
 	if len(argv) == 0 {
 		return nil
 	}
@@ -133,6 +140,9 @@ func detectCatalogAttestorsIn(argv []string, workdir string, env map[string]stri
 		Env:    env,
 		Cwd:    workdir,
 		Traced: traced,
+		// Offline means no network (#24880): no cloud attestor is detected,
+		// because finding one is a DNS query and a dial to its metadata server.
+		NoNetworkProbes: offline,
 	})
 	return resolveDetectedAttestors(plan, registeredAttestorNames(), detection.Default())
 }
@@ -835,7 +845,7 @@ Exit-code policy (finding #221):
 			o.AttestationsDefaulted = !cmd.Flags().Changed(flagAttestations)
 			var detectedNames []string
 			if autoDetect {
-				probed := detectCatalogAttestors(args, o.WorkingDir, o.Tracing)
+				probed := detectCatalogAttestors(args, o.WorkingDir, o.Tracing, runIsOffline(cmd, &o))
 				var merged []string
 				merged, detectedNames = mergeAttestorNames(o.Attestations, probed)
 				o.Attestations = merged
@@ -2721,6 +2731,10 @@ func emitDetectionSidecar(outfile string, args []string, traced bool) error {
 		Env:    env,
 		Cwd:    cwd,
 		Traced: traced,
+		// The sidecar changes nothing the run does, so it never goes to the
+		// network for itself (#24880): it shows a cloud detector only when
+		// this run's own auto-detection already asked.
+		NoNetworkProbes: true,
 	})
 	rec := detection.RecommendTrace(detection.Default(), plan)
 	envelope := map[string]any{

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -92,6 +93,20 @@ func ResetProbeCache() {
 	probeDone = make(map[string]struct{})
 }
 
+// ProbesRun returns the names of the probes this process has an answer for,
+// sorted. A cloud-metadata name in it means that endpoint was contacted (or a
+// test injected the answer).
+func ProbesRun() []string {
+	probeOnceMu.Lock()
+	defer probeOnceMu.Unlock()
+	out := make([]string, 0, len(probeDone))
+	for name := range probeDone {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // InjectProbeResult sets a fixed result for the named probe, marking
 // it "done" so cachedProbe returns the injected value without ever
 // calling the underlying probe function. Test-only — production code
@@ -107,6 +122,14 @@ func InjectProbeResult(name string, result bool) {
 	defer probeOnceMu.Unlock()
 	probeOnce[name] = result
 	probeDone[name] = struct{}{}
+}
+
+// knownProbe is the answer this process already has for name, if any.
+func knownProbe(name string) (got, known bool) {
+	probeOnceMu.Lock()
+	defer probeOnceMu.Unlock()
+	_, known = probeDone[name]
+	return probeOnce[name], known
 }
 
 func cachedProbe(name string, fn probeFn) bool {
@@ -227,6 +250,19 @@ func evalAzureMetadataReachable(want bool, ctx *EvalContext) EvalResult {
 // probes that match an expected boolean against a cached probe result.
 func evalNamedBoolProbe(name string, want bool, ctx *EvalContext, fn probeFn) EvalResult {
 	ctx.observedProbes[name] = true
+	if ctx.NoNetworkProbes {
+		got, known := knownProbe(name)
+		if !known {
+			// Not asked, so not a recorded answer either: the audit trail
+			// (ObservedProbes) must not say the endpoint was unreachable.
+			return EvalResult{State: StateNoMatch, Rule: name + ":not-probed"}
+		}
+		ctx.probeCache[name] = got
+		if got == want {
+			return EvalResult{State: StateMatch, Rule: fmt.Sprintf("%s:%v", name, got)}
+		}
+		return EvalResult{State: StateNoMatch, Rule: fmt.Sprintf("%s:miss:%v!=%v", name, got, want)}
+	}
 	got := cachedProbe(name, fn)
 	ctx.probeCache[name] = got
 	if got == want {

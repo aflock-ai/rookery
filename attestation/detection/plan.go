@@ -222,6 +222,7 @@ func newPreEvalContext(p PrePlan) *EvalContext {
 	ctx.Cwd = p.Cwd
 	ctx.BinaryDigests = p.BinaryDigests
 	ctx.Traced = p.Traced
+	ctx.NoNetworkProbes = p.NoNetworkProbes
 	// Pre-gate context never has trace data. Setting TraceMode to
 	// "off" rather than "unsupported" because pre-gate doesn't ask
 	// the question — the post-gate context decides which it is.

@@ -138,6 +138,14 @@ type PrePlan struct {
 	// (cilock run --trace). Read only by the traced predicate. Callers that
 	// are not a run (cilock plan, step inference) leave it false.
 	Traced bool
+
+	// NoNetworkProbes keeps this plan off the network: a cloud-metadata
+	// predicate (imds_reachable, gcp_metadata_reachable,
+	// azure_metadata_reachable) reads an answer this process already has, and
+	// otherwise evaluates as not reachable without a DNS query or a dial.
+	// Set for an offline run, and by every caller whose plan cannot change
+	// what the run does (#24880). Loopback probes (socket_listening) still run.
+	NoNetworkProbes bool
 }
 
 // PostPlan is the input to RunPostPlan. It always carries the PrePlan

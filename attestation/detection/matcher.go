@@ -75,6 +75,9 @@ type EvalContext struct {
 	MaterialsDiff []string
 	ExitCode      int
 
+	// NoNetworkProbes mirrors PrePlan.NoNetworkProbes.
+	NoNetworkProbes bool
+
 	// observedEnv, observedProbes accumulate which env keys and probe
 	// names a predicate actually consulted, so the audit trail can
 	// record the truthful inputs without leaking unrelated env values.
