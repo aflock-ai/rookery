@@ -19,6 +19,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"testing"
 )
@@ -123,6 +124,38 @@ func TestCreateCertificate(t *testing.T) {
 	der, err = CreateCertificate(nil, same, ca, k.PublicKey(), ecCA)
 	if cert, _ := x509.ParseCertificate(der); err != nil || !bytes.Equal(cert.AuthorityKeyId, ca.SubjectKeyId) {
 		t.Fatalf("same-name issuance lost AuthorityKeyId: %v", err)
+	}
+	// A template copied from a certificate the previous CA key issued carries
+	// that key's AuthorityKeyId: refused, never kept, since chain building
+	// would look for the old key.
+	stale := certTemplate("ca", false)
+	stale.AuthorityKeyId = []byte{0xde, 0xad}
+	if _, err := CreateCertificate(nil, stale, ca, k.PublicKey(), ecCA); err == nil {
+		t.Fatal("a stale template AuthorityKeyId was accepted")
+	}
+	// A template AuthorityKeyId that names the parent's key is fine.
+	stale.AuthorityKeyId = ca.SubjectKeyId
+	if _, err := CreateCertificate(nil, stale, ca, k.PublicKey(), ecCA); err != nil {
+		t.Fatalf("matching template AuthorityKeyId: %v", err)
+	}
+	// The same stale key ID as a raw extension, which x509 prefers to the field.
+	akid, _ := asn1.Marshal(struct {
+		ID []byte `asn1:"optional,tag:0"`
+	}{[]byte{0xde, 0xad}})
+	raw := certTemplate("ca", false)
+	raw.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 35}, Value: akid}}
+	if _, err := CreateCertificate(nil, raw, ca, k.PublicKey(), ecCA); err == nil {
+		t.Fatal("a stale AuthorityKeyId extension was accepted")
+	}
+	// A parent without a SubjectKeyId cannot vouch for any template AuthorityKeyId.
+	bare := certTemplate("bare", true)
+	bare.SubjectKeyId = nil
+	bareDER, _ := x509.CreateCertificate(nil, bare, bare, &ecCA.PublicKey, ecCA)
+	bareCA, _ := x509.ParseCertificate(bareDER)
+	bareCA.SubjectKeyId = nil
+	stale.AuthorityKeyId = []byte{0xde, 0xad}
+	if _, err := CreateCertificate(nil, stale, bareCA, k.PublicKey(), ecCA); err == nil {
+		t.Fatal("a template AuthorityKeyId was kept under a parent without a SubjectKeyId")
 	}
 	if _, err := CreateCertificate(nil, tmpl, ca, nil, ecCA); err == nil {
 		t.Fatal("nil key accepted")

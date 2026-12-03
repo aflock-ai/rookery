@@ -35,7 +35,9 @@ import (
 // SubjectKeyId: x509 would derive it from the placeholder, so when the
 // template has none this sets it first, to RFC 7093 Section 2 method 1 (the
 // leftmost 160 bits of SHA-256 over pub's subjectPublicKey bits). A template
-// SubjectKeyId is kept as given. AuthorityKeyId comes from the parent.
+// SubjectKeyId is kept as given. AuthorityKeyId is the parent's SubjectKeyId
+// (RFC 5280 Section 4.2.1.1); a template that names any other key, such as
+// one copied from a certificate an earlier CA key issued, is refused.
 //
 // The result is checked before it is returned: x509.ParseCertificate parses
 // it, its key is pub, and CheckSignatureFrom(parent) verifies it.
@@ -50,17 +52,11 @@ func CreateCertificate(r io.Reader, template, parent *x509.Certificate, pub *Pub
 	if err != nil {
 		return nil, err
 	}
-	tmpl := *template
-	// x509 skips AuthorityKeyId when subject and issuer names match (a CA
-	// rollover); the issuer is still parent, so name its key.
-	if len(tmpl.AuthorityKeyId) == 0 {
-		tmpl.AuthorityKeyId = parent.SubjectKeyId
+	tmpl, err := keyIDs(template, parent, pub)
+	if err != nil {
+		return nil, err
 	}
-	if len(tmpl.SubjectKeyId) == 0 {
-		sum := sha256.Sum256(pub.Bytes())
-		tmpl.SubjectKeyId = sum[:20]
-	}
-	cert, opts, err := placeholderCertificate(r, &tmpl, parent, signer)
+	cert, opts, err := placeholderCertificate(r, tmpl, parent, signer)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +78,23 @@ func CreateCertificate(r io.Reader, template, parent *x509.Certificate, pub *Pub
 		return nil, err
 	}
 	return out, nil
+}
+
+// keyIDs returns a copy of template with its key identifiers set: the
+// AuthorityKeyId from parent, the SubjectKeyId from pub unless given.
+func keyIDs(template, parent *x509.Certificate, pub *PublicKey) (*x509.Certificate, error) {
+	tmpl := *template
+	// x509 skips AuthorityKeyId when subject and issuer names match (a CA
+	// rollover) and keeps a template's, so set it from the issuer here.
+	if len(tmpl.AuthorityKeyId) > 0 && !bytes.Equal(tmpl.AuthorityKeyId, parent.SubjectKeyId) {
+		return nil, fmt.Errorf("compositesig: template AuthorityKeyId %x is not the parent's SubjectKeyId %x", tmpl.AuthorityKeyId, parent.SubjectKeyId)
+	}
+	tmpl.AuthorityKeyId = parent.SubjectKeyId
+	if len(tmpl.SubjectKeyId) == 0 {
+		sum := sha256.Sum256(pub.Bytes())
+		tmpl.SubjectKeyId = sum[:20]
+	}
+	return &tmpl, nil
 }
 
 // placeholderCertificate is step 1: crypto/x509 builds and signs tmpl with
@@ -127,6 +140,9 @@ func checkIssued(der, spki []byte, parent *x509.Certificate) error {
 	}
 	if !bytes.Equal(parsed.RawSubjectPublicKeyInfo, spki) {
 		return errors.New("compositesig: issued certificate does not carry the composite key")
+	}
+	if !bytes.Equal(parsed.AuthorityKeyId, parent.SubjectKeyId) {
+		return fmt.Errorf("compositesig: issued certificate names authority key %x, not the parent's %x", parsed.AuthorityKeyId, parent.SubjectKeyId)
 	}
 	if err := CheckCertificateSignatureFrom(parsed, parent); err != nil {
 		return fmt.Errorf("compositesig: issued certificate does not verify: %w", err)

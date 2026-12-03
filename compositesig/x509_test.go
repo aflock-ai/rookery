@@ -268,11 +268,16 @@ func TestCheckCSRSignature(t *testing.T) {
 	if CheckCSRSignature(&extra) == nil {
 		t.Error("an extra envelope element verified")
 	}
-	// An in-memory request whose RawSubjectPublicKeyInfo names another key.
+	// A request that names k's key but is signed by k4, presented with k4 as
+	// its RawSubjectPublicKeyInfo: the signature verifies under the struct
+	// field, so only a check that reads the signed key refuses it.
 	k4, _ := GenerateKey(MLDSA65ECDSAP256SHA512)
-	other := *csr
+	other := mustCSR(t, compositeSigned(t, base, 2, spki, -1, k4))
 	other.RawSubjectPublicKeyInfo, _ = MarshalPKIXPublicKey(k4.PublicKey())
-	if CheckCSRSignature(&other) == nil {
+	if CheckSignature(MLDSA65ECDSAP256SHA512.OID(), other.RawTBSCertificateRequest, other.Signature, k4.PublicKey()) != nil {
+		t.Fatal("fixture: k4 did not sign the request")
+	}
+	if CheckCSRSignature(other) == nil {
 		t.Error("a RawSubjectPublicKeyInfo other than the signed key verified")
 	}
 	if CheckCSRSignature(nil) == nil {
