@@ -18,7 +18,8 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/rand"
-	"crypto/sha256"
+	_ "crypto/sha512" // registers the SHA-384 a P-384 proof of possession uses
+	"errors"
 	"io"
 	"reflect"
 
@@ -61,10 +62,33 @@ func isNilSigner(s crypto.Signer) bool {
 }
 
 // proveSubject is Fulcio's proof of possession: the key's ECDSA signature over
-// the SHA-256 of the token's subject, made through crypto.Signer.
+// the hash of the token's subject, made through crypto.Signer.
+//
+// The hash follows the key's curve, because Fulcio checks the proof with the
+// key's default algorithm (sigstore signature.LoadDefaultVerifier): the hash of
+// the registry's signing (not verify-only) ECDSA entry for the key, SHA-256
+// for P-256 and SHA-384 for P-384. Envelope signatures stay SHA-256 on either
+// curve (cryptoSignerAdapter), which is what every shipped verifier checks.
 func proveSubject(key crypto.Signer, subject string) ([]byte, error) {
-	digest := sha256.Sum256([]byte(subject))
-	return key.Sign(rand.Reader, digest[:], crypto.SHA256)
+	h, err := proofHash(key.Public())
+	if err != nil {
+		return nil, err
+	}
+	d := h.New()
+	d.Write([]byte(subject))
+	return key.Sign(rand.Reader, d.Sum(nil), h)
+}
+
+// proofHash is the registry hash of the ECDSA algorithm a new signer would
+// choose for pub. A key no signing entry fits is refused before any request
+// is sent, so a registry change never yields a proof Fulcio would reject.
+func proofHash(pub crypto.PublicKey) (crypto.Hash, error) {
+	for _, a := range cryptoutil.Algorithms() {
+		if a.Family == cryptoutil.FamilyECDSA && !a.VerifyOnly && a.MatchKey(pub) && a.Hash().Available() {
+			return a.Hash(), nil
+		}
+	}
+	return 0, errors.New("fulcio: no signing algorithm in the registry fits the key to certify")
 }
 
 // cryptoSignerAdapter is a cryptoutil.Signer over a crypto.Signer, signing the

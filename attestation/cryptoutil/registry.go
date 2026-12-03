@@ -63,6 +63,11 @@ type Algorithm struct {
 // Hash is the digest the algorithm signs over; zero for ed25519 and ml-dsa.
 func (a Algorithm) Hash() crypto.Hash { return a.hash }
 
+// Curve is the curve an ECDSA algorithm signs on; nil for other families.
+// A signer that must make a key for an id takes the curve from here rather
+// than naming one (crypto-agility.md §3.7).
+func (a Algorithm) Curve() elliptic.Curve { return a.curve }
+
 // Available reports whether this binary can verify under the algorithm. The
 // zero Algorithm, which a failed LookupAlgorithm returns, is not available.
 // ML-DSA is not available in a binary built with GOFIPS140=v1.0.0, whose FIPS

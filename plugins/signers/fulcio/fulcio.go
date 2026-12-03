@@ -184,6 +184,23 @@ func init() { //nolint:funlen,gocognit // a flat list of option setters
 				return fsp, nil
 			},
 		),
+		registry.StringConfigOption(
+			"key-type",
+			"Curve of the fresh key the Fulcio leaf certifies: p256 (default) or p384. p384 is the interim step after the 2026-12 NSA advisory and needs a Fulcio that admits P-384 keys; a key given by the caller must still be P-256",
+			"",
+			func(sp signer.SignerProvider, keyType string) (signer.SignerProvider, error) {
+				fsp, ok := sp.(FulcioSignerProvider)
+				if !ok {
+					return sp, fmt.Errorf("provided signer provider is not a fulcio signer provider")
+				}
+				if _, err := ephemeralAlgorithm(keyType); err != nil {
+					return sp, err
+				}
+
+				WithKeyType(keyType)(&fsp)
+				return fsp, nil
+			},
+		),
 		registry.BoolConfigOption(
 			"use-http",
 			"Use HTTP/REST API for Fulcio (default: true, works behind any reverse proxy)",
@@ -262,6 +279,40 @@ type FulcioSignerProvider struct {
 	// keyGiven records that WithSigner was applied, so a nil signer is an
 	// error and never a quiet fall back to another key.
 	keyGiven bool
+	// KeyType is the curve of the fresh key when neither Key nor SessionKey
+	// is set: "" or "p256" for P-256, "p384" for P-384 (WithKeyType).
+	KeyType string
+}
+
+// WithKeyType picks the curve of the fresh key the leaf certifies: "p256"
+// (the default) or "p384". It has no effect when WithSigner or WithSessionKey
+// supplies the key.
+func WithKeyType(keyType string) Option {
+	return func(fsp *FulcioSignerProvider) {
+		fsp.KeyType = keyType
+	}
+}
+
+// keyTypeAlgorithms maps a key type to the algorithm registry id whose curve
+// the fresh key is made on.
+var keyTypeAlgorithms = map[string]string{
+	"":     "ecdsa-p256-sha256",
+	"p256": "ecdsa-p256-sha256",
+	"p384": "ecdsa-p384-sha384",
+}
+
+// ephemeralAlgorithm returns the registry entry for a key type; an unknown
+// key type is refused.
+func ephemeralAlgorithm(keyType string) (cryptoutil.Algorithm, error) {
+	id, ok := keyTypeAlgorithms[keyType]
+	if !ok {
+		return cryptoutil.Algorithm{}, fmt.Errorf("fulcio: unknown key type %q: want p256 or p384", keyType)
+	}
+	a, ok := cryptoutil.LookupAlgorithm(id)
+	if !ok || a.Curve() == nil {
+		return cryptoutil.Algorithm{}, fmt.Errorf("fulcio: key type %q names %s, which the algorithm registry has no curve for", keyType, id)
+	}
+	return a, nil
 }
 
 func WithTokenEnv(name string) Option {
@@ -376,14 +427,21 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 	case fsp.SessionKey != nil:
 		key = fsp.SessionKey
 	default:
-		ek, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		alg, err := ephemeralAlgorithm(fsp.KeyType)
+		if err != nil {
+			return nil, err
+		}
+		ek, err := ecdsa.GenerateKey(alg.Curve(), rand.Reader)
 		if err != nil {
 			return nil, err
 		}
 		key = ek
 	}
+	// A fresh key is on a registry curve by construction. A key the caller
+	// gives (a TPM key, an ALPS 2 session key) stays P-256: its other
+	// verifiers have not been taught P-384.
 	keyPub, ok := key.Public().(*ecdsa.PublicKey)
-	if !ok || keyPub.Curve != elliptic.P256() {
+	if !ok || (keyPub.Curve != elliptic.P256() && (fsp.Key != nil || fsp.SessionKey != nil)) {
 		return nil, errors.New("fulcio: the key to certify must be ECDSA P-256")
 	}
 

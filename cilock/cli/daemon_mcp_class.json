@@ -431,6 +431,7 @@
       "signer-file-intermediate-paths": "signs the verification summary with a caller key (cli/verify.go:132)",
       "signer-file-key-passphrase-path": "signs the verification summary with a caller key (cli/verify.go:132)",
       "signer-file-key-path": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-key-type": "signs the verification summary with a caller key (cli/verify.go:132)",
       "signer-fulcio-oidc-browser-wait": "signs the verification summary with a caller key (cli/verify.go:132)",
       "signer-fulcio-oidc-client-id": "signs the verification summary with a caller key (cli/verify.go:132)",
       "signer-fulcio-oidc-issuer": "signs the verification summary with a caller key (cli/verify.go:132)",
