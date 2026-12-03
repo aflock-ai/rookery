@@ -35,6 +35,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"testing"
@@ -81,18 +82,19 @@ func TestFormalCryptoAgilityRegistry(t *testing.T) {
 	}
 }
 
-// agilityKey makes a key of a model shape and a signature over msg under the
-// scheme the model expects for it.
-func agilityKey(t *testing.T, shape string, pkcs1 bool, msg []byte) (crypto.PublicKey, []byte) {
+// agilitySigned is a key of a model shape, a signature over the test message
+// under the scheme the model expects for it, and, for RSA, a signature by the
+// same key under the other padding, which that verifier must refuse.
+type agilitySigned struct {
+	pub   crypto.PublicKey
+	sig   []byte
+	wrong []byte
+}
+
+// agilityKey makes a key of a model shape and its signatures over msg.
+func agilityKey(t *testing.T, shape string, pkcs1 bool, msg []byte) agilitySigned {
 	t.Helper()
-	digest := func() []byte {
-		d, err := Digest(bytes.NewReader(msg), crypto.SHA256)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return d
-	}
-	ecKey := func(c elliptic.Curve) (crypto.PublicKey, []byte) {
+	ecKey := func(c elliptic.Curve) agilitySigned {
 		priv, err := ecdsa.GenerateKey(c, rand.Reader)
 		if err != nil {
 			t.Fatal(err)
@@ -101,23 +103,29 @@ func agilityKey(t *testing.T, shape string, pkcs1 bool, msg []byte) (crypto.Publ
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &priv.PublicKey, sig
+		return agilitySigned{pub: &priv.PublicKey, sig: sig}
 	}
-	rsaKey := func(bits int) (crypto.PublicKey, []byte) {
+	rsaKey := func(bits int) agilitySigned {
 		priv, err := rsa.GenerateKey(rand.Reader, bits)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sig []byte
-		if pkcs1 {
-			sig, err = rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, digest())
-		} else {
-			sig, err = NewRSASigner(priv, crypto.SHA256).Sign(bytes.NewReader(msg))
-		}
+		digest, err := Digest(bytes.NewReader(msg), crypto.SHA256)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &priv.PublicKey, sig
+		v15, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pss, err := NewRSASigner(priv, crypto.SHA256).Sign(bytes.NewReader(msg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pkcs1 {
+			return agilitySigned{pub: &priv.PublicKey, sig: v15, wrong: pss}
+		}
+		return agilitySigned{pub: &priv.PublicKey, sig: pss, wrong: v15}
 	}
 	switch shape {
 	case "ecdsa-p256":
@@ -133,7 +141,7 @@ func agilityKey(t *testing.T, shape string, pkcs1 bool, msg []byte) (crypto.Publ
 		if err != nil {
 			t.Fatal(err)
 		}
-		return pub, ed25519.Sign(priv, msg)
+		return agilitySigned{pub: pub, sig: ed25519.Sign(priv, msg)}
 	case "rsa-2048":
 		return rsaKey(2048)
 	case "rsa-1024":
@@ -143,10 +151,10 @@ func agilityKey(t *testing.T, shape string, pkcs1 bool, msg []byte) (crypto.Publ
 		if err != nil {
 			t.Fatal(err)
 		}
-		return priv.PublicKey(), nil
+		return agilitySigned{pub: priv.PublicKey()}
 	}
 	t.Fatalf("model names key shape %q the test cannot build", shape)
-	return nil, nil
+	return agilitySigned{}
 }
 
 // recordedAlgorithm is the id Verify passes to observeAlgorithm for v.
@@ -168,12 +176,19 @@ func recordedAlgorithm(v Verifier) string {
 	return ""
 }
 
-// checkRecorded verifies sig with v and checks the id it records is want,
-// both by the verifier's own state and by the process counter.
-func checkRecorded(t *testing.T, v Verifier, msg, sig []byte, want string) {
+// checkRecorded verifies the expected signature with v and checks the id it
+// records is want, both by the verifier's own state and by the process
+// counter. A verifier checks exactly one scheme, so it must refuse the same
+// key's signature under the other RSA padding.
+func checkRecorded(t *testing.T, v Verifier, msg []byte, s agilitySigned, want string) {
 	t.Helper()
+	if s.wrong != nil {
+		if err := v.Verify(bytes.NewReader(msg), s.wrong); err == nil {
+			t.Fatalf("verifier for %s accepted the same key's signature under the other padding", want)
+		}
+	}
 	before := AlgorithmVerifications()[InferredAlgorithmPrefix+want]
-	if err := v.Verify(bytes.NewReader(msg), sig); err != nil {
+	if err := v.Verify(bytes.NewReader(msg), s.sig); err != nil {
 		t.Fatalf("model accepts under %s; Verify: %v", want, err)
 	}
 	if got := recordedAlgorithm(v); got != InferredAlgorithmPrefix+want {
@@ -211,8 +226,8 @@ func TestFormalCryptoAgilityScheme(t *testing.T) {
 			name += "/pkcs1-header"
 		}
 		t.Run("raw/"+name, func(t *testing.T) {
-			pub, sig := agilityKey(t, c.Key, c.PKCS1, msg)
-			der, err := x509.MarshalPKIXPublicKey(pub)
+			s := agilityKey(t, c.Key, c.PKCS1, msg)
+			der, err := x509.MarshalPKIXPublicKey(s.pub)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -230,7 +245,7 @@ func TestFormalCryptoAgilityScheme(t *testing.T) {
 			if err != nil {
 				t.Fatalf("model accepts under %s; NewVerifierFromPEM: %v", *c.Scheme, err)
 			}
-			checkRecorded(t, ver, msg, sig, *c.Scheme)
+			checkRecorded(t, ver, msg, s, *c.Scheme)
 		})
 	}
 
@@ -257,31 +272,59 @@ func TestFormalCryptoAgilityScheme(t *testing.T) {
 			if c.Root != "ecdsa-p384" {
 				t.Fatalf("model names root %q; the test builds a P-384 root", c.Root)
 			}
-			pub, sig := agilityKey(t, c.Leaf, false, msg)
+			s := agilityKey(t, c.Leaf, false, msg)
 			leafTmpl := &x509.Certificate{
 				SerialNumber: big.NewInt(int64(100 + i)), Subject: pkix.Name{CommonName: "formal crypto-agility leaf " + c.Leaf},
 				NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
 				KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 			}
-			leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, pub, rootKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			leaf, err := x509.ParseCertificate(leafDER)
-			if err != nil {
-				t.Fatal(err)
-			}
+			leaf := agilityLeaf(t, leafTmpl, root, rootKey, s.pub)
 			ver, err := NewX509Verifier(leaf, nil, []*x509.Certificate{root}, now)
 			if c.Scheme == nil {
-				if err == nil {
-					t.Fatalf("model refuses; NewX509Verifier built a verifier")
+				// The refusal must be the key type itself: NewX509Verifier builds
+				// its inner verifier from the leaf's key before any chain check,
+				// so no other error may stand in for it.
+				var unsupported ErrUnsupportedKeyType
+				if !errors.As(err, &unsupported) {
+					t.Fatalf("model refuses the leaf's key type; NewX509Verifier returned %v", err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("model accepts under %s; NewX509Verifier: %v", *c.Scheme, err)
 			}
-			checkRecorded(t, ver, msg, sig, *c.Scheme)
+			checkRecorded(t, ver, msg, s, *c.Scheme)
 		})
 	}
+}
+
+// agilityLeaf issues a leaf for pub under root. crypto/x509 cannot issue a
+// certificate for an X25519 key, though another CA can: for that key the leaf
+// is a certificate value carrying the key x509.ParsePKIXPublicKey returns for
+// a real X25519 SubjectPublicKeyInfo, which is what ParseCertificate yields
+// for such a leaf. NewX509Verifier refuses it before any chain check.
+func agilityLeaf(t *testing.T, tmpl, root *x509.Certificate, rootKey crypto.Signer, pub crypto.PublicKey) *x509.Certificate {
+	t.Helper()
+	if xk, ok := pub.(*ecdh.PublicKey); ok {
+		der, err := x509.MarshalPKIXPublicKey(xk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := x509.ParsePKIXPublicKey(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := *tmpl
+		leaf.PublicKey = parsed
+		return &leaf
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, root, pub, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf
 }
