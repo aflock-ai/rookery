@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"sync"
 
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -37,18 +38,19 @@ type Algorithm struct {
 	// ID is the stable name, e.g. "ecdsa-p256-sha256". Stored evidence,
 	// policies and metrics carry it; it is never renamed.
 	ID string
-	// Family is FamilyECDSA, FamilyEd25519 or FamilyRSA.
+	// Family is FamilyECDSA, FamilyEd25519, FamilyRSA or FamilyMLDSA.
 	Family string
 	// QuantumSafe is true for an algorithm a quantum computer is not known
-	// to break. No entry today is.
+	// to break: the ML-DSA entries (mldsa.go), and no other.
 	QuantumSafe bool
 	// VerifyOnly marks an id kept so existing evidence keeps verifying,
 	// never one a new signer should choose.
 	VerifyOnly bool
 
 	curve     elliptic.Curve // ecdsa only
-	hash      crypto.Hash    // zero for ed25519, which signs the message
+	hash      crypto.Hash    // zero for ed25519 and ml-dsa, which sign the message
 	rsaScheme string         // SchemeRSAPSS or SchemeRSAPKCS1v15, rsa only
+	mldsa     string         // FIPS 204 parameter set name, e.g. "ML-DSA-65"; ml-dsa only
 
 	// Wire names. Empty (or zero for COSE) where the format names no
 	// algorithm with exactly this curve and hash pairing.
@@ -58,14 +60,19 @@ type Algorithm struct {
 	AWSKMS string // AWS KMS SigningAlgorithmSpec
 }
 
-// Hash is the digest the algorithm signs over; zero for ed25519.
+// Hash is the digest the algorithm signs over; zero for ed25519 and ml-dsa.
 func (a Algorithm) Hash() crypto.Hash { return a.hash }
 
 // Available reports whether this binary can verify under the algorithm. The
 // zero Algorithm, which a failed LookupAlgorithm returns, is not available.
+// ML-DSA is not available in a binary built with GOFIPS140=v1.0.0, whose FIPS
+// module stubs it; its signers and verifiers then return ErrMLDSAUnavailable.
 func (a Algorithm) Available() bool {
-	if a.Family == FamilyEd25519 {
+	switch a.Family {
+	case FamilyEd25519:
 		return true
+	case FamilyMLDSA:
+		return mldsaAvailable()
 	}
 	return a.hash != 0 && a.hash.Available()
 }
@@ -85,14 +92,21 @@ func (a Algorithm) MatchKey(pub crypto.PublicKey) bool {
 	case *rsa.PublicKey:
 		return a.Family == FamilyRSA && k != nil && k.N != nil
 	}
-	return false
+	return matchMLDSAKey(a, pub)
 }
+
+// ErrMLDSAUnavailable is returned when the binary's FIPS 140-3 module has no
+// ML-DSA: the Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0) stubs it
+// (mldsa.go). Declared here, outside the go1.27 build tag, so errors.Is
+// against it compiles on every toolchain.
+var ErrMLDSAUnavailable = errors.New("ML-DSA is unavailable in this binary: it was built with GOFIPS140=v1.0.0, whose FIPS module has no ML-DSA; rebuild with GOFIPS140=v1.26.0 or later")
 
 // Algorithm families, as Algorithm.Family names them.
 const (
 	FamilyECDSA   = "ecdsa"
 	FamilyEd25519 = "ed25519"
 	FamilyRSA     = "rsa"
+	FamilyMLDSA   = "ml-dsa"
 )
 
 var algorithms = []Algorithm{
@@ -158,7 +172,7 @@ func inferAlgorithm(pub crypto.PublicKey, hash crypto.Hash, rsaScheme string) st
 			continue
 		}
 		switch a.Family {
-		case FamilyEd25519:
+		case FamilyEd25519, FamilyMLDSA:
 			return InferredAlgorithmPrefix + a.ID
 		case FamilyECDSA:
 			if a.hash == hash {

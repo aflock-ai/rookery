@@ -40,6 +40,11 @@ type X509Verifier struct {
 var ErrCACertificateAsLeaf = errors.New("signing certificate is a CA certificate; a CA is never a signing leaf")
 
 func NewX509Verifier(cert *x509.Certificate, intermediates, roots []*x509.Certificate, trustedTime time.Time, opts ...X509VerifierOption) (*X509Verifier, error) {
+	// Without ML-DSA, crypto/x509 parses an ML-DSA certificate with a nil
+	// public key; say why rather than "unsupported key type <nil>".
+	if err := mldsaUnavailableFor(cert.Raw); err != nil {
+		return nil, err
+	}
 	verifier, err := NewVerifier(cert.PublicKey)
 	if err != nil {
 		return nil, err

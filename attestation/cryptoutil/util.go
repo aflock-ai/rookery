@@ -144,6 +144,9 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 		if key, err := x509.ParseCertificate(block.Bytes); err == nil {
 			return key, nil
 		}
+		if err := mldsaUnavailableFor(block.Bytes); err != nil {
+			return nil, err
+		}
 
 		return nil, ErrUnsupportedPEM{block.Type}
 	}
@@ -188,6 +191,9 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	}
 	if key, err := x509.ParseCertificate(block.Bytes); err == nil {
 		return key, nil
+	}
+	if err := mldsaUnavailableFor(block.Bytes); err != nil {
+		return nil, err
 	}
 
 	return nil, ErrUnsupportedPEM{block.Type}

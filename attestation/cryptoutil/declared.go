@@ -68,8 +68,16 @@ func NewVerifierForAlgorithm(id string, pub crypto.PublicKey) (*DeclaredVerifier
 		}
 		inner = NewRSAVerifierWithOptions(k, alg.hash, opts...)
 	default:
-		// MatchKey admits only the three key types above.
-		return nil, fmt.Errorf("no verifier for algorithm family %s (%s)", alg.Family, id)
+		// MatchKey admits the three key types above and, on Go 1.27, an
+		// ML-DSA key whose parameter set is the id's (mldsa.go).
+		v, ok, err := newMLDSAVerifierFor(pub)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("no verifier for algorithm family %s (%s)", alg.Family, id)
+		}
+		inner = v
 	}
 	return &DeclaredVerifier{alg: alg, pub: pub, inner: inner}, nil
 }

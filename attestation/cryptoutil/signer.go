@@ -117,9 +117,14 @@ func NewSigner(priv interface{}, opts ...SignerOption) (Signer, error) {
 	case ed25519.PrivateKey:
 		signer = NewED25519Signer(key)
 	default:
-		return nil, ErrUnsupportedKeyType{
-			t: fmt.Sprintf("%T", priv),
+		s, ok, err := newMLDSASignerFor(priv)
+		if err != nil {
+			return nil, err
 		}
+		if !ok {
+			return nil, ErrUnsupportedKeyType{t: fmt.Sprintf("%T", priv)}
+		}
+		signer = s
 	}
 
 	if options.cert != nil {

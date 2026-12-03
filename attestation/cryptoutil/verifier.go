@@ -83,8 +83,16 @@ func NewVerifier(pub interface{}, opts ...VerifierOption) (Verifier, error) {
 	case ed25519.PublicKey:
 		return NewED25519Verifier(key), nil
 	case *x509.Certificate:
-		return NewX509Verifier(key, options.intermediates, options.roots, options.trustedTime)
+		// Return a nil interface on error, never a typed-nil *X509Verifier.
+		v, err := NewX509Verifier(key, options.intermediates, options.roots, options.trustedTime)
+		if err != nil {
+			return nil, err
+		}
+		return v, nil
 	default:
+		if v, ok, err := newMLDSAVerifierFor(pub); ok {
+			return v, err
+		}
 		return nil, ErrUnsupportedKeyType{
 			t: fmt.Sprintf("%T", pub),
 		}

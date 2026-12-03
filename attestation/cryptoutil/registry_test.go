@@ -35,14 +35,15 @@ import (
 
 // The ids and wire names are a contract with stored evidence, policies and
 // metrics: a rename is a breaking change, so the table is pinned here in full.
+type registryWire struct {
+	x509   x509.SignatureAlgorithm
+	jose   string
+	cose   int
+	awskms string
+}
+
 func TestAlgorithmRegistryWireNames(t *testing.T) {
-	type wire struct {
-		x509   x509.SignatureAlgorithm
-		jose   string
-		cose   int
-		awskms string
-	}
-	want := map[string]wire{
+	want := map[string]registryWire{
 		"ecdsa-p256-sha256": {x509.ECDSAWithSHA256, "ES256", -7, "ECDSA_SHA_256"},
 		"ecdsa-p384-sha384": {x509.ECDSAWithSHA384, "ES384", -35, "ECDSA_SHA_384"},
 		"ecdsa-p521-sha512": {x509.ECDSAWithSHA512, "ES512", -36, "ECDSA_SHA_512"},
@@ -55,6 +56,9 @@ func TestAlgorithmRegistryWireNames(t *testing.T) {
 		"rsa-pkcs1-sha256":  {x509.SHA256WithRSA, "RS256", -257, "RSASSA_PKCS1_V1_5_SHA_256"},
 		"rsa-pkcs1-sha384":  {x509.SHA384WithRSA, "RS384", -258, "RSASSA_PKCS1_V1_5_SHA_384"},
 		"rsa-pkcs1-sha512":  {x509.SHA512WithRSA, "RS512", -259, "RSASSA_PKCS1_V1_5_SHA_512"},
+	}
+	for id, w := range mldsaWireNames() {
+		want[id] = w
 	}
 	got := Algorithms()
 	gotIDs := map[string]bool{}
@@ -76,8 +80,10 @@ func TestAlgorithmRegistryWireNames(t *testing.T) {
 		assert.Equal(t, w.jose, a.JOSE, a.ID)
 		assert.Equal(t, w.cose, a.COSE, a.ID)
 		assert.Equal(t, w.awskms, a.AWSKMS, a.ID)
-		assert.False(t, a.QuantumSafe, a.ID)
-		assert.True(t, a.Available(), a.ID)
+		// ML-DSA is the only quantum-safe family, and the only one a
+		// binary can lack (GOFIPS140=v1.0.0 stubs it).
+		assert.Equal(t, a.Family == FamilyMLDSA, a.QuantumSafe, a.ID)
+		assert.Equal(t, a.Family != FamilyMLDSA || mldsaAvailable(), a.Available(), a.ID)
 		b, ok := LookupAlgorithm(a.ID)
 		require.True(t, ok)
 		assert.Equal(t, a.ID, b.ID)
