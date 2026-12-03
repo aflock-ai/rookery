@@ -386,12 +386,12 @@ func TestReportSwallowsTransportError(t *testing.T) {
 
 // ---- Report: platform-awareness (CILOCK_PLATFORM_URL) -----------------------
 
-// TestReportAttributesToResolvedPlatform pins the platform-awareness fix:
-// telemetry follows the platform the command actually used (CILOCK_PLATFORM_URL,
-// set by run/verify), not the hardcoded production default. Regression:
-// self-hosted / --platform-url usage was silently dropped because Report only
-// ever looked up config.DefaultPlatformURL.
-func TestReportAttributesToResolvedPlatform(t *testing.T) {
+// TestReportResolvedNonHostedPlatformSendsNothing: Report reads the platform
+// the command used (CILOCK_PLATFORM_URL, set by run/verify), and when that is
+// not the hosted platform it sends nothing, though a credential for it is
+// stored. Before #24899 this case posted that platform's bearer, tenant and
+// email to the hub.
+func TestReportResolvedNonHostedPlatformSendsNothing(t *testing.T) {
 	clearTelemetryEnv(t)
 	isolateConfig(t)
 	const alternate = "https://platform.example.test"
@@ -407,10 +407,23 @@ func TestReportAttributesToResolvedPlatform(t *testing.T) {
 
 	Report("run", "1.2.3", "success")
 
-	require.Equal(t, 1, cs.Hits(), "telemetry must emit attributed to the resolved non-default platform")
-	assert.Equal(t, "Bearer alternate-jwt", cs.auth)
-	assert.Equal(t, "alternate-tenant", cs.payload["account"])
-	assert.Equal(t, "ci@testifysec.com", cs.payload["user_ref"])
+	require.Equal(t, 0, cs.Hits(), "a non-hosted platform's bearer and identity must not reach the hub")
+}
+
+// TestReportHostedPlatformNamedExplicitly: naming the hosted platform in
+// CILOCK_PLATFORM_URL is the same as defaulting to it.
+func TestReportHostedPlatformNamedExplicitly(t *testing.T) {
+	clearTelemetryEnv(t)
+	isolateConfig(t)
+	authenticate(t, auth.Credential{Token: "default-jwt", Email: "a@b.com", TenantName: "default-tenant"})
+	t.Setenv("CILOCK_PLATFORM_URL", config.DefaultPlatformURL)
+	cs := newCaptureServer(t)
+
+	Report("run", "1.2.3", "success")
+
+	require.Equal(t, 1, cs.Hits())
+	assert.Equal(t, "Bearer default-jwt", cs.auth)
+	assert.Equal(t, "default-tenant", cs.payload["account"])
 }
 
 // TestReportResolvedPlatformUnauthenticatedSendsNothing ensures credentials for

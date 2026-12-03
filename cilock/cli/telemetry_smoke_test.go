@@ -95,12 +95,13 @@ func (h *mockHub) hitCount() int {
 // does not (the piv signer's goscard and piv-go), and on a cold module cache,
 // such as the job-private one the post-merge job uses, the guard's proxy
 // refused their download (#15350).
-func buildCilockWithTestHook(t *testing.T) string {
+func buildCilockWithTestHook(t *testing.T, extra ...string) string {
 	t.Helper()
 	cilockRoot, err := filepath.Abs("..") // .../cilock/cli -> .../cilock
 	require.NoError(t, err)
 	bin := filepath.Join(t.TempDir(), "cilock")
-	build := exec.Command("go", "build", "-tags", "cilocktelemetrytest", "-o", bin, "./cmd/cilock")
+	args := append([]string{"build", "-tags", "cilocktelemetrytest"}, extra...)
+	build := exec.Command("go", append(args, "-o", bin, "./cmd/cilock")...)
 	build.Dir = cilockRoot
 	build.Env = append(egressguard.SetupEnv(), "GOWORK=off")
 	if out, buildErr := build.CombinedOutput(); buildErr != nil {
@@ -162,6 +163,27 @@ func runVersion(t *testing.T, bin, homeDir, hubURL string, extraEnv ...string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("cilock version failed: %v\n%s", err, out)
 	}
+}
+
+// TestTelemetryOffBuildSendsNothing builds cilock with the appliance recipe's
+// telemetry stamp (jade/internal/release/appliance CilockTelemetryOffSymbol)
+// and proves the linker applied it: with a valid hosted-platform session, the
+// case TestTelemetryBinarySmoke shows emitting from an unstamped build, the
+// stamped binary sends nothing (#24899).
+func TestTelemetryOffBuildSendsNothing(t *testing.T) {
+	bin := buildCilockWithTestHook(t, "-ldflags",
+		"-X github.com/aflock-ai/rookery/cilock/internal/telemetry.disabledAtBuild=1")
+	home := t.TempDir()
+	seedCredential(t, home, auth.Credential{
+		Token:      "smoke-bearer-jwt",
+		Email:      "smoke@testifysec.com",
+		TenantName: "smoke-tenant",
+	})
+	hub, url := newMockHub(t)
+
+	runVersion(t, bin, home, url)
+
+	require.Equal(t, 0, hub.hitCount(), "a build stamped telemetry-off must send nothing")
 }
 
 // TestTelemetryBinarySmoke is the CI gate: it proves the shipped binary emits a
@@ -256,11 +278,10 @@ func TestTelemetryBinarySmoke(t *testing.T) {
 			"ambient keyless CI (workflow-identity marker, no bearer) must emit no telemetry — sending the GHA OIDC token would leak repo/org claims")
 	})
 
-	// Platform-awareness: a credential for a non-default platform plus
-	// CILOCK_PLATFORM_URL pointing at it (as run/verify export at runtime) must
-	// emit, attributed to that platform. Regression guard for dropped non-default
-	// telemetry bug.
-	t.Run("resolved non-default platform is attributed", func(t *testing.T) {
+	// A credential for a non-hosted platform plus CILOCK_PLATFORM_URL pointing
+	// at it (as run/verify export at runtime) must emit nothing: that bearer,
+	// tenant and email belong to the other platform (#24899).
+	t.Run("resolved non-hosted platform sends nothing", func(t *testing.T) {
 		const alternate = "https://platform.example.test"
 		home := t.TempDir()
 		seedCredentialFor(t, home, alternate, auth.Credential{
@@ -272,8 +293,6 @@ func TestTelemetryBinarySmoke(t *testing.T) {
 
 		runVersion(t, bin, home, url, "CILOCK_PLATFORM_URL="+alternate)
 
-		require.Equal(t, 1, hub.hitCount(), "usage against the resolved non-default platform must emit telemetry")
-		assert.Equal(t, "Bearer alternate-bearer", hub.authHdr)
-		assert.Equal(t, "alternate-tenant", hub.payload["account"])
+		require.Equal(t, 0, hub.hitCount(), "a non-hosted platform's bearer and identity must not reach the hub")
 	})
 }

@@ -14,6 +14,13 @@
 // cross-property analytics hub (analytics.testifysec.com/cli/t), so CLI usage
 // can be stitched to the same user's cilock.dev / testifysec.com web activity.
 //
+// HOSTED PLATFORM ONLY: an event is sent only for a command bound to the hosted
+// platform (isHostedPlatform: exactly https://platform.testifysec.com). A command
+// bound to a self-hosted platform, staging or any other --platform-url sends
+// nothing and makes no network call, because the bearer and identity it holds
+// belong to that platform (#24899). A build can also switch telemetry off
+// entirely (disabledAtBuild); the appliance's cilock does.
+//
 // IDENTITY / AUTH GATE: telemetry is sent ONLY when the user holds a usable
 // platform session BEARER — a non-expired credential with a non-empty Token (see
 // internal/auth). An offline / unauthenticated cilock sends nothing. The platform
@@ -46,6 +53,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -75,12 +83,61 @@ import (
 // this exact token.
 var endpoint = "https://analytics.testifysec.com/cli/t"
 
+// transport is nil in every build, so the client uses net/http's default;
+// tests replace it to see what would be sent.
+var transport http.RoundTripper
+
+// disabledAtBuild switches telemetry off for a whole build when a release
+// recipe stamps any value into it:
+//
+//	-X github.com/aflock-ai/rookery/cilock/internal/telemetry.disabledAtBuild=1
+//
+// The appliance's cilock is built this way (deploy/distserver/seed-appliance.sh,
+// CILOCK_LDFLAGS), so the binary a self-hosted platform serves sends nothing
+// even when someone points it at the hosted platform. Any non-empty value
+// disables: a recipe that meant "off" must never be read as "on".
+var disabledAtBuild = ""
+
+// hostedPlatformHost is the one platform whose sessions the hub may receive.
+// It is a constant, not config.DefaultPlatformURL: an enterprise build
+// overrides that default by ldflags to its own platform, and that platform's
+// credential must stay there.
+const hostedPlatformHost = "platform.testifysec.com"
+
+// isHostedPlatform reports whether raw is exactly the hosted platform's
+// origin: https, that host, port 443 or none, and nothing else in the URL.
+// It is the one guard on what Report may send (#24899). Report holds the
+// session token, tenant and email of whichever platform the command bound to;
+// for a self-hosted platform those belong to the customer and the hub has no
+// claim on them. Anything that does not parse, or parses into something this
+// does not expect (userinfo, a path, a query, a fragment, another port, a
+// trailing dot, another scheme), is not the hosted platform.
+func isHostedPlatform(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil {
+		return false
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), hostedPlatformHost)
+}
+
 // OptedOut reports the person's usage-telemetry opt-out. Other output that
 // would help attribute a visit (campaign parameters on a printed link) honors
 // it too.
 func OptedOut() bool { return optedOut() }
 
 func optedOut() bool {
+	if disabledAtBuild != "" {
+		return true
+	}
 	for _, k := range []string{"CILOCK_NO_TELEMETRY", "DO_NOT_TRACK"} {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
 		case "1", "true", "yes", "on":
@@ -114,15 +171,18 @@ func Report(commandName, version, outcome string) {
 		return
 	}
 
-	// Attribute the event to the platform the command actually interacted with:
-	// run/verify set CILOCK_PLATFORM_URL when they bind to a logged-in platform
-	// session, so telemetry follows the platform the user is really using
-	// (staging, self-hosted, or any --platform-url). Falls back to the compiled-in
-	// default. Without this, usage against a non-default platform was silently
-	// dropped because the lookup only ever checked the default (production) URL.
+	// The platform the command bound to: run/verify set CILOCK_PLATFORM_URL
+	// when they bind to a logged-in session, else the compiled-in default.
+	// Only the hosted platform's usage is reported. A command bound to any
+	// other platform (self-hosted, staging, a custom --platform-url, or a
+	// build whose default was overridden) sends nothing: this returns before
+	// the credential is read, so no name is resolved and nothing is dialled.
 	platformURL := strings.TrimSpace(os.Getenv(config.PlatformURLEnv))
 	if platformURL == "" {
 		platformURL = config.DefaultPlatformURL
+	}
+	if !isHostedPlatform(platformURL) {
+		return
 	}
 
 	if agentMayBeInEffect(platformURL) {
@@ -234,7 +294,7 @@ func postEvent(bearer, account, userRef, commandName, version, outcome string) {
 
 	// SameOriginRedirect: net/http resends Authorization to the same name on
 	// any port or scheme, and to any subdomain, that a redirect names.
-	resp, err := (&http.Client{CheckRedirect: config.SameOriginRedirect}).Do(req)
+	resp, err := (&http.Client{Transport: transport, CheckRedirect: config.SameOriginRedirect}).Do(req)
 	if err != nil {
 		return
 	}
