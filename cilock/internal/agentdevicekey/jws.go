@@ -3,7 +3,6 @@ package agentdevicekey
 import (
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/asn1"
@@ -12,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
 // SignCompactES256 makes the compact JWS (RFC 7515 §7.1) the platform accepts
@@ -58,17 +59,21 @@ func SignCompactNode(s crypto.Signer, typ string, payload []byte) (string, error
 	if !ok {
 		return "", errors.New("agentdevicekey: the node key is not ECDSA")
 	}
-	switch pub.Curve {
-	case elliptic.P256():
+	// The registry names each curve's algorithm and JWS alg, so neither is
+	// spelled here (jade check crypto-sites).
+	p256, ok256 := cryptoutil.LookupAlgorithm("ecdsa-p256-sha256")
+	p384, ok384 := cryptoutil.LookupAlgorithm("ecdsa-p384-sha384")
+	switch {
+	case ok256 && p256.MatchKey(pub):
 		return SignCompactES256(s, typ, payload)
-	case elliptic.P384():
+	case ok384 && p384.MatchKey(pub) && p384.JOSE != "":
 	default:
 		return "", fmt.Errorf("agentdevicekey: a node key on %s signs no proof (want P-256 or P-384)", pub.Curve.Params().Name)
 	}
 	header, err := json.Marshal(struct {
 		Alg string `json:"alg"`
 		Typ string `json:"typ"`
-	}{"ES384", typ})
+	}{p384.JOSE, typ})
 	if err != nil {
 		return "", err
 	}
