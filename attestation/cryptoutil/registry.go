@@ -22,6 +22,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
 	"sync"
 
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -67,6 +69,17 @@ func (a Algorithm) Hash() crypto.Hash { return a.hash }
 // A signer that must make a key for an id takes the curve from here rather
 // than naming one (crypto-agility.md §3.7).
 func (a Algorithm) Curve() elliptic.Curve { return a.curve }
+
+// GenerateKey makes a new private key that signs under a, so a caller that
+// needs a fresh key names the algorithm by its registry id and not by an
+// algorithm-specific API (crypto-agility.md §3.7). Only ECDSA ids that can
+// sign are supported; any other is an error, never a key of another kind.
+func (a Algorithm) GenerateKey(rand io.Reader) (crypto.Signer, error) {
+	if a.Family != FamilyECDSA || a.VerifyOnly || a.curve == nil {
+		return nil, fmt.Errorf("cryptoutil: cannot generate a signing key for algorithm %q", a.ID)
+	}
+	return ecdsa.GenerateKey(a.curve, rand)
+}
 
 // Available reports whether this binary can verify under the algorithm. The
 // zero Algorithm, which a failed LookupAlgorithm returns, is not available.
