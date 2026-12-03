@@ -165,7 +165,7 @@ func crdRun(t *testing.T, mu crdMutation) crdOutcome {
 	addErr := addProducedDigests(bound, pc, manifestIndex{}, nil)
 	bindings := appendCollectionBindings(nil, map[string]struct{}{}, map[string]struct{}{"sha256:abc": {}}, "build", pc, manifestIndex{})
 	o.Facts += fmt.Sprintf("\nrequireArtifactBinding=%v addProducedDigests=%v/%d bindings=%d observations=%d",
-		requireArtifactBinding("sha256:"+strings.Repeat("0", 64), results, manifestIndex{}, nil), addErr, len(bound), len(bindings),
+		requireArtifactBinding("sha256:"+strings.Repeat("0", 64), results, nil, manifestIndex{}, nil), addErr, len(bound), len(bindings),
 		len(passedCollectionObservations(pc, nil, nil)))
 	return o
 }

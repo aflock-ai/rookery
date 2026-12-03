@@ -38,11 +38,11 @@ func TestVerifyVerdict_DigestAlgorithms(t *testing.T) {
 				"source": passedStep("source", intoto.Subject{Name: name, Digest: map[string]string{tc.algorithm: tc.digest}}),
 			}
 			var jsonOut, stderr bytes.Buffer
-			require.NoError(t, writeVerifyVerdictJSON(&jsonOut, buildVerifyVerdict([]string{tc.supplied}, results, nil)))
+			require.NoError(t, writeVerifyVerdictJSON(&jsonOut, buildVerifyVerdict([]string{tc.supplied}, results, nil, nil)))
 			var verdict VerifyVerdict
 			require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &verdict))
 			assert.True(t, verdict.Passed, "rendering must not change the policy result")
-			writeVerifyBindingLines(&stderr, []string{tc.supplied}, results, nil)
+			writeVerifyBindingLines(&stderr, []string{tc.supplied}, results, nil, nil)
 			if tc.matched {
 				assert.Equal(t, "source", verdict.Step)
 				assert.Equal(t, tc.supplied, verdict.MatchedSubject)
@@ -67,7 +67,7 @@ func TestVerifyVerdict_SameHexDifferentAlgorithmsRemainDistinct(t *testing.T) {
 		}),
 	}
 	var stderr bytes.Buffer
-	writeVerifyBindingLines(&stderr, []string{"sha1:" + gitSHA1Hex, "sha256:" + gitSHA1Hex}, results, nil)
+	writeVerifyBindingLines(&stderr, []string{"sha1:" + gitSHA1Hex, "sha256:" + gitSHA1Hex}, results, nil, nil)
 	assert.Contains(t, stderr.String(), "verified: sha1:"+gitSHA1Hex)
 	assert.Contains(t, stderr.String(), "supplied artifact sha256:"+gitSHA1Hex+" did NOT match")
 	assert.NotContains(t, stderr.String(), "verified: sha256:")
@@ -76,7 +76,7 @@ func TestVerifyVerdict_SameHexDifferentAlgorithmsRemainDistinct(t *testing.T) {
 		Name: "both", Digest: map[string]string{"sha1": gitSHA1Hex, "sha256": gitSHA1Hex},
 	})
 	stderr.Reset()
-	writeVerifyBindingLines(&stderr, []string{"sha1:" + gitSHA1Hex, "sha256:" + gitSHA1Hex}, results, nil)
+	writeVerifyBindingLines(&stderr, []string{"sha1:" + gitSHA1Hex, "sha256:" + gitSHA1Hex}, results, nil, nil)
 	assert.Contains(t, stderr.String(), "verified: sha1:"+gitSHA1Hex)
 	assert.Contains(t, stderr.String(), "verified: sha256:"+gitSHA1Hex)
 	assert.NotContains(t, stderr.String(), "did NOT match")
@@ -142,7 +142,7 @@ func TestVerifyVerdict_DirectSubjectBinding(t *testing.T) {
 		}),
 	}
 
-	v := buildVerifyVerdict([]string{"sha256:" + digest}, results, nil)
+	v := buildVerifyVerdict([]string{"sha256:" + digest}, results, nil, nil)
 	if !v.Passed {
 		t.Fatal("verdict should be passed")
 	}
@@ -157,7 +157,7 @@ func TestVerifyVerdict_DirectSubjectBinding(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	writeVerifyBindingLines(&buf, []string{"sha256:" + digest}, results, nil)
+	writeVerifyBindingLines(&buf, []string{"sha256:" + digest}, results, nil, nil)
 	out := buf.String()
 	if !strings.Contains(out, "verified: sha256:"+digest) {
 		t.Errorf("binding line missing supplied digest:\n%s", out)
@@ -189,7 +189,7 @@ func TestVerifyVerdict_UnboundArtifactMakesNoFalseClaim(t *testing.T) {
 		}),
 	}
 
-	v := buildVerifyVerdict([]string{"sha256:" + unboundDigest}, results, nil)
+	v := buildVerifyVerdict([]string{"sha256:" + unboundDigest}, results, nil, nil)
 	if !v.Passed {
 		t.Fatal("policy still passed on its own subjects; Passed must stay true")
 	}
@@ -199,7 +199,7 @@ func TestVerifyVerdict_UnboundArtifactMakesNoFalseClaim(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	writeVerifyBindingLines(&buf, []string{"sha256:" + unboundDigest}, results, nil)
+	writeVerifyBindingLines(&buf, []string{"sha256:" + unboundDigest}, results, nil, nil)
 	out := buf.String()
 	if strings.Contains(out, "verified:") || strings.Contains(out, "inclusion proof") {
 		t.Errorf("must not print a fabricated binding line for an unbound artifact:\n%s", out)
@@ -222,7 +222,7 @@ func TestVerifyVerdict_VerifiedLeafBinding(t *testing.T) {
 		"build": passedStepWithProducts(t, "build", digests, ""),
 	}
 
-	v := buildVerifyVerdict([]string{"sha256:" + leafDigest}, results, nil)
+	v := buildVerifyVerdict([]string{"sha256:" + leafDigest}, results, nil, nil)
 	if v.Step != "build" {
 		t.Errorf("verified leaf should bind to its step, got %q", v.Step)
 	}
@@ -231,7 +231,7 @@ func TestVerifyVerdict_VerifiedLeafBinding(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	writeVerifyBindingLines(&buf, []string{"sha256:" + leafDigest}, results, nil)
+	writeVerifyBindingLines(&buf, []string{"sha256:" + leafDigest}, results, nil, nil)
 	out := buf.String()
 	if !strings.Contains(out, "verified: sha256:"+leafDigest) {
 		t.Errorf("should print a verified binding line for the real leaf:\n%s", out)
@@ -241,9 +241,9 @@ func TestVerifyVerdict_VerifiedLeafBinding(t *testing.T) {
 	}
 	// Identical hex under another algorithm must not inherit the SHA-256 leaf
 	// binding. This deliberately bypasses CLI length validation to test the renderer.
-	assert.Empty(t, buildVerifyVerdict([]string{"sha1:" + leafDigest}, results, nil).MatchedSubject)
+	assert.Empty(t, buildVerifyVerdict([]string{"sha1:" + leafDigest}, results, nil, nil).MatchedSubject)
 	buf.Reset()
-	writeVerifyBindingLines(&buf, []string{"sha1:" + leafDigest}, results, nil)
+	writeVerifyBindingLines(&buf, []string{"sha1:" + leafDigest}, results, nil, nil)
 	assert.NotContains(t, buf.String(), "verified:")
 	assert.Contains(t, buf.String(), "supplied artifact sha1:"+leafDigest+" did NOT match")
 }
@@ -258,12 +258,12 @@ func TestVerifyVerdict_TamperedLeafDoesNotBind(t *testing.T) {
 	const bogusRoot = "deadbeef00000000000000000000000000000000000000000000000000000000"
 	results := map[string]policy.StepResult{"build": passedStepWithProducts(t, "build", digests, bogusRoot)}
 
-	v := buildVerifyVerdict([]string{"sha256:" + leafDigest}, results, nil)
+	v := buildVerifyVerdict([]string{"sha256:" + leafDigest}, results, nil, nil)
 	if v.Step != "" || v.MatchedSubject != "" {
 		t.Errorf("a leaf that fails root verification must NOT bind, got step=%q subject=%q", v.Step, v.MatchedSubject)
 	}
 	var stderr bytes.Buffer
-	writeVerifyBindingLines(&stderr, []string{"sha256:" + leafDigest}, results, nil)
+	writeVerifyBindingLines(&stderr, []string{"sha256:" + leafDigest}, results, nil, nil)
 	assert.NotContains(t, stderr.String(), "verified:")
 	assert.Contains(t, stderr.String(), "supplied artifact sha256:"+leafDigest+" did NOT match")
 }
@@ -279,7 +279,7 @@ func TestVerifyVerdict_JSONShape(t *testing.T) {
 		}),
 	}
 	var buf bytes.Buffer
-	if err := writeVerifyVerdictJSON(&buf, buildVerifyVerdict([]string{"sha256:" + digest}, results, nil)); err != nil {
+	if err := writeVerifyVerdictJSON(&buf, buildVerifyVerdict([]string{"sha256:" + digest}, results, nil, nil)); err != nil {
 		t.Fatalf("writeVerifyVerdictJSON: %v", err)
 	}
 	var got map[string]any
@@ -322,7 +322,7 @@ func TestVerifyVerdict_FailedShape(t *testing.T) {
 // when no artifact digest was supplied (e.g. policy-only checks).
 func TestVerifyVerdict_NoSuppliedDigestsNoOp(t *testing.T) {
 	var buf bytes.Buffer
-	writeVerifyBindingLines(&buf, nil, map[string]policy.StepResult{"build": passedStep("build")}, nil)
+	writeVerifyBindingLines(&buf, nil, map[string]policy.StepResult{"build": passedStep("build")}, nil, nil)
 	if buf.Len() != 0 {
 		t.Errorf("expected no output with no supplied digests, got:\n%s", buf.String())
 	}
@@ -345,12 +345,12 @@ func TestVerifyVerdict_CommitSubjectNote(t *testing.T) {
 
 	t.Run("matched commit is reported as sha1 and never as unmatched", func(t *testing.T) {
 		var stderr, jsonOut bytes.Buffer
-		writeVerifyBindingLines(&stderr, []string{"sha1:" + commit}, results, nil)
+		writeVerifyBindingLines(&stderr, []string{"sha1:" + commit}, results, nil, nil)
 		assert.Equal(t, `verified: sha1:`+commit+` bound to step "secrets" subject "git/v0.1/commithash:`+commit+`"`+"\n", stderr.String())
 		assert.NotContains(t, stderr.String(), "sha256:"+commit)
 		assert.NotContains(t, stderr.String(), "did NOT match")
 
-		require.NoError(t, writeVerifyVerdictJSON(&jsonOut, buildVerifyVerdict([]string{"sha1:" + commit}, results, nil)))
+		require.NoError(t, writeVerifyVerdictJSON(&jsonOut, buildVerifyVerdict([]string{"sha1:" + commit}, results, nil, nil)))
 		var verdict VerifyVerdict
 		require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &verdict))
 		assert.Equal(t, "sha1:"+commit, verdict.MatchedSubject)
@@ -361,7 +361,7 @@ func TestVerifyVerdict_CommitSubjectNote(t *testing.T) {
 	t.Run("unmatched commit note names the algorithm and the commit, not a file", func(t *testing.T) {
 		const other = "0123456789abcdef0123456789abcdef01234567"
 		var stderr bytes.Buffer
-		writeVerifyBindingLines(&stderr, []string{"sha1:" + other}, results, nil)
+		writeVerifyBindingLines(&stderr, []string{"sha1:" + other}, results, nil, nil)
 		out := stderr.String()
 		assert.NotContains(t, out, "verified:")
 		assert.Contains(t, out, "supplied artifact sha1:"+other+" did NOT match")
@@ -372,7 +372,7 @@ func TestVerifyVerdict_CommitSubjectNote(t *testing.T) {
 
 	t.Run("unmatched file digest keeps the file hint", func(t *testing.T) {
 		var stderr bytes.Buffer
-		writeVerifyBindingLines(&stderr, []string{"sha256:" + strings.Repeat("ab", 32)}, results, nil)
+		writeVerifyBindingLines(&stderr, []string{"sha256:" + strings.Repeat("ab", 32)}, results, nil, nil)
 		assert.Contains(t, stderr.String(), "confirm you are verifying the intended file")
 		assert.NotContains(t, stderr.String(), "intended commit")
 	})

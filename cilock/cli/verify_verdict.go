@@ -61,14 +61,18 @@ func (e *verifyRejectionError) Unwrap() error { return e.err }
 // with a note, so a gate verifying "$ARTIFACT --subjects sha1:$COMMIT" passed
 // any file at all. The single-leaf root is a discovery hint, not a binding.
 func requireInventoryArtifactBinding(digest string, results map[string]policy.StepResult, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
-	return requireArtifactBinding("sha256:"+digest, results, manifests, lookup)
+	return requireArtifactBinding("sha256:"+digest, results, nil, manifests, lookup)
 }
 
 // requireArtifactBinding is requireInventoryArtifactBinding for an
-// algorithm-qualified digest ("sha256:<hex>", "dirHash:<h1>").
-func requireArtifactBinding(qualified string, results map[string]policy.StepResult, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
+// algorithm-qualified digest ("sha256:<hex>", "dirHash:<h1>"). In a policy
+// of only externalAttestations (a VSA chain), a digest every external's
+// passed statement names as a subject binds too: the policy passed on
+// exactly those statements, and before #24940 such a verify refused the very
+// file the VSA was about (externalBoundDigests).
+func requireArtifactBinding(qualified string, results map[string]policy.StepResult, externals map[string]policy.ExternalResult, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
 	supplied := []string{qualified}
-	if len(matchedBindings(supplied, results, manifests)) > 0 {
+	if len(matchedBindings(supplied, results, manifests)) > 0 || len(externalBindings(supplied, results, externals)) > 0 {
 		return nil
 	}
 	modern := false
@@ -85,9 +89,9 @@ func requireArtifactBinding(qualified string, results map[string]policy.StepResu
 		return nil
 	}
 	if modern {
-		return fmt.Errorf("artifact %s is not bound by any verified step: artifact inclusion requires a matching verified file inventory; details are omitted, unavailable, invalid, or do not contain the artifact", qualified)
+		return fmt.Errorf("artifact %s is not bound by any verified step or external attestation: artifact inclusion requires a matching verified file inventory; details are omitted, unavailable, invalid, or do not contain the artifact", qualified)
 	}
-	return fmt.Errorf("artifact %s is not bound by any verified step: no passed collection names it as a subject or a root-verified product/material leaf, so the policy passed on evidence about something else", qualified)
+	return fmt.Errorf("artifact %s is not bound by any verified step or external attestation: no passed collection or external attestation names it as a subject or a root-verified product/material leaf, so the policy passed on evidence about something else", qualified)
 }
 
 // requireVSASubjectBindings refuses to sign a VSA about a subject the verified
@@ -96,12 +100,15 @@ func requireArtifactBinding(qualified string, results map[string]policy.StepResu
 // leaf, of a passed step. A digest that a passed step only CONSUMED (a
 // material) is not enough: the policy judged what was done with it, not how
 // it was made.
+// In a policy of only externals (a VSA chain) a subject every external
+// vouches for binds as well: the upstream VSA is the evidence, and its
+// subject is what it vouches for (externalBoundDigests).
 //
 // --subjects digests are search seeds, and a plain verify keeps them so (an
 // unbound one gets the "did NOT match" note). With --vsa-outfile they also
 // become the VSA's subjects, and an unbound one used to be signed PASSED:
 // `-f app.war --subjects sha256:<anything>` vouched for <anything>.
-func requireVSASubjectBindings(subjects map[string]cryptoutil.DigestSet, results map[string]policy.StepResult, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
+func requireVSASubjectBindings(subjects map[string]cryptoutil.DigestSet, results map[string]policy.StepResult, externals map[string]policy.ExternalResult, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
 	bound := map[string]bool{}
 	for _, result := range results {
 		for _, pc := range result.Passed {
@@ -110,13 +117,14 @@ func requireVSASubjectBindings(subjects map[string]cryptoutil.DigestSet, results
 			}
 		}
 	}
+	external := externalBoundDigests(results, externals)
 	var unbound []string
 	for _, ds := range subjects {
 		qualified, err := qualifiedDigests(ds)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(qualified, func(d string) bool { return bound[d] }) {
+		if !slices.ContainsFunc(qualified, func(d string) bool { return bound[d] }) && len(bindingsFor(qualified, external)) == 0 {
 			unbound = append(unbound, strings.Join(qualified, "/"))
 		}
 	}
@@ -124,7 +132,7 @@ func requireVSASubjectBindings(subjects map[string]cryptoutil.DigestSet, results
 		return nil
 	}
 	sort.Strings(unbound)
-	return fmt.Errorf("refusing to sign a VSA for %s: no passed step names it as a subject or a root-verified product, so the verified evidence says nothing about it; drop it from --subjects, or verify the evidence that produced it", strings.Join(unbound, ", "))
+	return fmt.Errorf("refusing to sign a VSA for %s: no passed step names it as a subject or a root-verified product and no passed external attestation names it as a subject, so the verified evidence says nothing about it; drop it from --subjects, or verify the evidence that produced it", strings.Join(unbound, ", "))
 }
 
 // addProducedDigests adds to bound, as algorithm:hex, every top-level subject
@@ -246,6 +254,10 @@ type VerifyVerdict struct {
 	// passing step's subject (e.g. the policy passed on a subject the operator
 	// did not name on the command line).
 	Step string `json:"step,omitempty"`
+	// External is the passed external attestation whose subject bound the
+	// supplied artifact, when no step did (a policy of only
+	// externalAttestations, such as a VSA chain).
+	External string `json:"external,omitempty"`
 	// MatchedSubject is the algorithm-qualified digest (<algorithm>:<hex>) of the supplied
 	// artifact that bound, paired with the observed subject name it matched.
 	MatchedSubject string `json:"matchedSubject,omitempty"`
@@ -413,6 +425,7 @@ func logPlatformAnchor(r *PlatformAnchorReport) {
 type subjectBinding struct {
 	digest      string // algorithm:hex of the supplied artifact
 	step        string // passing step whose collection it bound to
+	external    string // passing external attestation it bound to, instead of a step
 	subjectName string // observed subject name, or product/material leaf path
 	viaLeaf     bool   // true when bound as a root-verified Merkle leaf, not a top-level subject
 }
@@ -445,14 +458,7 @@ func suppliedSet(supplied []string) map[string]struct{} {
 // behaviour falsely reported any passing step as an inclusion-proof binding).
 // Bindings are sorted by step then digest for deterministic output.
 func matchedBindings(supplied []string, stepResults map[string]policy.StepResult, manifests manifestIndex) []subjectBinding {
-	want := suppliedSet(supplied)
-	// sha256("") is every empty file and every empty Merkle root, so a match
-	// on a hub value says nothing about the operator's artifact.
-	for d := range want {
-		if _, h, ok := strings.Cut(d, ":"); ok && attestation.IsHubValue(h) {
-			delete(want, d)
-		}
-	}
+	want := bindableSet(supplied)
 	if len(want) == 0 {
 		return nil
 	}
@@ -470,6 +476,91 @@ func matchedBindings(supplied []string, stepResults map[string]policy.StepResult
 		return out[i].digest < out[j].digest
 	})
 	return out
+}
+
+// bindableSet is suppliedSet without hub values: sha256("") is every empty
+// file and every empty Merkle root, so a match on a hub value says nothing
+// about the operator's artifact.
+func bindableSet(supplied []string) map[string]struct{} {
+	want := suppliedSet(supplied)
+	for d := range want {
+		if _, h, ok := strings.Cut(d, ":"); ok && attestation.IsHubValue(h) {
+			delete(want, d)
+		}
+	}
+	return want
+}
+
+// externalBindings returns one binding per supplied digest the policy's
+// externals vouch for, in digest order (externalBoundDigests).
+func externalBindings(supplied []string, steps map[string]policy.StepResult, externals map[string]policy.ExternalResult) []subjectBinding {
+	return bindingsFor(supplied, externalBoundDigests(steps, externals))
+}
+
+// bindingsFor picks, from bound, the bindings of the supplied digests that
+// are not hub values, in digest order.
+func bindingsFor(supplied []string, bound map[string]subjectBinding) []subjectBinding {
+	var out []subjectBinding
+	for d := range bindableSet(supplied) {
+		if b, ok := bound[d]; ok {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].digest < out[j].digest })
+	return out
+}
+
+// externalBoundDigests is every digest the externals of an external-only
+// policy (a VSA chain) jointly vouch for: a top-level subject of a PASSED
+// envelope of every external that was evaluated. A policy with steps binds
+// through its steps alone: there an external is a check on the build (a scan
+// of a library the build consumed), and its subject never passed the build
+// steps. Requiring every external keeps the same rule between externals: a
+// scan beside an upstream VSA does not vouch for what only the scan names. A
+// rejected envelope binds nothing, and neither does a subject that does not
+// vouch for its value (attestation.SubjectVouches). The binding names the
+// first external by name.
+func externalBoundDigests(steps map[string]policy.StepResult, externals map[string]policy.ExternalResult) map[string]subjectBinding {
+	if len(steps) > 0 {
+		return nil
+	}
+	var bound map[string]subjectBinding
+	for _, name := range slices.Sorted(maps.Keys(externals)) {
+		if externals[name].Skipped {
+			continue
+		}
+		named := externalVouches(name, externals[name])
+		if bound == nil {
+			bound = named
+			continue
+		}
+		for d := range bound {
+			if _, ok := named[d]; !ok {
+				delete(bound, d)
+			}
+		}
+	}
+	return bound
+}
+
+// externalVouches is every digest a top-level, vouching subject of one of
+// r's passed envelopes names, keyed algorithm:hex, first subject kept.
+func externalVouches(name string, r policy.ExternalResult) map[string]subjectBinding {
+	named := map[string]subjectBinding{}
+	for _, p := range r.Passed {
+		for _, subj := range p.Envelope.Statement.Subject {
+			if !attestation.SubjectVouches(subj.Name) {
+				continue
+			}
+			for algorithm, h := range subj.Digest {
+				d := algorithm + ":" + h
+				if _, dup := named[d]; !dup {
+					named[d] = subjectBinding{digest: d, external: name, subjectName: subj.Name}
+				}
+			}
+		}
+	}
+	return named
 }
 
 // appendCollectionBindings adds, to out, every supplied-digest binding found in
@@ -547,10 +638,15 @@ func appendCollectionBindings(out []subjectBinding, seen, want map[string]struct
 // the binding fields are left EMPTY — the policy still passed (Passed=true) on
 // its own subjects, but cilock does not claim the operator's artifact bound when
 // it did not.
-func buildVerifyVerdict(supplied []string, stepResults map[string]policy.StepResult, manifests manifestIndex) VerifyVerdict {
+func buildVerifyVerdict(supplied []string, stepResults map[string]policy.StepResult, externals map[string]policy.ExternalResult, manifests manifestIndex) VerifyVerdict {
 	v := VerifyVerdict{Passed: true, Verdict: VerdictPassed}
-	if b := matchedBindings(supplied, stepResults, manifests); len(b) > 0 {
+	b := matchedBindings(supplied, stepResults, manifests)
+	if len(b) == 0 {
+		b = externalBindings(supplied, stepResults, externals)
+	}
+	if len(b) > 0 {
 		v.Step = b[0].step
+		v.External = b[0].external
 		v.MatchedSubject = b[0].digest
 		v.ObservedSubjectName = b[0].subjectName
 	}
@@ -564,7 +660,7 @@ func buildVerifyVerdict(supplied []string, stepResults map[string]policy.StepRes
 // neither gets an explicit "did NOT match" note instead of a fabricated binding
 // — falsely reporting an artifact binding in a supply-chain verifier is
 // evidence-integrity critical. Written to stderr alongside the evidence log.
-func writeVerifyBindingLines(w io.Writer, supplied []string, stepResults map[string]policy.StepResult, manifests manifestIndex) {
+func writeVerifyBindingLines(w io.Writer, supplied []string, stepResults map[string]policy.StepResult, externals map[string]policy.ExternalResult, manifests manifestIndex) {
 	if len(supplied) == 0 {
 		return
 	}
@@ -576,6 +672,13 @@ func writeVerifyBindingLines(w io.Writer, supplied []string, stepResults map[str
 		} else {
 			_, _ = fmt.Fprintf(w, "verified: %s bound to step %q subject %q\n", b.digest, b.step, shortSubjectName(b.subjectName)) //nolint:gosec // CLI verdict to stderr, not an HTTP/HTML sink — G705 taint false positive.
 		}
+	}
+	for _, b := range externalBindings(supplied, stepResults, externals) {
+		if _, done := bound[b.digest]; done {
+			continue
+		}
+		bound[b.digest] = struct{}{}
+		_, _ = fmt.Fprintf(w, "verified: %s bound to external attestation %q subject %q\n", b.digest, b.external, shortSubjectName(b.subjectName)) //nolint:gosec // CLI verdict to stderr, not an HTTP/HTML sink — G705 taint false positive.
 	}
 	for _, h := range supplied {
 		if h == "" {

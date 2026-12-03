@@ -529,7 +529,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		// bound by a passed step. --subjects digests are search seeds and keep
 		// their informational "did NOT match" note, unless a VSA is signed.
 		for _, qualified := range namedArtifacts(artifactFileDigestHex, artifactDirDigest, ociBinding) {
-			if err := requireArtifactBinding(qualified, verifiedEvidence.StepResults, materialManifests, inventoryLookup); err != nil {
+			if err := requireArtifactBinding(qualified, verifiedEvidence.StepResults, verifiedEvidence.ExternalResults, materialManifests, inventoryLookup); err != nil {
 				artifactBindingErr = err
 				break
 			}
@@ -539,7 +539,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	// Every subject the VSA would name must be one the evidence covers,
 	// --subjects digests included (Adobe POC finding F17).
 	if verifyErr == nil && vo.VSAOutFilePath != "" {
-		artifactBindingErr = requireVSASubjectBindings(vsaSubjects, verifiedEvidence.StepResults, materialManifests, inventoryLookup)
+		artifactBindingErr = requireVSASubjectBindings(vsaSubjects, verifiedEvidence.StepResults, verifiedEvidence.ExternalResults, materialManifests, inventoryLookup)
 		verifyErr = artifactBindingErr
 	}
 	endBinding("")
@@ -677,7 +677,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	// loaded. Used only to restore leaf-level binding DETAIL; the pass/fail
 	// decision was made above and does not depend on it.
 	verdictManifests := materialManifests
-	writeVerifyBindingLines(os.Stderr, suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
+	writeVerifyBindingLines(os.Stderr, suppliedDigests, verifiedEvidence.StepResults, verifiedEvidence.ExternalResults, verdictManifests)
 	// The ceiling of the evidence just accepted, and what would raise it. Read
 	// from the verified leaves and attestations only, never this machine.
 	bc := &boundaryContext{ev: boundary, gitoids: collectionGitoids, now: time.Now().UTC()}
@@ -687,7 +687,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	guidance := verifyGuidanceWith(verifiedEvidence.StepResults, anchor, bc)
 	guidance.WriteHuman(os.Stderr, "")
 	if vo.OutputJSON() {
-		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
+		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verifiedEvidence.ExternalResults, verdictManifests)
 		verdict.Standards = guidance
 		verdict.PlatformAnchor = anchorReport
 		verdict.PlatformSigner = signerReport
