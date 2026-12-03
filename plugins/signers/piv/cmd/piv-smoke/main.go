@@ -48,7 +48,7 @@ func run() error {
 
 	card, err := piv.Open()
 	if err != nil {
-		return fmt.Errorf("opening YubiKey: %w", err)
+		return fmt.Errorf("opening PIV card: %w", err)
 	}
 	defer func() { _ = card.Close() }()
 

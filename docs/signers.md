@@ -47,7 +47,7 @@ static binary and only touches hardware when a `--signer-piv-*` flag is selected
 |---|---|---|
 | `file` | `plugins/signers/file` | Local PEM key / dev signing |
 | `fulcio` | `plugins/signers/fulcio` | Keyless OIDC signing against Fulcio (sigstore) |
-| `piv` | `plugins/signers/piv` | YubiKey PIV slot-9c hardware signing (`--signer-piv-*`) |
+| `piv` | `plugins/signers/piv` | PIV slot-9c hardware signing on any PIV card, YubiKey or CAC (`--signer-piv-*`) |
 
 ## Opt-in via `rookery-builder`
 

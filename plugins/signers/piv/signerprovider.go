@@ -28,7 +28,7 @@ func init() {
 	signer.Register("piv", func() signer.SignerProvider { return New() },
 		registry.StringConfigOption(
 			"reader",
-			"PC/SC reader name to use (defaults to the first YubiKey-looking reader)",
+			"PC/SC reader name to use (defaults to the one reader holding a PIV card)",
 			"",
 			func(sp signer.SignerProvider, reader string) (signer.SignerProvider, error) {
 				psp, ok := sp.(SignerProvider)
@@ -46,8 +46,8 @@ func init() {
 // It opens the card lazily in Signer() so that nothing touches hardware until a
 // signature is actually requested. The PIN is always prompted interactively.
 type SignerProvider struct {
-	// Reader optionally pins a specific PC/SC reader name. Empty => auto-detect
-	// the first YubiKey reader.
+	// Reader optionally pins a specific PC/SC reader name. Empty => the one
+	// reader holding a PIV card (two such readers is an error).
 	Reader string
 
 	// pinPrompt/touchPrompt are overridable for testing; nil => the interactive

@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package piv provides a pure-Go (CGO_ENABLED=0) YubiKey PIV signer for cilock.
+// Package piv provides a pure-Go (CGO_ENABLED=0) PIV smart card signer for
+// cilock. It works with any PIV card (a YubiKey, a CAC); the Yubico-only
+// operations (serial, device attestation) return ErrNotYubiKey on other cards.
 //
 // It drives the smart card directly over PC/SC via goscard/purego (no cgo),
 // reusing the battle-tested go-piv protocol layer (vendored, cgo-free) with a
 // goscard-backed transport. The signer:
 //
-//   - opens slot 9c (Digital Signature) on a connected YubiKey,
+//   - opens slot 9c (Digital Signature) on the connected PIV card,
 //   - reads the slot certificate (the public key the attestation chain pins),
 //   - prompts for the PIV PIN INTERACTIVELY (never via an argv flag — DELEG-5),
 //   - signs with GENERAL AUTHENTICATE (touch is required by policy), and
@@ -31,6 +33,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -54,33 +58,80 @@ type PINPrompter func() (string, error)
 // default implementation.
 type TouchPrompter func()
 
-// Card is an open, exclusive connection to a YubiKey PIV applet.
+// Card is an open, exclusive connection to a PIV applet.
 type Card struct {
 	yk *pivgo.YubiKey
 }
 
-// Open connects to the first reader whose name looks like a YubiKey. The
-// returned Card holds an exclusive PC/SC transaction and must be Closed.
+// ErrNotYubiKey is returned by the Yubico-only operations (Serial, Attest,
+// AttestationCertificate) on a PIV card that is not a YubiKey, such as a CAC.
+// Such a card signs without device attestation; there is no fallback that
+// pretends one was made.
+var ErrNotYubiKey = pivgo.ErrNotYubiKey
+
+// Open connects to the one reader that holds a PIV card, whatever its vendor.
+// It refuses when no reader or more than one reader holds a PIV card: pick one
+// with OpenReader (the signer's --signer-piv-reader). The returned Card holds
+// an exclusive PC/SC transaction and must be Closed.
 func Open() (*Card, error) {
 	readers, err := pivgo.Cards()
 	if err != nil {
 		return nil, fmt.Errorf("listing smart card readers: %w", err)
 	}
-	reader, ok := pivgo.FindReaderName(readers)
-	if !ok {
-		if len(readers) == 0 {
-			return nil, errors.New("no smart card readers found (is the YubiKey inserted?)")
-		}
-		return nil, fmt.Errorf("no YubiKey reader found among %v", readers)
+	reader, err := selectReader(readers, probeReader, pivgo.NoPIVCard)
+	if err != nil {
+		return nil, err
 	}
 	return OpenReader(reader)
+}
+
+// probeReader opens the reader's PIV applet and closes it again.
+func probeReader(reader string) error {
+	c, err := OpenReader(reader)
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// selectReader returns the only reader whose card the probe opened as a PIV
+// card. Reader names say nothing about the card in them, so every reader is
+// probed; two PIV cards is an error rather than a guess. A reader is skipped
+// only when noPIV confirms it holds no PIV card; any other probe failure (a
+// reader another process holds, say) may hide a second card, so it fails the
+// selection instead of letting the other card sign.
+func selectReader(readers []string, probe func(string) error, noPIV func(error) bool) (string, error) {
+	if len(readers) == 0 {
+		return "", errors.New("no smart card readers found (is the card or security key inserted?)")
+	}
+	var found []string
+	var misses []error
+	for _, r := range readers {
+		err := probe(r)
+		switch {
+		case err == nil:
+			found = append(found, r)
+		case noPIV(err):
+			misses = append(misses, err)
+		default:
+			return "", fmt.Errorf("could not probe reader %q, which may hold another PIV card; choose a reader with --signer-piv-reader: %w", r, err)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return "", fmt.Errorf("no PIV card found in readers %q: %w", readers, errors.Join(misses...))
+	default:
+		return "", fmt.Errorf("more than one reader holds a PIV card (%q); choose one with --signer-piv-reader", found)
+	}
 }
 
 // OpenReader connects to a specific PC/SC reader by name.
 func OpenReader(reader string) (*Card, error) {
 	yk, err := pivgo.Open(reader)
 	if err != nil {
-		return nil, fmt.Errorf("opening yubikey %q: %w", reader, err)
+		return nil, fmt.Errorf("opening PIV card in reader %q: %w", reader, err)
 	}
 	return &Card{yk: yk}, nil
 }
@@ -88,7 +139,11 @@ func OpenReader(reader string) (*Card, error) {
 // Close releases the card connection.
 func (c *Card) Close() error { return c.yk.Close() }
 
-// Serial returns the YubiKey serial number.
+// IsYubiKey reports whether the card is a YubiKey, the only kind on which
+// Serial and the device attestation operations work.
+func (c *Card) IsYubiKey() bool { return c.yk.IsYubiKey() }
+
+// Serial returns the YubiKey serial number, or ErrNotYubiKey.
 func (c *Card) Serial() (uint32, error) { return c.yk.Serial() }
 
 // Certificate returns the X.509 certificate stored in the given slot.
@@ -158,6 +213,10 @@ func (c *Card) Signer(slot pivgo.Slot, opts ...SignerOption) (cryptoutil.Signer,
 		return nil, fmt.Errorf("reading slot %x certificate: %w", slot.Key, err)
 	}
 
+	if !c.yk.IsYubiKey() {
+		// A standard PIV card has no touch sensor; do not ask for a touch.
+		cfg.touchPrompt = nil
+	}
 	auth := pivgo.KeyAuth{
 		PINPrompt: pinThenTouch(cfg.pinPrompt, cfg.touchPrompt),
 		PINPolicy: pivgo.PINPolicyAlways,
@@ -213,9 +272,9 @@ type hardwareSigner struct {
 
 func newHardwareSigner(signer crypto.Signer, cert *x509.Certificate) (*hardwareSigner, error) {
 	switch signer.Public().(type) {
-	case *ecdsa.PublicKey:
+	case *ecdsa.PublicKey, *rsa.PublicKey:
 	default:
-		return nil, fmt.Errorf("unsupported slot key type %T (only ECDSA is supported by this signer)", signer.Public())
+		return nil, fmt.Errorf("unsupported slot key type %T (only ECDSA and RSA are supported by this signer)", signer.Public())
 	}
 	return &hardwareSigner{
 		signer: signer,
@@ -236,15 +295,24 @@ func (s *hardwareSigner) Sign(r io.Reader) ([]byte, error) {
 	// The inner hardware signer collects the PIN (KeyAuth.PINPrompt), then
 	// issues GENERAL AUTHENTICATE which blocks on the user's touch. The touch
 	// reminder is printed from the PIN-prompt callback wired in Card.Signer.
-	return s.signer.Sign(nil, digest, s.hash)
+	// An RSA key (a CAC's Digital Signature key is RSA) signs RSASSA-PSS with a
+	// hash-length salt, the only scheme cryptoutil.NewRSAVerifier accepts.
+	var opts crypto.SignerOpts = s.hash
+	if _, ok := s.signer.Public().(*rsa.PublicKey); ok {
+		opts = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: s.hash}
+	}
+	return s.signer.Sign(rand.Reader, digest, opts)
 }
 
 func (s *hardwareSigner) Verifier() (cryptoutil.Verifier, error) {
-	pub, ok := s.signer.Public().(*ecdsa.PublicKey)
-	if !ok {
+	switch pub := s.signer.Public().(type) {
+	case *ecdsa.PublicKey:
+		return cryptoutil.NewECDSAVerifier(pub, s.hash), nil
+	case *rsa.PublicKey:
+		return cryptoutil.NewRSAVerifier(pub, s.hash), nil
+	default:
 		return nil, fmt.Errorf("unsupported public key type %T", s.signer.Public())
 	}
-	return cryptoutil.NewECDSAVerifier(pub, s.hash), nil
 }
 
 // Certificate / Intermediates / Roots satisfy cryptoutil.TrustBundler so the

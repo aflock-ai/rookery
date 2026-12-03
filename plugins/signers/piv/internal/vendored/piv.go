@@ -199,15 +199,17 @@ func (c *client) Open(card string) (*YubiKey, error) {
 		tx.Close()
 		h.Close()
 		ctx.Close()
-		return nil, fmt.Errorf("selecting piv applet: %w", err)
+		return nil, &selectErr{err: err}
 	}
 
 	yk := &YubiKey{ctx: ctx, h: h, tx: tx}
-	v, err := ykVersion(yk.tx)
+	v, err := ykProbeVersion(yk.tx)
 	if err != nil {
 		yk.Close()
 		return nil, fmt.Errorf("getting yubikey version: %w", err)
 	}
+	// DEVIATION from upstream go-piv v2.5.0: v is nil for a PIV card that is
+	// not a YubiKey (a CAC, say); upstream refuses to open such a card.
 	yk.version = v
 	if c.Rand != nil {
 		yk.rand = c.Rand
@@ -223,6 +225,9 @@ func (c *client) Open(card string) (*YubiKey, error) {
 // Older YubiKeys return values that aren't directly related to the YubiKey
 // version. For example, 3rd generation YubiKeys report 1.0.X.
 func (yk *YubiKey) Version() Version {
+	if yk.version == nil {
+		return Version{}
+	}
 	return Version{
 		Major: int(yk.version.major),
 		Minor: int(yk.version.minor),
@@ -232,6 +237,9 @@ func (yk *YubiKey) Version() Version {
 
 // Serial returns the YubiKey's serial number.
 func (yk *YubiKey) Serial() (uint32, error) {
+	if !yk.IsYubiKey() {
+		return 0, ErrNotYubiKey
+	}
 	return ykSerial(yk.tx, yk.version)
 }
 
@@ -777,6 +785,55 @@ func ykVersion(tx *scTx) (*version, error) {
 	return &version{resp[0], resp[1], resp[2]}, nil
 }
 
+// NoPIVCard reports whether an Open error is a confirmed "no PIV card here":
+// the reader is empty (SCARD_E_NO_SMARTCARD, SCARD_W_REMOVED_CARD) or the card
+// has no PIV applet (SELECT answered 6A82). Every other error, a sharing
+// violation from a reader another process holds among them, is indeterminate.
+func NoPIVCard(err error) bool {
+	var se *scErr
+	if errors.As(err, &se) {
+		return se.rc == 0x8010000C || se.rc == 0x80100069
+	}
+	var sel *selectErr
+	if !errors.As(err, &sel) {
+		return false
+	}
+	var ae *apduErr
+	return errors.As(sel.err, &ae) && ae.Status() == 0x6a82
+}
+
+// selectErr marks a failure of the SELECT PIV step in Open, so that a 6A82
+// from any later command is never read as "this card has no PIV applet".
+type selectErr struct{ err error }
+
+func (e *selectErr) Error() string { return "selecting piv applet: " + e.err.Error() }
+func (e *selectErr) Unwrap() error { return e.err }
+
+// ErrNotYubiKey is returned by a Yubico-only operation (serial number, device
+// attestation) on a PIV card that is not a YubiKey.
+var ErrNotYubiKey = errors.New("the card is not a YubiKey: it refused Yubico's GET VERSION, so Yubico-only operations (serial, device attestation) are unavailable")
+
+// IsYubiKey reports whether the card answered Yubico's GET VERSION when it was
+// opened. A standard PIV card (a CAC, say) does not.
+func (yk *YubiKey) IsYubiKey() bool { return yk.version != nil }
+
+// ykProbeVersion sends Yubico's GET VERSION. A card that answers is a YubiKey.
+// A card that refuses the command as unsupported (6D00 instruction, 6E00 class,
+// 6A81 function) is a PIV card from another vendor and yields (nil, nil). Any
+// other status or a transport failure is an error: only the card saying it
+// does not know the command counts as "not a YubiKey".
+func ykProbeVersion(tx *scTx) (*version, error) {
+	v, err := ykVersion(tx)
+	var e *apduErr
+	if err != nil && errors.As(err, &e) {
+		switch e.Status() {
+		case 0x6d00, 0x6e00, 0x6a81:
+			return nil, nil
+		}
+	}
+	return v, err
+}
+
 func ykSerial(tx *scTx, v *version) (uint32, error) {
 	cmd := apdu{instruction: insGetSerial}
 	if v.major < 5 {
@@ -974,6 +1031,9 @@ func ykSetProtectedMetadata(tx *scTx, key []byte, m *Metadata, rand io.Reader, v
 }
 
 func supportsVersion(v *version, major, minor, patch byte) bool {
+	if v == nil {
+		return false
+	}
 	if v.major != major {
 		return v.major > major
 	}

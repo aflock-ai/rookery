@@ -29,7 +29,6 @@ package piv
 import (
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 
 	"github.com/ElMostafaIdrassi/goscard"
@@ -224,18 +223,4 @@ func parseTransmitResponse(resp []byte) (more bool, b []byte, err error) {
 		return true, resp[:len(resp)-2], nil
 	}
 	return false, nil, &apduErr{sw1, sw2}
-}
-
-// FindReaderName returns the first reader name that looks like a YubiKey. The
-// PC/SC reader string is environment-dependent (e.g. "Yubico YubiKey
-// OTP+FIDO+CCID"), so we match case-insensitively on the known vendor/product
-// substrings.
-func FindReaderName(readers []string) (string, bool) {
-	for _, r := range readers {
-		l := strings.ToLower(r)
-		if strings.Contains(l, "yubikey") || strings.Contains(l, "yubico") {
-			return r, true
-		}
-	}
-	return "", false
 }

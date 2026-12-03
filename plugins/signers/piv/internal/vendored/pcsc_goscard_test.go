@@ -137,30 +137,6 @@ func TestScCheck(t *testing.T) {
 	}
 }
 
-func TestFindReaderName(t *testing.T) {
-	tests := []struct {
-		name    string
-		readers []string
-		want    string
-		found   bool
-	}{
-		{"yubikey product string", []string{"Yubico YubiKey OTP+FIDO+CCID"}, "Yubico YubiKey OTP+FIDO+CCID", true},
-		{"case insensitive", []string{"ACME Reader", "some yubikey here"}, "some yubikey here", true},
-		{"yubico vendor only", []string{"Yubico Authenticator"}, "Yubico Authenticator", true},
-		{"no yubikey", []string{"Generic Smart Card Reader"}, "", false},
-		{"empty", nil, "", false},
-		{"first match wins", []string{"YubiKey A", "YubiKey B"}, "YubiKey A", true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, found := FindReaderName(tc.readers)
-			if found != tc.found || got != tc.want {
-				t.Fatalf("FindReaderName(%v) = (%q,%v), want (%q,%v)", tc.readers, got, found, tc.want, tc.found)
-			}
-		})
-	}
-}
-
 func bytesEqual(a, b []byte) bool {
 	if len(a) != len(b) {
 		return false

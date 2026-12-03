@@ -16,6 +16,7 @@ package piv
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
@@ -592,6 +593,9 @@ var algorithmsMapInv = map[byte]Algorithm{
 // AttestationCertificate returns the YubiKey's attestation certificate, which
 // is unique to the key and signed by Yubico.
 func (yk *YubiKey) AttestationCertificate() (*x509.Certificate, error) {
+	if !yk.IsYubiKey() {
+		return nil, ErrNotYubiKey
+	}
 	return yk.Certificate(slotAttestation)
 }
 
@@ -608,6 +612,9 @@ func (yk *YubiKey) AttestationCertificate() (*x509.Certificate, error) {
 //
 // If the slot doesn't have a key, the returned error wraps ErrNotFound.
 func (yk *YubiKey) Attest(slot Slot) (*x509.Certificate, error) {
+	if !yk.IsYubiKey() {
+		return nil, ErrNotYubiKey
+	}
 	cert, err := ykAttest(yk.tx, slot)
 	if err == nil {
 		return cert, nil
@@ -749,14 +756,52 @@ func (yk *YubiKey) Certificate(slot Slot) (*x509.Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("command failed: %w", err)
 	}
+	return parseCertObject(resp)
+}
+
+// maxCertSize bounds a decompressed certificate. A PIV certificate object is
+// at most a few KB on the card; this only stops a decompression bomb.
+const maxCertSize = 64 << 10
+
+// parseCertObject parses a PIV certificate object (SP 800-73-4 Part 1,
+// Appendix A): 53 { 70 certificate, 71 CertInfo, FE error detection }.
+//
+// DEVIATION from upstream go-piv v2.5.0: upstream ignores CertInfo, so a
+// certificate a card stores gzip-compressed (CertInfo 0x01, common on
+// government-issued cards) failed to parse. Any other CertInfo value is
+// refused rather than guessed at.
+func parseCertObject(resp []byte) (*x509.Certificate, error) {
 	// https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73-4.pdf#page=85
 	obj, _, err := unmarshalASN1(resp, 1, 0x13) // tag 0x53
 	if err != nil {
 		return nil, fmt.Errorf("unmarshaling response: %v", err)
 	}
-	certDER, _, err := unmarshalASN1(obj, 1, 0x10) // tag 0x70
+	certDER, rest, err := unmarshalASN1(obj, 1, 0x10) // tag 0x70
 	if err != nil {
 		return nil, fmt.Errorf("unmarshaling certificate: %v", err)
+	}
+	if len(rest) > 0 && rest[0] == 0x71 {
+		info, _, err := unmarshalASN1(rest, 1, 0x11) // tag 0x71
+		if err != nil {
+			return nil, fmt.Errorf("unmarshaling certinfo: %v", err)
+		}
+		switch {
+		case len(info) == 1 && info[0] == 0x00:
+		case len(info) == 1 && info[0] == 0x01:
+			zr, err := gzip.NewReader(bytes.NewReader(certDER))
+			if err != nil {
+				return nil, fmt.Errorf("decompressing certificate: %v", err)
+			}
+			certDER, err = io.ReadAll(io.LimitReader(zr, maxCertSize+1))
+			if err != nil {
+				return nil, fmt.Errorf("decompressing certificate: %v", err)
+			}
+			if len(certDER) > maxCertSize {
+				return nil, fmt.Errorf("decompressed certificate is larger than %d bytes", maxCertSize)
+			}
+		default:
+			return nil, fmt.Errorf("unsupported certinfo %x", info)
+		}
 	}
 	cert, err := x509.ParseCertificate(certDER)
 	if err != nil {
