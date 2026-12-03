@@ -29,49 +29,103 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
-func TestSelectReader(t *testing.T) {
-	noCard := errors.New("no card")
-	probe := func(withPIV ...string) func(string) error {
-		return func(r string) error {
-			for _, w := range withPIV {
-				if w == r {
-					return nil
-				}
-			}
-			return noCard
-		}
+// fakeCard is an opened card handle. gen counts the opens of its reader, so a
+// reopened card is told apart from the one the selection probed.
+type fakeCard struct {
+	reader string
+	gen    int
+	closed bool
+}
+
+func (c *fakeCard) Close() error { c.closed = true; return nil }
+
+// fakeReaders opens a fresh handle on every call, as PC/SC does: a second open
+// of a reader may be a different card, as far as the caller can know.
+type fakeReaders struct {
+	withPIV map[string]bool
+	failing map[string]error
+	opens   map[string]int
+	handles []*fakeCard
+}
+
+var errNoCard = errors.New("no card")
+
+func isNoCard(err error) bool { return errors.Is(err, errNoCard) }
+
+func (f *fakeReaders) open(r string) (*fakeCard, error) {
+	if err := f.failing[r]; err != nil {
+		return nil, err
 	}
+	if !f.withPIV[r] {
+		return nil, errNoCard
+	}
+	if f.opens == nil {
+		f.opens = map[string]int{}
+	}
+	f.opens[r]++
+	c := &fakeCard{reader: r, gen: f.opens[r]}
+	f.handles = append(f.handles, c)
+	return c, nil
+}
+
+func readerSet(rs ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, r := range rs {
+		m[r] = true
+	}
+	return m
+}
+
+func TestSelectReader(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		readers []string
-		probe   func(string) error
+		fake    *fakeReaders
 		want    string
 		wantErr string
 	}{
-		{name: "cac in a generic reader", readers: []string{"Identiv uTrust 3700 F"}, probe: probe("Identiv uTrust 3700 F"), want: "Identiv uTrust 3700 F"},
-		{name: "card present wins over an empty yubikey-named reader", readers: []string{"Yubico YubiKey OTP+FIDO", "HID OMNIKEY 3121"}, probe: probe("HID OMNIKEY 3121"), want: "HID OMNIKEY 3121"},
-		{name: "two PIV cards is ambiguous, never a guess", readers: []string{"Yubico YubiKey CCID", "HID OMNIKEY 3121"}, probe: probe("Yubico YubiKey CCID", "HID OMNIKEY 3121"), wantErr: "more than one"},
-		{name: "readers but no PIV card", readers: []string{"HID OMNIKEY 3121"}, probe: probe(), wantErr: "no PIV card"},
-		{name: "a reader that could not be probed is never skipped", readers: []string{"Yubico YubiKey CCID", "HID OMNIKEY 3121"}, probe: func(r string) error {
-			if r == "HID OMNIKEY 3121" {
-				return errors.New("sharing violation")
-			}
-			return nil
-		}, wantErr: "could not probe"},
-		{name: "no readers", probe: probe(), wantErr: "no smart card readers"},
+		{name: "cac in a generic reader", readers: []string{"Identiv uTrust 3700 F"}, fake: &fakeReaders{withPIV: readerSet("Identiv uTrust 3700 F")}, want: "Identiv uTrust 3700 F"},
+		{name: "card present wins over an empty yubikey-named reader", readers: []string{"Yubico YubiKey OTP+FIDO", "HID OMNIKEY 3121"}, fake: &fakeReaders{withPIV: readerSet("HID OMNIKEY 3121")}, want: "HID OMNIKEY 3121"},
+		{name: "two PIV cards is ambiguous, never a guess", readers: []string{"Yubico YubiKey CCID", "HID OMNIKEY 3121"}, fake: &fakeReaders{withPIV: readerSet("Yubico YubiKey CCID", "HID OMNIKEY 3121")}, wantErr: "more than one"},
+		{name: "ambiguity stops the probe before a busy third reader", readers: []string{"Yubico YubiKey CCID", "HID OMNIKEY 3121", "Busy Reader"}, fake: &fakeReaders{withPIV: readerSet("Yubico YubiKey CCID", "HID OMNIKEY 3121"), failing: map[string]error{"Busy Reader": errors.New("sharing violation")}}, wantErr: "more than one"},
+		{name: "readers but no PIV card", readers: []string{"HID OMNIKEY 3121"}, fake: &fakeReaders{}, wantErr: "no PIV card"},
+		{name: "a reader that could not be probed is never skipped", readers: []string{"Yubico YubiKey CCID", "HID OMNIKEY 3121"}, fake: &fakeReaders{withPIV: readerSet("Yubico YubiKey CCID"), failing: map[string]error{"HID OMNIKEY 3121": errors.New("sharing violation")}}, wantErr: "could not probe"},
+		{name: "no readers", fake: &fakeReaders{}, wantErr: "no smart card readers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := selectReader(tc.readers, tc.probe, func(err error) bool { return errors.Is(err, noCard) })
+			got, err := selectReader(tc.readers, tc.fake.open, isNoCard)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want containing %q", err, tc.wantErr)
 				}
+				for _, h := range tc.fake.handles {
+					if !h.closed {
+						t.Fatalf("refused selection left the card in %q open", h.reader)
+					}
+				}
 				return
 			}
-			if err != nil || got != tc.want {
-				t.Fatalf("selectReader = (%q, %v), want %q", got, err, tc.want)
+			if err != nil || got == nil || got.reader != tc.want {
+				t.Fatalf("selectReader = (%+v, %v), want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// The card that signs is the card the selection probed. Reopening the chosen
+// reader by name would sign with whatever card sits in it by then, so the
+// selection returns the probed handle itself and opens nothing again.
+func TestSelectReader_ReturnsTheProbedHandleNotAReopen(t *testing.T) {
+	f := &fakeReaders{withPIV: readerSet("HID OMNIKEY 3121")}
+	got, err := selectReader([]string{"Yubico YubiKey OTP+FIDO", "HID OMNIKEY 3121"}, f.open, isNoCard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.handles) != 1 || got != f.handles[0] || got.gen != 1 {
+		t.Fatalf("got handle %+v, want the single probed handle (%d opened)", got, len(f.handles))
+	}
+	if got.closed {
+		t.Fatal("selection closed the handle it returned")
 	}
 }
 

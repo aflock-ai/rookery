@@ -71,60 +71,61 @@ var ErrNotYubiKey = pivgo.ErrNotYubiKey
 
 // Open connects to the one reader that holds a PIV card, whatever its vendor.
 // It refuses when no reader or more than one reader holds a PIV card: pick one
-// with OpenReader (the signer's --signer-piv-reader). The returned Card holds
-// an exclusive PC/SC transaction and must be Closed.
+// with OpenReader (the signer's --signer-piv-reader). The returned Card is the
+// very connection the selection probed, never a reopen of the reader by name,
+// so a card swapped in after the probe is not the card that signs. It holds an
+// exclusive PC/SC transaction and must be Closed.
 func Open() (*Card, error) {
 	readers, err := pivgo.Cards()
 	if err != nil {
 		return nil, fmt.Errorf("listing smart card readers: %w", err)
 	}
-	reader, err := selectReader(readers, probeReader, pivgo.NoPIVCard)
-	if err != nil {
-		return nil, err
-	}
-	return OpenReader(reader)
+	return selectReader(readers, OpenReader, pivgo.NoPIVCard)
 }
 
-// probeReader opens the reader's PIV applet and closes it again.
-func probeReader(reader string) error {
-	c, err := OpenReader(reader)
-	if err != nil {
-		return err
-	}
-	return c.Close()
-}
-
-// selectReader returns the only reader whose card the probe opened as a PIV
-// card. Reader names say nothing about the card in them, so every reader is
-// probed; two PIV cards is an error rather than a guess. A reader is skipped
-// only when noPIV confirms it holds no PIV card; any other probe failure (a
-// reader another process holds, say) may hide a second card, so it fails the
-// selection instead of letting the other card sign.
-func selectReader(readers []string, probe func(string) error, noPIV func(error) bool) (string, error) {
+// selectReader opens every reader and returns the one handle that opened as a
+// PIV card, still open; it closes every other handle it opened. Reader names
+// say nothing about the card in them, so every reader is probed; two PIV cards
+// is an error rather than a guess. A reader is skipped only when noPIV
+// confirms it holds no PIV card; any other open failure (a reader another
+// process holds, say) may hide a second card, so it fails the selection
+// instead of letting the other card sign. On any error every handle is closed.
+func selectReader[C io.Closer](readers []string, open func(string) (C, error), noPIV func(error) bool) (C, error) {
+	var none C
 	if len(readers) == 0 {
-		return "", errors.New("no smart card readers found (is the card or security key inserted?)")
+		return none, errors.New("no smart card readers found (is the card or security key inserted?)")
 	}
-	var found []string
+	var found []C
+	var names []string
 	var misses []error
+	closeAll := func() {
+		for _, c := range found {
+			_ = c.Close()
+		}
+	}
 	for _, r := range readers {
-		err := probe(r)
+		c, err := open(r)
 		switch {
 		case err == nil:
-			found = append(found, r)
+			found = append(found, c)
+			names = append(names, r)
+			if len(found) > 1 {
+				// Ambiguous already: release both exclusive transactions now
+				// rather than holding them while the rest are probed.
+				closeAll()
+				return none, fmt.Errorf("more than one reader holds a PIV card (%q); choose one with --signer-piv-reader", names)
+			}
 		case noPIV(err):
 			misses = append(misses, err)
 		default:
-			return "", fmt.Errorf("could not probe reader %q, which may hold another PIV card; choose a reader with --signer-piv-reader: %w", r, err)
+			closeAll()
+			return none, fmt.Errorf("could not probe reader %q, which may hold another PIV card; choose a reader with --signer-piv-reader: %w", r, err)
 		}
 	}
-	switch len(found) {
-	case 1:
-		return found[0], nil
-	case 0:
-		return "", fmt.Errorf("no PIV card found in readers %q: %w", readers, errors.Join(misses...))
-	default:
-		return "", fmt.Errorf("more than one reader holds a PIV card (%q); choose one with --signer-piv-reader", found)
+	if len(found) == 0 {
+		return none, fmt.Errorf("no PIV card found in readers %q: %w", readers, errors.Join(misses...))
 	}
+	return found[0], nil
 }
 
 // OpenReader connects to a specific PC/SC reader by name.
