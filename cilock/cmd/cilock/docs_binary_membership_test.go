@@ -155,7 +155,13 @@ func linkedPlugins(t *testing.T) linkedSet {
 			l.attestors[e.Name()] = registered
 		}
 	}
-	for _, imp := range f.Imports {
+	// piv_signer.go holds the PIV signer's import behind !no_piv_signer, which
+	// the default binary satisfies (#24902).
+	piv, err := parser.ParseFile(token.NewFileSet(), "piv_signer.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, imp := range append(f.Imports, piv.Imports...) {
 		path, _ := strconv.Unquote(imp.Path.Value)
 		switch {
 		case strings.HasPrefix(path, attestors):
