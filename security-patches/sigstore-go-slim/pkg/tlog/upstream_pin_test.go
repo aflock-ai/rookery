@@ -87,6 +87,10 @@ var forkOwned = map[string]bool{
 	"pkg/mldsasig/mldsa_go126.go": true, "pkg/mldsasig/mldsa_test.go": true,
 	"pkg/root/trusted_root.go": true, "pkg/verify/signature.go": true,
 	"pkg/verify/mldsa_test.go": true, "pkg/mldsasig/testdata/mldsa65-selfsigned.der": true,
+	// Composite ML-DSA (#24619).
+	"pkg/mldsasig/composite.go": true, "pkg/mldsasig/testdata/mldsa65-ecdsa-p256-leaf.der": true,
+	"pkg/root/composite_chain.go": true, "pkg/root/certificate_authority.go": true,
+	"pkg/verify/composite_test.go": true,
 }
 
 // TestVendoredFilesAreUpstream: every file outside forkOwned is listed in

@@ -35,6 +35,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aflock-ai/rookery/compositesig"
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
 	"github.com/sigstore/sigstore-go/pkg/mldsasig"
 	"github.com/sigstore/sigstore/pkg/signature"
@@ -189,6 +190,28 @@ func TestLoadCertificateVerifierTakesAnMLDSALeaf(t *testing.T) {
 	if _, err := mldsasig.LoadCertificateVerifier(parseFixture(t)); err != nil {
 		t.Fatal(err)
 	}
+	v, err := mldsasig.LoadCertificateVerifier(parseCompositeFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v.(*mldsasig.CompositeVerifier); !ok {
+		t.Fatalf("composite leaf loaded as %T", v)
+	}
+}
+
+// parseCompositeFixture parses a certificate whose subject key is
+// MLDSA65-ECDSA-P256-SHA512 (RFC 10073), made with compositesig.
+func parseCompositeFixture(t *testing.T) *x509.Certificate {
+	t.Helper()
+	der, err := os.ReadFile("testdata/mldsa65-ecdsa-p256-leaf.der")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 // TestUnavailableFailsClosed runs in every binary; under GOFIPS140=v1.0.0 it
@@ -204,6 +227,9 @@ func TestUnavailableFailsClosed(t *testing.T) {
 	// crypto/x509 parses an ML-DSA certificate here with a nil key.
 	if _, err := mldsasig.LoadCertificateVerifier(parseFixture(t)); !errors.Is(err, mldsasig.ErrUnavailable) {
 		t.Fatalf("LoadCertificateVerifier: %v, want ErrUnavailable", err)
+	}
+	if _, err := mldsasig.LoadCertificateVerifier(parseCompositeFixture(t)); !errors.Is(err, compositesig.ErrMLDSAUnavailable) {
+		t.Fatalf("composite LoadCertificateVerifier: %v, want compositesig.ErrMLDSAUnavailable", err)
 	}
 	if _, err := mldsasig.NewVerifier(&mldsa.PublicKey{}); !errors.Is(err, mldsasig.ErrUnavailable) {
 		t.Fatalf("NewVerifier: %v, want ErrUnavailable", err)

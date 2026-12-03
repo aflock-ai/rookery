@@ -75,6 +75,11 @@ need a prehash algorithm for the artifact key. SCTs and RFC 3161 timestamps
 `pkg/verify/mldsa_test.go` verifies ML-DSA bundles end to end against an
 ML-DSA trusted root.
 
+## Patch: composite ML-DSA (#24619)
+
+RFC 10073 composites via rookery/compositesig: `pkg/mldsasig/composite.go`
+(bundle signatures, keys) and `pkg/root/composite_chain.go` (CA chains).
+
 ## How it is held to upstream
 
 - Every vendored file other than the ones listed under "What changed" and

@@ -31,6 +31,7 @@ import (
 	"encoding/asn1"
 	"errors"
 
+	"github.com/aflock-ai/rookery/compositesig"
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
 	"github.com/sigstore/sigstore/pkg/signature"
 )
@@ -50,8 +51,12 @@ func IsMLDSA(d protocommon.PublicKeyDetails) bool {
 	return false
 }
 
-// LoadDefaultVerifier is signature.LoadDefaultVerifier plus ML-DSA keys.
+// LoadDefaultVerifier is signature.LoadDefaultVerifier plus ML-DSA and
+// composite ML-DSA keys.
 func LoadDefaultVerifier(pub crypto.PublicKey, opts ...signature.LoadOption) (signature.Verifier, error) {
+	if k, ok := pub.(*compositesig.PublicKey); ok {
+		return NewCompositeVerifier(k)
+	}
 	if v, ok, err := verifierFor(pub); ok {
 		return v, err
 	}
@@ -61,13 +66,23 @@ func LoadDefaultVerifier(pub crypto.PublicKey, opts ...signature.LoadOption) (si
 // LoadCertificateVerifier is LoadDefaultVerifier for a certificate's key. A
 // binary without ML-DSA (GOFIPS140=v1.0.0, or Go before 1.27) parses an
 // ML-DSA certificate with a nil key; this names that as ErrUnavailable
-// instead of an unsupported-key error.
+// instead of an unsupported-key error. crypto/x509 also parses a composite
+// key (RFC 10073 Section 5.1) as nil; that key is read from the certificate's
+// subjectPublicKeyInfo by compositesig, which refuses it the same way when
+// this binary has no ML-DSA (compositesig.ErrMLDSAUnavailable).
 func LoadCertificateVerifier(cert *x509.Certificate, opts ...signature.LoadOption) (signature.Verifier, error) {
-	if !available() {
-		var spki struct {
-			Algorithm pkix.AlgorithmIdentifier
-			PublicKey asn1.BitString
+	var spki struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki); err == nil && compositesig.IsCompositeOID(spki.Algorithm.Algorithm) {
+		k, err := compositesig.ParsePKIXPublicKey(cert.RawSubjectPublicKeyInfo)
+		if err != nil {
+			return nil, err
 		}
+		return NewCompositeVerifier(k)
+	}
+	if !available() {
 		if _, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki); err == nil {
 			for _, oid := range mldsaOIDs {
 				if spki.Algorithm.Algorithm.Equal(oid) {

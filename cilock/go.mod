@@ -185,6 +185,9 @@ replace github.com/wk8/go-ordered-map/v2 => ../security-patches/wk8-orderedmap/v
 // security-patches/sigstore-go-slim/README.md.
 replace github.com/sigstore/sigstore-go => ../security-patches/sigstore-go-slim
 
+// The sigstore-go fork verifies composite ML-DSA through compositesig (#24619).
+replace github.com/aflock-ai/rookery/compositesig => ../compositesig
+
 require (
 	github.com/aflock-ai/rookery/attestation v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/platformauth v0.0.0-00010101000000-000000000000
@@ -283,6 +286,7 @@ require (
 )
 
 require (
+	github.com/aflock-ai/rookery/compositesig v0.0.0-00010101000000-000000000000 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/blang/semver v3.5.1+incompatible // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect

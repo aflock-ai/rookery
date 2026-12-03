@@ -12,7 +12,6 @@
     "pkg/bundle/verification_content.go": "936224013b0b80a0700c5af7ceb9e8ff1a55f130ad388374a6119146dcdc071a",
     "pkg/fulcio/certificate/extensions.go": "a4929b9d278c6e810c597a8e98256fd1301c08590a01fc48227896b45f753a35",
     "pkg/fulcio/certificate/summarize.go": "c4e1d487f9feaded5e206b7028f6d303f0757db4d99cdab1d65888a1fbb0e500",
-    "pkg/root/certificate_authority.go": "e80827f48f307844b6d42c1e9c77d93ee0c06338ef66b245dbb5a0e50edbd347",
     "pkg/root/signing_config.go": "d442864d9865f2fe2235613ff039cf3ebb3ffdfc1e1dddf7e7a60177ed27e3e0",
     "pkg/root/timestamping_authority.go": "16b4f9d8f6cb248a069e8c44be93b0f355be2ed9181eae49db13177e98fc1992",
     "pkg/root/trusted_material.go": "cee04b980d4632567cffab272458612286b44261d38c5ed4776469828f8d6336",

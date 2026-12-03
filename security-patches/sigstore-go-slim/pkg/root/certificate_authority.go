@@ -62,5 +62,12 @@ func (ca *FulcioCertificateAuthority) Verify(cert *x509.Certificate, observerTim
 		},
 	}
 
-	return cert.Verify(opts)
+	// Fork (#24619): crypto/x509 cannot check a composite ML-DSA signature.
+	// Only a chain it refused, holding a composite-signed certificate, is
+	// walked again by verifyCompositeChain; every x509 result stands.
+	chains, err := cert.Verify(opts)
+	if err == nil || !chainHasComposite(cert, ca.Intermediates) {
+		return chains, err
+	}
+	return ca.verifyCompositeChain(cert, observerTimestamp)
 }
