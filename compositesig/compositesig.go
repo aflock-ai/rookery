@@ -102,6 +102,15 @@ func (a *Algorithm) OID() asn1.ObjectIdentifier { return append(asn1.ObjectIdent
 // Label is the signature label (RFC 10073 Section 2.2).
 func (a *Algorithm) Label() string { return a.label }
 
+// MLDSAParameterSet is the ML-DSA component, e.g. "ML-DSA-65".
+func (a *Algorithm) MLDSAParameterSet() string { return a.mldsaName }
+
+// Curve is the ECDSA component's curve.
+func (a *Algorithm) Curve() elliptic.Curve { return a.curve }
+
+// ECDSAHash is the hash the ECDSA component signs M' with.
+func (a *Algorithm) ECDSAHash() crypto.Hash { return a.hash }
+
 // messageRepresentative is RFC 10073 Section 3.2 step 2:
 // M' = Prefix || Label || len(ctx) || ctx || SHA-512(M).
 func (a *Algorithm) messageRepresentative(msg []byte, ctx string) ([]byte, error) {

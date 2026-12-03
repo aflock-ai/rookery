@@ -20,12 +20,14 @@ import (
 
 // vector is an RFC 10073 Appendix E case (testdata: rfc-editor.org, 2026-12-03).
 type vector struct {
-	TcID string `json:"tcId"`
-	PK   []byte `json:"pk"`
-	SK   []byte `json:"sk"`
-	S    []byte `json:"s"`
-	SCtx []byte `json:"sWithContext"`
-	alg  *Algorithm
+	TcID    string `json:"tcId"`
+	PK      []byte `json:"pk"`
+	SK      []byte `json:"sk"`
+	SKPKCS8 []byte `json:"sk_pkcs8"`
+	X5C     []byte `json:"x5c"`
+	S       []byte `json:"s"`
+	SCtx    []byte `json:"sWithContext"`
+	alg     *Algorithm
 }
 
 type vectors struct {

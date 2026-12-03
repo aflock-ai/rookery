@@ -126,7 +126,12 @@ func TestNewPrivateKeyRejects(t *testing.T) {
 	if k.seed[0] != 0 || string(k.PublicKey().Bytes()) != string(before) {
 		t.Fatal("seed or ECDSA key aliased")
 	}
-	if k.Equal(&PrivateKey{}) {
+	*k.PublicKey() = PublicKey{} // the advertised key is a copy
+	*k.Public().(*PublicKey) = PublicKey{}
+	if string(k.PublicKey().Bytes()) != string(before) || new(PrivateKey).PublicKey() != nil {
+		t.Fatal("PublicKey or Public exposed the signer's own key")
+	}
+	if k.Equal(&PrivateKey{}) || (&PrivateKey{}).Equal(k) {
 		t.Fatal("equal to the zero key")
 	}
 }

@@ -85,15 +85,21 @@ func NewPrivateKey(alg *Algorithm, seed []byte, ec *ecdsa.PrivateKey) (*PrivateK
 }
 
 // PublicKey returns the composite public key.
-func (k *PrivateKey) PublicKey() *PublicKey { return k.pub }
+func (k *PrivateKey) PublicKey() *PublicKey {
+	if k == nil || k.pub == nil {
+		return nil
+	}
+	c := *k.pub
+	return &c
+}
 
 // Public implements crypto.Signer.
-func (k *PrivateKey) Public() crypto.PublicKey { return k.pub }
+func (k *PrivateKey) Public() crypto.PublicKey { return k.PublicKey() }
 
 // Equal reports whether x is the same composite private key.
 func (k *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	o, ok := x.(*PrivateKey)
-	return ok && o != nil && o.pub != nil && k.pub.alg == o.pub.alg &&
+	return ok && o != nil && k != nil && k.pub != nil && o.pub != nil && k.pub.alg == o.pub.alg &&
 		subtle.ConstantTimeCompare(k.seed, o.seed) == 1 && k.ecdsa.Equal(o.ecdsa)
 }
 

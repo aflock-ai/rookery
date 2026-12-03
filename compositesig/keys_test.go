@@ -10,6 +10,7 @@
 package compositesig
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -93,5 +94,25 @@ func TestPublicKeyRejects(t *testing.T) {
 	}
 	if !pub.Equal(pub) || pub.Equal(&PublicKey{}) || pub.Equal(nil) {
 		t.Error("Equal")
+	}
+}
+
+// TestAlgorithmComponents pins each variant's components (RFC 10073 Section 6).
+func TestAlgorithmComponents(t *testing.T) {
+	for _, c := range []struct {
+		a      *Algorithm
+		mldsa  string
+		curve  elliptic.Curve
+		hash   crypto.Hash
+		pkSize int
+	}{
+		{MLDSA65ECDSAP256SHA512, "ML-DSA-65", elliptic.P256(), crypto.SHA256, 1952},
+		{MLDSA65ECDSAP384SHA512, "ML-DSA-65", elliptic.P384(), crypto.SHA384, 1952},
+		{MLDSA87ECDSAP384SHA512, "ML-DSA-87", elliptic.P384(), crypto.SHA384, 2592},
+	} {
+		if c.a.MLDSAParameterSet() != c.mldsa || c.a.Curve() != c.curve || c.a.ECDSAHash() != c.hash ||
+			c.a.mldsaParams().String() != c.mldsa || c.a.mldsaParams().PublicKeySize() != c.pkSize {
+			t.Errorf("%s: components differ from RFC 10073", c.a)
+		}
 	}
 }
