@@ -60,11 +60,10 @@ func CheckSignature(algOID asn1.ObjectIdentifier, signed, sig []byte, pub *Publi
 // be composite with parameters absent.
 func parseEnvelope(der []byte) (signedEnvelope, error) {
 	var e signedEnvelope
-	rest, err := asn1.Unmarshal(der, &e)
-	if err != nil {
+	if err := strictUnmarshal(der, &e); err != nil {
 		return e, fmt.Errorf("compositesig: %w", err)
 	}
-	if len(rest) != 0 || e.Signature.BitLength != 8*len(e.Signature.Bytes) {
+	if e.Signature.BitLength != 8*len(e.Signature.Bytes) {
 		return e, errors.New("compositesig: malformed signed structure")
 	}
 	if _, err := algorithmOf(e.Algorithm); err != nil {
@@ -146,9 +145,21 @@ func CheckCSRSignature(csr *x509.CertificateRequest) error {
 	if !bytes.Equal(e.Signed.FullBytes, csr.RawTBSCertificateRequest) {
 		return errors.New("compositesig: request does not sign its CertificationRequestInfo")
 	}
-	pub, err := ParsePKIXPublicKey(csr.RawSubjectPublicKeyInfo)
+	// RFC 2986 Section 4.1: version, subject, subjectPKInfo, [0] attributes.
+	var info struct {
+		Version int
+		Subject asn1.RawValue
+		SPKI    asn1.RawValue
+	}
+	if _, err := asn1.Unmarshal(e.Signed.FullBytes, &info); err != nil {
+		return fmt.Errorf("compositesig: CertificationRequestInfo: %w", err)
+	}
+	if !bytes.Equal(info.SPKI.FullBytes, csr.RawSubjectPublicKeyInfo) {
+		return errors.New("compositesig: request names another key than it signs")
+	}
+	pub, err := ParsePKIXPublicKey(info.SPKI.FullBytes)
 	if err != nil {
 		return err
 	}
-	return CheckSignature(e.Algorithm.Algorithm, csr.RawTBSCertificateRequest, e.Signature.Bytes, pub)
+	return CheckSignature(e.Algorithm.Algorithm, e.Signed.FullBytes, e.Signature.Bytes, pub)
 }

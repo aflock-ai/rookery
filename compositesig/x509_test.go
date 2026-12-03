@@ -175,10 +175,17 @@ func TestCheckCertificateSignatureFrom(t *testing.T) {
 	if CheckCertificateSignatureFrom(&tampered, ca) == nil {
 		t.Error("a signature with a non-empty context verified")
 	}
-	// The outer algorithm says .46 while the TBS says .49.
+	// The CA really signed a TBS whose inner algorithm says .46; the outer
+	// one says .49, the CA's own variant.
+	inner, _ := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: MLDSA65ECDSAP384SHA512.OID()})
+	tbs46 := rewrite(t, leaf.RawTBSCertificate, 2, inner)
 	mismatch := *leaf
-	outer, _ := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: MLDSA65ECDSAP384SHA512.OID()})
-	mismatch.Raw = rewrite(t, leaf.Raw, 1, outer)
+	mismatch.RawTBSCertificate = tbs46
+	sig46 := mustSign(t, caKey, tbs46, "")
+	mismatch.Raw = rewrite(t, rewrite(t, leaf.Raw, 0, tbs46), 2, mustBitString(t, sig46))
+	if CheckSignature(MLDSA87ECDSAP384SHA512.OID(), tbs46, sig46, caKey.PublicKey()) != nil {
+		t.Fatal("fixture: the CA's signature over the altered TBS does not verify")
+	}
 	if CheckCertificateSignatureFrom(&mismatch, ca) == nil {
 		t.Error("inner/outer algorithm mismatch accepted")
 	}
@@ -250,6 +257,23 @@ func TestCheckCSRSignature(t *testing.T) {
 	k3, _ := GenerateKey(MLDSA65ECDSAP384SHA512)
 	if CheckCSRSignature(mustCSR(t, compositeSigned(t, base, 2, spki, -1, k3))) == nil {
 		t.Error("variant mismatch verified")
+	}
+	// An extra element after the signature, inside the envelope.
+	var env asn1.RawValue
+	if _, err := asn1.Unmarshal(csr.Raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	extra := *csr
+	extra.Raw, _ = asn1.Marshal(asn1.RawValue{Tag: asn1.TagSequence, IsCompound: true, Bytes: append(append([]byte(nil), env.Bytes...), 0x05, 0x00)})
+	if CheckCSRSignature(&extra) == nil {
+		t.Error("an extra envelope element verified")
+	}
+	// An in-memory request whose RawSubjectPublicKeyInfo names another key.
+	k4, _ := GenerateKey(MLDSA65ECDSAP256SHA512)
+	other := *csr
+	other.RawSubjectPublicKeyInfo, _ = MarshalPKIXPublicKey(k4.PublicKey())
+	if CheckCSRSignature(&other) == nil {
+		t.Error("a RawSubjectPublicKeyInfo other than the signed key verified")
 	}
 	if CheckCSRSignature(nil) == nil {
 		t.Error("nil CSR")
