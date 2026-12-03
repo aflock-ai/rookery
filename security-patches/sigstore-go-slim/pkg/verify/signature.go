@@ -32,6 +32,7 @@ import (
 	in_toto "github.com/in-toto/attestation/go/v1"
 	"github.com/secure-systems-lab/go-securesystemslib/dsse"
 	v1 "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
+	"github.com/sigstore/sigstore-go/pkg/mldsasig"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore/pkg/signature"
 	sigdsse "github.com/sigstore/sigstore/pkg/signature/dsse"
@@ -171,7 +172,7 @@ func compatSignatureVerifier(leafCert *x509.Certificate, enableCompat bool, isDS
 	}
 
 	verifiers := make([]signature.Verifier, 0)
-	verifier, err := signature.LoadDefaultVerifier(leafCert.PublicKey, defaultOpts...)
+	verifier, err := mldsasig.LoadCertificateVerifier(leafCert, defaultOpts...) // fork (#24619): + ML-DSA
 	if err != nil {
 		return nil, err
 	}

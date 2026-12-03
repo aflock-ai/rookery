@@ -30,6 +30,7 @@ import (
 
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
 	prototrustroot "github.com/sigstore/protobuf-specs/gen/pb-go/trustroot/v1"
+	"github.com/sigstore/sigstore-go/pkg/mldsasig"
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -207,6 +208,13 @@ func ParseTransparencyLogs(tlogs []*prototrustroot.TransparencyLogInstance) (tra
 					tlog.GetBaseUrl(),
 					err,
 				)
+			}
+			tlogEntry.PublicKey = key
+		// Fork (#24619): ML-DSA log keys (FIPS 204), parameter set pinned to the declared details.
+		case protocommon.PublicKeyDetails_ML_DSA_44, protocommon.PublicKeyDetails_ML_DSA_65, protocommon.PublicKeyDetails_ML_DSA_87:
+			key, err := mldsasig.ParsePublicKey(tlog.GetPublicKey().GetKeyDetails(), tlog.GetPublicKey().GetRawBytes())
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse public key for tlog: %s %w", tlog.GetBaseUrl(), err)
 			}
 			tlogEntry.PublicKey = key
 		default:

@@ -23,6 +23,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha3"
@@ -31,6 +32,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
+	"os"
 	"testing"
 
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
@@ -41,10 +43,7 @@ import (
 
 // fipsV1 reports whether this binary carries the v1.0.0 FIPS module, which
 // has no ML-DSA (GOFIPS140=v1.0.0 go test ./pkg/mldsasig).
-func fipsV1() bool {
-	_, err := mldsa.GenerateKey(mldsa.MLDSA44())
-	return err != nil
-}
+func fipsV1() bool { return fips140.Version() == "v1.0.0" }
 
 // mu is FIPS 204 Algorithm 2/7's μ = H(tr || M', 64), tr = H(pk, 64), with
 // M' = domain || len(ctx) || ctx || msg. It lets the test forge the HashML-DSA
@@ -169,6 +168,29 @@ func TestParsePublicKeyPinsTheDeclaredParameterSet(t *testing.T) {
 	}
 }
 
+// parseFixture parses a self-signed ML-DSA-65 certificate made with Go 1.27.
+func parseFixture(t *testing.T) *x509.Certificate {
+	t.Helper()
+	der, err := os.ReadFile("testdata/mldsa65-selfsigned.der")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestLoadCertificateVerifierTakesAnMLDSALeaf(t *testing.T) {
+	if fipsV1() {
+		t.Skip("no ML-DSA in this binary; TestUnavailableFailsClosed covers it")
+	}
+	if _, err := mldsasig.LoadCertificateVerifier(parseFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestUnavailableFailsClosed runs in every binary; under GOFIPS140=v1.0.0 it
 // is the one that asserts the explicit refusal.
 func TestUnavailableFailsClosed(t *testing.T) {
@@ -180,7 +202,7 @@ func TestUnavailableFailsClosed(t *testing.T) {
 		t.Fatalf("ParsePublicKey: %v, want ErrUnavailable", err)
 	}
 	// crypto/x509 parses an ML-DSA certificate here with a nil key.
-	if _, err := mldsasig.LoadCertificateVerifier(&x509.Certificate{RawSubjectPublicKeyInfo: der}); !errors.Is(err, mldsasig.ErrUnavailable) {
+	if _, err := mldsasig.LoadCertificateVerifier(parseFixture(t)); !errors.Is(err, mldsasig.ErrUnavailable) {
 		t.Fatalf("LoadCertificateVerifier: %v, want ErrUnavailable", err)
 	}
 	if _, err := mldsasig.NewVerifier(&mldsa.PublicKey{}); !errors.Is(err, mldsasig.ErrUnavailable) {

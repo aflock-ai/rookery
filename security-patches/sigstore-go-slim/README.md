@@ -59,8 +59,21 @@ that, and changes no decision for any other key type.
   `mldsa_go126.go` stub and a `GOFIPS140=v1.0.0` build refuse with
   `ErrUnavailable`.
 
-Nothing in sigstore-go calls the package yet; the trusted root and the
-bundle verifier are wired to it in a follow-up change.
+- `pkg/root/trusted_root.go`: `ParseTransparencyLogs` accepts `ML_DSA_*` log
+  keys through `mldsasig.ParsePublicKey`.
+- `pkg/verify/signature.go`: a leaf certificate's key loads through
+  `mldsasig.LoadCertificateVerifier`.
+
+Fulcio chains with ML-DSA certificates need no change: crypto/x509 verifies
+them. A root may now list an ML-DSA log beside classical ones without the
+whole root being refused, but no log proof made with an ML-DSA key verifies
+yet, because none of the formats defines one: the Rekor v1 SET is ECDSA
+only, rekor's v1 checkpoint and rekor-tiles' v2 note key hash take only
+ECDSA, Ed25519 and RSA, and Rekor v1 body cross-checks and v2 entry hashes
+need a prehash algorithm for the artifact key. SCTs and RFC 3161 timestamps
+(digitorus/timestamp) do not take ML-DSA either. Each refuses.
+`pkg/verify/mldsa_test.go` verifies ML-DSA bundles end to end against an
+ML-DSA trusted root.
 
 ## How it is held to upstream
 

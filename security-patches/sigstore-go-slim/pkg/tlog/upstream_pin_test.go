@@ -85,6 +85,8 @@ var forkOwned = map[string]bool{
 	// ML-DSA (#24619).
 	"pkg/mldsasig/mldsasig.go": true, "pkg/mldsasig/mldsa.go": true,
 	"pkg/mldsasig/mldsa_go126.go": true, "pkg/mldsasig/mldsa_test.go": true,
+	"pkg/root/trusted_root.go": true, "pkg/verify/signature.go": true,
+	"pkg/verify/mldsa_test.go": true, "pkg/mldsasig/testdata/mldsa65-selfsigned.der": true,
 }
 
 // TestVendoredFilesAreUpstream: every file outside forkOwned is listed in
