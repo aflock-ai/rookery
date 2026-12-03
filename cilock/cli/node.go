@@ -48,7 +48,7 @@ func nodeEnrollCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "registered in tenant %s with the %s EK: node-registration %s\n", st.TenantID, st.EKKeyType, st.RegistrationGitoid)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "registered in tenant %s with the %s EK and %s node keys: node-registration %s\n", st.TenantID, st.EKKeyType, st.KeyAlgorithm, st.RegistrationGitoid)
 			return err
 		},
 	}

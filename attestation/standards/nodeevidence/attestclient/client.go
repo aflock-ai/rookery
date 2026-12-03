@@ -102,10 +102,33 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 		return fmt.Errorf("POST %s: read: %w", path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("POST %s: %s: %s", path, resp.Status, strings.TrimSpace(string(data)))
+		e := &StatusError{Path: path, Status: resp.Status, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		var body struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &body) == nil {
+			e.Code = body.Error
+		}
+		return e
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("POST %s: decode: %w", path, err)
 	}
 	return nil
+}
+
+// StatusError is a door's non-200 answer: its status and the error code the
+// platform's {"error": code} body names ("" when the body names none). A
+// caller reads Code, never the text, to decide what to do next. Error keeps
+// the text callers printed before the type existed.
+type StatusError struct {
+	Path       string
+	Status     string
+	StatusCode int
+	Code       string
+	Body       string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("POST %s: %s: %s", e.Path, e.Status, e.Body)
 }

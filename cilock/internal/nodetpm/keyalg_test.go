@@ -3,13 +3,13 @@
 package nodetpm
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/hex"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
@@ -125,12 +125,21 @@ func TestTemplatesForAnUnknownAlgorithmAreRefused(t *testing.T) {
 		}
 	}
 	// The P-256 templates are exactly the ones made before P-384 existed, so a
-	// stored blob's public area still matches what KeyAlgorithm reads.
-	if p := must(AKTemplateFor(nodeevidence.NodeKeyECDSAP256))(t); !bytes.Equal(tpm2.Marshal(p), tpm2.Marshal(AKTemplate())) {
-		t.Fatal("the P-256 AK template changed")
-	}
-	if p := must(SigningKeyTemplateFor(nodeevidence.NodeKeyECDSAP256))(t); !bytes.Equal(tpm2.Marshal(p), tpm2.Marshal(SigningKeyTemplate())) {
-		t.Fatal("the P-256 signing key template changed")
+	// stored blob's public area still matches what KeyAlgorithm reads. The
+	// digests are of the marshalled templates keyTemplate made at 8dde7dcca1,
+	// computed from that commit's code, not from this one's.
+	for name, c := range map[string]struct {
+		tmpl []tpm2.TPMTPublic
+		want string
+	}{
+		"ak":          {[]tpm2.TPMTPublic{AKTemplate(), must(AKTemplateFor(nodeevidence.NodeKeyECDSAP256))(t)}, "de15b4e9ae0e65b0a921a2b997aebf6ae6aab464e4d07720ab16e2663c741e58"},
+		"signing key": {[]tpm2.TPMTPublic{SigningKeyTemplate(), must(SigningKeyTemplateFor(nodeevidence.NodeKeyECDSAP256))(t)}, "d7f5d73fd9e388b8beb9d85035e99902c0b5d73dba1f174e3991a27402f8457b"},
+	} {
+		for _, p := range c.tmpl {
+			if sum := sha256.Sum256(tpm2.Marshal(p)); hex.EncodeToString(sum[:]) != c.want {
+				t.Fatalf("the P-256 %s template changed: %x", name, sum)
+			}
+		}
 	}
 }
 

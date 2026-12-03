@@ -41,6 +41,10 @@ type fakePlatform struct {
 	keyPub   tpm2.TPMTPublic
 	begins   int
 	activate func(nodeevidence.AttestActivateRequest) (int, any)
+	// refuseP384, when set, is the error code begin answers (400) for a P-384
+	// AK or key: key_algorithm_not_admitted from a platform with P-384 off,
+	// invalid_key from one built before P-384 existed.
+	refuseP384 string
 }
 
 func (f *fakePlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +86,11 @@ func (f *fakePlatform) handle(r *http.Request) (int, any) {
 		keyBytes, _ := unb64("key", req.KeyPublicB64)
 		ak, _ := tpm2.Unmarshal[tpm2.TPMTPublic](akBytes)
 		key, _ := tpm2.Unmarshal[tpm2.TPMTPublic](keyBytes)
+		akAlg, _ := nodetpm.KeyAlgorithm(*ak)
+		keyAlg, _ := nodetpm.KeyAlgorithm(*key)
+		if f.refuseP384 != "" && (akAlg == nodeevidence.NodeKeyECDSAP384 || keyAlg == nodeevidence.NodeKeyECDSAP384) {
+			return http.StatusBadRequest, map[string]string{"error": f.refuseP384}
+		}
 		f.akPub, f.keyPub = *ak, *key
 		name, _ := tpm2.ObjectName(ak)
 		enc, _ := tpm2.ImportEncapsulationKey(&ek)
@@ -125,8 +134,14 @@ func certifyOK(akPub, keyPub tpm2.TPMTPublic, nonce, attest, sig []byte) bool {
 	}
 	der, err := nodetpm.ECDSASignatureDER(*s)
 	pub, _ := tpm2.Pub(akPub)
-	d := sha256.Sum256(attest)
-	return err == nil && ecdsa.VerifyASN1(pub.(*ecdsa.PublicKey), d[:], der)
+	// The AK's scheme hash: SHA-384 for a P-384 AK (judge-api checkAKSignature).
+	h, herr := nodetpm.KeyHashFor(akPub)
+	if herr != nil {
+		return false
+	}
+	d := h.New()
+	d.Write(attest)
+	return err == nil && ecdsa.VerifyASN1(pub.(*ecdsa.PublicKey), d.Sum(nil), der)
 }
 
 func setup(t *testing.T) (transport.TPM, *fakePlatform, *Client, string) {

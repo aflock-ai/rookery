@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -39,6 +40,15 @@ type State struct {
 	// with (#24800). A registration recorded before it was kept enrolled
 	// with rsa-2048, the only EK nodes then used.
 	EKKeyType string `json:"ek_key_type,omitempty"`
+	// KeyAlgorithm is the nodeevidence key.algorithm of the AK and key
+	// (ecdsa-p384 where the TPM has P-384 and the platform admits it, else
+	// ecdsa-p256). It is the node's own record; the blobs' public areas are
+	// what decide, and a state kept before it was recorded holds P-256 keys.
+	KeyAlgorithm string `json:"key_algorithm,omitempty"`
+	// ActivationSent is saved before activate is sent: from then on the
+	// platform may hold a registration naming these keys even when the
+	// answer was lost, so they are never replaced (refusesP384).
+	ActivationSent bool `json:"activation_sent,omitempty"`
 }
 
 // EKType is the EK type this node must keep presenting: the one it enrolled
@@ -92,6 +102,12 @@ func LoadState(dir string) (*State, error) {
 	var st State
 	if err := json.Unmarshal(b, &st); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", p, err)
+	}
+	if st.KeyAlgorithm == "" {
+		// A state kept before key_algorithm was recorded: its blobs say.
+		if pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](st.Key.Public); err == nil {
+			st.KeyAlgorithm, _ = nodetpm.KeyAlgorithm(*pub)
+		}
 	}
 	return &st, nil
 }
@@ -151,12 +167,14 @@ func loadKeys(tpm transport.TPM, dir string) (st *State, ak, key *nodetpm.Object
 	}
 	defer nodetpm.Flush(tpm, srk)
 	if st == nil {
-		akb, err1 := nodetpm.CreateKey(tpm, srk, nodetpm.AKTemplate())
-		keyb, err2 := nodetpm.CreateKey(tpm, srk, nodetpm.SigningKeyTemplate())
-		if err = errors.Join(err1, err2); err != nil {
+		alg, aerr := nodetpm.PreferredKeyAlgorithm(tpm)
+		if aerr != nil {
+			return nil, nil, nil, aerr
+		}
+		st = &State{}
+		if err = makeKeys(tpm, srk, st, alg); err != nil {
 			return nil, nil, nil, err
 		}
-		st = &State{AK: *akb, Key: *keyb}
 		if err = saveState(dir, st); err != nil {
 			return nil, nil, nil, err
 		}
@@ -169,6 +187,111 @@ func loadKeys(tpm transport.TPM, dir string) (st *State, ak, key *nodetpm.Object
 		return nil, nil, nil, err
 	}
 	return st, ak, key, nil
+}
+
+// decodeBegin reads begin's answer: the credential blob, the encrypted seed
+// and the certify nonce, each non-empty base64, an attempt id, and a nonce of
+// at most 64 bytes.
+func decodeBegin(begin *nodeevidence.AttestBeginResponse) (blob, seed, nonce []byte, err error) {
+	blob, err1 := unb64("credential_blob_b64", begin.CredentialBlobB64)
+	seed, err2 := unb64("encrypted_seed_b64", begin.EncryptedSeedB64)
+	nonce, err3 := unb64("certify_nonce_b64", begin.CertifyNonceB64)
+	if err = errors.Join(err1, err2, err3); err != nil {
+		return nil, nil, nil, err
+	}
+	if begin.AttemptID == "" || len(nonce) > 64 {
+		return nil, nil, nil, errors.New("server begin response: missing attempt_id or nonce over 64 bytes")
+	}
+	return blob, seed, nonce, nil
+}
+
+// ekDERof is the EK's DER SubjectPublicKeyInfo, what begin sends.
+func ekDERof(ek *nodetpm.Object) ([]byte, error) {
+	k, err := tpm2.Pub(ek.Public)
+	if err != nil {
+		return nil, err
+	}
+	return x509.MarshalPKIXPublicKey(k)
+}
+
+// makeKeys creates the AK and key for alg into st. A TPM that lists P-384
+// but cannot make the P-384/SHA-384 template (a TPM without SHA-384) gets the
+// P-256 pair: the TPM's own answer decides, not only its curve list.
+func makeKeys(tpm transport.TPM, srk *nodetpm.Object, st *State, alg string) error {
+	create := func(alg string) (*nodetpm.Blob, *nodetpm.Blob, error) {
+		akT, err1 := nodetpm.AKTemplateFor(alg)
+		keyT, err2 := nodetpm.SigningKeyTemplateFor(alg)
+		if err := errors.Join(err1, err2); err != nil {
+			return nil, nil, err
+		}
+		akb, err := nodetpm.CreateKey(tpm, srk, akT)
+		if err != nil {
+			return nil, nil, err
+		}
+		keyb, err := nodetpm.CreateKey(tpm, srk, keyT)
+		return akb, keyb, err
+	}
+	akb, keyb, err := create(alg)
+	if err != nil && alg != nodeevidence.NodeKeyECDSAP256 && unsupportedTemplate(err) {
+		alg = nodeevidence.NodeKeyECDSAP256
+		akb, keyb, err = create(alg)
+	}
+	if err != nil {
+		return err
+	}
+	st.AK, st.Key, st.KeyAlgorithm = *akb, *keyb, alg
+	return nil
+}
+
+// markActivationSent saves ActivationSent before activate goes out: from then
+// on the platform may register these keys even if its answer is lost, so no
+// later refusal may replace them (refusesP384).
+func markActivationSent(dir string, st *State) error {
+	if st.ActivationSent {
+		return nil
+	}
+	st.ActivationSent = true
+	return saveState(dir, st)
+}
+
+// unsupportedTemplate is a TPM answer that it cannot make this template at
+// all (an unsupported curve, hash, scheme, KDF or parameter value), as
+// against a transient failure, which is returned so enrollment can retry.
+func unsupportedTemplate(err error) bool {
+	for _, rc := range []tpm2.TPMRC{tpm2.TPMRCCurve, tpm2.TPMRCHash, tpm2.TPMRCScheme, tpm2.TPMRCKDF, tpm2.TPMRCValue, tpm2.TPMRCAsymmetric} {
+		if errors.Is(err, rc) {
+			return true
+		}
+	}
+	return false
+}
+
+// refusesP384 is a begin refusal that means "this platform does not take a
+// P-384 AK or key": key_algorithm_not_admitted from a platform with P-384 off,
+// or invalid_key from one built before P-384 existed, for a node whose keys
+// are P-384 and for which no activate was ever sent. Once one was, the
+// platform may hold a registration naming these keys even if the answer was
+// lost, and they are never replaced.
+func refusesP384(err error, st *State) bool {
+	var se *attestclient.StatusError
+	return errors.As(err, &se) && se.StatusCode == http.StatusBadRequest &&
+		(se.Code == "key_algorithm_not_admitted" || se.Code == "invalid_key") &&
+		st.RegistrationGitoid == "" && !st.ActivationSent && st.KeyAlgorithm == nodeevidence.NodeKeyECDSAP384
+}
+
+// fallBackToP256 replaces a never-enrolled node's P-384 keys with P-256 ones
+// and saves them. The caller has flushed every loaded object (swtpm has three
+// object slots) and enrolls again, which then loads the P-256 pair.
+func fallBackToP256(tpm transport.TPM, dir string, st *State) error {
+	srk, err := nodetpm.CreateSRK(tpm)
+	if err != nil {
+		return err
+	}
+	defer nodetpm.Flush(tpm, srk)
+	if err = makeKeys(tpm, srk, st, nodeevidence.NodeKeyECDSAP256); err != nil {
+		return err
+	}
+	return saveState(dir, st)
 }
 
 // Enroll registers this TPM with the platform. Keys are created and saved
@@ -197,11 +320,7 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID, ek
 	}
 	ek := sel.EK
 	defer nodetpm.Flush(tpm, ek)
-	ekKey, err := tpm2.Pub(ek.Public)
-	if err != nil {
-		return nil, err
-	}
-	ekDER, err := x509.MarshalPKIXPublicKey(ekKey)
+	ekDER, err := ekDERof(ek)
 	if err != nil {
 		return nil, err
 	}
@@ -210,17 +329,24 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID, ek
 	begin, err := wire.Begin(ctx, nodeevidence.AttestBeginRequest{
 		EKPublicDERB64: b64(ekDER), AKPublicB64: b64(st.AK.Public), KeyPublicB64: b64(st.Key.Public),
 	})
+	if refusesP384(err, st) {
+		// The platform does not take P-384 yet (node-key-p384.md): make the
+		// P-256 pair, which every platform takes, and enroll with it. The
+		// retry cannot come back here: the new state's keys are P-256.
+		nodetpm.Flush(tpm, ek)
+		nodetpm.Flush(tpm, ak)
+		nodetpm.Flush(tpm, key)
+		if ferr := fallBackToP256(tpm, dir, st); ferr != nil {
+			return nil, ferr
+		}
+		return Enroll(ctx, tpm, c, dir, tenantID, ekType)
+	}
 	if err != nil {
 		return nil, err
 	}
-	blob, err1 := unb64("credential_blob_b64", begin.CredentialBlobB64)
-	seed, err2 := unb64("encrypted_seed_b64", begin.EncryptedSeedB64)
-	nonce, err3 := unb64("certify_nonce_b64", begin.CertifyNonceB64)
-	if err = errors.Join(err1, err2, err3); err != nil {
+	blob, seed, nonce, err := decodeBegin(begin)
+	if err != nil {
 		return nil, err
-	}
-	if begin.AttemptID == "" || len(nonce) > 64 {
-		return nil, errors.New("server begin response: missing attempt_id or nonce over 64 bytes")
 	}
 	secret, err := nodetpm.ActivateCredential(tpm, ak, ek, blob, seed)
 	if err != nil {
@@ -228,6 +354,9 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID, ek
 	}
 	attest, sig, err := nodetpm.Certify(tpm, key, ak, nonce)
 	if err != nil {
+		return nil, err
+	}
+	if err = markActivationSent(dir, st); err != nil {
 		return nil, err
 	}
 	act, err := wire.Activate(ctx, nodeevidence.AttestActivateRequest{
