@@ -145,6 +145,13 @@ type HardeningOptions struct {
 	// either check refuses. Off, the verdicts are today's. Not in
 	// EnforcedHardening: a replay of past verifications decides when it joins.
 	EnforceRegoTraceUndefined bool
+
+	// RequireDeclaredAlgorithms refuses, when the policy's keys load, a
+	// publickeys entry with no algorithm (crypto-agility.md §3.2): without one
+	// the key's type and its PEM header pick the signature scheme. Off, an
+	// undeclared entry verifies as before. Not in EnforcedHardening: every
+	// policy written so far declares nothing.
+	RequireDeclaredAlgorithms bool
 }
 
 // hardening holds the process-wide hardening options. Its zero value is the

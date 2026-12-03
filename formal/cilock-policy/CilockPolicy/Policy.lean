@@ -128,11 +128,13 @@ deriving DecidableEq, Repr
     (#13103) is not modelled: it gates DecodePolicyEnvelope, and this model
     starts from a decoded Policy. RejectDemoKey is not modelled either: it
     refuses the public demo key in PublicKeyVerifiers, before any functionary
-    check this model covers. EnforceRegoComparableTypes and
+    check this model covers. RequireDeclaredAlgorithms (off, pending) is not
+    modelled for the same reason: it refuses an undeclared publickeys entry
+    when PublicKeyVerifiers loads it. EnforceRegoComparableTypes and
     EnforceRegoTraceUndefined (both off, pending a replay) only add Rego
     refusals beside the missing-field check that runs after an admit; the
     evaluator model takes the combined report as an input.
-    -- cite: attestation/policy/hardening.go:39-178 sha256:fdb45eddd7d927030b32c34692dbc7c4fb589dd3a01612fca5ef9b597219a654
+    -- cite: attestation/policy/hardening.go:39-185 sha256:a261ff76e4ad4d4640453cf4ec7fd3cd1dc86b340e554cfadfa5831739effd4f
     -- cite: cilock/cli/hardening.go:54-66 sha256:5bf7dcd3cc6f05480ecd9a6bba75fc3e49df12329a3bab28bca55de8941966e3
     -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/

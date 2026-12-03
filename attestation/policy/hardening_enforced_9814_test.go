@@ -36,6 +36,9 @@ var pendingReplay = map[string]string{
 	// Refuses admits that rest on a mixed-type ordering comparison; a VSA
 	// replay shows how many past admits that is.
 	"EnforceRegoComparableTypes": "VSA replay",
+	// Refuses every policy that does not declare its keys' algorithms, which
+	// is every policy written before #24617.
+	"RequireDeclaredAlgorithms": "policies declare algorithms first",
 
 	// Swaps the syntactic missing-field check for an observer on the engine's
 	// own evaluation (docs/design/planned/rego-trace-undefined.md). The replay

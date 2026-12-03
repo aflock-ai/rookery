@@ -59,3 +59,37 @@ func TestValidatePublicKeyMaterialHonoursSignatureScheme(t *testing.T) {
 		})
 	}
 }
+
+// A declared algorithm is checked as cilock verify loads it (#24617): one the
+// key fits is valid; an unregistered id, a key it does not fit, or a header
+// naming other padding is refused here too.
+func TestValidatePublicKeyMaterialChecksDeclaredAlgorithm(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	plain := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	pkcs1 := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Headers: map[string]string{cryptoutil.SignatureSchemeHeader: cryptoutil.SchemeRSAPKCS1v15}, Bytes: der})
+	cases := map[string]struct {
+		pem   []byte
+		alg   string
+		valid bool
+	}{
+		"pss":                {plain, "rsa-pss-sha256", true},
+		"pkcs1 with header":  {pkcs1, "rsa-pkcs1-sha256", true},
+		"pkcs1 header, pss":  {pkcs1, "rsa-pss-sha256", false},
+		"rsa declared ecdsa": {plain, "ecdsa-p256-sha256", false},
+		"unregistered":       {plain, "rsa-pss-sha1", false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			raw := `{"expires": "2099-01-01T00:00:00Z",
+				"publickeys": {"key-1": {"keyid": "key-1", "algorithm": "` + c.alg + `", "key": "` + base64.StdEncoding.EncodeToString(c.pem) + `"}},
+				"steps": {"build": {"name": "build",
+					"functionaries": [{"type": "publickey", "publickeyid": "key-1"}],
+					"attestations": [{"type": "https://aflock.ai/attestations/command-run/v0.1"}]}}}`
+			res := ValidateRawPolicy(context.Background(), []byte(raw))
+			assert.Equal(t, c.valid, res.Valid, "errors: %v", res.Errors)
+		})
+	}
+}

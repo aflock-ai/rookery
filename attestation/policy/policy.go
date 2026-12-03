@@ -77,6 +77,33 @@ type Root struct {
 type PublicKey struct {
 	KeyID string `json:"keyid" jsonschema:"title=Key ID,description=Unique identifier for this public key (hash of the key material or KMS URI)"`
 	Key   []byte `json:"key" jsonschema:"title=Key,description=PEM-encoded public key material"`
+	// Algorithm is the registry id (cryptoutil.LookupAlgorithm) this key's
+	// signatures are checked under, and the only input that picks the scheme
+	// (crypto-agility.md §3.2, D-1). Empty keeps the scheme inferred from the
+	// key type and the PEM Signature-Scheme header, as before.
+	Algorithm string `json:"algorithm,omitempty" jsonschema:"title=Algorithm,description=Registry id of the signature algorithm this key verifies under (e.g. ecdsa-p256-sha256); empty infers it from the key"`
+}
+
+// publicKeyVerifier builds one publickeys entry's verifier. A declared
+// algorithm is the only input that picks the scheme; without one the key type
+// and the PEM Signature-Scheme header do, or the KMS provider for a KMS key
+// with no embedded PEM.
+func publicKeyVerifier(key PublicKey, isKMSKey bool, ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (cryptoutil.Verifier, error) {
+	if key.Algorithm == "" && hardening.RequireDeclaredAlgorithms {
+		return nil, fmt.Errorf("public key %s declares no algorithm, and hardening requires one", key.KeyID)
+	}
+	switch {
+	case key.Algorithm != "" && len(key.Key) == 0:
+		// A KMS provider verifies under the key's own spec, which the
+		// policy cannot pin; only the embedded PEM can carry a declaration.
+		return nil, fmt.Errorf("public key %s declares algorithm %q but has no embedded PEM to verify it with", key.KeyID, key.Algorithm)
+	case key.Algorithm != "":
+		return cryptoutil.NewVerifierFromPEMForAlgorithm(key.Algorithm, key.Key)
+	case isKMSKey && len(key.Key) == 0:
+		return kmsVerifier(key.KeyID, ko)
+	default:
+		return cryptoutil.NewVerifierFromPEM(key.Key)
+	}
 }
 
 // PublicKeyVerifiers returns verifiers for each of the policy's embedded public keys grouped by the key's ID.
@@ -95,15 +122,7 @@ func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (
 			return nil, ErrDemoKeyTrusted{KeyID: key.KeyID}
 		}
 		isKMSKey := isKMSKeyID(key.KeyID)
-		var (
-			verifier cryptoutil.Verifier
-			err      error
-		)
-		if isKMSKey && len(key.Key) == 0 {
-			verifier, err = kmsVerifier(key.KeyID, ko)
-		} else {
-			verifier, err = cryptoutil.NewVerifierFromPEM(key.Key)
-		}
+		verifier, err := publicKeyVerifier(key, isKMSKey, ko)
 		if err != nil {
 			return nil, err
 		}

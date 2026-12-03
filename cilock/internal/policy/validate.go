@@ -198,8 +198,9 @@ type regoPolicy struct {
 }
 
 type publicKeyEntry struct {
-	KeyID string `json:"keyid"`
-	Key   string `json:"key"`
+	KeyID     string `json:"keyid"`
+	Key       string `json:"key"`
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 type rootEntry struct {
@@ -875,12 +876,20 @@ func validatePublicKeyMaterial(keyID string, keyEntry publicKeyEntry, result *Va
 	case err != nil:
 		result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key is not valid base64: %v", keyID, err))
 		result.Valid = false
+	case len(raw) == 0 && isKMSKeyID(keyEntry.KeyID) && keyEntry.Algorithm != "":
+		result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': a declared algorithm needs the KMS key's PEM embedded", keyID))
+		result.Valid = false
 	case len(raw) == 0 && isKMSKeyID(keyEntry.KeyID):
 		// No embedded PEM: verify resolves a KMS key through its provider. The test is on the
 		// decoded bytes, as verify's is, so "" and "\r\n" are the same entry.
 	case len(bytes.TrimSpace(raw)) == 0:
 		result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': no key material (pass -k to `cilock policy from-bundles`, or fill in the PEM)", keyID))
 		result.Valid = false
+	case keyEntry.Algorithm != "":
+		if _, err := cryptoutil.NewVerifierFromPEMForAlgorithm(keyEntry.Algorithm, raw); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key does not load under its declared algorithm: %v", keyID, err))
+			result.Valid = false
+		}
 	default:
 		if _, err := cryptoutil.NewVerifierFromPEM(raw); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key is not a PEM public key `cilock verify` can load: %v", keyID, err))
