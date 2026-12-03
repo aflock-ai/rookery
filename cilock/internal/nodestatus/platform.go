@@ -207,5 +207,5 @@ func selfProof(s crypto.Signer, base, tenantID, keySHA256 string, now time.Time)
 	if err != nil {
 		return "", err
 	}
-	return agentdevicekey.SignCompactES256(s, nodeevidence.NodeProofTyp, payload)
+	return agentdevicekey.SignCompactNode(s, nodeevidence.NodeProofTyp, payload)
 }

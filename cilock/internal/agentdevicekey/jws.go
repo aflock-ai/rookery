@@ -2,7 +2,10 @@ package agentdevicekey
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
@@ -42,5 +45,46 @@ func SignCompactES256(s crypto.Signer, typ string, payload []byte) (string, erro
 	raw := make([]byte, 64)
 	sig.R.FillBytes(raw[:32])
 	sig.S.FillBytes(raw[32:])
+	return input + "." + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// SignCompactNode is the compact JWS a node key's proofs carry: ES256 from a
+// P-256 key (SignCompactES256, byte for byte) and ES384 from a P-384 key, with
+// the 96-byte r||s over SHA-384 RFC 7518 §3.4 requires. The platform's node
+// doors take the alg the registered key requires (alps2-contract A16); an
+// agent device key stays SignCompactES256.
+func SignCompactNode(s crypto.Signer, typ string, payload []byte) (string, error) {
+	pub, ok := s.Public().(*ecdsa.PublicKey)
+	if !ok {
+		return "", errors.New("agentdevicekey: the node key is not ECDSA")
+	}
+	switch pub.Curve {
+	case elliptic.P256():
+		return SignCompactES256(s, typ, payload)
+	case elliptic.P384():
+	default:
+		return "", fmt.Errorf("agentdevicekey: a node key on %s signs no proof (want P-256 or P-384)", pub.Curve.Params().Name)
+	}
+	header, err := json.Marshal(struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+	}{"ES384", typ})
+	if err != nil {
+		return "", err
+	}
+	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	digest := sha512.Sum384([]byte(input))
+	der, err := s.Sign(nil, digest[:], crypto.SHA384)
+	if err != nil {
+		return "", fmt.Errorf("agentdevicekey: sign: %w", err)
+	}
+	var sig struct{ R, S *big.Int }
+	rest, err := asn1.Unmarshal(der, &sig)
+	if err != nil || len(rest) != 0 || sig.R == nil || sig.S == nil || sig.R.BitLen() > 384 || sig.S.BitLen() > 384 {
+		return "", errors.New("agentdevicekey: the signer answered no P-384 ASN.1 ECDSA signature")
+	}
+	raw := make([]byte, 96)
+	sig.R.FillBytes(raw[:48])
+	sig.S.FillBytes(raw[48:])
 	return input + "." + base64.RawURLEncoding.EncodeToString(raw), nil
 }

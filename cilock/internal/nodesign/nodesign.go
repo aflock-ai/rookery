@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -24,13 +23,15 @@ import (
 )
 
 // CryptoSigner is a crypto.Signer over a loaded, unrestricted TPM ECDSA
-// P-256 key. It signs SHA-256 digests only. A TPM transport carries one
+// P-256 or P-384 key. It signs digests of the key's own scheme hash only
+// (SHA-256 or SHA-384, HashFunc). A TPM transport carries one
 // command at a time, so signing is serialised.
 type CryptoSigner struct {
-	mu  sync.Mutex
-	tpm transport.TPM
-	key *nodetpm.Object
-	pub *ecdsa.PublicKey
+	mu   sync.Mutex
+	tpm  transport.TPM
+	key  *nodetpm.Object
+	pub  *ecdsa.PublicKey
+	hash crypto.Hash
 }
 
 // NewCryptoSigner refuses a key that is restricted, not a signing key, or
@@ -49,17 +50,25 @@ func NewCryptoSigner(tpm transport.TPM, key *nodetpm.Object) (*CryptoSigner, err
 	if !ok {
 		return nil, errors.New("nodesign: key is not ECDSA")
 	}
-	return &CryptoSigner{tpm: tpm, key: key, pub: pub}, nil
+	h, err := nodetpm.KeyHashFor(key.Public)
+	if err != nil {
+		return nil, fmt.Errorf("nodesign: %w", err)
+	}
+	return &CryptoSigner{tpm: tpm, key: key, pub: pub, hash: h}, nil
 }
 
 // Public returns the node key's public half.
 func (s *CryptoSigner) Public() crypto.PublicKey { return s.pub }
 
-// Sign signs a SHA-256 digest and returns an ASN.1 DER ECDSA signature.
+// HashFunc is the hash this key signs over: SHA-384 for P-384, SHA-256 for
+// P-256.
+func (s *CryptoSigner) HashFunc() crypto.Hash { return s.hash }
+
+// Sign signs a digest of HashFunc and returns an ASN.1 DER ECDSA signature.
 // rand is unused: the TPM supplies the nonce.
 func (s *CryptoSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts == nil || opts.HashFunc() != crypto.SHA256 {
-		return nil, errors.New("nodesign: only SHA-256 digests are signed")
+	if opts == nil || opts.HashFunc() != s.hash {
+		return nil, fmt.Errorf("nodesign: this key signs %v digests only", s.hash)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -75,18 +84,18 @@ func (d DSSESigner) KeyID() (string, error) {
 	return cryptoutil.GeneratePublicKeyID(d.CS.pub, crypto.SHA256)
 }
 
-// Sign hashes r with SHA-256 and signs the digest in the TPM.
+// Sign hashes r with the key's hash and signs the digest in the TPM.
 func (d DSSESigner) Sign(r io.Reader) ([]byte, error) {
-	h := sha256.New()
+	h := d.CS.hash.New()
 	if _, err := io.Copy(h, r); err != nil {
 		return nil, err
 	}
-	return d.CS.Sign(nil, h.Sum(nil), crypto.SHA256)
+	return d.CS.Sign(nil, h.Sum(nil), d.CS.hash)
 }
 
 // Verifier returns a software verifier for the node public key.
 func (d DSSESigner) Verifier() (cryptoutil.Verifier, error) {
-	return cryptoutil.NewECDSAVerifier(d.CS.pub, crypto.SHA256), nil
+	return cryptoutil.NewECDSAVerifier(d.CS.pub, d.CS.hash), nil
 }
 
 // PlatformTimestamper is the RFC 3161 timestamper for the platform TSA that

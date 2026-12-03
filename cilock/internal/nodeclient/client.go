@@ -23,9 +23,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -319,8 +317,8 @@ func checkSignature(env []byte, nodeKeyB64 string, st intoto.Statement) error {
 	}
 	pub, err := x509.ParsePKIXPublicKey(der)
 	k, ok := pub.(*ecdsa.PublicKey)
-	if err != nil || !ok || k.Curve != elliptic.P256() {
-		return errors.New("node key is not an ECDSA P-256 SubjectPublicKeyInfo")
+	if err != nil || !ok || nodeevidence.NodeKeyHash(k) == 0 {
+		return errors.New("node key is not an ECDSA P-256 or P-384 SubjectPublicKeyInfo")
 	}
 	sum := sha256.Sum256(der)
 	if !hasSubject(st, nodeevidence.SubjectNodeKey, hex.EncodeToString(sum[:])) {
@@ -330,7 +328,7 @@ func checkSignature(env []byte, nodeKeyB64 string, st intoto.Statement) error {
 	if err := json.Unmarshal(env, &e); err != nil {
 		return err
 	}
-	if _, err := e.Verify(dsse.VerifyWithVerifiers(cryptoutil.NewECDSAVerifier(k, crypto.SHA256))); err != nil {
+	if _, err := e.Verify(dsse.VerifyWithVerifiers(cryptoutil.NewECDSAVerifier(k, nodeevidence.NodeKeyHash(k)))); err != nil {
 		return fmt.Errorf("receipt signature does not verify under the node key: %w", err)
 	}
 	return nil

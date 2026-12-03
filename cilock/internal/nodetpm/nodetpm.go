@@ -44,9 +44,15 @@ type Blob struct {
 // cleared it (#18055, A12). The SRK under it is already noDA (go-tpm's
 // ECCSRKTemplate, the TCG template).
 func keyTemplate(restricted bool) tpm2.TPMTPublic {
+	return keyTemplateOn(restricted, tpm2.TPMECCNistP256, tpm2.TPMAlgSHA256)
+}
+
+// keyTemplateOn is keyTemplate on curve, with hash as both the name algorithm
+// and the ECDSA scheme's hash (keyalg.go: P-384 with SHA-384).
+func keyTemplateOn(restricted bool, curve tpm2.TPMECCCurve, hash tpm2.TPMAlgID) tpm2.TPMTPublic {
 	return tpm2.TPMTPublic{
 		Type:    tpm2.TPMAlgECC,
-		NameAlg: tpm2.TPMAlgSHA256,
+		NameAlg: hash,
 		ObjectAttributes: tpm2.TPMAObject{
 			FixedTPM:            true,
 			FixedParent:         true,
@@ -60,9 +66,9 @@ func keyTemplate(restricted bool) tpm2.TPMTPublic {
 			Scheme: tpm2.TPMTECCScheme{
 				Scheme: tpm2.TPMAlgECDSA,
 				Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgECDSA,
-					&tpm2.TPMSSigSchemeECDSA{HashAlg: tpm2.TPMAlgSHA256}),
+					&tpm2.TPMSSigSchemeECDSA{HashAlg: hash}),
 			},
-			CurveID: tpm2.TPMECCNistP256,
+			CurveID: curve,
 		}),
 		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgECC, &tpm2.TPMSECCPoint{}),
 	}
@@ -283,12 +289,18 @@ func Certify(t transport.TPM, key, ak *Object, nonce []byte) (attest, sig []byte
 	return rsp.CertifyInfo.Bytes(), tpm2.Marshal(rsp.Signature), nil
 }
 
-// Sign signs a SHA-256 digest with an unrestricted ECDSA key and returns an
-// ASN.1 DER signature, the encoding crypto/ecdsa.VerifyASN1 and DSSE use.
+// Sign signs a digest of the key's scheme hash (SHA-256 for a P-256 key,
+// SHA-384 for a P-384 key, KeyHashFor) with an unrestricted ECDSA key and
+// returns an ASN.1 DER signature, the encoding crypto/ecdsa.VerifyASN1 and
+// DSSE use.
 func Sign(t transport.TPM, key *Object, digest []byte) ([]byte, error) {
 	t = retrying(t)
-	if len(digest) != sha256.Size {
-		return nil, fmt.Errorf("sign: digest is %d bytes, want %d", len(digest), sha256.Size)
+	h, err := KeyHashFor(key.Public)
+	if err != nil {
+		return nil, fmt.Errorf("sign: %w", err)
+	}
+	if len(digest) != h.Size() {
+		return nil, fmt.Errorf("sign: digest is %d bytes, want %d (%v)", len(digest), h.Size(), h)
 	}
 	rsp, err := tpm2.Sign{
 		KeyHandle:  tpm2.AuthHandle{Handle: key.Handle, Name: key.Name, Auth: tpm2.PasswordAuth(nil)},

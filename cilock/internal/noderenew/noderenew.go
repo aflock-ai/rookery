@@ -206,7 +206,7 @@ func (r *Renewer) request(ctx context.Context, node crypto.Signer, base, tenant,
 	if err != nil {
 		return nil, err
 	}
-	proof, err := agentdevicekey.SignCompactES256(node, ProofTyp, payload)
+	proof, err := agentdevicekey.SignCompactNode(node, ProofTyp, payload)
 	if err != nil {
 		return nil, fmt.Errorf("signing the renewal with the node key: %w", err)
 	}

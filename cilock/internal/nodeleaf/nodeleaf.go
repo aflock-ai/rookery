@@ -197,7 +197,7 @@ func (s *Source) exchange(ctx context.Context, base string) (spiffeID, token str
 	if err != nil {
 		return "", "", err
 	}
-	proof, err := agentdevicekey.SignCompactES256(s.Node, ProofTyp, payload)
+	proof, err := agentdevicekey.SignCompactNode(s.Node, ProofTyp, payload)
 	if err != nil {
 		return "", "", fmt.Errorf("signing the node exchange with the node key: %w", err)
 	}
