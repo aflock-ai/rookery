@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"os"
 	"os/exec"
 	"testing"
@@ -20,8 +21,8 @@ func TestVerify(t *testing.T) {
 		t.Errorf("Parse encountered unexpected error: %v", err)
 	}
 
-	if err := p7.Verify(); err != nil {
-		t.Errorf("Verify failed with error: %v", err)
+	if err := p7.Verify(); !errors.Is(err, ErrSHA1Refused) {
+		t.Errorf("Verify of a SHA-1 SignerInfo: err = %v, want ErrSHA1Refused (TestifySec fork)", err)
 	}
 	expected := []byte("We the People")
 	if !bytes.Equal(p7.Content, expected) {
@@ -84,8 +85,8 @@ func TestVerifyAppStore(t *testing.T) {
 	if err != nil {
 		t.Errorf("Parse encountered unexpected error: %v", err)
 	}
-	if err := p7.Verify(); err != nil {
-		t.Errorf("Verify failed with error: %v", err)
+	if err := p7.Verify(); !errors.Is(err, ErrSHA1Refused) {
+		t.Errorf("Verify of a SHA-1 SignerInfo: err = %v, want ErrSHA1Refused (TestifySec fork)", err)
 	}
 }
 
@@ -246,8 +247,8 @@ func TestVerifyFirefoxAddon(t *testing.T) {
 	certPool := x509.NewCertPool()
 	certPool.AppendCertsFromPEM(FirefoxAddonRootCert)
 	// verifies at the signingTime authenticated attr
-	if err := p7.VerifyWithChain(certPool); err != nil {
-		t.Errorf("Verify failed with error: %v", err)
+	if err := p7.VerifyWithChain(certPool); !errors.Is(err, ErrSHA1Refused) {
+		t.Errorf("VerifyWithChain of a SHA-1 SignerInfo: err = %v, want ErrSHA1Refused (TestifySec fork)", err)
 	}
 
 	// The chain has validity:
@@ -256,8 +257,8 @@ func TestVerifyFirefoxAddon(t *testing.T) {
 	// Intermediate: 2015-03-17 23:52:42 +0000 UTC 2025-03-14 23:52:42 +0000 UTC
 	// Root:         2015-03-17 22:53:57 +0000 UTC 2025-03-14 22:53:57 +0000 UTC
 	validTime := time.Date(2021, 8, 16, 20, 0, 0, 0, time.UTC)
-	if err = p7.VerifyWithChainAtTime(certPool, validTime); err != nil {
-		t.Errorf("Verify at UTC now failed with error: %v", err)
+	if err = p7.VerifyWithChainAtTime(certPool, validTime); !errors.Is(err, ErrSHA1Refused) {
+		t.Errorf("VerifyWithChainAtTime of a SHA-1 SignerInfo: err = %v, want ErrSHA1Refused (TestifySec fork)", err)
 	}
 
 	expiredTime := time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -578,7 +579,8 @@ but that's not what ships are built for.
 				}
 				derBlock, _ := pem.Decode(pemSignature)
 				if derBlock == nil {
-					break
+					// TestifySec fork: upstream broke out here, skipping verification.
+					t.Fatalf("test %s/%s/%s: openssl wrote no PEM signature", sigalgroot, sigalginter, sigalgsigner)
 				}
 				p7, err := Parse(derBlock.Bytes)
 				if err != nil {

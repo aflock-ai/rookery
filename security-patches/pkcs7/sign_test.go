@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -132,33 +133,11 @@ func TestDSASignAndVerifyWithOpenSSL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("test case: cannot initialize signed data: %s", err)
 	}
-	if err := toBeSigned.SignWithoutAttr(signerCert, &priv, SignerInfoConfig{}); err != nil {
-		t.Fatalf("Cannot add signer: %s", err)
+	// TestifySec fork (#24619): DSA SignerInfo is no longer produced; it
+	// needed SHA-1 here and this package never verified it.
+	if err := toBeSigned.SignWithoutAttr(signerCert, &priv, SignerInfoConfig{}); !errors.Is(err, ErrDSARefused) {
+		t.Fatalf("DSA SignWithoutAttr: err = %v, want ErrDSARefused", err)
 	}
-	toBeSigned.Detach()
-	signed, err := toBeSigned.Finish()
-	if err != nil {
-		t.Fatalf("test case: cannot finish signing data: %s", err)
-	}
-
-	// write the signature to a temp file
-	tmpSignatureFile, err := os.CreateTemp("", "TestDSASignAndVerifyWithOpenSSL_signature")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tmpSignatureFile.Name(), pem.EncodeToMemory(&pem.Block{Type: "PKCS7", Bytes: signed}), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// call openssl to verify the signature on the content using the root
-	opensslCMD := exec.Command("openssl", "smime", "-verify", "-noverify",
-		"-in", tmpSignatureFile.Name(), "-inform", "PEM",
-		"-content", tmpContentFile.Name())
-	out, err := opensslCMD.CombinedOutput()
-	if err != nil {
-		t.Fatalf("test case: openssl command failed with %s: %s", err, out)
-	}
-	os.Remove(tmpSignatureFile.Name())  // clean up
 	os.Remove(tmpContentFile.Name())    // clean up
 	os.Remove(tmpSignerCertFile.Name()) // clean up
 }

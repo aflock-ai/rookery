@@ -14,14 +14,27 @@ of SHA-1 SignerInfo land, once, for every consumer.
 
 ## Patches
 
-None yet. This commit is the upstream code verbatim. Planned, each in its own
-change with tests:
+### 1. No SHA-1 SignerInfo
 
-1. ML-DSA SignerInfo, produce and verify (RFC 9882).
-2. Refuse SHA-1 SignerInfo on verify and sign.
-3. Composite ML-DSA SignerInfo (RFC 10082) on top of `rookery/compositesig`.
+`sha1.go` (new); `pkcs7.go`, `sign.go`, `verify.go`. Tests: `sha1_test.go`
+(helpers in `forktest_test.go`);
+`dsa_test.go`, `sign_test.go` and `verify_test.go` edited where upstream
+expected SHA-1 to work.
 
-Every patch is listed here, with the files it touches, when it lands.
+- Verify refuses (`ErrSHA1Refused`) a SignerInfo whose digestAlgorithm is
+  id-sha1 or whose signatureAlgorithm is sha1WithRSAEncryption,
+  ecdsa-with-SHA1 or dsa-with-sha1, in any pairing.
+- Sign refuses SHA-1, and `NewSignedData` defaults to SHA-256 (upstream:
+  SHA-1). `GetDigestOIDForSignatureAlgorithm` refuses the SHA-1 algorithms.
+- DSA signing is refused (`ErrDSARefused`): upstream produced dsa-with-sha1
+  in practice and never verified DSA.
+- Upstream's SHA-1 fixtures (`TestVerify`, `TestVerifyAppStore`,
+  `TestVerifyFirefoxAddon`, the EC2 DSA document) now assert the refusal.
+
+### Still planned
+
+ML-DSA SignerInfo (RFC 9882), then composite ML-DSA SignerInfo (RFC 10082)
+on top of `rookery/compositesig`.
 
 ## Not vendored
 

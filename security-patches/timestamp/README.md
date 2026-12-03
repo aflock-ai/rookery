@@ -13,7 +13,20 @@ or composite ML-DSA (RFC 10082), on top of the pkcs7 fork beside it.
 
 ## Patches
 
-None to the library yet. Fork-owned files:
+### No SHA-1 SignerInfo
+
+No library change: `CreateResponseWithOpts` with a SHA-1 `opts` is refused by
+the pkcs7 fork (`pkcs7.ErrSHA1Refused`), and so is parsing a token whose
+SignerInfo is SHA-1 (tested in the pkcs7 fork). Tests: `sha1_test.go`.
+
+### CreateRequest hashes all of its input
+
+`timestamp.go`: `CreateRequest` uses `io.Copy`. Upstream broke on `io.EOF`
+before hashing the bytes returned with it (a `gzip.Reader` does that), and
+replaced any other read error by `h.Write`'s nil, looping forever. Tests:
+`createrequest_test.go`.
+
+### Other fork-owned files
 
 - `go.mod`: upstream's, plus `replace github.com/digitorus/pkcs7 => ../pkcs7`
   so the fork's own tests build against the pkcs7 fork, as every consumer

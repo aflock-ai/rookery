@@ -90,7 +90,8 @@ func getHashForOID(oid asn1.ObjectIdentifier) (crypto.Hash, error) {
 	case oid.Equal(OIDDigestAlgorithmSHA1), oid.Equal(OIDDigestAlgorithmECDSASHA1),
 		oid.Equal(OIDDigestAlgorithmDSA), oid.Equal(OIDDigestAlgorithmDSASHA1),
 		oid.Equal(OIDEncryptionAlgorithmRSA):
-		return crypto.SHA1, nil
+		// TestifySec fork (#24619): these all meant SHA-1. Refused (sha1.go).
+		return crypto.Hash(0), ErrSHA1Refused
 	case oid.Equal(OIDDigestAlgorithmSHA256), oid.Equal(OIDDigestAlgorithmECDSASHA256):
 		return crypto.SHA256, nil
 	case oid.Equal(OIDDigestAlgorithmSHA384), oid.Equal(OIDDigestAlgorithmECDSASHA384):
@@ -106,7 +107,8 @@ func getHashForOID(oid asn1.ObjectIdentifier) (crypto.Hash, error) {
 func GetDigestOIDForSignatureAlgorithm(digestAlg x509.SignatureAlgorithm) (asn1.ObjectIdentifier, error) {
 	switch digestAlg {
 	case x509.SHA1WithRSA, x509.ECDSAWithSHA1:
-		return OIDDigestAlgorithmSHA1, nil
+		// TestifySec fork (#24619): no SHA-1 SignerInfo (sha1.go).
+		return nil, ErrSHA1Refused
 	case x509.SHA256WithRSA, x509.ECDSAWithSHA256:
 		return OIDDigestAlgorithmSHA256, nil
 	case x509.SHA384WithRSA, x509.ECDSAWithSHA384:
@@ -122,7 +124,7 @@ func GetDigestOIDForSignatureAlgorithm(digestAlg x509.SignatureAlgorithm) (asn1.
 func getOIDForEncryptionAlgorithm(keyOrSigner interface{}, OIDDigestAlg asn1.ObjectIdentifier) (asn1.ObjectIdentifier, error) {
 	_, ok := keyOrSigner.(*dsa.PrivateKey)
 	if ok {
-		return OIDDigestAlgorithmDSA, nil
+		return nil, ErrDSARefused // TestifySec fork (#24619), sha1.go
 	}
 
 	signer, ok := keyOrSigner.(crypto.Signer)
@@ -137,7 +139,7 @@ func getOIDForEncryptionAlgorithm(keyOrSigner interface{}, OIDDigestAlg asn1.Obj
 		case OIDDigestAlg.Equal(OIDEncryptionAlgorithmRSA):
 			return OIDEncryptionAlgorithmRSA, nil
 		case OIDDigestAlg.Equal(OIDDigestAlgorithmSHA1):
-			return OIDEncryptionAlgorithmRSASHA1, nil
+			return nil, ErrSHA1Refused // TestifySec fork (#24619)
 		case OIDDigestAlg.Equal(OIDDigestAlgorithmSHA256):
 			return OIDEncryptionAlgorithmRSASHA256, nil
 		case OIDDigestAlg.Equal(OIDDigestAlgorithmSHA384):
@@ -148,7 +150,7 @@ func getOIDForEncryptionAlgorithm(keyOrSigner interface{}, OIDDigestAlg asn1.Obj
 	case *ecdsa.PublicKey:
 		switch {
 		case OIDDigestAlg.Equal(OIDDigestAlgorithmSHA1):
-			return OIDDigestAlgorithmECDSASHA1, nil
+			return nil, ErrSHA1Refused // TestifySec fork (#24619)
 		case OIDDigestAlg.Equal(OIDDigestAlgorithmSHA256):
 			return OIDDigestAlgorithmECDSASHA256, nil
 		case OIDDigestAlg.Equal(OIDDigestAlgorithmSHA384):

@@ -291,6 +291,14 @@ func (err *MessageDigestMismatchError) Error() string {
 }
 
 func getSignatureAlgorithm(digestEncryption, digest pkix.AlgorithmIdentifier) (x509.SignatureAlgorithm, error) {
+	// TestifySec fork (#24619): no SHA-1 SignerInfo, whatever the pairing
+	// (sha1.go).
+	if digestEncryption.Algorithm.Equal(OIDDigestAlgorithmECDSASHA1) ||
+		digestEncryption.Algorithm.Equal(OIDEncryptionAlgorithmRSASHA1) ||
+		digestEncryption.Algorithm.Equal(OIDDigestAlgorithmDSASHA1) ||
+		digest.Algorithm.Equal(OIDDigestAlgorithmSHA1) {
+		return -1, ErrSHA1Refused
+	}
 	switch {
 	case digestEncryption.Algorithm.Equal(OIDDigestAlgorithmECDSASHA1):
 		return x509.ECDSAWithSHA1, nil

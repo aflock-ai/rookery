@@ -22,7 +22,8 @@ func TestVerifyEC2(t *testing.T) {
 	if err == nil {
 		t.Errorf("Expected DSA verification to fail, but it succeeded")
 	}
-	expectedError := "pkcs7: DSA signature verification is not supported"
+	// TestifySec fork (#24619): dsa-with-sha1 is refused as SHA-1 first.
+	expectedError := ErrSHA1Refused.Error()
 	if err.Error() != expectedError {
 		t.Errorf("Expected error %q, got %q", expectedError, err.Error())
 	}
@@ -133,7 +134,8 @@ but that's not what ships are built for.
 	if err == nil {
 		t.Fatalf("Expected DSA verification to fail, but it succeeded")
 	}
-	expectedError := "pkcs7: DSA signature verification is not supported"
+	// TestifySec fork (#24619): dsa-with-sha1 is refused as SHA-1 first.
+	expectedError := ErrSHA1Refused.Error()
 	if err.Error() != expectedError {
 		t.Fatalf("Expected error %q, got %q", expectedError, err.Error())
 	}

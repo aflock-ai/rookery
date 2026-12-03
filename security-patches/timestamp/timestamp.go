@@ -376,17 +376,11 @@ func CreateRequest(r io.Reader, opts *RequestOptions) ([]byte, error) {
 	}
 	h := opts.hash().New()
 
-	b := make([]byte, h.Size())
-	for {
-		n, err := r.Read(b)
-		if err == io.EOF {
-			break
-		}
-
-		_, err = h.Write(b[:n])
-		if err != nil {
-			return nil, fmt.Errorf("failed to create hash")
-		}
+	// TestifySec fork (#24619): upstream broke on io.EOF before hashing the
+	// bytes returned with it, and replaced any other read error by h.Write's
+	// nil, looping forever on a persistent one.
+	if _, err := io.Copy(h, r); err != nil {
+		return nil, fmt.Errorf("failed to create hash: %w", err)
 	}
 
 	req := &Request{
