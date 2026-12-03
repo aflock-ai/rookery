@@ -31,10 +31,20 @@ expected SHA-1 to work.
 - Upstream's SHA-1 fixtures (`TestVerify`, `TestVerifyAppStore`,
   `TestVerifyFirefoxAddon`, the EC2 DSA document) now assert the refusal.
 
+### 2. ML-DSA SignerInfo (RFC 9882), produce and verify
+
+`mldsa*.go` (new); `pkcs7.go`, `sign.go`, `verify.go`. Tests: `mldsa_test.go`,
+`mldsa_fips_test.go`. id-ml-dsa-44/65/87 with absent parameters; pure ML-DSA,
+empty context, over the signed attributes' DER or the eContent (RFC 9882
+§3.2), verified by `x509.Certificate.CheckSignature`; digestAlgorithm per RFC
+9882 Table 1 (SHA-2 rows) on sign and verify, SHA-512 and ignored without
+signed attributes (§3.3). Before Go 1.27 and under `GOFIPS140=v1.0.0` every
+ML-DSA SignerInfo is refused with `ErrMLDSAUnavailable`. Not done: the
+CMSAlgorithmProtection attribute (§4, SHOULD).
+
 ### Still planned
 
-ML-DSA SignerInfo (RFC 9882), then composite ML-DSA SignerInfo (RFC 10082)
-on top of `rookery/compositesig`.
+Composite ML-DSA SignerInfo (RFC 10082) on top of `rookery/compositesig`.
 
 ## Not vendored
 

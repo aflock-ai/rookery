@@ -131,6 +131,17 @@ func getOIDForEncryptionAlgorithm(keyOrSigner interface{}, OIDDigestAlg asn1.Obj
 	if !ok {
 		return nil, errors.New("pkcs7: key does not implement crypto.Signer")
 	}
+	// TestifySec fork (#24619): an ML-DSA key signs only under its own
+	// RFC 9882 OID, with a digest RFC 9882 Table 1 allows (mldsa.go).
+	if oid, isMLDSA, err := mldsaOIDForPublicKey(signer.Public()); isMLDSA {
+		if err != nil {
+			return nil, err
+		}
+		if err := checkMLDSADigest(oid, OIDDigestAlg, asn1.RawValue{}); err != nil {
+			return nil, err
+		}
+		return oid, nil
+	}
 	switch signer.Public().(type) {
 	case *rsa.PublicKey:
 		switch {

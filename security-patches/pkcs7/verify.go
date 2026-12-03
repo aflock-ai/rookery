@@ -1,6 +1,7 @@
 package pkcs7
 
 import (
+	"crypto"
 	"crypto/subtle"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -117,7 +118,7 @@ func verifySignatureAtTime(p7 *PKCS7, signer signerInfo, opts x509.VerifyOptions
 		if err != nil {
 			return err
 		}
-		hash, err := getHashForOID(signer.DigestAlgorithm.Algorithm)
+		hash, err := signedAttrsDigest(signer)
 		if err != nil {
 			return err
 		}
@@ -172,7 +173,7 @@ func verifySignature(p7 *PKCS7, signer signerInfo, opts x509.VerifyOptions) (err
 		if err != nil {
 			return err
 		}
-		hash, err := getHashForOID(signer.DigestAlgorithm.Algorithm)
+		hash, err := signedAttrsDigest(signer)
 		if err != nil {
 			return err
 		}
@@ -244,6 +245,13 @@ func parseSignedData(data []byte) (*PKCS7, error) {
 	}
 	certs, err := sd.Certificates.Parse()
 	if err != nil {
+		// TestifySec fork (#24619): crypto/x509 cannot parse an ML-DSA
+		// certificate without ML-DSA; say that, not only the parse error.
+		for _, si := range sd.SignerInfos {
+			if isMLDSAOID(si.DigestEncryptionAlgorithm.Algorithm) && !mldsaAvailable() {
+				return nil, fmt.Errorf("%w: %v", ErrMLDSAUnavailable, err)
+			}
+		}
 		return nil, err
 	}
 	// fmt.Printf("--> Signed Data Version %d\n", sd.Version)
@@ -290,9 +298,31 @@ func (err *MessageDigestMismatchError) Error() string {
 	return fmt.Sprintf("pkcs7: Message digest mismatch\n\tExpected: %X\n\tActual  : %X", err.ExpectedDigest, err.ActualDigest)
 }
 
+// signedAttrsDigest returns the hash the message-digest attribute is checked
+// with. TestifySec fork (#24619): for ML-DSA it first applies RFC 9882 §3.3
+// Table 1 (mldsa.go); getHashForOID refuses SHA-1 (sha1.go).
+func signedAttrsDigest(signer signerInfo) (crypto.Hash, error) {
+	if sig := signer.DigestEncryptionAlgorithm.Algorithm; isMLDSAOID(sig) {
+		if err := checkMLDSADigest(sig, signer.DigestAlgorithm.Algorithm, signer.DigestAlgorithm.Parameters); err != nil {
+			return crypto.Hash(0), err
+		}
+	}
+	return getHashForOID(signer.DigestAlgorithm.Algorithm)
+}
+
 func getSignatureAlgorithm(digestEncryption, digest pkix.AlgorithmIdentifier) (x509.SignatureAlgorithm, error) {
-	// TestifySec fork (#24619): no SHA-1 SignerInfo, whatever the pairing
-	// (sha1.go).
+	// TestifySec fork (#24619). RFC 9882 §3.3: "The signatureAlgorithm field
+	// MUST contain one of the ML-DSA signature algorithm OIDs, and the
+	// parameters field MUST be absent." The digestAlgorithm is not read here:
+	// with signed attributes signedAttrsDigest checked it, and without them
+	// "implementations MUST ignore the content of the digestAlgorithm field".
+	if isMLDSAOID(digestEncryption.Algorithm) {
+		if len(digestEncryption.Parameters.FullBytes) != 0 {
+			return -1, fmt.Errorf("pkcs7: ml-dsa signatureAlgorithm %s must have absent parameters (RFC 9882 §3.3)", digestEncryption.Algorithm)
+		}
+		return mldsaSignatureAlgorithm(digestEncryption.Algorithm)
+	}
+	// No SHA-1 SignerInfo, whatever the pairing (sha1.go).
 	if digestEncryption.Algorithm.Equal(OIDDigestAlgorithmECDSASHA1) ||
 		digestEncryption.Algorithm.Equal(OIDEncryptionAlgorithmRSASHA1) ||
 		digestEncryption.Algorithm.Equal(OIDDigestAlgorithmDSASHA1) ||

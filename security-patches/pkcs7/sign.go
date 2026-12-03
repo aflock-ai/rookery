@@ -240,11 +240,26 @@ func (sd *SignedData) SignWithoutAttr(ee *x509.Certificate, keyOrSigner interfac
 			return errors.New("pkcs7: private key does not implement crypto.Signer")
 		}
 
-		// special case for Ed25519, which hashes as part of the signing algorithm
-		_, ok = signer.Public().(ed25519.PublicKey)
-		if ok {
+		// TestifySec fork (#24619), RFC 9882 §3.2: "When signed attributes are
+		// absent, ML-DSA (pure mode) signatures are computed over the content
+		// of the signed-data." §3.3: "in this case implementations MUST
+		// specify SHA-512 as the digestAlgorithm".
+		oid, isMLDSA, mErr := mldsaOIDForPublicKey(signer.Public())
+		_, isEd25519 := signer.Public().(ed25519.PublicKey)
+		switch {
+		case isMLDSA && mErr != nil:
+			return mErr
+		case isMLDSA && !sd.digestOid.Equal(OIDDigestAlgorithmSHA512):
+			return fmt.Errorf("pkcs7: ml-dsa without signed attributes MUST use SHA-512 as digestAlgorithm, not %s (RFC 9882 §3.3)", sd.digestOid)
+		case isMLDSA && sd.encryptionOid != nil && !sd.encryptionOid.Equal(oid):
+			return fmt.Errorf("pkcs7: encryption algorithm %s does not match the ml-dsa key (%s)", sd.encryptionOid, oid)
+		case isMLDSA, isEd25519:
+			// Ed25519 and pure ML-DSA hash as part of the signing algorithm.
 			signature, err = signer.Sign(rand.Reader, sd.data, crypto.Hash(0))
-		} else {
+			if err != nil {
+				return err
+			}
+		default:
 			signature, err = signer.Sign(rand.Reader, sd.messageDigest, hash)
 			if err != nil {
 				return err
@@ -401,6 +416,16 @@ func signAttributes(attrs []attribute, keyOrSigner interface{}, digestAlg crypto
 	// special case for Ed25519, which hashes as part of the signing algorithm
 	_, ok = signer.Public().(ed25519.PublicKey)
 	if ok {
+		return signer.Sign(rand.Reader, attrBytes, crypto.Hash(0))
+	}
+	// TestifySec fork (#24619), RFC 9882 §3.2: "When signed attributes are
+	// included, ML-DSA (pure mode) signatures are computed over the complete
+	// DER encoding of the SignedAttrs value", with the empty context string.
+	// crypto.Hash(0) selects pure ML-DSA with no context in crypto/mldsa.
+	if _, isMLDSA, err := mldsaOIDForPublicKey(signer.Public()); isMLDSA {
+		if err != nil {
+			return nil, err
+		}
 		return signer.Sign(rand.Reader, attrBytes, crypto.Hash(0))
 	}
 
