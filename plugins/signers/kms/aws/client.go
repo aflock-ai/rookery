@@ -45,6 +45,8 @@ import (
 
 type client interface {
 	getHashFunc(ctx context.Context) (crypto.Hash, error)
+	getSigningAlgorithm(ctx context.Context) (types.SigningAlgorithmSpec, error)
+	signMLDSA(ctx context.Context, message []byte) ([]byte, error)
 	sign(ctx context.Context, digest []byte, _ crypto.Hash) ([]byte, error)
 	verify(ctx context.Context, sig, message io.Reader) error
 	setupClient(ctx context.Context, ksp *kms.KMSSignerProvider) (err error)
@@ -375,15 +377,19 @@ func (a *awsClient) fetchCMK(ctx context.Context) (*cmk, error) {
 }
 
 func (a *awsClient) getHashFunc(ctx context.Context) (crypto.Hash, error) {
-	cmk, err := a.getCMK(ctx)
-	if err != nil {
-		return 0, err
-	}
-	alg, err := cmk.signingAlgorithm()
+	alg, err := a.getSigningAlgorithm(ctx)
 	if err != nil {
 		return 0, err
 	}
 	return algorithmHash(alg), nil
+}
+
+func (a *awsClient) getSigningAlgorithm(ctx context.Context) (types.SigningAlgorithmSpec, error) {
+	cmk, err := a.getCMK(ctx)
+	if err != nil {
+		return "", err
+	}
+	return cmk.signingAlgorithm()
 }
 
 //nolint:dupl
@@ -448,23 +454,24 @@ func (a *awsClient) verifyRemotely(ctx context.Context, sig []byte, message io.R
 		return err
 	}
 
+	if isMLDSA(alg) {
+		return a.verifyMLDSARemotely(ctx, cmk, sig, message)
+	}
+
 	// if we verify remotely, we need to compute the digest first
 	digest, _, err := cryptoutil.ComputeDigest(message, algorithmHash(alg), awsSupportedHashFuncs)
 	if err != nil {
 		return err
 	}
 	messageType := types.MessageTypeDigest
-	if _, err := a.client.Verify(ctx, &akms.VerifyInput{
+	out, err := a.client.Verify(ctx, &akms.VerifyInput{
 		KeyId:            &a.keyID,
 		Message:          digest,
 		MessageType:      messageType,
 		Signature:        sig,
 		SigningAlgorithm: alg,
-	}); err != nil {
-		return fmt.Errorf("unable to verify signature: %w", err)
-	}
-
-	return nil
+	})
+	return remoteVerifyResult(out, err)
 }
 
 func (a *awsClient) sign(ctx context.Context, digest []byte, _ crypto.Hash) ([]byte, error) {
@@ -514,6 +521,19 @@ func (a *awsClient) fetchKeyMetadata(ctx context.Context) (*types.KeyMetadata, e
 	return out.KeyMetadata, nil
 }
 
+// remoteVerifyResult admits a KMS Verify only on an affirmative answer: a
+// response without an error whose SignatureValid is false (an endpoint other
+// than AWS can send one) is a refusal, never a pass.
+func remoteVerifyResult(out *akms.VerifyOutput, err error) error {
+	if err != nil {
+		return fmt.Errorf("unable to verify signature: %w", err)
+	}
+	if out == nil || !out.SignatureValid {
+		return errors.New("unable to verify signature: kms did not report the signature valid")
+	}
+	return nil
+}
+
 type cmk struct {
 	KeyMetadata *types.KeyMetadata
 	PublicKey   crypto.PublicKey
@@ -534,6 +554,7 @@ var awsAlgorithmPreference = []types.SigningAlgorithmSpec{
 	types.SigningAlgorithmSpecRsassaPssSha256,
 	types.SigningAlgorithmSpecRsassaPssSha384,
 	types.SigningAlgorithmSpecRsassaPssSha512,
+	types.SigningAlgorithmSpecMlDsaShake256,
 }
 
 // signingAlgorithm picks the one algorithm sign, verify and Verifier use for
@@ -559,6 +580,7 @@ func algorithmHash(alg types.SigningAlgorithmSpec) crypto.Hash {
 	case types.SigningAlgorithmSpecRsassaPssSha512, types.SigningAlgorithmSpecRsassaPkcs1V15Sha512, types.SigningAlgorithmSpecEcdsaSha512:
 		return crypto.SHA512
 	default:
+		// ML_DSA_SHAKE_256 signs the message itself (mldsa.go).
 		return 0
 	}
 }

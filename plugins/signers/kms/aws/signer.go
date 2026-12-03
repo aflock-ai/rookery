@@ -33,6 +33,11 @@ var awsSupportedAlgorithms = []types.CustomerMasterKeySpec{
 	types.CustomerMasterKeySpecEccNistP256,
 	types.CustomerMasterKeySpecEccNistP384,
 	types.CustomerMasterKeySpecEccNistP521,
+	// The deprecated CustomerMasterKeySpec enum has no ML-DSA constants;
+	// the KeySpec values are the same strings.
+	types.CustomerMasterKeySpec(types.KeySpecMlDsa44),
+	types.CustomerMasterKeySpec(types.KeySpecMlDsa65),
+	types.CustomerMasterKeySpec(types.KeySpecMlDsa87),
 }
 
 var awsSupportedHashFuncs = []crypto.Hash{
@@ -80,21 +85,27 @@ func (a *SignerVerifier) KeyID() (string, error) {
 	return a.reference, nil
 }
 
-// Sign signs the provided message using AWS KMS. If the message is provided,
-// this method will compute the digest according to the hash function specified
-// when the Signer was created.
+// Sign signs the provided message using AWS KMS. For an RSA or ECDSA key it
+// computes the digest under the key's signing algorithm's hash and has KMS
+// sign the digest; an ML-DSA key signs the whole message (mldsa.go).
 func (a *SignerVerifier) Sign(message io.Reader) ([]byte, error) {
 	var err error
 	ctx := context.TODO()
 	var digest []byte
 
-	var signerOpts crypto.SignerOpts
-	signerOpts, err = a.client.getHashFunc(ctx)
+	alg, err := a.client.getSigningAlgorithm(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("getting fetching default hash function: %w", err)
+		return nil, fmt.Errorf("getting the key's signing algorithm: %w", err)
+	}
+	if isMLDSA(alg) {
+		msg, err := io.ReadAll(message)
+		if err != nil {
+			return nil, err
+		}
+		return a.client.signMLDSA(ctx, msg)
 	}
 
-	hf := signerOpts.HashFunc()
+	hf := algorithmHash(alg)
 
 	digest, _, err = cryptoutil.ComputeDigest(message, hf, awsSupportedHashFuncs)
 	if err != nil {
