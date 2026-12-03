@@ -20,9 +20,11 @@ package commandrun
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,7 +35,8 @@ import (
 // A test FUSE mount outlives a run killed mid-test unless something outside
 // the run unmounts it. That is the reaper: a copy of this test binary in a
 // session of its own, started at the first mount, which reads the mount
-// directories this process will use from a pipe. The pipe ends when this
+// directories this process will use from a pipe, each ended by a NUL (a
+// directory name can hold a newline, a NUL never). The pipe ends when this
 // process does, however it ends (cleanup, panic, timeout, SIGKILL), and the
 // reaper then unmounts each of those directories still holding a
 // fuse.cilocktest mount. It touches no other mount, another run's included.
@@ -53,12 +56,7 @@ func runFuseReaperIfAsked() {
 	if os.Getenv(fuseReaperEnv) != "1" {
 		return
 	}
-	var dirs []string
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		dirs = append(dirs, sc.Text())
-	}
-	for _, d := range dirs {
+	for _, d := range reaperDirs(os.Stdin) {
 		if fuseMountedAt(d) {
 			fuseUnmount(d)
 		}
@@ -98,8 +96,25 @@ func reapOnExit(dir string) error {
 	if fuseReaper.err != nil {
 		return fuseReaper.err
 	}
-	_, err := fmt.Fprintln(fuseReaper.w, dir)
+	_, err := fuseReaper.w.WriteString(dir + "\x00")
 	return err
+}
+
+// reaperDirs reads the NUL-ended directories reapOnExit wrote. A last one
+// cut short (the writer died mid-write) is dropped: no mount was made there.
+func reaperDirs(r io.Reader) []string {
+	b, _ := io.ReadAll(r)
+	dirs := strings.Split(string(b), "\x00")
+	return dirs[:len(dirs)-1]
+}
+
+// A directory name can hold a newline (a TMPDIR that does): the reaper reads
+// it whole.
+func TestReaperDirsKeepANewlineInAName(t *testing.T) {
+	got := reaperDirs(strings.NewReader("/tmp/a\nb\x00/tmp/c\x00/tmp/cut"))
+	if want := []string{"/tmp/a\nb", "/tmp/c"}; !slices.Equal(got, want) {
+		t.Fatalf("reaperDirs = %q, want %q", got, want)
+	}
 }
 
 // fuseMountedAt reports whether this namespace has a test FUSE mount

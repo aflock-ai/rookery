@@ -28,6 +28,7 @@ import (
 // egress_guard_main_other_test.go installs it.
 func TestMain(m *testing.M) {
 	runFuseReaperIfAsked()
+	runSleeperIfAsked()
 	disableTelemetryForTests()
 	if ok, why := hosttracing.Isolated(); !ok {
 		refuseHostGlobalTracing(why)

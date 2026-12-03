@@ -48,8 +48,10 @@ import (
 // default) the kernel's audit_inode reads the landed inode's
 // security.capability, a GETXATTR request to its server (#24676). So the
 // mount is decided before the landing: a descriptor's from the tracee's own
-// fdinfo, a name's by stopping at the mount (RESOLVE_NO_XDEV) and asking the
-// mount table what is mounted there (mountAt).
+// fdinfo, an image's from its mapping's device (imageDevServed, #24684), a
+// name's by stopping at the mount (RESOLVE_NO_XDEV) and asking the mount
+// table what is mounted there (mountAt). The root and cwd links are still
+// landed on before they are decided (#24828).
 // Every use of a userspace-served file is recorded as an unhashed open with
 // reasonUserspaceFS (the opens-unhashed gap), never silently dropped.
 
@@ -72,6 +74,10 @@ type userspaceMounts struct {
 	at map[int]mountPlace
 	// byName lists the mounts by the last component of their mount point.
 	byName map[string][]int
+	// devs is every superblock's device (mountinfo's major:minor), true when
+	// one of its mounts is userspace-served: the filesystem type belongs to
+	// the superblock, so a device answers for every mount of it.
+	devs map[string]bool
 }
 
 // mountPlace is a mountinfo line's parent mount id and mount point
@@ -152,7 +158,7 @@ var mountTables = struct {
 // parseMountinfo reads a /proc/<pid>/mountinfo (proc(5)): "id parent
 // major:minor root point options [optional...] - fstype source super".
 func parseMountinfo(b []byte) userspaceMounts {
-	t := userspaceMounts{ids: map[int]bool{}, at: map[int]mountPlace{}, byName: map[string][]int{}}
+	t := userspaceMounts{ids: map[int]bool{}, at: map[int]mountPlace{}, byName: map[string][]int{}, devs: map[string]bool{}}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -172,6 +178,7 @@ func parseMountinfo(b []byte) userspaceMounts {
 			continue
 		}
 		t.ids[id] = isUserspaceFSType(f[sep+1])
+		t.devs[f[2]] = t.devs[f[2]] || t.ids[id]
 		if parent, err := strconv.Atoi(f[1]); err == nil {
 			point := unescapeMountinfo(f[4])
 			t.at[id] = mountPlace{parent: parent, point: point}
@@ -530,6 +537,14 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 			return -1, true, true
 		}
 		cleared = id
+	} else if owner, isExe := procExeLink(magicLink); isExe {
+		// An image is decided from its mapping's device; undecided, it is
+		// opened and re-checked below as before.
+		if target, err := os.Readlink(magicLink); err == nil {
+			if served, decided := imageDevServed(owner, target); decided && served {
+				return -1, true, true
+			}
+		}
 	}
 	landing(magicLink)
 	fd, err := unix.Open(magicLink, unix.O_PATH|unix.O_CLOEXEC, 0)
@@ -546,6 +561,88 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 		return -1, true, true
 	}
 	return fd, true, false
+}
+
+// procExeLink is the pid of a /proc/<pid>/exe link.
+func procExeLink(magicLink string) (int, bool) {
+	rest, ok := strings.CutPrefix(magicLink, "/proc/")
+	if !ok {
+		return 0, false
+	}
+	p, ok := strings.CutSuffix(rest, "/exe")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(p)
+	return pid, err == nil
+}
+
+// imageDevServed decides pid's image, whose exe link reads target, from the
+// device of its mappings in /proc/<pid>/maps (procfs; the lines whose name
+// is target): the superblock's, exact whatever is mounted over the image's
+// directory since. served when one of those devices is a userspace-served
+// superblock in pid's table or this process's (mount ids and devices are
+// system-wide); decided is false, and the caller opens and re-checks as
+// before, when no mapping names target or a device is in neither table (a
+// memfd's internal mount). Same-named mappings with other devices (one
+// file mapped, then another put at its name) are each decided, so any
+// FUSE one makes the image served.
+func imageDevServed(pid int, target string) (served, decided bool) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid)) //nolint:gosec // G304: a procfs file
+	if err != nil {
+		return false, false
+	}
+	devs := mappedDevs(b, target)
+	if len(devs) == 0 {
+		return false, false
+	}
+	var tables []userspaceMounts
+	for _, owner := range []int{pid, os.Getpid()} {
+		if t, ok := mountsOf(owner, false); ok {
+			tables = append(tables, t)
+		}
+	}
+	decided = true
+	for _, dev := range devs {
+		known := false
+		for _, t := range tables {
+			if user, ok := t.devs[dev]; ok {
+				if user {
+					return true, true
+				}
+				known = true
+				break
+			}
+		}
+		decided = decided && known
+	}
+	return false, decided
+}
+
+// mappedDevs lists the devices (as mountinfo writes them, decimal
+// major:minor) of the mappings in maps named target. maps escapes a newline
+// in a name as \012 and nothing else.
+func mappedDevs(maps []byte, target string) []string {
+	want := strings.ReplaceAll(target, "\n", `\012`)
+	seen := map[string]bool{}
+	var devs []string
+	for _, line := range strings.Split(string(maps), "\n") {
+		f := strings.SplitN(line, " ", 6)
+		if len(f) != 6 || strings.TrimLeft(f[5], " ") != want {
+			continue
+		}
+		major, minor, ok := strings.Cut(f[3], ":")
+		hi, err1 := strconv.ParseUint(major, 16, 32)
+		lo, err2 := strconv.ParseUint(minor, 16, 32)
+		if !ok || err1 != nil || err2 != nil {
+			continue
+		}
+		if dev := fmt.Sprintf("%d:%d", hi, lo); !seen[dev] {
+			seen[dev] = true
+			devs = append(devs, dev)
+		}
+	}
+	return devs
 }
 
 // pinnedLink names a pin for an open, stat or read: the magic link of this

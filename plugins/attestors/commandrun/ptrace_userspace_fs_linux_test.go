@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -136,6 +137,9 @@ type testMount struct {
 	// setup, while set, has the listener answer this process's GETXATTR with
 	// ENODATA, for a test's own landing on the mount (see landOn).
 	setup atomic.Bool
+	// backing, when set, is the file the listener serves other processes as
+	// f (fuseAnswer); without it their requests wait for the abort.
+	backing string
 	// stop ends the listener (closed by release); stopped is closed when it
 	// has returned, so the descriptor is closed after its last read.
 	stop, stopped chan struct{}
@@ -144,6 +148,12 @@ type testMount struct {
 
 // mountFuse mounts a testMount at dir, released at cleanup.
 func mountFuse(t *testing.T, dir string) *testMount {
+	t.Helper()
+	return mountFuseServing(t, dir, "")
+}
+
+// mountFuseServing is mountFuse serving backing to every other process.
+func mountFuseServing(t *testing.T, dir, backing string) *testMount {
 	t.Helper()
 	var wake [2]int
 	if err := unix.Pipe2(wake[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
@@ -154,7 +164,7 @@ func mountFuse(t *testing.T, dir string) *testMount {
 		_, _ = unix.Close(wake[0]), unix.Close(wake[1])
 		t.Fatal(err)
 	}
-	m := &testMount{dir: dir, fd: fd, asked: make(chan string, 16), stop: make(chan struct{}), stopped: make(chan struct{}), wake: wake}
+	m := &testMount{dir: dir, fd: fd, backing: backing, asked: make(chan string, 16), stop: make(chan struct{}), stopped: make(chan struct{}), wake: wake}
 	go m.listen()
 	t.Cleanup(m.release)
 	return m
@@ -167,8 +177,8 @@ var fuseOpNames = map[uint32]string{
 }
 
 // listen reads requests until release: answers INIT, reports each request
-// this process sends, and answers nothing else (another process's request, a
-// desktop's mount watcher say, waits for the abort).
+// this process sends, and answers another process's only when serving
+// backing (else it, a desktop's mount watcher say, waits for the abort).
 func (m *testMount) listen() {
 	defer close(m.stopped)
 	buf := make([]byte, 1<<17)
@@ -203,6 +213,9 @@ func (m *testMount) listen() {
 		case op == fuseInit:
 			fuseReplyInit(m.fd, unique)
 		case requesterTgid(tgids, binary.LittleEndian.Uint32(req[32:])) != os.Getpid():
+			if m.backing != "" && op != fuseDestroy {
+				fuseAnswer(m.fd, op, unique, binary.LittleEndian.Uint64(req[16:]), req[40:], m.backing)
+			}
 		case op == fuseGetxattr && m.setup.Load():
 			fuseReply(m.fd, unique, -int32(unix.ENODATA), nil)
 		default:
@@ -891,5 +904,143 @@ func TestClassifyAnswersForTheTopOfTheStackAtThePoint(t *testing.T) {
 		if served != tc.served || known != tc.known {
 			t.Errorf("classify(%q, %q, %v) = %v, %v; want %v, %v", tc.name, tc.point, tc.pointOK, served, known, tc.served, tc.known)
 		}
+	}
+}
+
+// The image of a process exec'd from a FUSE mount is decided from its
+// mapping's device before /proc/<pid>/exe is opened (#24684): the open
+// lands on the image, and with syscall auditing on the landing asks the
+// server for its security.capability. An image on a kernel filesystem is
+// still pinned.
+func TestTheExeLinkOfAFUSEImageAsksNothing(t *testing.T) {
+	self := testBinary(t)
+	image, err := os.ReadFile(self) //nolint:gosec // G304: this test binary
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := fuseFixture(t)
+	backing := filepath.Join(parent, "backing")
+	if err := os.WriteFile(backing, image, 0o700); err != nil { //nolint:gosec // G306: exec'd below
+		t.Fatal(err)
+	}
+	mnt := filepath.Join(parent, "mnt")
+	if err := os.Mkdir(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := mountFuseServing(t, mnt, backing)
+	onFUSE := startSleeper(t, filepath.Join(mnt, "f"))
+	link := fmt.Sprintf("/proc/%d/exe", onFUSE)
+	landed := watchLandings(t)
+	if !m.within(t, "the guard of "+link, func() bool {
+		pin, ok, served := pinKernelServed(onFUSE, link)
+		if ok && !served {
+			_ = unix.Close(pin)
+		}
+		return served
+	}) {
+		t.Fatalf("%s, an image on a FUSE mount, came out kernel-served", link)
+	}
+	if got := landed(); len(got) != 0 {
+		t.Fatalf("the guard landed on %q before it knew the image was on a FUSE mount", got)
+	}
+	kernel := startSleeper(t, self)
+	pin, ok, served := pinKernelServed(kernel, fmt.Sprintf("/proc/%d/exe", kernel))
+	if !ok || served {
+		t.Fatalf("this test binary: ok %v served %v, want pinned and kernel-served", ok, served)
+	}
+	_ = unix.Close(pin)
+}
+
+// sleeperEnv makes this test binary sleep instead of testing: a sleeper
+// that runs under any name, which a multicall sleep (BusyBox, Ubuntu
+// 26.04's rust coreutils) does not when it is copied to "f".
+const sleeperEnv = "CILOCK_TEST_SLEEPER"
+
+// runSleeperIfAsked is TestMain's: in a sleeper it sleeps a minute and exits.
+func runSleeperIfAsked() {
+	if os.Getenv(sleeperEnv) == "1" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+}
+
+// testBinary is this test binary, the image startSleeper runs.
+func testBinary(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err == nil {
+		self, err = filepath.EvalSymlinks(self)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+// startSleeper runs path (a copy of this test binary) as a sleeper, killed
+// at cleanup, and returns its pid once /proc/<pid>/exe names path. A shell
+// execs it, so the image is read by the child alone: Go forks with vfork,
+// and a parent held in vfork while its own listener must serve the exec
+// would stop the world on it.
+func startSleeper(t *testing.T, path string) int {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("no sh: %v", err)
+	}
+	env := append(os.Environ(), sleeperEnv+"=1")
+	pid, err := syscall.ForkExec(sh, []string{"sh", "-c", `exec "$0"`, path}, &syscall.ProcAttr{Env: env})
+	if err != nil {
+		t.Fatalf("exec %s: %v", path, err)
+	}
+	t.Cleanup(func() {
+		_ = unix.Kill(pid, unix.SIGKILL)
+		_, _ = unix.Wait4(pid, nil, 0, nil)
+	})
+	for deadline := time.Now().Add(fuseDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if got, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil && got == path {
+			return pid
+		}
+	}
+	t.Fatalf("%d never ran %s", pid, path)
+	return 0
+}
+
+// An image is decided by its mappings' devices: this test binary, run from
+// a kernel filesystem, is kernel-served, a name no mapping carries is undecided, and a FUSE root's
+// device is userspace while a bind mount's under it is not (rootless
+// podman's /workspace). Same-named mappings on two devices are each
+// decided.
+func TestImageDevServedDecidesByTheMappingsDevice(t *testing.T) {
+	self := testBinary(t)
+	pid := startSleeper(t, self)
+	if served, decided := imageDevServed(pid, self); !decided || served {
+		t.Fatalf("this test binary: served %v decided %v, want decided kernel-served", served, decided)
+	}
+	if _, decided := imageDevServed(pid, "/no/such/image"); decided {
+		t.Fatal("a name no mapping carries was decided")
+	}
+	tab := parseMountinfo([]byte(strings.Join([]string{
+		"30 1 0:90 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw",
+		"31 30 259:2 /home/u/src /workspace rw - ext4 /dev/nvme0n1p2 rw",
+	}, "\n")))
+	if user, known := tab.devs["259:2"]; !known || user {
+		t.Errorf("the bind mount's device: userspace %v known %v, want kernel-served", user, known)
+	}
+	if user, known := tab.devs["0:90"]; !known || !user {
+		t.Errorf("the FUSE root's device: userspace %v known %v, want userspace", user, known)
+	}
+	maps := []byte(strings.Join([]string{
+		"55d0-55d1 r--p 00000000 103:02 1234                      /work/cc",
+		"55d1-55d2 r-xp 00001000 103:02 1234                      /work/cc",
+		"7f00-7f01 r-xp 00000000 00:5a 99                         /work/cc",
+		"7f10-7f11 r-xp 00000000 103:02 77                        /work/cc2",
+		"7f20-7f21 r-xp 00000000 103:02 78                        /work/a\\012b",
+	}, "\n"))
+	if got := mappedDevs(maps, "/work/cc"); !slices.Equal(got, []string{"259:2", "0:90"}) {
+		t.Errorf("mappedDevs(/work/cc) = %q, want both devices", got)
+	}
+	if got := mappedDevs(maps, "/work/a\nb"); !slices.Equal(got, []string{"259:2"}) {
+		t.Errorf("mappedDevs of a name with a newline = %q", got)
 	}
 }

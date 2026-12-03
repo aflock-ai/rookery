@@ -139,65 +139,73 @@ func fuseServe(fd int, backing string, blockTgid int) error {
 			requesterTgid(tgids, binary.LittleEndian.Uint32(req[32:])) == blockTgid {
 			continue // never answered
 		}
-		switch op {
-		case fuseInit:
-			fuseReplyInit(fd, unique)
-		case fuseLookup:
-			name := string(body[:max(0, len(body)-1)])
-			child := uint64(0)
-			switch {
-			case name == "f" && (node == fuseRootID || node == fuseDirID):
-				child = fuseFileID
-			case name == "d" && node == fuseRootID:
-				child = fuseDirID
-			}
-			if child == 0 {
-				fuseReply(fd, unique, -int32(unix.ENOENT), nil)
-				continue
-			}
-			out := make([]byte, 40+88)
-			binary.LittleEndian.PutUint64(out[0:], child)
-			fuseAttr(out[40:], child, backing)
-			fuseReply(fd, unique, 0, out)
-		case fuseGetattr:
-			out := make([]byte, 16+88)
-			fuseAttr(out[16:], node, backing)
-			fuseReply(fd, unique, 0, out)
-		case fuseOpen:
-			// The backing file is opened for every OPEN: a syscall the
-			// ptrace tracer stops.
-			bfd, err := unix.Open(backing, unix.O_RDONLY|unix.O_CLOEXEC, 0)
-			if err != nil {
-				fuseReply(fd, unique, -int32(unix.EIO), nil)
-				continue
-			}
-			out := make([]byte, 16)
-			binary.LittleEndian.PutUint64(out[0:], uint64(bfd)) //nolint:gosec // G115: an fd
-			fuseReply(fd, unique, 0, out)
-		case fuseRead:
-			fh := int(binary.LittleEndian.Uint64(body[0:]))    //nolint:gosec // G115: our fd
-			off := int64(binary.LittleEndian.Uint64(body[8:])) //nolint:gosec // G115: an offset
-			size := binary.LittleEndian.Uint32(body[16:])
-			data := make([]byte, size)
-			m, err := unix.Pread(fh, data, off)
-			if err != nil {
-				fuseReply(fd, unique, -int32(unix.EIO), nil)
-				continue
-			}
-			fuseReply(fd, unique, 0, data[:m])
-		case fuseRelease:
-			_ = unix.Close(int(binary.LittleEndian.Uint64(body[0:]))) //nolint:gosec // G115: our fd
-			fuseReply(fd, unique, 0, nil)
-		case fuseFlush:
-			fuseReply(fd, unique, 0, nil)
-		case fuseForget:
-			// no reply
-		case fuseDestroy:
+		if op == fuseDestroy {
 			fuseReply(fd, unique, 0, nil)
 			return nil
-		default:
-			fuseReply(fd, unique, -int32(unix.ENOSYS), nil)
 		}
+		fuseAnswer(fd, op, unique, node, body, backing)
+	}
+}
+
+// fuseAnswer answers one request as fuseServe does: f and d/f are the
+// backing file, read through an open of it per OPEN. DESTROY is the
+// caller's.
+func fuseAnswer(fd int, op uint32, unique, node uint64, body []byte, backing string) {
+	switch op {
+	case fuseInit:
+		fuseReplyInit(fd, unique)
+	case fuseLookup:
+		name := string(body[:max(0, len(body)-1)])
+		child := uint64(0)
+		switch {
+		case name == "f" && (node == fuseRootID || node == fuseDirID):
+			child = fuseFileID
+		case name == "d" && node == fuseRootID:
+			child = fuseDirID
+		}
+		if child == 0 {
+			fuseReply(fd, unique, -int32(unix.ENOENT), nil)
+			return
+		}
+		out := make([]byte, 40+88)
+		binary.LittleEndian.PutUint64(out[0:], child)
+		fuseAttr(out[40:], child, backing)
+		fuseReply(fd, unique, 0, out)
+	case fuseGetattr:
+		out := make([]byte, 16+88)
+		fuseAttr(out[16:], node, backing)
+		fuseReply(fd, unique, 0, out)
+	case fuseOpen:
+		// The backing file is opened for every OPEN: a syscall the
+		// ptrace tracer stops.
+		bfd, err := unix.Open(backing, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			fuseReply(fd, unique, -int32(unix.EIO), nil)
+			return
+		}
+		out := make([]byte, 16)
+		binary.LittleEndian.PutUint64(out[0:], uint64(bfd)) //nolint:gosec // G115: an fd
+		fuseReply(fd, unique, 0, out)
+	case fuseRead:
+		fh := int(binary.LittleEndian.Uint64(body[0:]))    //nolint:gosec // G115: our fd
+		off := int64(binary.LittleEndian.Uint64(body[8:])) //nolint:gosec // G115: an offset
+		size := binary.LittleEndian.Uint32(body[16:])
+		data := make([]byte, size)
+		m, err := unix.Pread(fh, data, off)
+		if err != nil {
+			fuseReply(fd, unique, -int32(unix.EIO), nil)
+			return
+		}
+		fuseReply(fd, unique, 0, data[:m])
+	case fuseRelease:
+		_ = unix.Close(int(binary.LittleEndian.Uint64(body[0:]))) //nolint:gosec // G115: our fd
+		fuseReply(fd, unique, 0, nil)
+	case fuseFlush:
+		fuseReply(fd, unique, 0, nil)
+	case fuseForget:
+		// no reply
+	default:
+		fuseReply(fd, unique, -int32(unix.ENOSYS), nil)
 	}
 }
 
@@ -222,16 +230,18 @@ func requesterTgid(memo map[uint32]int, tid uint32) int {
 }
 
 // fuseAttr fills a fuse_attr for node: a directory (the root, d), or the
-// file with the backing file's size.
+// file with the backing file's size and permission bits (an executable
+// backing file can be exec'd from the mount).
 func fuseAttr(b []byte, node uint64, backing string) {
 	binary.LittleEndian.PutUint64(b[0:], node)
 	mode, nlink, size := uint32(syscall.S_IFDIR|0o755), uint32(2), uint64(0)
 	if node == fuseFileID {
+		mode, nlink = syscall.S_IFREG|0o644, 1
 		var st unix.Stat_t
 		if unix.Stat(backing, &st) == nil {
 			size = uint64(st.Size) //nolint:gosec // G115: a size
+			mode = syscall.S_IFREG | st.Mode&0o777
 		}
-		mode, nlink = syscall.S_IFREG|0o644, 1
 	}
 	binary.LittleEndian.PutUint64(b[8:], size)
 	binary.LittleEndian.PutUint32(b[60:], mode)
