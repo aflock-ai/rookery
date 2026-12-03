@@ -82,6 +82,9 @@ var forkOwned = map[string]bool{
 	"pkg/tlog/entry.go":    true, "pkg/tlog/rekorv1.go": true,
 	"pkg/tlog/parity_test.go": true, "pkg/tlog/upstream_pin_test.go": true,
 	"pkg/tlog/internal/upstream/doc.go": true, "pkg/tlog/internal/upstream/entry.go": true,
+	// ML-DSA (#24619).
+	"pkg/mldsasig/mldsasig.go": true, "pkg/mldsasig/mldsa.go": true,
+	"pkg/mldsasig/mldsa_go126.go": true, "pkg/mldsasig/mldsa_test.go": true,
 }
 
 // TestVendoredFilesAreUpstream: every file outside forkOwned is listed in

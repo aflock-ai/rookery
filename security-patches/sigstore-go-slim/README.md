@@ -42,9 +42,30 @@ SCT, TSA and the TUF trusted-root fetch behave as upstream.
 
 Error messages differ from upstream. Accept and reject decisions do not.
 
+## Patch: ML-DSA (#24619)
+
+sigstore/sigstore v1.10.8 cannot load an ML-DSA (FIPS 204) verifier, so
+sigstore-go refused every ML-DSA trusted root and bundle. This patch adds
+that, and changes no decision for any other key type.
+
+- `pkg/mldsasig` (new): a `signature.Verifier` for pure ML-DSA with the empty
+  context (FIPS 204 §5.3). It refuses a digest-only check, a signature of the
+  wrong length, a non-empty context and HashML-DSA. `LoadDefaultVerifier`
+  (and `LoadCertificateVerifier`, which names an ML-DSA certificate in a
+  binary without ML-DSA as `ErrUnavailable`) hands an ML-DSA key to it
+  and every other key to sigstore/sigstore unchanged. `ParsePublicKey` reads a trusted root's
+  ML-DSA key and refuses it unless its parameter set is the one the key
+  details (`ML_DSA_44/65/87`) declare. Built with `go1.27`; the
+  `mldsa_go126.go` stub and a `GOFIPS140=v1.0.0` build refuse with
+  `ErrUnavailable`.
+
+Nothing in sigstore-go calls the package yet; the trusted root and the
+bundle verifier are wired to it in a follow-up change.
+
 ## How it is held to upstream
 
-- Every vendored file other than the ones listed under "What changed" is
+- Every vendored file other than the ones listed under "What changed" and
+  "Patch: ML-DSA" is
   upstream's byte for byte: `UPSTREAM.json` records each one's sha256 and
   `upstream_pin_test.go` (`TestVendoredFilesAreUpstream`) fails on any edit,
   addition or removal. Review only the fork-owned files.
