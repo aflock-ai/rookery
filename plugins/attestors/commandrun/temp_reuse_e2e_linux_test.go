@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,29 +172,52 @@ func (e errSkipRewrite) Error() string { return e.why }
 // traceBesideTest runs trace on its own goroutine, for a test that acts while
 // the build is paused on a FIFO, and delivers its result. A trace that ends
 // without one (runUnderEBPFRun fails the test with t.Fatal, which ends the
-// goroutine it is called on) delivers nil instead of nothing, and opens both
-// ends of each of fifos first: the test may be in, or not yet at, an open of
-// one that only the build would have completed. Those descriptors stay open
-// for the rest of the process, so an open the test makes later completes too.
-func traceBesideTest(trace func() *CommandRun, fifos ...string) <-chan *CommandRun {
+// goroutine it is called on) delivers nil instead of nothing.
+//
+// However the trace ends, with a result or without, it opens both ends of
+// each of fifos before it delivers: the build may never have opened them, and
+// the test may be in, or not yet at, an open that only the build would have
+// completed. The descriptors stay open until the test ends, so an open the
+// test makes later completes too, and are closed in its cleanup. A trace that
+// ends after the test has opens nothing.
+func traceBesideTest(t testing.TB, trace func() *CommandRun, fifos ...string) <-chan *CommandRun {
+	t.Helper()
+	var (
+		mu        sync.Mutex
+		testEnded bool
+		held      []int
+	)
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		testEnded = true
+		for _, fd := range held {
+			_ = unix.Close(fd)
+		}
+	})
 	done := make(chan *CommandRun, 1)
 	go func() {
 		defer close(done)
+		var rc *CommandRun
 		returned := false
 		defer func() {
-			if returned {
-				return
-			}
-			for _, f := range fifos {
-				// O_RDWR on a FIFO never waits for a partner (fifo(7)).
-				if fd, err := unix.Open(f, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
-					_, _ = unix.Write(fd, []byte("\n"))
+			mu.Lock()
+			if !testEnded {
+				for _, f := range fifos {
+					// O_RDWR on a FIFO never waits for a partner (fifo(7)).
+					if fd, err := unix.Open(f, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
+						_, _ = unix.Write(fd, []byte("\n"))
+						held = append(held, fd)
+					}
 				}
 			}
+			mu.Unlock()
+			if returned {
+				done <- rc
+			}
 		}()
-		rc := trace()
+		rc = trace()
 		returned = true
-		done <- rc
 	}()
 	return done
 }
@@ -206,21 +230,94 @@ func traceBesideTest(trace func() *CommandRun, fifos ...string) <-chan *CommandR
 // took every other result with it (#24765).
 func TestTraceBesideTestReleasesTheTestWhenTheTraceGivesNoResult(t *testing.T) {
 	t.Parallel()
+	ready, resume := handshakeFIFOs(t)
+	done := traceBesideTest(t, func() *CommandRun {
+		runtime.Goexit() // what t.Fatal does to the goroutine it is called on
+		return &CommandRun{}
+	}, ready, resume)
+	if rc := handshakeWithNoBuild(t, ready, resume, done); rc != nil {
+		t.Fatalf("a trace that gave no result delivered %+v", rc)
+	}
+}
+
+// A trace can also return a result before the build ever opens a FIFO (the
+// command never started, or died before its first line). The test is then in
+// the same open with nobody at the other end, and must come back with that
+// result.
+func TestTraceBesideTestReleasesTheTestWhenTheTraceReturnsBeforeTheBuildOpensAFIFO(t *testing.T) {
+	t.Parallel()
+	ready, resume := handshakeFIFOs(t)
+	want := &CommandRun{}
+	done := traceBesideTest(t, func() *CommandRun { return want }, ready, resume)
+	if rc := handshakeWithNoBuild(t, ready, resume, done); rc != want {
+		t.Fatalf("got %p, want the trace's own result %p", rc, want)
+	}
+}
+
+// What released the test is closed when the test ends, whether the trace
+// ended before the test did or after it.
+func TestTraceBesideTestLeavesNoFIFOOpenAfterTheTest(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name          string
+		traceOutlives bool
+	}{
+		{"the trace ends first", false},
+		{"the trace outlives the test", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ready, resume := handshakeFIFOs(t)
+			hold := make(chan struct{})
+			var done <-chan *CommandRun
+			t.Run("traced", func(t *testing.T) {
+				done = traceBesideTest(t, func() *CommandRun {
+					<-hold
+					runtime.Goexit() // the ending the first fix left open for good
+					return nil
+				}, ready, resume)
+				if !c.traceOutlives {
+					close(hold)
+					<-done
+				}
+			})
+			if c.traceOutlives {
+				close(hold)
+				<-done // closed once the trace's goroutine has released, or not
+			}
+			for _, f := range []string{ready, resume} {
+				// A FIFO with no reader refuses a non-blocking writer (fifo(7)).
+				fd, err := unix.Open(f, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+				if err == nil {
+					_ = unix.Close(fd)
+				}
+				if !errors.Is(err, unix.ENXIO) {
+					t.Errorf("%s: a writer's open gave %v, want ENXIO: the test left it open", filepath.Base(f), err)
+				}
+			}
+		})
+	}
+}
+
+// handshakeFIFOs makes the two FIFOs the outsider test pauses its build on.
+func handshakeFIFOs(t *testing.T) (ready, resume string) {
+	t.Helper()
 	dir := t.TempDir()
-	ready, resume := filepath.Join(dir, "ready"), filepath.Join(dir, "resume")
+	ready, resume = filepath.Join(dir, "ready"), filepath.Join(dir, "resume")
 	for _, f := range []string{ready, resume} {
 		if err := unix.Mkfifo(f, 0o666); err != nil {
 			t.Fatal(err)
 		}
 	}
-	done := traceBesideTest(func() *CommandRun {
-		runtime.Goexit() // what t.Fatal does to the goroutine it is called on
-		return &CommandRun{}
-	}, ready, resume)
+	return ready, resume
+}
 
+// handshakeWithNoBuild does what the outsider test does around its rewrite,
+// with no build at the other end of either FIFO, and returns what done gave.
+// It fails the test if that is still waiting after 30 seconds.
+func handshakeWithNoBuild(t *testing.T, ready, resume string, done <-chan *CommandRun) *CommandRun {
+	t.Helper()
 	got := make(chan *CommandRun, 1)
 	go func() {
-		// The handshake of the test below, with no build at the other end.
 		if r, err := os.Open(ready); err == nil { //nolint:gosec // the test's own FIFO
 			_, _ = r.Read(make([]byte, 1))
 			_ = r.Close()
@@ -230,20 +327,10 @@ func TestTraceBesideTestReleasesTheTestWhenTheTraceGivesNoResult(t *testing.T) {
 	}()
 	select {
 	case rc := <-got:
-		if rc != nil {
-			t.Fatalf("a trace that gave no result delivered %+v", rc)
-		}
+		return rc
 	case <-time.After(30 * time.Second):
-		t.Fatal("the test is still waiting for a trace that ended without a result")
-	}
-}
-
-// A trace that returns delivers its result.
-func TestTraceBesideTestDeliversTheTracesResult(t *testing.T) {
-	t.Parallel()
-	want := &CommandRun{}
-	if got := <-traceBesideTest(func() *CommandRun { return want }); got != want {
-		t.Fatalf("got %p, want the trace's own result %p", got, want)
+		t.Fatal("the test is still waiting on a FIFO or a result after the trace ended")
+		return nil
 	}
 }
 
@@ -311,7 +398,7 @@ echo > %[2]s
 read _ < %[3]s
 cat %[1]s > /dev/null
 `, tmp, ready, resume)
-			done := traceBesideTest(func() *CommandRun {
+			done := traceBesideTest(t, func() *CommandRun {
 				return runUnderEBPFRun(t, []string{"/bin/sh", "-c", script})
 			}, ready, resume)
 
