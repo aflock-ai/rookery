@@ -77,7 +77,7 @@ func TestCLISurfaceShape(t *testing.T) {
 	require.Contains(t, byPath, "", "the root carries the persistent flags")
 	require.Contains(t, byPath, "daemon _serve", "the walk covers hidden commands")
 	require.True(t, byPath["daemon"].Hidden)
-	require.True(t, byPath["agent enroll"].Deprecated)
+	require.NotContains(t, byPath, "agent enroll", "the deprecated alias was removed; no deprecated command remains to probe")
 	require.True(t, byPath["verify-bundle"].Reports)
 	flag := func(cmd, name string) surfaceFlag {
 		for _, f := range byPath[cmd].Flags {

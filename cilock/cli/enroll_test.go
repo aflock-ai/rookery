@@ -160,18 +160,20 @@ func stubActivation(t *testing.T, err error) *int {
 	return &calls
 }
 
-func TestEnrollAgentIsTheCanonicalSpellingAndAgentEnrollIsHidden(t *testing.T) {
+// One spelling: the deprecated, hidden `cilock agent enroll` alias is gone,
+// so `cilock agent` has no enroll child to find.
+func TestEnrollAgentIsTheOnlySpelling(t *testing.T) {
 	root := New()
 	enroll, _, err := root.Find([]string{"enroll", "agent"})
 	require.NoError(t, err)
 	assert.Equal(t, "agent", enroll.Name())
 	assert.False(t, enroll.Hidden)
 
-	legacy, _, err := root.Find([]string{"agent", "enroll"})
-	require.NoError(t, err, "the old spelling keeps working for documents that already name it")
-	assert.True(t, legacy.Hidden, "but it no longer advertises itself")
-	assert.NotEmpty(t, legacy.Deprecated, "and says which spelling replaced it")
-	assert.Contains(t, legacy.Deprecated, "cilock enroll agent")
+	agent, _, err := root.Find([]string{"agent"})
+	require.NoError(t, err)
+	for _, c := range agent.Commands() {
+		assert.NotEqual(t, cmdEnroll, c.Name(), "cilock agent enroll was removed; cilock enroll agent is the command")
+	}
 }
 
 func TestEnrollAgentPassesTheTTLAndActivatesBeforeReportingSuccess(t *testing.T) {

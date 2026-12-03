@@ -269,7 +269,7 @@ cilock enroll agent
 cilock enroll agent --name claude-on-dev-laptop --repo acme/widget --ttl 4h
 ```
 
-`cilock agent enroll` is a hidden alias of the same command.
+`cilock agent enroll`, the old hidden alias, was removed; use `cilock enroll agent`.
 
 ### `cilock agent login`
 

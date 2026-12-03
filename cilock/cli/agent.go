@@ -40,7 +40,6 @@ func AgentCmd() *cobra.Command {
 		Long:              "Store and inspect the enrolled agent credential this machine signs with.\n\nAn agent principal is separate from `cilock login`: it has its own SPIFFE identity,\nits own credential file, and it takes precedence over the human session when both\nare present for a platform.",
 		DisableAutoGenTag: true,
 	}
-	cmd.AddCommand(AgentEnrollCmd())
 	cmd.AddCommand(AgentLoginCmd())
 	cmd.AddCommand(AgentStatusCmd())
 	cmd.AddCommand(AgentLogoutCmd())
@@ -377,20 +376,6 @@ const enrolledSignerLine = "`cilock run` against this platform now signs as this
 func deviceEnrollPrompt(userCode, uri, complete string) string {
 	return fmt.Sprintf("To enroll this agent, open %s on any device and enter the code:\n\n    %s\n\nOr open %s\n"+
 		"A person signs in, reviews what is being enrolled, and confirms with a passkey.\n", uri, userCode, complete)
-}
-
-// AgentEnrollCmd is the pre-rename spelling, `cilock agent enroll`. Kept so a
-// setup document or a shell history that names it still works, hidden so
-// nothing new learns it.
-func AgentEnrollCmd() *cobra.Command {
-	cmd := EnrollAgentCmd()
-	cmd.Use = cmdEnroll
-	cmd.Hidden = true
-	cmd.Deprecated = "use `cilock enroll agent`"
-	// The examples belong to the canonical spelling; an alias that showed
-	// them would teach the very name it exists to retire.
-	cmd.Example = ""
-	return cmd
 }
 
 // AgentLoginCmd accepts a refresh credential minted by the platform's

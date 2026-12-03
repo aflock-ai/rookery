@@ -15,7 +15,7 @@ import (
 
 // cliSurfaceProvedDigest is the FNV-1a 64 of the cli_surface.json that the Lean
 // theorem surface_conforms (formal/cilock-cli/CilockCli/Conform.lean) was proved over.
-const cliSurfaceProvedDigest = "1fccf12f2bd7a5e6"
+const cliSurfaceProvedDigest = "9204ed69de898117"
 
 // cliSurfaceExceptions is every violation surface_conforms allows to stand, with its
 // reason. The proof shows these are exactly the live violations.
@@ -57,7 +57,6 @@ var cliSurfaceExceptions = []struct{ Rule, Subject, Reason string }{
 	{"CLI-12/hidden-flag", "cilock --help-advanced", "a help switch on the root, not a command input (cli/help.go)"},
 	{"CLI-12/hidden-flag", "pushgate status --poll-interval", "test-only polling knob (cli/pushgate.go)"},
 	{"CLI-12/hidden-flag", "run --pushgate-demo", "try sandbox only, hidden on purpose; prints what it set (pushgatedemo.go)"},
-	{"CLI-12/hidden-cmd", "agent enroll", "deprecated alias of `enroll agent`, hidden so help shows one spelling"},
 	{"CLI-12/hidden-cmd", "daemon", "experimental, shown only with CILOCK_EXPERIMENTAL_DAEMON=1 (cli/daemon.go)"},
 	{"CLI-12/hidden-cmd", "daemon _serve", "the init system's entry point, not a user command (cli/daemon.go)"},
 }
@@ -77,7 +76,7 @@ func TestCLISurfaceIsTheProvedOne(t *testing.T) {
 
 // TestCLISurfaceExceptionsHaveReasons names each allowed violation as a subtest.
 func TestCLISurfaceExceptionsHaveReasons(t *testing.T) {
-	require.Len(t, cliSurfaceExceptions, 40)
+	require.Len(t, cliSurfaceExceptions, 39)
 	for _, e := range cliSurfaceExceptions {
 		t.Run(e.Rule+" "+e.Subject, func(t *testing.T) { require.NotEmpty(t, e.Reason) })
 	}

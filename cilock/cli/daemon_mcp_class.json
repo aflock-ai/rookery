@@ -19,10 +19,6 @@
     "class": "deferred",
     "reason": "signs a federation proof with the agent device key and spends a platform nonce (cli/agent_federation_proof.go)"
   },
-  "agent enroll": {
-    "class": "deferred",
-    "reason": "hidden alias of enroll agent"
-  },
   "agent list": {
     "class": "deferred",
     "reason": "reads the agent store, a credential store (cli/agent.go:520)"
