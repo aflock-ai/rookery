@@ -152,6 +152,9 @@ func NewPublicKey(alg *Algorithm, raw []byte) (*PublicKey, error) {
 	return &PublicKey{alg: alg, mldsa: m, ec: ec}, nil
 }
 
+// Algorithm is the key's variant.
+func (k *PublicKey) Algorithm() *Algorithm { return k.alg }
+
 // Bytes is the raw composite encoding (RFC 10073 Section 4.1).
 func (k *PublicKey) Bytes() []byte {
 	pt, err := k.ec.Bytes()
@@ -159,6 +162,26 @@ func (k *PublicKey) Bytes() []byte {
 		panic(err)
 	}
 	return append(bytes.Clone(k.mldsa), pt...)
+}
+
+// MLDSABytes is the ML-DSA component's FIPS 204 encoding.
+func (k *PublicKey) MLDSABytes() []byte { return bytes.Clone(k.mldsa) }
+
+// ECDSA returns a copy of the ECDSA component.
+func (k *PublicKey) ECDSA() *ecdsa.PublicKey {
+	pt, err := k.ec.Bytes()
+	if err == nil {
+		if c, err := ecdsa.ParseUncompressedPublicKey(k.alg.curve, pt); err == nil {
+			return c
+		}
+	}
+	panic("compositesig: ECDSA component does not re-encode") // unreachable: k.ec is on k.alg's curve
+}
+
+// Equal reports whether x is the same composite key of the same variant.
+func (k *PublicKey) Equal(x crypto.PublicKey) bool {
+	o, ok := x.(*PublicKey)
+	return ok && o != nil && k.alg == o.alg && bytes.Equal(k.mldsa, o.mldsa) && k.ec.Equal(o.ec)
 }
 
 // Verify checks a composite signature over msg with application context ctx
@@ -171,7 +194,7 @@ func Verify(pub *PublicKey, msg, sig []byte, ctx string) error {
 	a := pub.alg
 	mPrime, err := a.messageRepresentative(msg, ctx)
 	if err != nil {
-		return err
+		return errors.Join(ErrInvalidSignature, err)
 	}
 	if len(sig) <= a.mldsaSigSize {
 		return ErrInvalidSignature

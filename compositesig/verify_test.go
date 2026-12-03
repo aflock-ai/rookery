@@ -34,15 +34,21 @@ type vectors struct {
 	Tests []vector `json:"tests"`
 }
 
-// loadVectors skips only under GOFIPS140=v1.0.0, which has no ML-DSA.
-func loadVectors(t *testing.T) vectors {
+// requireMLDSA skips only under GOFIPS140=v1.0.0, the module without ML-DSA
+// (TestFailsClosedWithoutMLDSA covers it); anywhere else no ML-DSA is a failure.
+func requireMLDSA(t *testing.T) {
 	t.Helper()
 	if !mldsaAvailable() {
 		if os.Getenv("GOFIPS140") != "v1.0.0" {
-			t.Fatal("only the FIPS 140-3 v1.0.0 module lacks ML-DSA")
+			t.Fatal("this Go 1.27 build must have ML-DSA")
 		}
 		t.Skip("ML-DSA is unavailable in this binary")
 	}
+}
+
+func loadVectors(t *testing.T) vectors {
+	t.Helper()
+	requireMLDSA(t)
 	raw, err := os.ReadFile("testdata/rfc10073-ecdsa-vectors.json")
 	if err != nil {
 		t.Fatal(err)

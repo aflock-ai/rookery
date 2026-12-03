@@ -12,6 +12,10 @@ package compositesig
 
 func mldsaAvailable() bool { return false }
 
+func mldsaFromSeed(*Algorithm, []byte) (mldsaSigner, []byte, error) {
+	return nil, nil, ErrMLDSAUnavailable
+}
+
 func mldsaCheckPublicKey(*Algorithm, []byte) error { return ErrMLDSAUnavailable }
 
 func mldsaVerify(*Algorithm, []byte, []byte, []byte) error { return ErrMLDSAUnavailable }

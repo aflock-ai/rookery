@@ -27,6 +27,12 @@ func TestFailsClosedWithoutMLDSA(t *testing.T) {
 		t.Skip("ML-DSA is available in this binary")
 	}
 	ec, _ := ecdsa.GenerateKey(elliptic.P256(), nil)
+	if _, err := GenerateKey(MLDSA65ECDSAP256SHA512); !errors.Is(err, ErrMLDSAUnavailable) {
+		t.Errorf("GenerateKey: %v", err)
+	}
+	if _, err := NewPrivateKey(MLDSA65ECDSAP256SHA512, make([]byte, 32), ec); !errors.Is(err, ErrMLDSAUnavailable) {
+		t.Errorf("NewPrivateKey: %v", err)
+	}
 	pt, _ := ec.PublicKey.Bytes()
 	raw := append(make([]byte, MLDSA65ECDSAP256SHA512.mldsaPubSize), pt...)
 	if _, err := NewPublicKey(MLDSA65ECDSAP256SHA512, raw); !errors.Is(err, ErrMLDSAUnavailable) {
@@ -41,8 +47,8 @@ func TestFailsClosedWithoutMLDSA(t *testing.T) {
 // TestFIPS140v1_0_0 requires TestFailsClosedWithoutMLDSA to run and pass
 // under the FIPS 140-3 Go Cryptographic Module v1.0.0, which has no ML-DSA.
 func TestFIPS140v1_0_0(t *testing.T) {
-	if os.Getenv("GOFIPS140") != "" || testing.Short() {
-		t.Skip("already under a GOFIPS140 setting, or -short")
+	if os.Getenv("GOFIPS140") == "v1.0.0" || testing.Short() {
+		t.Skip("already under GOFIPS140=v1.0.0, or -short")
 	}
 	// The ring builds with -trimpath, where runtime.GOROOT is empty: use the
 	// go on PATH, the one running this test.

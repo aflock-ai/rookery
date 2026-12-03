@@ -29,6 +29,25 @@ func (a *Algorithm) mldsaParams() mldsa.Parameters {
 	return mldsa.MLDSA65()
 }
 
+type mldsaKey struct{ k *mldsa.PrivateKey }
+
+// sign is pure ML-DSA (FIPS 204 Algorithm 2) with the composite Label as the
+// ML-DSA context, as RFC 10073 Section 3.2 step 4 requires.
+func (m mldsaKey) sign(msg []byte, ctx string) ([]byte, error) {
+	return m.k.Sign(nil, msg, &mldsa.Options{Context: ctx})
+}
+
+func mldsaFromSeed(a *Algorithm, seed []byte) (mldsaSigner, []byte, error) {
+	if !mldsaAvailable() {
+		return nil, nil, ErrMLDSAUnavailable
+	}
+	k, err := mldsa.NewPrivateKey(a.mldsaParams(), seed)
+	if err != nil {
+		return nil, nil, fmt.Errorf("compositesig: ML-DSA component: %w", err)
+	}
+	return mldsaKey{k}, k.PublicKey().Bytes(), nil
+}
+
 func mldsaCheckPublicKey(a *Algorithm, pub []byte) error {
 	if !mldsaAvailable() {
 		return ErrMLDSAUnavailable
