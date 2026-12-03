@@ -270,6 +270,21 @@ func ActivePlatformURL() string {
 	return ""
 }
 
+// Stored returns the credential cilock's own store holds for a platform URL,
+// expired or not, or nil. It never reads jctl's session. It is what logout
+// revokes before it deletes: this machine's clock does not decide that the
+// platform stopped accepting a token. Not a bearer lookup (use Lookup).
+func Stored(platformURL string) (*Credential, error) {
+	s, err := load()
+	if err != nil {
+		return nil, err
+	}
+	if c, ok := s.Credentials[NormalizeURL(platformURL)]; ok {
+		return &c, nil
+	}
+	return nil, nil
+}
+
 // Delete removes the credential for a platform URL. Returns whether one existed.
 func Delete(platformURL string) (bool, error) {
 	s, err := load()

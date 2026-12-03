@@ -191,9 +191,52 @@ The one bearer verb for scripts and agents. It writes the credential this machin
 tok=$(cilock token) && printf 'Authorization: Bearer %s\n' "$tok" | curl -H @- https://platform.testifysec.com/api/goal?...
 ```
 
+### `cilock goal next`
+
+> New; not yet in a released CI/lock.
+
+The goal loop as commands, one per step, so a goal prompt is one CLI line per step. Every `cilock goal` command sends the bearer `cilock token` writes (the enrolled agent's, else your login), prints the platform's JSON answer to stdout, and on a refusal still prints the answer and exits 70 with the HTTP status and the platform's reason (409 held or expired, 403 person-only or a missing scope, 503 try later). For a person the product defaults to the one `cilock use` bound to the session; an enrolled agent names it with `--product` and sends its own tenant.
+
+`next` reads the next item for an agent: `items[0]`, and no items when the goal is done.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--product <uuid>` | the session's product | Product whose goal to work. |
+| `--tenant <uuid>` | the session's tenant | Needed only when the credential spans several tenants. |
+| `--exclude <id>` | none | Skip this item id; repeat per id. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform to call. |
+
+```bash
+cilock goal next --product 5664d4f5-9003-41e8-90e4-035c51d09b45
+```
+
+### `cilock goal checkout`
+
+Check an item out so other agents skip it, and print the checkout (its `id` is the checkout id). `--subject <workload>` takes one workload of the item; `--note` is shown to other agents and people. A checkout never closes an item: it closes when verified signed evidence lands. Takes the `cilock goal next` flags `--product`, `--tenant` and `--platform-url`.
+
+```bash
+cilock goal checkout <item-id> --product <uuid>
+```
+
+### `cilock goal heartbeat`
+
+Renew a checkout's lease; send one every 30 minutes while you work. A 409 means the lease expired: check the item out again. Takes `--product`, `--tenant` and `--platform-url`.
+
+```bash
+cilock goal heartbeat <checkout-id> --product <uuid>
+```
+
+### `cilock goal release`
+
+End a checkout with `--outcome done`, or `--outcome abandoned` if you give up. `--pr` names the change that did the work. Takes `--product`, `--tenant` and `--platform-url`.
+
+```bash
+cilock goal release <checkout-id> --outcome done --product <uuid>
+```
+
 ### `cilock logout`
 
-Remove the stored platform session credential for one platform. It does not look up which platform you logged into: with no flag it removes the public-platform session, and a session on any other platform stays on disk while the command exits 0.
+Revoke the session token cilock stored for one platform on that platform, then remove it from this machine. The token is removed locally whatever the platform answers; if the platform did not confirm the revoke, the command exits 70 and says the token may still be valid until it expires. A platform older than the revoke route (it answers 404) gets the old behaviour: the token is only removed here, a warning says it stays valid, and the command exits 0. A `jctl auth login` session cilock reads through is not revoked or removed (run `jctl auth logout`). It does not look up which platform you logged into: with no flag it removes the public-platform session, and a session on any other platform stays on disk while the command exits 0.
 
 | Flag | Default | Description |
 |---|---|---|

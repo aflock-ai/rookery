@@ -413,6 +413,10 @@ func LogoutCmd() *cobra.Command {
 			if url == "" {
 				url = config.DefaultPlatformURL
 			}
+			revoked, revokeErr, err := revokeStored(url)
+			if err != nil {
+				return err
+			}
 			removed, err := auth.Delete(url)
 			if err != nil {
 				return err
@@ -420,6 +424,9 @@ func LogoutCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			if removed {
 				_, _ = fmt.Fprintf(out, "✓ logged out of %s\n", auth.NormalizeURL(url))
+				if revoked {
+					_, _ = fmt.Fprintln(out, "✓ the token is revoked on the platform")
+				}
 			} else {
 				_, _ = fmt.Fprintf(out, "no stored credential for %s\n", auth.NormalizeURL(url))
 			}
@@ -434,11 +441,32 @@ func LogoutCmd() *cobra.Command {
 					"! still authenticated to %s via %s; run 'jctl auth logout' to fully sign out\n",
 					auth.NormalizeURL(url), still.Source)
 			}
+			if errors.Is(revokeErr, errNoSelfRevokeRoute) {
+				_, _ = fmt.Fprintf(out, "! %v\n", revokeErr)
+				return nil
+			}
+			if revokeErr != nil {
+				return fmt.Errorf("the token was removed here, but the platform did not confirm the revoke, so it may still be valid until it expires: %w", revokeErr)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL (default "+config.DefaultPlatformURL+")")
 	return cmd
+}
+
+// revokeStored revokes the token cilock itself stored for url before logout
+// forgets it, whatever this machine's clock says of its expiry; a jctl session
+// read through is jctl's to end. revoked: the platform confirmed it. revokeErr:
+// it did not (a 401 included, since a proxy answers one too). err: the store
+// could not be read.
+func revokeStored(url string) (revoked bool, revokeErr, err error) {
+	own, err := auth.Stored(url)
+	if err != nil || own == nil || own.Token == "" {
+		return false, nil, err
+	}
+	revokeErr = selfRevoke(auth.NormalizeURL(url), own.Token)
+	return revokeErr == nil, revokeErr, nil
 }
 
 // whoamiNoSession reports a platform with no human session. An enrolled agent

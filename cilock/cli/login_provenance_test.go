@@ -88,6 +88,7 @@ func TestWhoamiCmd_JctlSessionPostureUnavailable(t *testing.T) {
 // touch jctl's files.
 func TestLogoutCmd_WarnsWhenJctlSessionRemains(t *testing.T) {
 	isolateCLIConfig(t)
+	stubSelfRevoke(t, nil)
 	const url = "https://p.example.com"
 
 	// Both a cilock-store session AND a jctl session for the same platform.
@@ -121,6 +122,7 @@ func TestLogoutCmd_WarnsWhenJctlSessionRemains(t *testing.T) {
 // removes it and does NOT print a spurious still-authenticated warning.
 func TestLogoutCmd_NoWarnWhenFullySignedOut(t *testing.T) {
 	isolateCLIConfig(t)
+	stubSelfRevoke(t, nil)
 	const url = "https://p.example.com"
 	require.NoError(t, auth.Save(auth.Credential{
 		PlatformURL: url,

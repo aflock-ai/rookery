@@ -156,6 +156,22 @@
     "class": "deferred",
     "reason": "writes ~/.cilock/bin or --dest (cli/get.go:295,299)"
   },
+  "goal checkout": {
+    "class": "deferred",
+    "reason": "presents this machine's bearer (agent credential or human session) and writes a checkout on the platform (cli/goal.go)"
+  },
+  "goal heartbeat": {
+    "class": "deferred",
+    "reason": "presents this machine's bearer (agent credential or human session) and renews a checkout on the platform (cli/goal.go)"
+  },
+  "goal next": {
+    "class": "deferred",
+    "reason": "presents this machine's bearer (agent credential or human session) to read the goal (cli/goal.go)"
+  },
+  "goal release": {
+    "class": "deferred",
+    "reason": "presents this machine's bearer (agent credential or human session) and ends a checkout on the platform (cli/goal.go)"
+  },
   "git configure": {
     "class": "deferred",
     "reason": "runs git and writes .git/config or ~/.gitconfig (cli/git.go:17,75,85)"

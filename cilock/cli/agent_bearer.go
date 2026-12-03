@@ -43,6 +43,11 @@ func enrolledAgentBearer(url string) (string, error) {
 		return "", fmt.Errorf("%w for %s; run `cilock enroll agent --platform-url %s`",
 			errNoAgent, auth.NormalizeURL(url), auth.NormalizeURL(url))
 	}
+	return bearerForAgent(url, cred)
+}
+
+// bearerForAgent exchanges this agent credential for its platform bearer.
+func bearerForAgent(url string, cred *auth.AgentCredential) (string, error) {
 	// The same eligibility check `cilock agent status` reports and
 	// `cilock run` refuses on, so an expired credential is never presented.
 	if err := cred.CheckSigningEligibility(time.Now()); err != nil {
@@ -124,8 +129,13 @@ func humanToken(url string) (string, error) {
 		return "", err
 	}
 	if res == nil || res.Credential == nil || res.Token == "" {
-		u := auth.NormalizeURL(url)
-		return "", fmt.Errorf("not signed in to %s: run `cilock login --platform-url %s` (a person), or `cilock enroll agent --platform-url %s` (this machine)", u, u, u)
+		return "", errNotSignedIn(url)
 	}
 	return res.Token, nil
+}
+
+// errNotSignedIn names both ways to give this machine a platform identity.
+func errNotSignedIn(url string) error {
+	u := auth.NormalizeURL(url)
+	return fmt.Errorf("not signed in to %s: run `cilock login --platform-url %s` (a person), or `cilock enroll agent --platform-url %s` (this machine)", u, u, u)
 }
