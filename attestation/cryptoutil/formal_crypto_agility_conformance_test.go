@@ -31,11 +31,14 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
 	"os"
 	"testing"
@@ -183,8 +186,15 @@ func recordedAlgorithm(v Verifier) string {
 func checkRecorded(t *testing.T, v Verifier, msg []byte, s agilitySigned, want string) {
 	t.Helper()
 	if s.wrong != nil {
+		// A refusal must not be counted either: the counters are what observe
+		// mode reports as verified. This test is not parallel, so no other
+		// verification runs while it reads them.
+		counted := AlgorithmVerifications()
 		if err := v.Verify(bytes.NewReader(msg), s.wrong); err == nil {
 			t.Fatalf("verifier for %s accepted the same key's signature under the other padding", want)
+		}
+		if after := AlgorithmVerifications(); !maps.Equal(counted, after) {
+			t.Fatalf("verifier for %s refused the other padding but counted it as verified: %v -> %v", want, counted, after)
 		}
 	}
 	before := AlgorithmVerifications()[InferredAlgorithmPrefix+want]
@@ -298,25 +308,13 @@ func TestFormalCryptoAgilityScheme(t *testing.T) {
 	}
 }
 
-// agilityLeaf issues a leaf for pub under root. crypto/x509 cannot issue a
-// certificate for an X25519 key, though another CA can: for that key the leaf
-// is a certificate value carrying the key x509.ParsePKIXPublicKey returns for
-// a real X25519 SubjectPublicKeyInfo, which is what ParseCertificate yields
-// for such a leaf. NewX509Verifier refuses it before any chain check.
+// agilityLeaf issues a leaf for pub under root and parses it as a caller
+// would. crypto/x509 cannot issue a certificate for an X25519 key, though
+// another CA can; agilityX25519Leaf builds one.
 func agilityLeaf(t *testing.T, tmpl, root *x509.Certificate, rootKey crypto.Signer, pub crypto.PublicKey) *x509.Certificate {
 	t.Helper()
 	if xk, ok := pub.(*ecdh.PublicKey); ok {
-		der, err := x509.MarshalPKIXPublicKey(xk)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed, err := x509.ParsePKIXPublicKey(der)
-		if err != nil {
-			t.Fatal(err)
-		}
-		leaf := *tmpl
-		leaf.PublicKey = parsed
-		return &leaf
+		return agilityX25519Leaf(t, tmpl, root, rootKey, xk)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, root, pub, rootKey)
 	if err != nil {
@@ -325,6 +323,68 @@ func agilityLeaf(t *testing.T, tmpl, root *x509.Certificate, rootKey crypto.Sign
 	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return leaf
+}
+
+// agilityX25519Leaf issues a real, root-signed certificate for an X25519
+// key, which crypto/x509 will not issue: it issues the leaf for a throwaway
+// Ed25519 key, swaps in the X25519 SubjectPublicKeyInfo (both are 44 bytes,
+// so every DER length is unchanged), re-signs the TBS with the root, and
+// parses the result with x509.ParseCertificate, as a caller would.
+func agilityX25519Leaf(t *testing.T, tmpl, root *x509.Certificate, rootKey crypto.Signer, xk *ecdh.PublicKey) *x509.Certificate {
+	t.Helper()
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, root, edPub, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edLeaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xSPKI, err := x509.MarshalPKIXPublicKey(xk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(xSPKI) != len(edLeaf.RawSubjectPublicKeyInfo) || bytes.Count(edLeaf.RawTBSCertificate, edLeaf.RawSubjectPublicKeyInfo) != 1 {
+		t.Fatalf("cannot swap the key in place: X25519 SPKI %d bytes, Ed25519 SPKI %d bytes", len(xSPKI), len(edLeaf.RawSubjectPublicKeyInfo))
+	}
+	tbs := bytes.Replace(edLeaf.RawTBSCertificate, edLeaf.RawSubjectPublicKeyInfo, xSPKI, 1)
+	digest := sha512.Sum384(tbs)
+	sig, err := rootKey.Sign(rand.Reader, digest[:], crypto.SHA384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outer struct {
+		TBS    asn1.RawValue
+		SigAlg asn1.RawValue
+		Sig    asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(der, &outer); err != nil {
+		t.Fatal(err)
+	}
+	outer.TBS = asn1.RawValue{FullBytes: tbs}
+	outer.Sig = asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}
+	xDER, err := asn1.Marshal(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(xDER)
+	if err != nil {
+		t.Fatalf("x509.ParseCertificate refused the X25519 leaf: %v", err)
+	}
+	// Measured: ParseCertificate accepts the leaf but leaves PublicKey nil
+	// (an X25519 key is not a certificate key type in crypto/x509), so the
+	// verifier is handed a nil key and must refuse that.
+	if leaf.PublicKey != nil {
+		t.Fatalf("crypto/x509 now parses an X25519 leaf key as %T: revisit this row", leaf.PublicKey)
+	}
+	if err := leaf.CheckSignatureFrom(root); err != nil {
+		t.Fatalf("the X25519 leaf is not signed by the root: %v", err)
 	}
 	return leaf
 }
