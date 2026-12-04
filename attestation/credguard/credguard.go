@@ -24,6 +24,8 @@ package credguard
 import (
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -87,15 +89,16 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Guard makes t refuse what Check refuses, on every request it sends, and
-// returns t. The proxy t already chose (nil for none) still decides where an
+// Guard makes t refuse what Check refuses, and a credential form body to a
+// cleartext host that is not loopback (see Wrap), on every request it sends,
+// and returns t. The proxy t already chose (nil for none) still decides where an
 // admitted request goes, but a credentialed http request (to loopback, the
 // only kind admitted) travels to that proxy in clear, so the proxy must itself
 // be https or loopback. Call Guard before t is shared.
 func Guard(t *http.Transport) *http.Transport {
 	next := t.Proxy
 	t.Proxy = func(req *http.Request) (*url.URL, error) {
-		if err := Check(req); err != nil {
+		if err := refuse(req); err != nil {
 			return nil, err
 		}
 		if next == nil {
@@ -123,5 +126,79 @@ func Install() error {
 		return fmt.Errorf("credential guard: http.DefaultTransport is %T, not *http.Transport", http.DefaultTransport)
 	}
 	http.DefaultTransport = Guard(base.Clone())
+	return nil
+}
+
+// Wrap refuses, before next sees it, every request Check refuses and every
+// cleartext request to a host that is not loopback whose form body carries a
+// credential: go-containerregistry's oauth token exchange posts a docker
+// identity token as refresh_token, or a password, with no header (#25004).
+// Guard refuses the same; Wrap is for a transport that is not an
+// *http.Transport cilock built, such as one a go-containerregistry caller
+// passes in.
+func Wrap(next http.RoundTripper) http.RoundTripper {
+	return roundTripper{next}
+}
+
+type roundTripper struct{ next http.RoundTripper }
+
+func (g roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := refuse(req); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	return g.next.RoundTrip(req)
+}
+
+// refuse is what Guard and Wrap refuse: Check, plus a credential form body to
+// a cleartext host that is not loopback.
+func refuse(req *http.Request) error {
+	if err := Check(req); err != nil || req == nil || req.URL == nil || secure(req.URL) == nil {
+		return err
+	}
+	return formCredential(req)
+}
+
+// maxForm bounds how much of a form body formCredential reads. A token
+// exchange is a few KiB; a larger form is refused rather than half read.
+const maxForm = 1 << 16
+
+// formCredential refuses a urlencoded form carrying a credential field. It
+// reads a copy through GetBody; a form with no GetBody, or one too large to
+// read whole, is refused, since what it carries cannot be known.
+func formCredential(req *http.Request) error {
+	if req.Body == nil || req.Body == http.NoBody {
+		return nil
+	}
+	mt, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if mt != "application/x-www-form-urlencoded" {
+		return nil
+	}
+	refuse := fmt.Errorf("%w: a form body over %q to host %q, which is not loopback; use https", ErrCleartextCredential, req.URL.Scheme, req.URL.Hostname())
+	if req.GetBody == nil {
+		return refuse
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return refuse
+	}
+	defer func() { _ = body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(body, maxForm+1))
+	if err != nil || len(b) > maxForm {
+		return refuse
+	}
+	v, err := url.ParseQuery(string(b))
+	if err != nil {
+		return refuse
+	}
+	for _, k := range []string{"refresh_token", "password", "client_secret"} {
+		for _, s := range v[k] {
+			if s != "" {
+				return refuse
+			}
+		}
+	}
 	return nil
 }

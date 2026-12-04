@@ -28,7 +28,6 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/spf13/cobra"
@@ -221,7 +220,9 @@ type registryReferrers struct {
 }
 
 func (r registryReferrers) read(d name.Digest) ([]referrer, []fetchedBundle, error) {
-	opts := []remote.Option{remote.WithAuthFromKeychain(authn.DefaultKeychain), remote.WithContext(r.ctx)}
+	// The docker keychain, through ociattach's transport, so the credential
+	// guard sees every request (#25004).
+	opts := ociRegistryCtx(r.ctx).RemoteOptions()
 	idx, err := remote.Referrers(d, opts...)
 	if err != nil {
 		return nil, nil, err

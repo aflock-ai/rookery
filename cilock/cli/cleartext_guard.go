@@ -5,7 +5,13 @@
 
 package cli
 
-import "github.com/aflock-ai/rookery/attestation/credguard"
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/aflock-ai/rookery/attestation/credguard"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+)
 
 // cilock never sends a credential over cleartext http to a host that is not
 // loopback (#24994). The refusal lives in http.DefaultTransport, which every
@@ -17,8 +23,18 @@ import "github.com/aflock-ai/rookery/attestation/credguard"
 // config.RequireSecurePlatformURL stays at the call sites that have it: it
 // refuses earlier, with a better message, and also guards requests whose secret
 // rides in the body.
+//
+// go-containerregistry does not use http.DefaultTransport: a call that names
+// no transport gets remote.DefaultTransport, so that is guarded here too
+// (#25004). cilock's own registry calls go through ociattach, which also wraps
+// its transport in credguard.Wrap.
 func init() {
 	if err := credguard.Install(); err != nil {
 		panic(err)
 	}
+	base, ok := remote.DefaultTransport.(*http.Transport)
+	if !ok {
+		panic(fmt.Sprintf("credential guard: remote.DefaultTransport is %T, not *http.Transport", remote.DefaultTransport))
+	}
+	remote.DefaultTransport = credguard.Guard(base.Clone())
 }

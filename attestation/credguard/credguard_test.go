@@ -9,6 +9,7 @@ package credguard
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -223,6 +224,80 @@ func TestInstall(t *testing.T) {
 	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, nil })
 	if err := Install(); err == nil {
 		t.Fatal("Install accepted a transport it cannot guard")
+	}
+}
+
+// TestWrapSpace enumerates what Wrap and Guard decide on: a credential
+// header, a credential field in a form body (any of its values), the content
+// type, a body they cannot reread, and the scheme and host.
+func TestWrapSpace(t *testing.T) {
+	const form = "application/x-www-form-urlencoded"
+	type tc struct {
+		url, ctype, body, auth string
+		noGetBody, refused     bool
+	}
+	cases := map[string]tc{
+		"auth header, private http":   {url: "http://10.0.0.5/v2/", auth: "Basic dTpw", refused: true},
+		"refresh_token, private http": {url: "http://10.0.0.5/token", ctype: form, body: "grant_type=refresh_token&refresh_token=tok", refused: true},
+		"password, public http":       {url: "http://reg.example.test/token", ctype: form, body: "username=u&password=p", refused: true},
+		"client_secret, private http": {url: "http://192.168.1.1/token", ctype: form + "; charset=utf-8", body: "client_secret=s", refused: true},
+		"form without GetBody":        {url: "http://10.0.0.5/token", ctype: form, body: "scope=x", noGetBody: true, refused: true},
+		"form over the read cap":      {url: "http://10.0.0.5/token", ctype: form, body: "scope=" + strings.Repeat("x", maxForm), refused: true},
+		"second value populated":      {url: "http://10.0.0.5/token", ctype: form, body: "refresh_token=&refresh_token=tok", refused: true},
+		"form with no credential":     {url: "http://10.0.0.5/token", ctype: form, body: "scope=x&service=s"},
+		"empty credential field":      {url: "http://10.0.0.5/token", ctype: form, body: "refresh_token="},
+		"credential form over https":  {url: "https://10.0.0.5/token", ctype: form, body: "refresh_token=tok"},
+		"credential form to loopback": {url: "http://127.0.0.1:5000/token", ctype: form, body: "refresh_token=tok"},
+		"blob upload, not a form":     {url: "http://10.0.0.5/v2/x/blobs/uploads/", ctype: "application/octet-stream", body: "password=p"},
+		"anonymous get, private http": {url: "http://10.0.0.5/v2/"},
+		"auth header, https private":  {url: "https://10.0.0.5/v2/", auth: "Bearer x"},
+		"auth header, loopback http":  {url: "http://localhost:5000/v2/", auth: "Bearer x"},
+	}
+	// Guard decides in the Proxy hook, so a nil error there is "sent".
+	guards := map[string]func(*http.Request) error{
+		"Wrap": func(req *http.Request) error {
+			ok := func(*http.Request) (*http.Response, error) {
+				return &http.Response{Body: http.NoBody}, nil
+			}
+			resp, err := Wrap(roundTripFunc(ok)).RoundTrip(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			return err
+		},
+		"Guard": func(req *http.Request) error {
+			_, err := Guard(&http.Transport{}).Proxy(req)
+			return err
+		},
+	}
+	for gname, send := range guards {
+		for cname, c := range cases {
+			name := gname + ": " + cname
+			var body io.Reader
+			if c.body != "" {
+				body = strings.NewReader(c.body)
+			}
+			req, err := http.NewRequest(http.MethodPost, c.url, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.ctype != "" {
+				req.Header.Set("Content-Type", c.ctype)
+			}
+			if c.auth != "" {
+				req.Header.Set("Authorization", c.auth)
+			}
+			if c.noGetBody {
+				req.GetBody = nil
+			}
+			err = send(req)
+			if c.refused && !errors.Is(err, ErrCleartextCredential) {
+				t.Errorf("%s: err = %v; want refused before sending", name, err)
+			}
+			if !c.refused && err != nil {
+				t.Errorf("%s: err = %v; want sent", name, err)
+			}
+		}
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/credguard"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -120,12 +121,23 @@ type Registry struct {
 	Trust ReplaceTrust
 }
 
+// transport is the one transport every registry request goes through, and it
+// is always behind credguard.Wrap: ggcr speaks http to a registry on a
+// private-range or .local address (name.Registry.Scheme), and neither
+// remote.DefaultTransport nor a caller's Transport is cilock's guarded
+// http.DefaultTransport, so without it a keychain credential went out in
+// clear (#25004).
 func (r Registry) transport() http.RoundTripper {
 	if r.Transport != nil {
-		return r.Transport
+		return credguard.Wrap(r.Transport)
 	}
-	return remote.DefaultTransport
+	return credguard.Wrap(remote.DefaultTransport)
 }
+
+// RemoteOptions is the option list for a go-containerregistry call outside
+// this package, so it reaches the registry through the same guarded
+// transport.
+func (r Registry) RemoteOptions() []remote.Option { return r.opts() }
 
 func (r Registry) opts() []remote.Option {
 	return append(append([]remote.Option{}, r.Options...), remote.WithTransport(r.transport()))
