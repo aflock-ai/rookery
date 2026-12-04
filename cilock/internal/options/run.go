@@ -727,6 +727,18 @@ func (ro *RunOptions) applyActivePlatformDefault(cmd *cobra.Command) {
 	}
 }
 
+// offlineWithoutAPlatform makes a run that has no platform an offline run:
+// no --platform-url, no login, and no compiled-in default. Only a build whose
+// default is stamped empty gets here (the cilock an appliance serves, #24907);
+// without this it would derive every endpoint from "" and fail at signing.
+func (ro *RunOptions) offlineWithoutAPlatform(cmd *cobra.Command) {
+	if ro.Offline || ro.PlatformURL != "" || cmd.Flags().Changed("platform-url") {
+		return
+	}
+	ro.Offline = true
+	log.Info("no platform configured (cilock login --platform-url <your platform>): running offline")
+}
+
 // startResolve opens ResolvePlatformDefaults and reports whether it may go on.
 //
 // --human chooses who signs before anything after it can install a stored or
@@ -772,6 +784,7 @@ func (ro *RunOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 	}
 
 	ro.applyActivePlatformDefault(cmd)
+	ro.offlineWithoutAPlatform(cmd)
 
 	// Detect the explicit-disable case. If the user did NOT change
 	// --platform-url, ro.PlatformURL holds the compiled-in default.

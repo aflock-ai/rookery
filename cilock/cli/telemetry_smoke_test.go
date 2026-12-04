@@ -32,7 +32,11 @@
 package cli_test
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -295,4 +299,72 @@ func TestTelemetryBinarySmoke(t *testing.T) {
 
 		require.Equal(t, 0, hub.hitCount(), "a non-hosted platform's bearer and identity must not reach the hub")
 	})
+}
+
+// applianceLDFlags is the appliance recipe's cilock stamp
+// (jade/internal/release/appliance CilockLDFlags, which its tests hold to
+// deploy/distserver/seed-appliance.sh), spelled here because the cilock module
+// cannot import jade.
+const applianceLDFlags = "-X github.com/aflock-ai/rookery/cilock/internal/telemetry.disabledAtBuild=1" +
+	" -X github.com/aflock-ai/rookery/cilock/internal/config.DefaultPlatformURL=" +
+	" -X github.com/aflock-ai/rookery/cilock/cli.updateCheckDisabledAtBuild=1"
+
+// TestTelemetryBinarySmokeApplianceDefaults: the cilock an appliance serves,
+// with no session and no flag, contacts no host and names none of TestifySec's
+// (#24907: it defaulted to platform.testifysec.com and asked cilock.dev for a
+// release). Every connection it could open goes through a recording proxy, so
+// the assertion is "no host", not "not ours". A run is an offline run that
+// signs with the local key and succeeds.
+func TestTelemetryBinarySmokeApplianceDefaults(t *testing.T) {
+	// A release version stamp: an unstamped build never runs the release
+	// check, so without it this test could not see that check.
+	bin := buildCilockWithTestHook(t, "-ldflags", applianceLDFlags+" -X github.com/aflock-ai/rookery/cilock/cli.Version=4.11.0")
+
+	var mu sync.Mutex
+	var seen []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.Host)
+		mu.Unlock()
+		http.Error(w, "no egress in this test", http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+
+	home := t.TempDir()
+	key := filepath.Join(home, "k.pem")
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
+
+	for _, c := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"version"}, true},
+		{[]string{"doctor"}, false},
+		{[]string{"whoami"}, false},
+		{[]string{"run", "--step", "build", "-k", key, "-a", "environment", "-o", filepath.Join(home, "a.json"), "--", "true"}, true},
+		{[]string{"verify", filepath.Join(home, "a.json"), "-k", key, "-p", filepath.Join(home, "absent-policy.json")}, false},
+	} {
+		cmd := exec.Command(bin, c.args...)
+		cmd.Dir = home
+		// No CILOCK_SKIP_VERSION_CHECK and no CI: the release check would run
+		// in any other build.
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + home,
+			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+			"HTTPS_PROXY=" + proxy.URL, "https_proxy=" + proxy.URL, "HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL,
+		}
+		out, runErr := cmd.CombinedOutput()
+		if c.ok {
+			assert.NoError(t, runErr, "cilock %v\n%s", c.args, out)
+		}
+		assert.NotContains(t, string(out), "testifysec.com", "cilock %v names a TestifySec host", c.args)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, seen, "the appliance's cilock contacted a host")
 }

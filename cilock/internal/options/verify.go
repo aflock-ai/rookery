@@ -243,12 +243,27 @@ func (vo *VerifyOptions) ValidateOutputFormat() error {
 // discovery trust_bundle_pem has CHANGED since it was first pinned (TOFU), unless
 // the operator re-pins with --trust-discovery (GHSA #5988). All other resolution
 // is best-effort and never errors.
+// platformWhenNoDefault fills in a build with no compiled-in platform (the
+// cilock an appliance serves, #24907): the platform `cilock login` recorded,
+// else none, which is an offline verify.
+func (vo *VerifyOptions) platformWhenNoDefault(cmd *cobra.Command) {
+	if vo.Offline || vo.PlatformURL != "" || cmd.Flags().Changed("platform-url") {
+		return
+	}
+	if active := auth.ActivePlatformURL(); active != "" {
+		vo.PlatformURL = active
+		return
+	}
+	vo.Offline = true
+}
+
 func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //nolint:gocyclo,gocognit // login-gated discovery + archivista + trust-derivation branches; each is a distinct, intentional resolution path and sits just over the threshold.
 	// --offline is a clear alias for --platform-url "": clear the platform URL
 	// so the explicit-disable path takes over (no Archivista/discovery/TSA).
 	if vo.Offline {
 		vo.PlatformURL = ""
 	}
+	vo.platformWhenNoDefault(cmd)
 	platformExplicitlyDisabled := (cmd.Flags().Changed("platform-url") || vo.Offline) && vo.PlatformURL == ""
 	vo.PlatformDisabled = platformExplicitlyDisabled
 	// The explicit pin is decided before, and independently of, any login

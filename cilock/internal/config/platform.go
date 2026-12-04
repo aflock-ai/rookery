@@ -9,7 +9,10 @@ import (
 
 // DefaultPlatformURL is the hosted TestifySec platform.
 // This is compiled into the binary and used when no platform-url is specified.
-// Enterprise/self-hosted builds override this via ldflags.
+// Enterprise/self-hosted builds override this via ldflags. The cilock a
+// self-hosted appliance serves stamps it empty (#24907): that binary has no
+// default platform, only the one `cilock login` recorded or --platform-url,
+// and run and verify with neither are offline.
 var DefaultPlatformURL = "https://platform.testifysec.com"
 
 // PlatformURLEnv carries the platform URL the current cilock command bound to

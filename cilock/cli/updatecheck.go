@@ -28,6 +28,15 @@ import (
 // documented in the root --help for air-gapped / locked-down environments.
 const skipVersionCheckEnv = "CILOCK_SKIP_VERSION_CHECK"
 
+// updateCheckDisabledAtBuild switches the release check off for a whole build
+// when a release recipe stamps any value into it:
+//
+//	-X github.com/aflock-ai/rookery/cilock/cli.updateCheckDisabledAtBuild=1
+//
+// The appliance's cilock is built this way (deploy/distserver/seed-appliance.sh,
+// CILOCK_LDFLAGS). Any non-empty value disables.
+var updateCheckDisabledAtBuild = ""
+
 // startUpdateCheck wires the environment into the updatecheck package and
 // kicks off the background check. It returns nil (never notify) for opted-out
 // runs, shell-completion invocations, and unstamped/pre-release builds.
@@ -38,6 +47,11 @@ const skipVersionCheckEnv = "CILOCK_SKIP_VERSION_CHECK"
 // reads in run.go for the established pattern) — the Viper-only registry rule
 // applies to judge-api configuration, not to this standalone CLI module.
 func startUpdateCheck(args []string) *updatecheck.Check {
+	// A build whose release channel is not cilock.dev (the cilock an appliance
+	// serves is upgraded with the appliance, #24907) never asks it.
+	if updateCheckDisabledAtBuild != "" {
+		return nil
+	}
 	// Execute starts this worker before command validation. Invalid compiled
 	// defaults must not start network I/O; command gates report the error while
 	// help and version remain usable.
