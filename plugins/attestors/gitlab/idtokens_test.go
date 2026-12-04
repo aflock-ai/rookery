@@ -75,6 +75,7 @@ func (g *fakeGitLab) tokenWithIssuer(t *testing.T, key *rsa.PrivateKey, aud any,
 	enc := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
 	claims := map[string]any{"iss": issuer, "aud": aud, "sub": "project_path:example-org/hello-api:ref_type:branch:ref:main",
 		"job_id": jobID, "pipeline_id": "6", "project_id": "1", "project_path": "example-org/hello-api",
+		"namespace_id": "2", "namespace_path": "example-org",
 		"ref": "main", "ref_type": "branch", "ref_protected": "true", "iat": 1790659869, "exp": 1790663469}
 	signing := enc(map[string]string{"alg": "RS256", "typ": "JWT", "kid": "k1"}) + "." + enc(claims)
 	sum := sha256.Sum256([]byte(signing))
@@ -123,6 +124,72 @@ func TestAttestRecordsTheJobsIDToken(t *testing.T) {
 	}
 	if a.JWT.VerifiedBy.JWKSUrl != g.srv.URL+"/oauth/discovery/keys" {
 		t.Fatalf("claims must be verified against the self-managed JWKS, got %q", a.JWT.VerifiedBy.JWKSUrl)
+	}
+}
+
+// TestAttestRecordsTheJobIdentityFromTheSignedToken: the job's identity is the
+// issuer with the project_id and namespace_id GitLab signed, the ids the
+// platform binds a job by (a path can be renamed or handed to another
+// project). The attestor records them from the verified token, the same
+// whichever of the platform template's three tokens the job declared, and
+// they are in the predicate that gets signed. The CI_PROJECT_ID variable is
+// recorded beside them and is not the identity: a job can set it to anything,
+// and that does not move the signed claims.
+func TestAttestRecordsTheJobIdentityFromTheSignedToken(t *testing.T) {
+	for _, tc := range []struct{ env, aud string }{
+		{"SIGSTORE_ID_TOKEN", "sigstore"},
+		{"CILOCK_ARCHIVISTA_ID_TOKEN", "https://platform.example/archivista"},
+		{"CILOCK_LOGIN_ID_TOKEN", "https://platform.example/login"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			g := newFakeGitLab(t)
+			g.job(t)
+			t.Setenv("CILOCK_ARCHIVISTA_ID_TOKEN", "")
+			t.Setenv(tc.env, g.token(t, g.key, tc.aud, "10"))
+			t.Setenv("CI_PROJECT_ID", "999") // unsigned, and wrong
+			t.Setenv("CI_PROJECT_NAMESPACE_ID", "888")
+
+			a := New()
+			if err := attest(t, a); err != nil {
+				t.Fatalf("Attest: %v", err)
+			}
+			if a.JWT == nil {
+				t.Fatal("no signed job claims recorded")
+			}
+			want := map[string]string{"iss": g.srv.URL, "project_id": "1", "namespace_id": "2", "job_id": "10", "pipeline_id": "6"}
+			for claim, v := range want {
+				if got := a.JWT.Claims[claim]; got != v {
+					t.Errorf("claim %s = %v, want %q", claim, got, v)
+				}
+			}
+			if a.JWT.VerifiedBy.JWKSUrl != g.srv.URL+"/oauth/discovery/keys" {
+				t.Errorf("the identity must be verified against this GitLab's JWKS, got %q", a.JWT.VerifiedBy.JWKSUrl)
+			}
+
+			// What is signed: the predicate's JSON carries the verified ids
+			// under jwt.claims, apart from the unsigned variable.
+			raw, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var predicate struct {
+				ProjectID string `json:"projectid"`
+				JWT       struct {
+					Claims map[string]any `json:"claims"`
+				} `json:"jwt"`
+			}
+			if err := json.Unmarshal(raw, &predicate); err != nil {
+				t.Fatal(err)
+			}
+			for claim, v := range want {
+				if got := predicate.JWT.Claims[claim]; got != v {
+					t.Errorf("predicate jwt.claims.%s = %v, want %q", claim, got, v)
+				}
+			}
+			if predicate.ProjectID != "999" {
+				t.Errorf("projectid = %q; it records the CI_PROJECT_ID variable as given", predicate.ProjectID)
+			}
+		})
 	}
 }
 
