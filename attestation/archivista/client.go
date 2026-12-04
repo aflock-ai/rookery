@@ -162,6 +162,23 @@ func WithRootCAs(pool *x509.CertPool) Option {
 	}
 }
 
+// WithTransport sends every request through rt, for a caller that decides
+// per request how to reach the server (an appliance that trusts its own
+// private CA for its own hosts only). The client is copied, so its timeout and
+// redirect policy survive and a client handed in through WithHTTPClient is
+// never mutated. A nil rt changes nothing. rt owns proxy, TLS and cleartext
+// policy: it is used as given.
+func WithTransport(rt http.RoundTripper) Option {
+	return func(c *Client) {
+		if rt == nil {
+			return
+		}
+		hc := *c.client
+		hc.Transport = rt
+		c.client = &hc
+	}
+}
+
 // WithTimeout overrides the PER-ATTEMPT request deadline.
 //
 // Per-attempt is the whole point, and it is why no retry knob could substitute
