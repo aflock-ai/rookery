@@ -152,6 +152,9 @@ func verifySignatureAtTime(p7 *PKCS7, signer signerInfo, opts x509.VerifyOptions
 			return fmt.Errorf("pkcs7: failed to verify certificate chain: %v", err)
 		}
 	}
+	if handled, err := verifyExtension(ee, signer, signedData); handled { // TestifySec fork (#24619), extension.go
+		return err
+	}
 	sigalg, err := getSignatureAlgorithm(signer.DigestEncryptionAlgorithm, signer.DigestAlgorithm)
 	if err != nil {
 		return err
@@ -207,6 +210,9 @@ func verifySignature(p7 *PKCS7, signer signerInfo, opts x509.VerifyOptions) (err
 		if err != nil {
 			return fmt.Errorf("pkcs7: failed to verify certificate chain: %v", err)
 		}
+	}
+	if handled, err := verifyExtension(ee, signer, signedData); handled { // TestifySec fork (#24619), extension.go
+		return err
 	}
 	sigalg, err := getSignatureAlgorithm(signer.DigestEncryptionAlgorithm, signer.DigestAlgorithm)
 	if err != nil {
@@ -304,6 +310,11 @@ func (err *MessageDigestMismatchError) Error() string {
 func signedAttrsDigest(signer signerInfo) (crypto.Hash, error) {
 	if sig := signer.DigestEncryptionAlgorithm.Algorithm; isMLDSAOID(sig) {
 		if err := checkMLDSADigest(sig, signer.DigestAlgorithm.Algorithm, signer.DigestAlgorithm.Parameters); err != nil {
+			return crypto.Hash(0), err
+		}
+	}
+	if a, ok := extensionByOID(signer.DigestEncryptionAlgorithm.Algorithm); ok {
+		if err := a.checkDigest(signer.DigestAlgorithm); err != nil {
 			return crypto.Hash(0), err
 		}
 	}

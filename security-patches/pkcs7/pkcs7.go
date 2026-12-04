@@ -142,6 +142,17 @@ func getOIDForEncryptionAlgorithm(keyOrSigner interface{}, OIDDigestAlg asn1.Obj
 		}
 		return oid, nil
 	}
+	// A registered algorithm's key signs only under its OID and digest (extension.go).
+	ext, isExt, err := extensionForKey(signer.Public())
+	if err != nil {
+		return nil, err
+	}
+	if isExt {
+		if err := ext.checkDigest(pkix.AlgorithmIdentifier{Algorithm: OIDDigestAlg}); err != nil {
+			return nil, err
+		}
+		return ext.OID, nil
+	}
 	switch signer.Public().(type) {
 	case *rsa.PublicKey:
 		switch {

@@ -42,9 +42,20 @@ signed attributes (§3.3). Before Go 1.27 and under `GOFIPS140=v1.0.0` every
 ML-DSA SignerInfo is refused with `ErrMLDSAUnavailable`. Not done: the
 CMSAlgorithmProtection attribute (§4, SHOULD).
 
-### Still planned
+### 3. Registered signature algorithms; composite ML-DSA (RFC 10082)
 
-Composite ML-DSA SignerInfo (RFC 10082) on top of `rookery/compositesig`.
+`extension.go` (new); `pkcs7.go`, `sign.go`, `verify.go`. Test:
+`extension_test.go`. `RegisterSignatureAlgorithm` adds a signatureAlgorithm
+implemented outside the package: its OID (absent parameters), the one
+digestAlgorithm it allows (absent parameters, enforced on sign and verify),
+which signer keys use it, and a verifier over the signer certificate's
+SubjectPublicKeyInfo. It signs the signed attributes' DER or the eContent
+whole, with `crypto.Hash(0)`. Built-in OIDs, duplicates and a SHA-1 digest
+are refused. Nothing is registered by default. RFC 10082 composite ML-DSA is
+`github.com/aflock-ai/rookery/compositesig/cms`, whose `Register` a binary
+calls to opt in; this module cannot import compositesig itself, because its
+go directive stays at upstream's. Not done: CMSAlgorithmProtection (RFC 10082
+§5, SHOULD).
 
 ## Not vendored
 

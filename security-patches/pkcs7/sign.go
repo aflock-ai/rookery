@@ -251,7 +251,21 @@ func (sd *SignedData) SignWithoutAttr(ee *x509.Certificate, keyOrSigner interfac
 		// specify SHA-512 as the digestAlgorithm".
 		oid, isMLDSA, mErr := mldsaOIDForPublicKey(signer.Public())
 		_, isEd25519 := signer.Public().(ed25519.PublicKey)
+		// RFC 10082 §3.3/§3.4: likewise for a registered algorithm (extension.go).
+		ext, isExt, xErr := extensionForKey(signer.Public())
 		switch {
+		case xErr != nil:
+			return xErr
+		case isExt && sd.encryptionOid != nil && !sd.encryptionOid.Equal(ext.OID):
+			return fmt.Errorf("pkcs7: encryption algorithm %s does not match the key (%s)", sd.encryptionOid, ext.OID)
+		case isExt:
+			if err := ext.checkDigest(pkix.AlgorithmIdentifier{Algorithm: sd.digestOid}); err != nil {
+				return err
+			}
+			signature, err = signer.Sign(rand.Reader, sd.data, crypto.Hash(0))
+			if err != nil {
+				return err
+			}
 		case isMLDSA && mErr != nil:
 			return mErr
 		case isMLDSA && !sd.digestOid.Equal(OIDDigestAlgorithmSHA512):
@@ -428,6 +442,13 @@ func signAttributes(attrs []attribute, keyOrSigner interface{}, digestAlg crypto
 	// DER encoding of the SignedAttrs value", with the empty context string.
 	// crypto.Hash(0) selects pure ML-DSA with no context in crypto/mldsa.
 	if _, isMLDSA, err := mldsaOIDForPublicKey(signer.Public()); isMLDSA {
+		if err != nil {
+			return nil, err
+		}
+		return signer.Sign(rand.Reader, attrBytes, crypto.Hash(0))
+	}
+	// RFC 10082 §3.3: a registered algorithm signs the same DER (extension.go).
+	if _, isExt, err := extensionForKey(signer.Public()); isExt || err != nil {
 		if err != nil {
 			return nil, err
 		}
