@@ -171,7 +171,9 @@ stored), then the ceremony below runs as them.
 Otherwise it hydrates the hand-authored source against the platform, then starts a
 sign-in whose approval names the exact hydrated document. A person opens the
 printed URL, reads what the policy requires, and approves with a passkey. The
-platform signs those exact bytes as that person, never as the caller and never
+URL opens on any machine with a browser, so a headless build host needs none
+and there is no --no-browser flag: run publish there and approve from a
+workstation. The platform signs those exact bytes as that person, never as the caller and never
 at a lower assurance than the session it observed, and creates the release.
 
 The caller holds no key, and the approver runs no second command. The
@@ -374,7 +376,7 @@ func loginPublishSession(cmd *cobra.Command, o *policyPublishOpts, platformURL s
 // writePublishApprovalPrompt is what publish prints while the approval is
 // pending.
 func writePublishApprovalPrompt(out io.Writer, url, userCode string) {
-	_, _ = fmt.Fprintf(out, "\nApproval needed: a person opens this URL, enters the code and approves the publish:\n")
+	_, _ = fmt.Fprintf(out, "\nApproval needed: a person opens this URL on any machine with a browser (this host needs none), enters the code and approves the publish:\n")
 	_, _ = fmt.Fprintf(out, "  %s\n  code: %s\n\nWaiting for approval (%s) ...\n", url, userCode, policyPublishTimeout)
 }
 

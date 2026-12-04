@@ -359,17 +359,26 @@ func (s *RunSummary) gitCommitAnchor() string {
 // one line with both ceilings and a pointer to it (#14623). The block was
 // about 35 lines, the same on every run of a given setup.
 func (s *RunSummary) writeStandards(b *strings.Builder) {
-	g := s.Standards
+	WriteStandards(b, s.Standards, s.ExplainStandards, "  ", "--"+ExplainFlag)
+}
+
+// WriteStandards prints g's standards block when explain is set, and
+// otherwise one line with both ceilings and the flag (detail) that prints
+// the rest. The run summary (#14623) and verify (#24940) print the same: the
+// block's next steps (enroll an agent, ALPS-2, cilockd) were the same on
+// every run of a setup, and on an air-gapped appliance its links resolve
+// nowhere.
+func WriteStandards(w io.Writer, g *standards.Guidance, explain bool, indent, detail string) {
 	if g == nil {
 		return
 	}
-	if s.ExplainStandards {
-		g.WriteHuman(b, "  ")
+	if explain {
+		g.WriteHuman(w, indent)
 		return
 	}
-	fmt.Fprintf(b, "  standards:  SLSA Build %s, %s %s (observed ceilings, NOT verified levels); --explain prints the basis and %d next steps\n",
-		standards.CeilingPhrase(standards.StandardSLSABuild, g.SLSABuild.Ceiling),
-		g.ALPS.Spec, standards.CeilingPhrase(standards.StandardALPS, g.ALPS.Ceiling), len(g.NextSteps))
+	_, _ = fmt.Fprintf(w, "%sstandards:  SLSA Build %s, %s %s (observed ceilings, NOT verified levels); %s prints the basis and %d next steps\n",
+		indent, standards.CeilingPhrase(standards.StandardSLSABuild, g.SLSABuild.Ceiling),
+		g.ALPS.Spec, standards.CeilingPhrase(standards.StandardALPS, g.ALPS.Ceiling), detail, len(g.NextSteps))
 }
 
 // WriteJSON emits the summary as a single indented JSON object followed by a

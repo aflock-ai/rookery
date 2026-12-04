@@ -61,7 +61,7 @@ func TestPublishApprovalPromptIsReaderAgnostic(t *testing.T) {
 	var b bytes.Buffer
 	writePublishApprovalPrompt(&b, "https://platform.example.com/device", "WXYZ-1234")
 	out := b.String()
-	require.Contains(t, out, "Approval needed: a person opens this URL, enters the code and approves the publish:\n")
+	require.Contains(t, out, "Approval needed: a person opens this URL on any machine with a browser (this host needs none), enters the code and approves the publish:\n")
 	require.Contains(t, out, "https://platform.example.com/device")
 	require.Contains(t, out, "code: WXYZ-1234")
 	requireReaderAgnostic(t, "the publish approval prompt", out)

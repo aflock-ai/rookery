@@ -65,10 +65,7 @@ func startUpdateCheck(args []string) *updatecheck.Check {
 		return nil
 	}
 
-	base := strings.TrimRight(os.Getenv("CILOCK_DIST_BASE"), "/")
-	if base == "" {
-		base = "https://cilock.dev"
-	}
+	base := cilockDistBase()
 	cacheDir := ""
 	if d, err := os.UserCacheDir(); err == nil {
 		cacheDir = filepath.Join(d, binaryName)
@@ -78,7 +75,7 @@ func startUpdateCheck(args []string) *updatecheck.Check {
 		Current:       Version,
 		ManifestURL:   base + "/dl/manifest.json",
 		CacheDir:      cacheDir,
-		UpdateCommand: "curl -fsSL " + base + "/install.sh | bash",
+		UpdateCommand: cilockInstallCommand(),
 		SkipEnvVar:    skipVersionCheckEnv,
 		IsTTY:         isCharDevice(os.Stderr),
 		InCI:          os.Getenv("CI") != "",

@@ -533,7 +533,7 @@ def signerFreshOk (h : Hardening) (p : Policy) (s : Step) (e : Envelope) (now : 
   which reads the constraint only under EnforceTimestampSignerFreshness with
   maxAge or notBefore set. With the flag off `signerFreshOk` is true and the
   check is `tscOk` alone.
-  -- cite: attestation/policy/policy.go:2386-2479 sha256:c03c43bdaec8ed8392f4d1a786d15bba196514a17035c04ce61d772b0187b266
+  -- cite: attestation/policy/policy.go:2419-2517 sha256:b6561f9c071f66ac08d7c799a14f90f15e3d00d50be7d208e7b6f2eb1cad1fad
   -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
 -/
 

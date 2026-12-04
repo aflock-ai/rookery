@@ -2500,9 +2500,14 @@ func (step Step) triageOne(statement source.CollectionVerificationResult, trustB
 		// diagnostic — e.g. dsse.TrustNameKeyMismatchError wrapped in
 		// ErrNoMatchingSigs — survives errors.As at the top-level CLI error
 		// instead of being flattened to the bare "no verifiers present" text.
+		//
+		// The upstream cause leads (#24940): the generic text told the
+		// operator nothing and pushed the reason (which keyids no trusted
+		// key verified) to a continuation line. It is kept after the cause
+		// for the readers that match it (web's summarizeReasons).
 		reason := fmt.Errorf("no verifiers present to validate against collection verifiers")
 		if len(statement.Errors) > 0 {
-			reason = errors.Join(reason, errors.Join(statement.Errors...))
+			reason = errors.Join(errors.Join(statement.Errors...), reason)
 		}
 		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: reason}
 	}

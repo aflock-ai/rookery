@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,8 +76,32 @@ func requireNewerCilockHint(t *testing.T, rest, name string) {
 	require.NotContains(t, rest, "\n", "the hint is one line")
 	require.Contains(t, rest, name)
 	require.Contains(t, rest, "newer than this cilock ("+Version+")", "the hint names this binary's version")
-	require.Contains(t, rest, cilockInstallCommand)
-	require.Equal(t, "curl -fsSL https://cilock.dev/install.sh | sh", cilockInstallCommand)
+	require.Contains(t, rest, cilockInstallCommand())
+	require.Contains(t, rest, "/api/tools", "an air-gapped host is told where its cilock comes from")
+}
+
+// TestNewerCilockHintInstallSource is #24940 item 2: the hint sent every host
+// to cilock.dev, and an appliance's cilock comes from /api/tools. The hint
+// honors CILOCK_DIST_BASE as the update check does, and names /api/tools.
+func TestNewerCilockHintInstallSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, want, notWant string
+	}{
+		{"default", "", "curl -fsSL https://cilock.dev/install.sh | sh", ""},
+		// Review round 1: a private mirror's URL can carry credentials, and
+		// the hint lands in CI logs, so the mirror is named by its variable.
+		{"mirror", "https://user:s3cret@mirror.example/cilock/", `curl -fsSL "${CILOCK_DIST_BASE%/}/install.sh" | sh`, "s3cret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CILOCK_DIST_BASE", tc.base)
+			hint := newerCilockHint("--no-browser")
+			assert.Contains(t, hint, tc.want)
+			assert.Contains(t, hint, "on an air-gapped host, download it from your platform's /api/tools")
+			if tc.notWant != "" {
+				assert.NotContains(t, hint, tc.notWant)
+			}
+		})
+	}
 }
 
 // TestUnknownSubcommandUnderAGroup: `cilock policy valdate` used to print the

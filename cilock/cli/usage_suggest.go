@@ -16,6 +16,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -30,9 +31,29 @@ import (
 // (errors.go NotExistError); TestUnknownFlagSuggests fails if it is reworded.
 const pflagUnknownFlag = "unknown flag: --"
 
-// cilockInstallCommand is the installer cilock.dev serves for the latest
-// release.
-const cilockInstallCommand = "curl -fsSL https://cilock.dev/install.sh | sh"
+// cilockDistBase is where releases and install.sh come from: cilock.dev, or
+// the mirror CILOCK_DIST_BASE names. The update check reads the same base.
+func cilockDistBase() string {
+	if base := strings.TrimRight(os.Getenv("CILOCK_DIST_BASE"), "/"); base != "" {
+		return base
+	}
+	return "https://cilock.dev"
+}
+
+// cilockInstallCommand is the installer the dist base serves for the latest
+// release. A mirror is named by its variable, never by its value: a private
+// mirror's URL can carry credentials, and this line lands in CI logs.
+func cilockInstallCommand() string {
+	if strings.TrimSpace(os.Getenv("CILOCK_DIST_BASE")) != "" {
+		return `curl -fsSL "${CILOCK_DIST_BASE%/}/install.sh" | sh`
+	}
+	return "curl -fsSL https://cilock.dev/install.sh | sh"
+}
+
+// applianceInstallHint names where cilock comes from on a host that cannot
+// reach cilock.dev (#24940): a TestifySec appliance serves its own build of
+// every client at /api/tools.
+const applianceInstallHint = "on an air-gapped host, download it from your platform's /api/tools"
 
 // suggestDistance is cobra's default SuggestionsMinimumDistance, used for
 // flags too so commands and flags suggest alike.
@@ -71,7 +92,7 @@ func withFlagSuggestion(c *cobra.Command, err error) error {
 // is conditional because this binary cannot know whether the name exists in
 // a later release.
 func newerCilockHint(name string) string {
-	return "If " + name + " is newer than this cilock (" + Version + "), install the latest: " + cilockInstallCommand
+	return "If " + name + " is newer than this cilock (" + Version + "), install the latest: " + cilockInstallCommand() + " (" + applianceInstallHint + ")"
 }
 
 // nearest returns the candidates within suggestDistance edits of typed, or

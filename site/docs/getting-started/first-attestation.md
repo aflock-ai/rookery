@@ -250,9 +250,10 @@ cilock verify -p policy-signed.json -a untrusted.attestation.json -f myapp -k te
 ```
 denied: 1 step
   step build:
-    - no verifiers present to validate against collection verifiers
-      | failed to verify envelope: no valid signatures for the provided verifiers found for keyids:
+    - failed to verify envelope: no valid signatures for the provided verifiers found for keyids:
       |   <your testpub.pem key ID>: verification failed
+      |
+      | no verifiers present to validate against collection verifiers
 ```
 
 The build, the policy and the binary are the same as in step 7. Only the signer changed, and that is the reason it was refused.

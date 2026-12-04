@@ -205,8 +205,25 @@ func writeDenialItems(b *strings.Builder, items []string) {
 	// begins with text from a policy or evidence: GitHub Actions parses a
 	// trimmed line starting "::" as a workflow command (::error::,
 	// ::add-mask::, ::stop-commands::).
+	//
+	// Identical texts are written once with their count (#24940): every
+	// candidate refused for the same reason (two envelopes signed by one
+	// untrusted key) repeated the whole block and buried the next reason.
+	// The JSON lists keep every text.
+	count := make(map[string]int, len(items))
 	for _, item := range items {
+		count[item]++
+	}
+	for _, item := range items {
+		n := count[item]
+		if n == 0 {
+			continue
+		}
+		count[item] = 0
 		b.WriteString("    - " + escapeLines(item, "\n      | ") + "\n")
+		if n > 1 {
+			fmt.Fprintf(b, "      | (reported %d times)\n", n)
+		}
 	}
 }
 

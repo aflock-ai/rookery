@@ -689,7 +689,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		bc.platform = platformBoundaryFor(ctx, vo, archivistaClient, anchor, trust.timestampVerifiers)
 	}
 	guidance := verifyGuidanceWith(verifiedEvidence.StepResults, anchor, bc)
-	guidance.WriteHuman(os.Stderr, "")
+	// One line, as run prints it; the JSON verdict carries the whole block.
+	options.WriteStandards(os.Stderr, guidance, false, "", "--format json")
 	if vo.OutputJSON() {
 		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verifiedEvidence.ExternalResults, verdictManifests)
 		verdict.Standards = guidance
