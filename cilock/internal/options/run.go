@@ -1063,6 +1063,7 @@ func explicitFulcioTokenSource(cmd *cobra.Command) bool {
 //   - a Buildkite / CircleCI job: the signer fetches the job's own OIDC token at
 //     signing time (selectAmbientCIFulcio chose that path).
 func (ro *RunOptions) PreflightIdentity(cmd *cobra.Command) error {
+	warnFileKeyInCI(cmd)
 	// Platform disabled — no hosted Fulcio in play, so there is nothing to gate.
 	if (cmd.Flags().Changed("platform-url") || ro.Offline) && ro.PlatformURL == "" {
 		return nil

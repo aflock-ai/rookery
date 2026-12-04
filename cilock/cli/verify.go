@@ -678,6 +678,10 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	// decision was made above and does not depend on it.
 	verdictManifests := materialManifests
 	writeVerifyBindingLines(os.Stderr, suppliedDigests, verifiedEvidence.StepResults, verifiedEvidence.ExternalResults, verdictManifests)
+	// Steps that passed only on raw keys or long-lived certificates: reported,
+	// not refused (#24734, docs/design/planned/restricted-runner-signing.md).
+	weakSigners := weakSignerReport(verifiedEvidence.StepResults)
+	writeWeakSignerWarnings(os.Stderr, weakSigners)
 	// The ceiling of the evidence just accepted, and what would raise it. Read
 	// from the verified leaves and attestations only, never this machine.
 	bc := &boundaryContext{ev: boundary, gitoids: collectionGitoids, now: time.Now().UTC()}
@@ -693,6 +697,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		verdict.PlatformSigner = signerReport
 		verdict.ChangeList = changeList
 		verdict.PassedExternals = passedExternalsReport(verifiedEvidence.ExternalResults)
+		verdict.WeakSigners = weakSigners
 		if werr := writeVerifyVerdictJSON(os.Stdout, verdict); werr != nil {
 			log.Errorf("failed to emit JSON verify verdict: %v", werr)
 		}

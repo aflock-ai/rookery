@@ -290,6 +290,10 @@ type VerifyVerdict struct {
 	// references (an Archivista gitoid, or the file it was read from) of the envelopes that decided it.
 	// A caller that records which attestation stood for an artifact reads it here.
 	PassedExternals []PassedExternalReport `json:"passedExternals,omitempty"`
+	// WeakSigners names, on a passing verdict, each step that passed only on raw keys or
+	// certificates valid for more than 24 hours, so no short-lived, job-bound signer stands
+	// behind it. Weaker evidence, reported and not refused (verify_weak_signer.go).
+	WeakSigners []WeakSignerStep `json:"weakSigners,omitempty"`
 }
 
 // PassedExternalReport is one passed external: its policy name and the sorted, distinct references of
