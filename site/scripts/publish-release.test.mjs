@@ -349,11 +349,44 @@ test('a rehearsal publish lands under its prefix and touches nothing at the root
     assert.equal(JSON.parse(b.read('rehearsal/manifest.json')).versions.length, 2);
     assert.equal(b.manifest().versions.length, 1);
     // --latest under a prefix refuses; so does a prefix that is not one segment.
-    for (const extra of [['--latest', '--prefix', 'rehearsal'], ['--prefix', 'a/b'], ['--prefix', '..'], ['--prefix', '']]) {
+    for (const extra of [['--latest', '--prefix', 'rehearsal'], ['--prefix', '..'], ['--prefix', ''],
+      ['--prefix', 'a/../b'], ['--prefix', 'a//b'], ['--prefix', '/a'], ['--prefix', 'a/'], ['--prefix', 'a/.'], ['--latest', '--prefix', 'rehearsal/7-1']]) {
       const bad = await b.publish('v1.3.0-rehearsal.deadbeef', extra);
       assert.notEqual(bad.status, 0, `publisher accepted ${extra.join(' ')}`);
     }
     assert.equal(b.read('install.sh'), 'installer of v1.2.3');
+  } finally {
+    b.cleanup();
+  }
+});
+
+// Fan-out 47124096108 (2026-12-03) rebuilt a commit whose rehearsal had already
+// published and was refused as a changed release: a rehearsal version names
+// only its commit, and a rebuild never has the same digests (every signed
+// file differs). Each fan-out run and attempt publishes under its own prefix,
+// so a rebuild is a first publish there and nothing is overwritten.
+test('a rebuilt rehearsal publishes under its own run prefix and overwrites nothing', async () => {
+  const b = bucketHarness('v1.2.3');
+  try {
+    const version = 'v1.3.0-rehearsal.0123abcd';
+    const tarball = `${version}/cilock-${version.slice(1)}-linux-amd64.tar.gz`;
+    const first = await b.publish(version, ['--no-latest', '--prefix', 'rehearsal/7001-1'], {}, {}, 'first build');
+    assert.equal(first.status, 0, first.stderr);
+    const second = await b.publish(version, ['--no-latest', '--prefix', 'rehearsal/7002-1'], {}, {}, 'rebuilt bytes');
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(b.read(`rehearsal/7001-1/${tarball}`), 'first build', 'the rebuild overwrote the first rehearsal');
+    assert.equal(b.read(`rehearsal/7002-1/${tarball}`), 'rebuilt bytes');
+    for (const run of ['7001-1', '7002-1']) {
+      assert.deepEqual(JSON.parse(b.read(`rehearsal/${run}/manifest.json`)).versions.map((v) => v.version), [version]);
+    }
+    // Inside one prefix a version is still immutable, as a release is.
+    const clash = await b.publish(version, ['--no-latest', '--prefix', 'rehearsal/7001-1'], {}, {}, 'other bytes');
+    assert.notEqual(clash.status, 0, 'a changed version was republished inside one prefix');
+    assert.match(clash.stderr, /immutable/);
+    assert.equal(b.read(`rehearsal/7001-1/${tarball}`), 'first build');
+    // The root is untouched throughout.
+    assert.deepEqual(b.manifest(), { schema: 1, latest: 'v1.2.3', versions: [{ version: 'v1.2.3' }] });
+    assert.equal(b.read(tarball), null);
   } finally {
     b.cleanup();
   }

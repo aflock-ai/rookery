@@ -38,9 +38,10 @@
  *   --bucket <name>     R2 bucket (default: cilock-dist).
  *   --prefix <p>        Publish under p/ in the bucket: p/manifest.json and
  *                       p/<version>/<file>, never a root key. A release
- *                       rehearsal publishes under rehearsal/ so the root
- *                       manifest, latest and install.sh never see it;
- *                       --latest with a prefix refuses.
+ *                       rehearsal publishes under rehearsal/<run>-<attempt>
+ *                       so the root manifest, latest and install.sh never
+ *                       see it and a rebuild of the same commit overwrites
+ *                       nothing; --latest with a prefix refuses.
  *   --policy <file>     Release policy file in --dir to publish (default:
  *                       release-policy.json). Uploaded to policy/<file>.
  *   --latest            Require this version to become "latest" (default: it does
@@ -332,10 +333,11 @@ if (!opts.dir) die('--dir is required');
 if (!opts.version) die('--version is required');
 if (!existsSync(opts.dir) || !statSync(opts.dir).isDirectory()) die(`--dir not a directory: ${opts.dir}`);
 if (compareSemver(opts.version, opts.version) === null) die(`--version is not a [v]X.Y.Z[-pre] semver: ${opts.version}`);
-// A prefix is a directory name: no slash (one level), no dot segments, and
-// never the root. --latest cannot be honoured under a prefix, since latest
-// and the root files are what a prefix exists to leave alone.
-if (opts.prefix !== '' && !/^[A-Za-z0-9_-]+$/.test(opts.prefix)) die(`--prefix must be one path segment of [A-Za-z0-9_-], got: ${JSON.stringify(opts.prefix)}`);
+// A prefix is a directory path: segments of [A-Za-z0-9_-] joined by single
+// slashes, so no dot segment, no empty segment, and never the root. --latest
+// cannot be honoured under a prefix, since latest and the root files are what
+// a prefix exists to leave alone.
+if (opts.prefix !== '' && !/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/.test(opts.prefix)) die(`--prefix must be path segments of [A-Za-z0-9_-] joined by '/', got: ${JSON.stringify(opts.prefix)}`);
 if (opts.prefix !== '' && opts.latest === true) die(`--latest refused: a publish under --prefix ${opts.prefix}/ never moves latest or the root files`);
 if (opts.prefix !== '') opts.latest = false;
 // Every key this publish writes is under the prefix (the empty prefix is the
