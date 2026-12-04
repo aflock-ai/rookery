@@ -465,6 +465,9 @@ func runUnderEBPFRun(t *testing.T, argv []string) *CommandRun {
 	if errors.Is(err, errTraceStuck) {
 		t.Fatal(err)
 	}
+	if errors.Is(err, errTraceQueued) {
+		t.Skip(err)
+	}
 	if err != nil {
 		t.Logf("Attest returned (may be expected on exit!=0): %v", err)
 		// The eBPF-unavailable help runs past the report's 30-line excerpt,

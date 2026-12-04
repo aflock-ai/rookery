@@ -34,8 +34,11 @@ import (
 // a link close or attach never returns, and the test sat in that syscall until
 // the package's 15-minute timeout took every later result with it. The kernel
 // call cannot be interrupted, so the test bounds its wait instead: it fails
-// with every goroutine's stack, and each later eBPF trace in the binary fails
-// at once, since its attach would queue behind the stuck one.
+// with every goroutine's stack, and each later eBPF trace in the binary skips
+// at once, since its attach would queue behind the stuck one. It skips rather
+// than fails (#24983): one hung trace read as 29 failures, 28 of them saying
+// only "see the first". The stuck test is the binary's one failure, so the run
+// stays red, and the kernel matrix admits the skip by its text.
 
 // ebpfTraceBound is how long one traced run may take. The slowest traced test
 // takes under a minute on every kernel in the matrix.
@@ -43,6 +46,10 @@ var ebpfTraceBound = 5 * time.Minute
 
 // errTraceStuck marks a trace that outlived its bound.
 var errTraceStuck = errors.New("eBPF trace did not finish")
+
+// errTraceQueued marks a trace refused because an earlier one is stuck. The
+// kernel matrix's ExpectedSkips matches its text; change both together.
+var errTraceQueued = errors.New("not traced: an earlier trace is still in the kernel and this one would queue behind it")
 
 // ebpfTraceStuck holds the report of the first trace that outlived its bound.
 var ebpfTraceStuck atomic.Pointer[string]
@@ -52,7 +59,7 @@ var ebpfTraceStuck atomic.Pointer[string]
 // kernel call nothing can cancel.
 func runTraceBounded(name string, bound time.Duration, run func() error) error {
 	if prev := ebpfTraceStuck.Load(); prev != nil {
-		return fmt.Errorf("%w: an earlier trace is still in the kernel and this one would queue behind it: %s", errTraceStuck, *prev)
+		return fmt.Errorf("%w: %s (that test is this binary's failure)", errTraceQueued, *prev)
 	}
 	done := make(chan error, 1)
 	go func() { done <- run() }()
@@ -73,7 +80,7 @@ func runTraceBounded(name string, bound time.Duration, run func() error) error {
 }
 
 // A trace that never returns fails at its bound with the stacks that show
-// where it is stuck, and the next trace fails at once naming the stuck one.
+// where it is stuck, and the next trace is refused at once naming the stuck one.
 func TestRunTraceBoundedFailsAStuckTraceAtItsBound(t *testing.T) {
 	prev := ebpfTraceStuck.Swap(nil)
 	t.Cleanup(func() { ebpfTraceStuck.Store(prev) })
@@ -97,7 +104,7 @@ func TestRunTraceBoundedFailsAStuckTraceAtItsBound(t *testing.T) {
 
 	ran := false
 	err = runTraceBounded("TestNext", time.Hour, func() error { ran = true; return nil })
-	if ran || !errors.Is(err, errTraceStuck) || !strings.Contains(err.Error(), "TestStuck still tracing") {
+	if ran || !errors.Is(err, errTraceQueued) || errors.Is(err, errTraceStuck) || !strings.Contains(err.Error(), "TestStuck still tracing") {
 		t.Fatalf("the trace after a stuck one ran=%v err=%v; want it refused at once, naming TestStuck", ran, err)
 	}
 }

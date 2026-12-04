@@ -220,25 +220,36 @@ func sameIdentity(a, b os.FileInfo) bool {
 // the just-opened fd and abort if it's not a regular file. The
 // caller treats `(nil, nil)` here as "no capture; let the slow path
 // produce an UnhashedOpens entry with a reason."
+//
+// The open itself is non-blocking. Reopening a FIFO (or a pipe, through
+// /dev/fd) read-only waits for a writer (fifo(7)), and a build that read a
+// FIFO whose writer had already closed left the capture, the pipeline drain
+// and the whole trace waiting forever (#24983). O_NONBLOCK makes that open
+// return at once; on a regular file it is cleared again, so the hasher reads
+// the handle as before.
 func CaptureFileForLaterHash(pid uint32, fd int32) (*os.File, error) {
 	if fd < 0 {
 		return nil, nil
 	}
 	fdPath := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
-	f, err := os.Open(fdPath) //nolint:gosec // G304: /proc/<pid>/fd/<fd>, by-design read
+	h, err := unix.Open(fdPath, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: fdPath, Err: err}
 	}
-	st, ferr := f.Stat()
-	if ferr != nil {
-		_ = f.Close()
-		return nil, ferr
+	var st unix.Stat_t
+	if err := unix.Fstat(h, &st); err != nil {
+		_ = unix.Close(h)
+		return nil, &os.PathError{Op: "fstat", Path: fdPath, Err: err}
 	}
-	if !st.Mode().IsRegular() {
-		_ = f.Close()
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(h)
 		return nil, nil
 	}
-	return f, nil
+	if err := unix.SetNonblock(h, false); err != nil {
+		_ = unix.Close(h)
+		return nil, &os.PathError{Op: "fcntl", Path: fdPath, Err: err}
+	}
+	return os.NewFile(uintptr(h), fdPath), nil
 }
 
 // CapturedIsOpened reports whether f, a descriptor captured from
@@ -584,7 +595,11 @@ func hashViaProcFD(fdPath string, ev *OpenatEvent, hashFuncs []cryptoutil.Digest
 		return r, true
 	}
 
-	f, err := os.Open(fdPath) //nolint:gosec // G304: /proc/<pid>/fd/<fd>, by-design read
+	// Non-blocking, as openByName: with the name gone (statBefore nil) or the
+	// descriptor reused, this can be a FIFO with no writer, whose read-only
+	// open would wait forever (#24983). Anything but a regular file is refused
+	// below before a read.
+	f, err := os.OpenFile(fdPath, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: /proc/<pid>/fd/<fd>, by-design read
 	if err != nil {
 		return HashResult{}, false
 	}
