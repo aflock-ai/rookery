@@ -3,11 +3,14 @@
 package githuboidc
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aflock-ai/rookery/attestation/credguard"
 )
 
 func fast(t *testing.T) {
@@ -134,3 +137,28 @@ func TestDoDoesNotRetryAStalledRetryBody(t *testing.T) {
 		t.Errorf("Do took %s on a stalled body, want about one client timeout", d)
 	}
 }
+
+// A cleartext refusal from the credential guard (#24994) is not a connection
+// error: every try is refused alike, so it is sent once.
+func TestDoDoesNotRetryACleartextRefusal(t *testing.T) {
+	fast(t)
+	var calls int32
+	tr := credguard.Guard(&http.Transport{})
+	counting := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		atomic.AddInt32(&calls, 1)
+		return tr.RoundTrip(r)
+	})}
+	req, _ := http.NewRequest(http.MethodGet, "http://plain.example.test/token", nil)
+	req.Header.Set("Authorization", "bearer x")
+	resp, err := Do(counting, req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, credguard.ErrCleartextCredential) || atomic.LoadInt32(&calls) != 1 {
+		t.Errorf("err = %v after %d tries, want the refusal after 1", err, calls)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

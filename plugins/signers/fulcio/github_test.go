@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/credguard"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,4 +161,21 @@ func TestFetchTokenRetryLogic(t *testing.T) {
 		require.Contains(t, err.Error(), "failed to parse JSON response")
 	})
 
+}
+
+// TestFetchTokenRefusesCleartextBearer: githubHTTPClient has a transport of
+// its own, so it carries the credential guard itself (#24994). The runner
+// bearer is never sent to http:// on a host that is not loopback, and the
+// refusal is not retried.
+func TestFetchTokenRefusesCleartextBearer(t *testing.T) {
+	start := time.Now()
+	_, err := fetchToken("http://plain.example.test/token", "runner-bearer", "aud")
+	require.ErrorIs(t, err, credguard.ErrCleartextCredential)
+	require.Less(t, time.Since(start), time.Second, "a cleartext refusal was retried")
+
+	http1 := githubHTTPClient.Transport.(*http.Transport).Clone()
+	req, _ := http.NewRequest(http.MethodGet, "http://plain.example.test/token", nil)
+	req.Header.Set("Authorization", "bearer runner-bearer")
+	_, err = http1.RoundTrip(req) //nolint:bodyclose // refused, no response
+	require.ErrorIs(t, err, credguard.ErrCleartextCredential, "the HTTP/1.1 fallback clone lost the guard")
 }

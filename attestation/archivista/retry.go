@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/credguard"
 	"github.com/aflock-ai/rookery/attestation/log"
 )
 
@@ -338,6 +339,9 @@ const (
 	// grepping a log must be able to tell "the mint blipped" from "the grant
 	// was withdrawn" without also having to read the classification field.
 	reasonAuthUnavailable = "auth_credential_unavailable"
+	// reasonCleartext is the transport refusing to send the credential over
+	// cleartext http (credguard, #24994). Every retry would be refused alike.
+	reasonCleartext = "cleartext_credential_refused"
 )
 
 // classify returns the bucket label and the reason, for logging.
@@ -378,6 +382,9 @@ func classify(callerCtx, attemptCtx context.Context, err error) (bucket, reason 
 			return classTerminal, reasonAuthUnavailable
 		}
 		return classRetryable, reasonAuthSource
+	}
+	if errors.Is(err, credguard.ErrCleartextCredential) {
+		return classTerminal, reasonCleartext
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) {

@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/aflock-ai/rookery/attestation/credguard"
 )
 
 // RetryWaits is the pause before each retry: four tries over about 26 seconds.
@@ -55,11 +57,15 @@ func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 }
 
 // retryable reports whether another try can change the answer: a connection
-// error, a 5xx or a 429. A timeout is not retried: the callers bound the request
+// error, a 5xx or a 429. A cleartext refusal (credguard) is not a connection
+// error: no try will be admitted. A timeout is not retried: the callers bound the request
 // on purpose (a stalled endpoint once parked cilock run for 20 minutes), and four
 // tries would multiply that bound. A 4xx is a refusal and stays one.
 func retryable(req *http.Request, resp *http.Response, err error) bool {
 	if err != nil {
+		if errors.Is(err, credguard.ErrCleartextCredential) {
+			return false
+		}
 		var ne net.Error
 		timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 		return req.Context().Err() == nil && !timedOut

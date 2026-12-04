@@ -34,6 +34,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/credguard"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/gitoid"
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -147,9 +148,12 @@ func WithRootCAs(pool *x509.CertPool) Option {
 		if pool == nil {
 			return
 		}
-		t := &http.Transport{Proxy: http.ProxyFromEnvironment}
+		// This client carries the bearer: no credential over cleartext http
+		// to a host that is not loopback, on any hop (#24994). A clone of a
+		// default cilock already guarded is checked twice, to the same answer.
+		t := credguard.Guard(&http.Transport{Proxy: http.ProxyFromEnvironment})
 		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-			t = dt.Clone()
+			t = credguard.Guard(dt.Clone())
 		}
 		t.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 		hc := *c.client

@@ -17,6 +17,7 @@ package fulcio
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,15 +25,21 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aflock-ai/rookery/attestation/credguard"
 )
 
+// githubHTTPClient carries the runner's request bearer. Its transport is its
+// own, not http.DefaultTransport, so it takes the credential guard itself
+// (#24994): no bearer to http:// on a host that is not loopback, on any hop.
+// The HTTP/1.1 fallback clones this transport and keeps the guard.
 var githubHTTPClient = &http.Client{
 	Timeout: 30 * time.Second,
-	Transport: &http.Transport{
+	Transport: credguard.Guard(&http.Transport{
 		MaxIdleConns:        10,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
-	},
+	}),
 }
 
 func fetchToken(tokenURL string, bearer string, audience string) (string, error) { //nolint:gocognit,gocyclo,funlen
@@ -78,6 +85,11 @@ func fetchToken(tokenURL string, bearer string, audience string) (string, error)
 		req.Header.Add("Authorization", "bearer "+bearer)
 
 		resp, err := client.Do(req)
+		if errors.Is(err, credguard.ErrCleartextCredential) {
+			// The transport refused to send the bearer in clear. No retry
+			// will be admitted.
+			return "", fmt.Errorf("failed to fetch token from GitHub Actions: %w", err)
+		}
 		if err != nil {
 			// Check for HTTP/2 connection issues and fallback to HTTP/1.1
 			if strings.Contains(err.Error(), "HTTP_1_1_REQUIRED") {

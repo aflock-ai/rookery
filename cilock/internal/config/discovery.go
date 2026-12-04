@@ -198,6 +198,10 @@ func NormalizeURL(u string) string { return strings.TrimRight(strings.TrimSpace(
 // must refuse cleartext to a non-loopback host before any request is sent, so
 // a typo, copy-paste, or MITM downgrade cannot leak a replayable bearer to an
 // on-path observer. See issue #5997.
+//
+// It is the early, per-site check. The backstop that holds for a site that
+// forgets it, and on every redirect hop, is the credential guard in cilock's
+// HTTP transport (attestation/credguard, installed by cli, #24994).
 func RequireSecurePlatformURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

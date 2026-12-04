@@ -30,6 +30,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/archivista"
+	"github.com/aflock-ai/rookery/attestation/credguard"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
@@ -1988,7 +1989,7 @@ func fetchGitHubOIDCTokenOnce(audience string) (string, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		err = fmt.Errorf("OIDC token request failed: %w", err)
-		if redirectRefused {
+		if redirectRefused || errors.Is(err, credguard.ErrCleartextCredential) {
 			return "", err
 		}
 		return "", &oidcTransientError{err: err}
