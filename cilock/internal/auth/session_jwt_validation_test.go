@@ -48,13 +48,10 @@ func TestSecurity_ExpiredJWTReadsAsValid(t *testing.T) {
 		t.Fatalf("browser-flow credential with past exp must report Expired()==true; ExpiresAt=%s", browserCred.ExpiresAt)
 	}
 
-	// --token flow: the headless credential must likewise honor `exp`.
-	tokenCred, err := TokenCredential(platformURL, expired, loginAud)
-	if err != nil {
-		t.Fatalf("TokenCredential returned error for expired-but-correct-aud token: %v", err)
-	}
-	if !tokenCred.Expired() {
-		t.Fatalf("--token credential with past exp must report Expired()==true; ExpiresAt=%s", tokenCred.ExpiresAt)
+	// --token flow: stricter still, login refuses the expired token outright
+	// rather than storing it and printing "logged in" (#24906).
+	if tokenCred, err := TokenCredential(platformURL, expired, loginAud); err == nil {
+		t.Fatalf("--token must refuse a token past its exp; got a credential expiring %s", tokenCred.ExpiresAt)
 	}
 }
 

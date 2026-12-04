@@ -53,8 +53,8 @@ func sessionTTL() time.Duration {
 //
 //   - ExpiresAt is taken from the token's own `exp` claim so a server-expired
 //     token is recognized as expired rather than replayed for a synthetic
-//     now+TTL window; a token with no decodable `exp` falls back to the bounded
-//     defaultSessionTTL.
+//     now+TTL window; a token whose `exp` has passed is refused outright, and a
+//     token with no decodable `exp` falls back to the bounded defaultSessionTTL.
 //   - The `aud` claim must include loginAudience (the platform's dedicated login
 //     audience). A token minted for a different audience — e.g. the Archivista
 //     upload audience — is REJECTED rather than silently stored as a session
@@ -71,10 +71,18 @@ func TokenCredential(platformURL, token, loginAudience string) (*Credential, err
 	if !tokenHasAudience(token, loginAudience) {
 		return nil, fmt.Errorf("token audience does not match the platform login audience %q "+
 			"(a token minted for a different audience — e.g. attestation upload — must not be "+
-			"used as a login session); obtain a session token via an interactive login", loginAudience)
+			"used as a login session); create an API credential on that platform (Settings → API tokens), "+
+			"which carries this audience, or use an interactive login", loginAudience)
 	}
 	expiresAt := time.Now().Add(sessionTTL())
 	if exp, ok := tokenExp(token); ok {
+		// A token past its own exp is refused here rather than stored: login
+		// would otherwise print "logged in" for a session every later call
+		// treats as absent (#24906).
+		if !time.Now().Before(exp) {
+			return nil, fmt.Errorf("token expired at %s; create a new API credential and log in again",
+				exp.UTC().Format(time.RFC3339))
+		}
 		expiresAt = exp
 	}
 	return &Credential{

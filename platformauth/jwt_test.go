@@ -63,3 +63,41 @@ func TestTokenExp_FallbackTTLWhenNoExp(t *testing.T) {
 	assert.WithinDuration(t, time.Now().Add(defaultSessionTTL), cred.ExpiresAt, time.Minute)
 	assert.False(t, cred.Expired())
 }
+
+// applianceToken is the claim shape judge-api's createCredential signs for an
+// OAUTH credential since #24906 (judge-api/internal/jwt/signer.go SignAPIToken
+// plus WithAPIAudience): iss "judge-api", aud ["judge-api", "{platform}/login"].
+func applianceToken(t *testing.T, platform string, exp time.Time) string {
+	t.Helper()
+	return mintJWT(t, map[string]any{
+		"iss":   "judge-api",
+		"sub":   "8a1f3c2e-0000-4000-8000-000000000001",
+		"aud":   []string{"judge-api", platform + "/login"},
+		"exp":   exp.Unix(),
+		"scope": []string{"attestation:upload", "attestation:read", "sign"},
+	})
+}
+
+// TestTokenCredential_ApplianceIssuedToken is #24906: `cilock login --token -`
+// against an appliance takes the token that appliance's createCredential mints,
+// refuses the same kind of token minted by a different platform, and refuses
+// one that has already expired.
+func TestTokenCredential_ApplianceIssuedToken(t *testing.T) {
+	const appliance = "https://appliance.qa-uscourts.internal"
+	const other = "https://platform.testifysec.com"
+
+	t.Run("this appliance's token is accepted", func(t *testing.T) {
+		cred, err := TokenCredential(appliance, applianceToken(t, appliance, time.Now().Add(time.Hour)), appliance+"/login")
+		require.NoError(t, err)
+		assert.True(t, cred.AudienceValidated)
+	})
+	t.Run("another platform's token is refused", func(t *testing.T) {
+		_, err := TokenCredential(appliance, applianceToken(t, other, time.Now().Add(time.Hour)), appliance+"/login")
+		require.Error(t, err)
+	})
+	t.Run("an expired token is refused", func(t *testing.T) {
+		_, err := TokenCredential(appliance, applianceToken(t, appliance, time.Now().Add(-time.Minute)), appliance+"/login")
+		require.Error(t, err, "an expired token must not be stored as a session and reported as logged in")
+		assert.Contains(t, err.Error(), "expired")
+	})
+}

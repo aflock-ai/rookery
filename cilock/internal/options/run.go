@@ -209,7 +209,15 @@ func applyKeylessFulcioToken(cmd *cobra.Command, platformURL, fulcioURL, session
 	}
 	res, err := auth.ExchangeSignTokenResult(platformURL, sessionToken)
 	if err != nil {
-		log.Debugf("keyless sign-token exchange skipped: %v", err)
+		// Still fail open, but a platform that ANSWERED with a refusal (e.g.
+		// aal2_required plus its step-up URL) is the reason signing will fail,
+		// and the human has to see it; only an unreachable platform stays at
+		// debug (#24906).
+		if errors.Is(err, auth.ErrSignTokenRefused) {
+			log.Errorf("keyless signing through %s is unavailable: %v", platformURL, err)
+		} else {
+			log.Debugf("keyless sign-token exchange skipped: %v", err)
+		}
 		return nil, nil
 	}
 	// Setting the token selects the fulcio signer; ensureFulcioURL (called right

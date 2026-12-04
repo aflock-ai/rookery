@@ -660,8 +660,10 @@ activation.
 # Interactive browser login to the default TestifySec platform
 cilock login
 
-# CI/headless: provide a JWT directly (or '-' to read from stdin)
-printenv TESTIFYSEC_TOKEN | cilock login --platform-url https://platform.example.com --token -
+# CI/headless: an API credential from that platform (Settings → API tokens),
+# read from stdin. It must be minted by the same platform URL and not expired.
+printenv TESTIFYSEC_TOKEN | cilock login --platform-url https://platform.example.com --token - \
+  --tenant-id <uuid> --product-id <uuid>
 
 # Show / clear the stored session
 cilock whoami

@@ -135,8 +135,6 @@ func ExchangeSignToken(platformURL, sessionToken string) (string, error) {
 	return res.Token, nil
 }
 
-// ExchangeSignTokenResult is ExchangeSignToken plus the platform-reported
-// assurance level, for callers that surface it (the run summary).
 // withStepUpURL appends the absolute step-up URL to a refusal message. The
 // server returns a path (it cannot know the platform host the client used), so
 // resolving it here is what turns "go complete the step-up" into something a
@@ -152,6 +150,22 @@ func withStepUpURL(remediation, platformURL, stepUpPath string) string {
 	return remediation + "\n\nStep up here: " + target
 }
 
+// ErrSignTokenRefused is the platform answering a sign-token exchange with a
+// policy refusal and a remediation (403 with error+remediation, e.g.
+// aal2_required): the session is valid but may not sign until the human acts.
+// It differs from an unreachable platform, which callers that fail open may
+// keep quiet about; this one the human has to see (#24906).
+var ErrSignTokenRefused = errors.New("the platform refused this session a signing token")
+
+// signTokenRefusal is a refusal whose text is the platform's remediation alone
+// and which matches ErrSignTokenRefused.
+type signTokenRefusal string
+
+func (e signTokenRefusal) Error() string { return string(e) }
+func (e signTokenRefusal) Unwrap() error { return ErrSignTokenRefused }
+
+// ExchangeSignTokenResult is ExchangeSignToken plus the platform-reported
+// assurance level, for callers that surface it (the run summary).
 func ExchangeSignTokenResult(platformURL, sessionToken string) (SignTokenResult, error) {
 	// Refuse to attach the session bearer over cleartext to a non-loopback host
 	// (#5997): this bearer can mint Fulcio signing tokens, so it must never leak
@@ -191,7 +205,7 @@ func ExchangeSignTokenResult(platformURL, sessionToken string) (SignTokenResult,
 				// the client knows which platform it is talking to; dropping it
 				// leaves the user reading about a URL that is not there, and
 				// `cilock login` alone never raises the session's level.
-				return SignTokenResult{}, errors.New(withStepUpURL(refusal.Remediation, platformURL, refusal.StepUpURL))
+				return SignTokenResult{}, signTokenRefusal(withStepUpURL(refusal.Remediation, platformURL, refusal.StepUpURL))
 			}
 		}
 		return SignTokenResult{}, fmt.Errorf("sign-token exchange returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
