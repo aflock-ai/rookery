@@ -78,7 +78,37 @@ type PolicyClient struct {
 
 // gqlError mirrors a single GraphQL error entry.
 type gqlError struct {
-	Message string `json:"message"`
+	Message    string `json:"message"`
+	Extensions struct {
+		Code string `json:"code"`
+	} `json:"extensions"`
+}
+
+// CodePasskeyApprovalRequired is the extensions.code the platform answers
+// createPolicyRelease with when no passkey approval of the DSSE is on record
+// (judge #24908). The release can only be published through the passkey
+// ceremony (`cilock policy publish`).
+const CodePasskeyApprovalRequired = "PASSKEY_APPROVAL_REQUIRED"
+
+// platformCodedError carries the extensions.code of a GraphQL refusal beside
+// the error text, so a caller branches on the platform's stable code rather
+// than on its prose.
+type platformCodedError struct {
+	code string
+	err  error
+}
+
+func (e *platformCodedError) Error() string { return e.err.Error() }
+func (e *platformCodedError) Unwrap() error { return e.err }
+
+// PlatformErrorCode returns the extensions.code the platform attached to the
+// refusal in err's chain, or "" when it attached none.
+func PlatformErrorCode(err error) string {
+	var coded *platformCodedError
+	if errors.As(err, &coded) {
+		return coded.code
+	}
+	return ""
 }
 
 // post sends a raw GraphQL POST (query + variables), authenticated with the
@@ -147,10 +177,18 @@ func decodeGraphQLResponse(status int, raw []byte, out any) error {
 	}
 	if len(envelope.Errors) > 0 {
 		msgs := make([]string, 0, len(envelope.Errors))
+		code := ""
 		for _, e := range envelope.Errors {
 			msgs = append(msgs, e.Message)
+			if code == "" {
+				code = e.Extensions.Code
+			}
 		}
-		return classifyGQLErr(http.StatusOK, strings.Join(msgs, "; "))
+		err := classifyGQLErr(http.StatusOK, strings.Join(msgs, "; "))
+		if code == "" {
+			return err
+		}
+		return &platformCodedError{code: code, err: err}
 	}
 	if out != nil && len(envelope.Data) > 0 {
 		if err := json.Unmarshal(envelope.Data, out); err != nil {
@@ -733,13 +771,13 @@ func (c *PolicyClient) ResolveBoundPolicy(ctx context.Context, productID string)
 			return nil, err
 		}
 		if latest == nil {
-			return nil, fmt.Errorf("policy %q is bound to this product but has no published release — run `cilock policy push` to publish one, or pass -p", bp.DefinitionName)
+			return nil, fmt.Errorf("policy %q is bound to this product but has no published release — publish one with `cilock policy publish`, or pass -p", bp.DefinitionName)
 		}
 		rel = latest
 	}
 	bp.ReleaseTag = rel.Tag
 	if rel.Dsse == nil || rel.Dsse.GitoidSha256 == "" {
-		return nil, fmt.Errorf("policy %q release %q has no stored policy envelope (missing dsse gitoid) — re-run `cilock policy push`, or pass -p", bp.DefinitionName, rel.Tag)
+		return nil, fmt.Errorf("policy %q release %q has no stored policy envelope (missing dsse gitoid) — publish it again with `cilock policy publish`, or pass -p", bp.DefinitionName, rel.Tag)
 	}
 	bp.Gitoid = rel.Dsse.GitoidSha256
 	return bp, nil

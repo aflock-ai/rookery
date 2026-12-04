@@ -39,7 +39,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock verify-bundle` | Verify a Sigstore bundle (`application/vnd.dev.sigstore.bundle*`) under the Sigstore client verification procedure. Needs a cilock built with `-tags sigstore_verify`. |
 | `cilock policy from-bundles` | Generate a starter Witness policy from one or more signed attestation bundles. |
 | `cilock policy from-commit` | Author a Witness policy from a commit's CI attestations already in the platform's Archivista. |
-| `cilock policy push` | Upload a signed policy DSSE to the platform and create a release. |
+| `cilock policy push` | Upload a `cilock sign`-signed policy DSSE and create a release. A platform that requires a passkey approval on record (the default) refuses it with `PASSKEY_APPROVAL_REQUIRED`; publish with `cilock policy publish` there. |
 | `cilock policy bind` | Bind a published policy definition/release to a product on the platform. |
 | `cilock policy releases <definition>` | List a policy definition's published releases: id, tag, policy sha256, publisher, time, status. Not in 4.10.0 or earlier. |
 | `cilock policy bindings pushgate --repo` | List the platform policy bindings that apply to a repository, with mode and activation. Not in 4.10.0 or earlier. |

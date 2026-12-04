@@ -152,8 +152,8 @@ func TestResolveBoundPolicy_BoundDefinitionWithoutReleases(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error for a bound definition with no releases")
 	}
-	if !strings.Contains(err.Error(), "cilock policy push") || !strings.Contains(err.Error(), "supply-chain") {
-		t.Fatalf("error should name the definition and the `cilock policy push` fix, got %q", err.Error())
+	if !strings.Contains(err.Error(), "cilock policy publish") || !strings.Contains(err.Error(), "supply-chain") {
+		t.Fatalf("error should name the definition and the `cilock policy publish` fix, got %q", err.Error())
 	}
 }
 
@@ -173,7 +173,7 @@ func TestResolveBoundPolicy_ReleaseWithoutEnvelopeFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error for a release with no stored envelope")
 	}
-	if !strings.Contains(err.Error(), "cilock policy push") {
-		t.Fatalf("error should name the `cilock policy push` fix, got %q", err.Error())
+	if !strings.Contains(err.Error(), "cilock policy publish") {
+		t.Fatalf("error should name the `cilock policy publish` fix, got %q", err.Error())
 	}
 }

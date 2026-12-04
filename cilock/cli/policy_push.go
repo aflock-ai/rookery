@@ -63,8 +63,12 @@ func PolicyPushCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "push",
-		Short: "Upload a signed policy DSSE to the platform and create a release",
+		Short: "Upload a cilock-signed policy and create a release (most platforms require `policy publish` instead)",
 		Long: "Publish an author-signed witness policy to the TestifySec platform.\n\n" +
+			"Most platforms refuse it: by default a release needs a human's passkey\n" +
+			"approval of the policy bytes on record, and a DSSE signed with `cilock sign`\n" +
+			"alone is not one. Publish with `cilock policy publish` there; push works only\n" +
+			"against a platform whose operator turned that check off.\n\n" +
 			"push uploads the signed policy DSSE to the platform's Archivista (reusing\n" +
 			"the same upload path as `cilock run --enable-archivista`), ensures the named\n" +
 			"PolicyDefinition exists (creating it if absent), then creates a PolicyRelease\n" +
@@ -176,7 +180,8 @@ func runPolicyPush(cmd *cobra.Command, o policyPushOpts) error {
 	if err != nil {
 		return err
 	}
-	if def == nil {
+	createdDef := def == nil
+	if createdDef {
 		_, _ = fmt.Fprintf(out, "Creating policy definition %q ...\n", o.definition)
 		def, err = pc.CreatePolicyDefinition(ctx, sess.cred.TenantID, o.definition, o.description)
 		if err != nil {
@@ -190,6 +195,9 @@ func runPolicyPush(cmd *cobra.Command, o policyPushOpts) error {
 	// (c) Create the PolicyRelease pinning the definition to the uploaded DSSE.
 	rel, err := pc.CreatePolicyRelease(ctx, sess.cred.TenantID, def.ID, dsseID, o.tag)
 	if err != nil {
+		if options.PlatformErrorCode(err) == options.CodePasskeyApprovalRequired {
+			return passkeyRefusalError(err, def, createdDef, o.tag)
+		}
 		return err
 	}
 
@@ -208,6 +216,23 @@ func runPolicyPush(cmd *cobra.Command, o policyPushOpts) error {
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: release %q of %q is bound to no product, so it gates nothing until you bind it\n",
 		rel.Tag, def.Name)
 	return nil
+}
+
+// passkeyRefusalError turns the platform's PASSKEY_APPROVAL_REQUIRED refusal
+// of the release into the command that publishes it (judge #24908), and says
+// what the refused push left behind. The definition is kept, not archived:
+// `cilock policy publish -d <name>` reuses a definition of that name, and an
+// archived one would still hold the name (unique per tenant).
+func passkeyRefusalError(err error, def *options.PolicyDefinitionRef, createdDef bool, tag string) error {
+	left := "The uploaded DSSE is stored; nothing else was changed."
+	if createdDef {
+		left = fmt.Sprintf("The uploaded DSSE is stored, and definition %q (id %s) was created by this push "+
+			"and kept: publish reuses it.", def.Name, def.ID)
+	}
+	return fmt.Errorf("create policy release %q: the platform requires a human's passkey approval of this policy, "+
+		"and a DSSE signed with `cilock sign` alone is not one. Publish it from the unsigned source instead:\n\n"+
+		"  cilock policy publish -f <policy source> -d %s -t %s\n\n%s\n\nplatform said: %w",
+		tag, shellQuote(def.Name), shellQuote(tag), left, err)
 }
 
 // loadSignedEnvelope reads a DSSE-signed policy file and parses it into a
