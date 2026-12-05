@@ -1312,6 +1312,66 @@ fan_open_take(__u32 nspid, __u64 ino, __u32 dev, __u64 entry_ts)
     return seq;
 }
 
+// ───── fan_watch: the write watch over each file fanotify hashed (#24600) ──
+// The fanotify handler arms an entry here, under the file's (ino, s_dev),
+// before it hashes the file (ebpf.Consumer.ArmWriteWatch), and the harvest
+// compares the count at the end of the trace with the one at the arm: a moved
+// count is a write after the hash, which the bytes at harvest cannot show when
+// the writer put them back. Counted, for an armed inode only, by any task on
+// the host: an open completing while i_writecount is above 0 (fan_watch_open),
+// a truncate's return (truncate_done) and a write-mode __fput (fput_hook).
+// Userspace sets fan_watch_on before its first entry, so with no file armed a
+// hook pays one array load. An entry is never deleted during the trace, and
+// only userspace creates one, so a hook never fills the map.
+struct fan_watch_key {
+    __u64 ino;
+    __u32 dev; // the kernel's s_dev (MKDEV encoding)
+    __u32 pad;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, 262144);
+    __type(key, struct fan_watch_key);
+    __type(value, __u64);
+} fan_watch SEC(".maps");
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u32);
+} fan_watch_on SEC(".maps");
+
+static __always_inline int
+fan_watch_live(void)
+{
+    __u32 zero = 0;
+    __u32 *on = bpf_map_lookup_elem(&fan_watch_on, &zero);
+    return on && *on;
+}
+
+// fan_watch_count adds one to inode's count when it is armed.
+static __always_inline void
+fan_watch_count(struct inode *inode)
+{
+    if (!inode)
+        return;
+    struct fan_watch_key k = {
+        .ino = BPF_CORE_READ(inode, i_ino),
+        .dev = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+    };
+    __u64 *n = bpf_map_lookup_elem(&fan_watch, &k);
+    if (n)
+        __sync_fetch_and_add(n, 1);
+}
+
+static __always_inline void
+fan_watch_note(struct inode *inode)
+{
+    if (fan_watch_live())
+        fan_watch_count(inode);
+}
+
 // ───── unread opens: a read-intent open nothing read through ─────
 // lld's unlinkAsync opens the previous output at its -o path O_RDONLY,
 // unlinks the name and closes the descriptor on another thread, never
@@ -4729,6 +4789,9 @@ truncate_done(struct dentry *dentry, struct file *filp, int ret)
     struct size_key k = {};
     if (!dentry) return;
     struct inode *inode = BPF_CORE_READ(dentry, d_inode);
+    // Any task's truncate, its outcome aside, counts for the write watch
+    // (#24600): it may have changed the file after the hash.
+    fan_watch_note(inode);
     if (!watched_size_key(&k, inode)) return;
     __u8 *changes = bpf_map_lookup_elem(&truncate_changes_size, &k);
     if (!changes) return;
@@ -5517,6 +5580,9 @@ fput_hook(struct file *file)
     struct inode *inode = BPF_CORE_READ(file, f_inode);
     if (!inode)
         return 0;
+    // A writer released after the write watch was armed (#24600): whatever it
+    // wrote may have come after the hash.
+    fan_watch_note(inode);
     struct closer_key k = {
         .ino     = BPF_CORE_READ(inode, i_ino),
         .dev     = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
@@ -7015,9 +7081,29 @@ int BPF_KPROBE(kprobe_security_file_open_bl, struct file *file)
 // with BOTH programs attached (OpenWitness.Attached), else the trace carries
 // opens-unwitnessed. A hit on a watched task (never cilock's own tgid) bumps
 // exactly one bucket.
+// fan_watch_open counts an open of an armed inode that completes while the
+// inode has a writer (#24600): i_writecount above 0 is a writable file or a
+// shared writable mapping, this open's own included. Every open of a watched
+// file after the arm passes here, so a writer that was open at the arm and is
+// still open at any later open of the file is counted, and so is every writer
+// that opens after the arm. Any task: the writer need not be the build's.
+static __always_inline void
+fan_watch_open(struct file *file)
+{
+    if (!fan_watch_live())
+        return;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode)
+        return;
+    struct inode___born *ib = (void *)inode;
+    if (BPF_CORE_READ(ib, i_writecount.counter) > 0)
+        fan_watch_count(inode);
+}
+
 static __always_inline void
 witness_completed_open(struct file *file)
 {
+    fan_watch_open(file);
     __u32 zero = 0;
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
     if (!enabled || *enabled == 0) return;

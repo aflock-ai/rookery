@@ -269,6 +269,15 @@ type openBinder interface {
 	BindFanotifyOpen(nsTid int, seq, dev, ino uint64) error
 }
 
+// writeWatcher is the part of the eBPF consumer setBuildLineage reads to arm
+// the write watch before each hash and read its counts at harvest
+// (ebpf.Consumer.ArmWriteWatch, #24600).
+type writeWatcher interface {
+	WriteWatchRuns() bool
+	ArmWriteWatch(dev, ino uint64) (count uint64, armed bool, err error)
+	WriteWatchCount(dev, ino uint64) (uint64, bool)
+}
+
 // setBuildLineage has the handler admit senders by the eBPF tracer's fork
 // lineage rather than by process group, so a build process that called
 // setsid or setpgid stays the build's (trbugs M4). consumer is the eBPF
@@ -282,6 +291,9 @@ func (s *fanotifySession) setBuildLineage(consumer any) {
 		s.h.SetBindOpen(func(tid int, seq, dev, ino uint64) bool {
 			return b.BindFanotifyOpen(tid, seq, dev, ino) == nil
 		})
+	}
+	if w, ok := consumer.(writeWatcher); ok {
+		s.h.SetWriteWatch(fanotify.WriteWatch{Runs: w.WriteWatchRuns, Arm: w.ArmWriteWatch, Count: w.WriteWatchCount})
 	}
 	src, ok := consumer.(lineageSource)
 	if !ok {

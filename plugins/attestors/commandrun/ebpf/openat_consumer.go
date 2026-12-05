@@ -623,6 +623,19 @@ type Consumer struct {
 	// counted: the attached programs whose skipped runs ProbesMissed reads
 	// beside the open capture's and the kprobe links' (tracing_misses_linux.go).
 	counted []countedProg
+	// The write watch (write_watch_linux.go, #24600). watchHooks: the
+	// program carrying each watch role; watchCapable: every role attached
+	// with readable misses, so files are armed; watchOn: fan_watch_on is
+	// set; watchDone: the trace ended and watchSnap holds the counts, which
+	// watchSound says may be trusted (watchWhy if not). watchMu guards all
+	// but watchHooks, watchCapable and watchUnmeasurable, set during Open.
+	watchHooks                      map[string]countedProg
+	watchCapable, watchUnmeasurable bool
+	watchMu                         sync.RWMutex
+	watchOn                         atomic.Bool
+	watchDone, watchSound           bool
+	watchWhy                        string
+	watchSnap                       map[watchKey]uint64
 	// preempt: whether this kernel can preempt a task inside a trampoline
 	// program (tracing_preempt.go), which moves the open capture to rank 2
 	// and the born ledger's hooks to kprobes.
@@ -967,6 +980,7 @@ func Open() (*Consumer, error) {
 			continue
 		}
 		c.links = append(c.links, l)
+		c.noteWatchHook(name)
 		witnessLinks++
 	}
 	c.witnessAttached = witnessLinks == len(WitnessPrograms())
@@ -1016,6 +1030,7 @@ func Open() (*Consumer, error) {
 			continue
 		}
 		c.links = append(c.links, l)
+		c.noteWatchHook(name)
 		c.wroteHooks = append(c.wroteHooks, name)
 		for _, e := range writeHookEntries[name] {
 			if e.call && twinned {
@@ -1103,6 +1118,7 @@ func Open() (*Consumer, error) {
 	if _, ok := coll.Programs["fentry___fput"]; ok {
 		if l, err := c.attachTracing(coll, "fentry___fput"); err == nil {
 			c.closeLink = l
+			c.noteWatchHook("fentry___fput")
 		} else {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/__fput attach failed (%s); a close-write read after its closer exited is not attributed\n", verboseErr(err))
 		}
@@ -3072,6 +3088,7 @@ func (c *Consumer) CloseAsync(done func()) {
 }
 
 func (c *Consumer) release() {
+	c.snapshotWriteWatch() // while the hooks are attached and the map is open
 	closers := make([]io.Closer, len(c.links))
 	for i, l := range c.links {
 		closers[i] = l

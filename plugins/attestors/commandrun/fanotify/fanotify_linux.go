@@ -497,6 +497,9 @@ type Handler struct {
 	CloseGeneration func(fd int, ino uint64) (uint32, bool)
 	// bindOpenFn is SetBindOpen's function, read by the workers.
 	bindOpenFn atomic.Pointer[func(tid int, seq, dev, ino uint64) bool]
+	// writeWatch is SetWriteWatch's watch, read by the workers and the
+	// harvest (write_watch_linux.go, #24600).
+	writeWatch atomic.Pointer[WriteWatch]
 	// boundDigests is each bound open's digest by the low 32 bits of its
 	// read sequence (BoundDigests), under digestMu.
 	boundDigests map[uint32][32]byte
@@ -1765,6 +1768,9 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	}
 	hashStart := time.Now()
 	snap := snapOf(&stat)
+	if isOpenPerm {
+		snap = h.armWatch(int(meta.Fd), snap) // before the hash: a write after it is a write after the arm
+	}
 	digest, nBytes, err := h.hashWithDeadline(int(meta.Fd))
 	if isOpenPerm && !readAt.IsZero() {
 		h.perm.addHash(time.Since(hashStart))

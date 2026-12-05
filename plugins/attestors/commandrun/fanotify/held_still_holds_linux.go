@@ -36,20 +36,25 @@ import (
 // (truncate by path, an unmarked mount) and costs a false gap for a utimes(2)
 // of an input. It cannot see a store through a writable MAP_SHARED mapping
 // into an already dirty page, which moves no timestamp, or a writer that sets
-// the mtime back: those stay for the write watch (design 2.4, RD-0003).
+// the mtime back: the write watch sees those where it runs (eBPF, an
+// allowlisted filesystem: write_watch_linux.go), and RD-0003 covers the rest.
 
 // hashSnap is what identifies the file a digest was taken from, and its
 // modification time at the hash.
 type hashSnap struct {
 	set       bool
-	ino       uint64
+	dev, ino  uint64
 	mtimeSec  int64
 	mtimeNsec int64
+	// watch says whether the write watch was armed on the file before the
+	// hash, and writes is its write count then (armWatch, #24600).
+	watch  watchState
+	writes uint64
 }
 
 // snapOf is the identity and mtime of the file st describes.
 func snapOf(st *syscall.Stat_t) hashSnap {
-	return hashSnap{set: true, ino: uint64(st.Ino), //nolint:unconvert,gosec // Stat_t field widths differ across GOARCH
+	return hashSnap{set: true, dev: uint64(st.Dev), ino: uint64(st.Ino), //nolint:unconvert,gosec // Stat_t field widths differ across GOARCH
 		mtimeSec: int64(st.Mtim.Sec), mtimeNsec: int64(st.Mtim.Nsec)} //nolint:unconvert // Timespec field widths differ across GOARCH
 }
 
@@ -73,9 +78,11 @@ type boundHeld struct {
 // by many opens.
 type verifier struct {
 	live bool // the fanotify group is still open: re-reading a marked file would queue behind ourselves
-	mu   sync.Mutex
-	stat map[string]statNow
-	hash map[string]hashNow
+	// watch is the write watch the hashes were armed on (nil: none set).
+	watch *WriteWatch
+	mu    sync.Mutex
+	stat  map[string]statNow
+	hash  map[string]hashNow
 	// What failed, for the digests held by path (Digests), by path name:
 	// changed: the file no longer holds the bytes hashed.
 	// unverified: the check could not decide (not a regular file, unreadable).
@@ -237,12 +244,14 @@ func (v *verifier) verdict(path string, id fileID, snap hashSnap, digest [32]byt
 		return holdRemoved // another file by the time it was read again
 	case h.digest != digest:
 		return holdChanged
-	case snap.writtenSince(s.stx.Mtime.Sec, int64(s.stx.Mtime.Nsec)) ||
-		snap.writtenSince(int64(h.after.Sec), int64(h.after.Nsec)): //nolint:unconvert // Timespec field widths differ across GOARCH
-		return holdWritten
-	default:
-		return holdOK
 	}
+	// The mtime first: a write it shows is named written even when the watch
+	// cannot answer.
+	if snap.writtenSince(s.stx.Mtime.Sec, int64(s.stx.Mtime.Nsec)) ||
+		snap.writtenSince(int64(h.after.Sec), int64(h.after.Nsec)) { //nolint:unconvert // Timespec field widths differ across GOARCH
+		return holdWritten
+	}
+	return v.watchVerdict(snap)
 }
 
 // harvestVerdicts is what one harvest found wrong, copied from its verifier. A
@@ -308,7 +317,11 @@ func copySet(m map[string]bool) map[string]bool {
 }
 
 // newVerifierFor is a verifier for a harvest of this handler's digests.
-func (h *Handler) newVerifierFor(live bool) *verifier { return newVerifier(live) }
+func (h *Handler) newVerifierFor(live bool) *verifier {
+	v := newVerifier(live)
+	v.watch = h.writeWatch.Load()
+	return v
+}
 
 // noteVerdicts records v's findings as the last harvest's.
 func (h *Handler) noteVerdicts(v *verifier) {
