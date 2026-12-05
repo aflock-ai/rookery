@@ -30,6 +30,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
+	"github.com/aflock-ai/rookery/cilock/internal/telemetry"
 	"github.com/aflock-ai/rookery/platformauth"
 	"github.com/spf13/cobra"
 )
@@ -55,6 +56,7 @@ const (
 	checkNameTSA               = "tsa"
 	checkNameArchivista        = "archivista"
 	checkNameUploadAuth        = "upload-auth"
+	checkNameTelemetry         = "telemetry"
 )
 
 // DoctorCheck is one preflight check in the doctor report.
@@ -109,6 +111,7 @@ environment. Prints a green/red checklist:
   - platform reachable?   (.well-known/judge-configuration discovery)
   - Fulcio / TSA / Archivista destinations (derived + discovered)
   - upload authorization?  (login session origin matches Archivista origin)
+  - usage telemetry on or off for this binary and platform, and how to turn it off
 
 Use it before a multi-minute 'cilock run' to confirm signing + upload will
 work, instead of discovering a misconfiguration after the build. Pass --json
@@ -125,6 +128,8 @@ for a machine-readable report an agent can gate on (report.ok).`,
 			var caller *mcptools.Caller
 			if c, ok := daemonCaller(cmd); ok {
 				caller = &c
+			} else {
+				bindDoctorPlatform(platformURL)
 			}
 			report := runDoctorChecksAs(platformURL, archivistaServer, caller)
 			out := cmd.OutOrStdout()
@@ -182,6 +187,12 @@ func runDoctorChecksAs(platformURL, archivistaServer string, caller *mcptools.Ca
 	// where it cannot, and never a fail before a daemon signs anything.
 	for _, c := range daemonChecks(context.Background(), daemonProbeAddr) {
 		report.add(c)
+	}
+
+	// 6. Usage telemetry, for this binary and platform: the CLI's own process
+	// sends it, so a daemon answering for a caller has nothing to say here.
+	if caller == nil {
+		checkTelemetry(report, telemetry.BoundPlatformURL())
 	}
 
 	return report
@@ -366,6 +377,23 @@ func checkLoggedIn(report *DoctorReport, platformURL string, cred *auth.Credenti
 		detail += " — " + posture
 	}
 	report.add(DoctorCheck{Name: checkNameLoggedIn, Status: doctorPass, Detail: detail})
+}
+
+// bindDoctorPlatform binds this process to the platform --platform-url names,
+// as `cilock verify` does, so the doctor's own usage event and its telemetry
+// line are about the same platform. With no flag the binding is left alone.
+func bindDoctorPlatform(platformURL string) {
+	if platformURL != "" {
+		_ = os.Setenv(platformconfig.PlatformURLEnv, auth.NormalizeURL(platformURL))
+	}
+}
+
+// checkTelemetry prints telemetry.Decide, the same decision telemetry.Report
+// makes, so the line cannot drift from what the binary does. Neither answer is
+// a failure: it is information, and the hint says how to turn it off.
+func checkTelemetry(report *DoctorReport, platformURL string) {
+	d := telemetry.Decide(platformURL)
+	report.add(DoctorCheck{Name: checkNameTelemetry, Status: doctorPass, Detail: d.Detail, Hint: d.Hint})
 }
 
 func checkPlatformReachable(report *DoctorReport, err error) {

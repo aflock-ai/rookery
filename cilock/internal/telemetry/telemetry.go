@@ -52,6 +52,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -134,17 +135,76 @@ func isHostedPlatform(raw string) bool {
 // it too.
 func OptedOut() bool { return optedOut() }
 
-func optedOut() bool {
-	if disabledAtBuild != "" {
-		return true
-	}
+func optedOut() bool { return disabledAtBuild != "" || envOptOut() != "" }
+
+// envOptOut names the environment variable that turns telemetry off, or
+// returns "" when neither does.
+func envOptOut() string {
 	for _, k := range []string{"CILOCK_NO_TELEMETRY", "DO_NOT_TRACK"} {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
 		case "1", "true", "yes", "on":
-			return true
+			return k
 		}
 	}
-	return false
+	return ""
+}
+
+// Decision is Report's answer, before it reads any credential, to "does this
+// binary send usage events for a command bound to this platform?". `cilock
+// doctor` prints it, so the doctor line and Report cannot disagree.
+type Decision struct {
+	On     bool
+	Detail string // one line for a person: on or off, and why
+	Hint   string // how to turn it off, when it is on
+}
+
+// Decide is the decision Report makes from this build, the opt-out variables
+// and platformURL. When it is on, Report still sends nothing without a
+// person's stored session for that platform, or with an enrolled agent.
+func Decide(platformURL string) Decision {
+	if disabledAtBuild != "" {
+		return Decision{Detail: "off: this cilock build never sends usage events"}
+	}
+	if k := envOptOut(); k != "" {
+		return Decision{Detail: "off: turned off by " + k}
+	}
+	if !isHostedPlatform(platformURL) {
+		// Only the host: the URL can come from the environment and may carry
+		// userinfo or a query this line has no business printing.
+		return Decision{Detail: fmt.Sprintf("off: the platform (%s) is not https://%s, and cilock sends usage events only for that one", platformHostForDisplay(platformURL), hostedPlatformHost)}
+	}
+	return Decision{
+		On: true,
+		Detail: fmt.Sprintf("on: after each command, while you are logged in to %s as a person, cilock sends %s the command name, cilock version, OS, CPU architecture, CI provider, outcome, your tenant and your email, with your session token; never file names, digests, repository names or attestation contents",
+			hostedPlatformHost, endpointHost()),
+		Hint: "set CILOCK_NO_TELEMETRY=1 or DO_NOT_TRACK=1 to turn it off",
+	}
+}
+
+// BoundPlatformURL is the platform Report reports for: the one the command
+// bound to (CILOCK_PLATFORM_URL), else the compiled-in default.
+func BoundPlatformURL() string {
+	if u := strings.TrimSpace(os.Getenv(config.PlatformURLEnv)); u != "" {
+		return u
+	}
+	return config.DefaultPlatformURL
+}
+
+// platformHostForDisplay is raw's host and port, or a placeholder when raw
+// names none; never its userinfo, path or query.
+func platformHostForDisplay(raw string) string {
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "no valid URL"
+}
+
+// endpointHost is the host Report posts to.
+func endpointHost() string {
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return endpoint
 }
 
 func detectCI() (bool, string) {
@@ -167,21 +227,19 @@ func detectCI() (bool, string) {
 // a short timeout and swallows every error — telemetry must never change the
 // CLI's behavior or exit code. It no-ops when opted out or unauthenticated.
 func Report(commandName, version, outcome string) {
-	if optedOut() || commandName == "" {
+	if commandName == "" {
 		return
 	}
 
 	// The platform the command bound to: run/verify set CILOCK_PLATFORM_URL
 	// when they bind to a logged-in session, else the compiled-in default.
-	// Only the hosted platform's usage is reported. A command bound to any
+	// Decide applies the build switch and the opt-out variables, and reports
+	// only the hosted platform's usage. A command bound to any
 	// other platform (self-hosted, staging, a custom --platform-url, or a
 	// build whose default was overridden) sends nothing: this returns before
 	// the credential is read, so no name is resolved and nothing is dialled.
-	platformURL := strings.TrimSpace(os.Getenv(config.PlatformURLEnv))
-	if platformURL == "" {
-		platformURL = config.DefaultPlatformURL
-	}
-	if !isHostedPlatform(platformURL) {
+	platformURL := BoundPlatformURL()
+	if !Decide(platformURL).On {
 		return
 	}
 
