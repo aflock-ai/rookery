@@ -21,6 +21,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 )
@@ -68,6 +69,15 @@ type evidenceRef struct {
 	// uploading a held bundle later would detach it from the act that produced
 	// it — but it tells an auditor the bytes existed and where they were.
 	Outfile string
+	// trust, when set, asks the platform on the upload whether the tenant
+	// trusts the envelope's signer and receives the answer (nil when the
+	// target cannot ask or the platform did not answer). #25156.
+	trust **archivista.UploadTrust
+}
+
+// trustCheckedTarget is a storeTarget that can ask the upload trust check.
+type trustCheckedTarget interface {
+	StoreChecked(ctx context.Context, env dsse.Envelope) (string, *archivista.UploadTrust, error)
 }
 
 // evidenceLossOut is where the loss annotation is written. A variable so a
@@ -80,7 +90,19 @@ var evidenceLossOut io.Writer = os.Stderr
 // by a path added later — TestNoDirectStoreCallsOutsideChokePoint enforces that
 // there is no second way in.
 func storeEvidence(ctx context.Context, target storeTarget, env dsse.Envelope, ref evidenceRef) (string, error) {
-	gitoid, err := target.Store(ctx, env)
+	var gitoid string
+	var err error
+	checked, canAsk := target.(trustCheckedTarget)
+	if ref.trust != nil {
+		*ref.trust = nil // no answer unless this upload gets one
+	}
+	if ref.trust != nil && canAsk {
+		var trust *archivista.UploadTrust
+		gitoid, trust, err = checked.StoreChecked(ctx, env)
+		*ref.trust = trust
+	} else {
+		gitoid, err = target.Store(ctx, env)
+	}
 	if err == nil && gitoid == "" {
 		err = fmt.Errorf("upload response has no gitoid")
 	}

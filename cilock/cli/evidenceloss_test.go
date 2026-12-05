@@ -280,11 +280,13 @@ func TestNoDirectStoreCallsOutsideChokePoint(t *testing.T) {
 					return true
 				}
 				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "Store" {
+				// StoreChecked uploads too (#25156): the same envelope, plus
+				// the trust question.
+				if !ok || (sel.Sel.Name != "Store" && sel.Sel.Name != "StoreChecked") {
 					return true
 				}
 				offenders = append(offenders,
-					fmt.Sprintf("%s: %s calls .Store(...) directly", fset.Position(call.Pos()), fn.Name.Name))
+					fmt.Sprintf("%s: %s calls .%s(...) directly", fset.Position(call.Pos()), fn.Name.Name, sel.Sel.Name))
 				return true
 			})
 			return false

@@ -1409,6 +1409,7 @@ func writeRunReport(w io.Writer, mode options.SummaryMode, summary *options.RunS
 	switch mode {
 	case options.SummaryShort:
 		summary.WriteShort(w, runFailed, notUploaded)
+		_, _ = io.WriteString(w, summary.TrustWarning())
 	case options.SummaryNone:
 		if runFailed {
 			summary.WriteShort(w, runFailed, "")
@@ -1420,6 +1421,7 @@ func writeRunReport(w io.Writer, mode options.SummaryMode, summary *options.RunS
 		if notUploaded != "" {
 			_, _ = fmt.Fprintln(w, "warning: signed locally; not uploaded to the platform. To store attestations there, "+notUploaded)
 		}
+		_, _ = io.WriteString(w, summary.TrustWarning())
 	}
 }
 
@@ -1705,11 +1707,19 @@ func persistRunResults(ctx context.Context, ro *options.RunOptions, results []wo
 			return retainedEvidenceError(fmt.Errorf("create archivista client: %w", err),
 				retainUnstoredEnvelope(paths[i], result.SignedEnvelope), ro.ArchivistaOptions.Url)
 		}
-		gitoid, err := storeEvidence(ctx, client, result.SignedEnvelope, evidenceRef{
+		ref := evidenceRef{
 			Step:     summary.Step,
 			Subjects: lostSubjectNames(summary.Subjects),
 			Outfile:  paths[i],
-		})
+		}
+		// Ask whether the tenant trusts the signer for the collection only:
+		// every envelope of one run carries the same signer (#25156).
+		collection := !modern && attestation.IsCollectionType(statements[i].PredicateType)
+		var trust *archivista.UploadTrust
+		if collection {
+			ref.trust = &trust
+		}
+		gitoid, err := storeEvidence(ctx, client, result.SignedEnvelope, ref)
 		if err != nil {
 			return retainedEvidenceError(uploadError(ro.PlatformURL, err),
 				retainUnstoredEnvelope(paths[i], result.SignedEnvelope), ro.ArchivistaOptions.Url)
@@ -1717,8 +1727,9 @@ func persistRunResults(ctx context.Context, ro *options.RunOptions, results []wo
 		log.Infof("Stored in archivista as %q", gitoid)
 		if modern {
 			summary.Inventories[j].Uploaded, summary.Inventories[j].Gitoid = true, gitoid
-		} else if attestation.IsCollectionType(statements[i].PredicateType) {
+		} else if collection {
 			summary.Uploaded, summary.Gitoid = true, gitoid
+			summary.Trust = uploadTrustReport(trust, result.SignedEnvelope, ro.PlatformURL)
 			for j := range summary.Inventories {
 				if summary.Inventories[j].State == "inline" {
 					summary.Inventories[j].Uploaded, summary.Inventories[j].Gitoid = true, gitoid

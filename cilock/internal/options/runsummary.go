@@ -107,17 +107,20 @@ type RunSummary struct {
 	// PrincipalKind names the kind of principal that signed ("agent"), per the
 	// pushgate agent-policy contract's principal split. Empty when cilock has no
 	// server-confirmed principal to report, which is every non-agent run today.
-	PrincipalKind      string            `json:"principal_kind,omitempty"`
-	TimestampAuthority []string          `json:"timestamp_authority,omitempty"`
-	FulcioURL          string            `json:"fulcio_url,omitempty"`
-	ArchivistaURL      string            `json:"archivista_url,omitempty"`
-	Uploaded           bool              `json:"uploaded"`
-	Gitoid             string            `json:"gitoid,omitempty"`
-	OutFile            string            `json:"outfile,omitempty"`
-	Subjects           []RunSubject      `json:"subjects,omitempty"`
-	Attestors          []AttestorOutcome `json:"attestors,omitempty"`
-	WrappedCommand     *WrappedCommand   `json:"wrapped_command,omitempty"`
-	Inventories        []RunInventory    `json:"inventories,omitempty"`
+	PrincipalKind      string   `json:"principal_kind,omitempty"`
+	TimestampAuthority []string `json:"timestamp_authority,omitempty"`
+	FulcioURL          string   `json:"fulcio_url,omitempty"`
+	ArchivistaURL      string   `json:"archivista_url,omitempty"`
+	Uploaded           bool     `json:"uploaded"`
+	Gitoid             string   `json:"gitoid,omitempty"`
+	// Trust is the platform's upload trust check for the stored collection
+	// (runtrust.go); nil when the platform did not answer.
+	Trust          *UploadTrust      `json:"trust,omitempty"`
+	OutFile        string            `json:"outfile,omitempty"`
+	Subjects       []RunSubject      `json:"subjects,omitempty"`
+	Attestors      []AttestorOutcome `json:"attestors,omitempty"`
+	WrappedCommand *WrappedCommand   `json:"wrapped_command,omitempty"`
+	Inventories    []RunInventory    `json:"inventories,omitempty"`
 	// SecretScan lists the secretscan attestor's findings (rule, location,
 	// line; never the secret). nil when the scan did not run or found nothing.
 	SecretScan *SecretScanReport `json:"secretscan,omitempty"`
