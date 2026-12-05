@@ -20,9 +20,11 @@ import (
 // every redirect hop. It is installed here, before any command runs, so the
 // program and this package's tests run behind the same transport. There is no
 // opt-out, as there was none for the per-site check it backs.
+// The same transport refuses a request whose body carries a secret (a device
+// code, a refresh credential, a workload token, a proof) to such a host, and a
+// device authorization request, whose answer is the device code (#25031).
 // config.RequireSecurePlatformURL stays at the call sites that have it: it
-// refuses earlier, with a better message, and also guards requests whose secret
-// rides in the body.
+// refuses earlier, with a better message.
 //
 // go-containerregistry does not use http.DefaultTransport: a call that names
 // no transport gets remote.DefaultTransport, so that is guarded here too
