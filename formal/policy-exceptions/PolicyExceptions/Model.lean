@@ -151,6 +151,7 @@ def exceptionValid (x : Ctx) (w : Waiver) (e : Exception) : Bool :=
   e.key == x.change.key &&
   decide (x.now < e.expires) &&
   decide (x.now < e.signedAt + w.maxTtl) &&
+  decide (e.signedAt ≤ x.now) &&
   (!w.separate || e.signer.id != x.change.pusherOwner)
 
 def waived (x : Ctx) (a : Atts) (st : Step) : Bool :=
@@ -266,13 +267,14 @@ theorem no_waiver_no_waive (x : Ctx) (a : Atts) (st : Step) (h : st.waiver = non
 
 /-- If an exception changed anything for a step, a valid exception exists:
 the policy declares the waiver, the signer is a functionary it names for that
-step, the exception is for this change's key, it has not expired, and it is
-within the policy's TTL cap (and the owner rule holds when `separate`). -/
+step, the exception is for this change's key, it has not expired, it is
+within the policy's TTL cap, it was signed no later than now (and the owner
+rule holds when `separate`). -/
 theorem exception_soundness (x : Ctx) (a : Atts) (st : Step)
     (h : waived x a st = true) :
     ∃ w e, st.waiver = some w ∧ e ∈ a.exceptions ∧ e.step = st.name ∧
       e.signer ∈ w.functionaries ∧ e.key = x.change.key ∧
-      x.now < e.expires ∧ x.now < e.signedAt + w.maxTtl ∧
+      x.now < e.expires ∧ x.now < e.signedAt + w.maxTtl ∧ e.signedAt ≤ x.now ∧
       (w.separate = true → e.signer.id ≠ x.change.pusherOwner) := by
   unfold waived at h
   cases hw : st.waiver with
@@ -284,8 +286,8 @@ theorem exception_soundness (x : Ctx) (a : Atts) (st : Step)
     unfold exceptionValid at hv
     simp only [Bool.and_eq_true, decide_eq_true_eq, List.contains_eq_any_beq, List.any_eq_true,
       beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq] at hv
-    obtain ⟨⟨⟨⟨⟨f, hf, hfe⟩, hk⟩, hexp⟩, httl⟩, hsep⟩ := hv
-    refine ⟨w, e, rfl, he, hstep, ?_, hk, hexp, httl, ?_⟩
+    obtain ⟨⟨⟨⟨⟨⟨f, hf, hfe⟩, hk⟩, hexp⟩, httl⟩, hsigned⟩, hsep⟩ := hv
+    refine ⟨w, e, rfl, he, hstep, ?_, hk, hexp, httl, hsigned, ?_⟩
     · rw [hfe]; exact hf
     · intro hs
       rcases hsep with hsep | hsep
@@ -336,7 +338,7 @@ theorem non_transfer (x : Ctx) (a : Atts)
       obtain ⟨e, he, _, hv⟩ := hc
       unfold exceptionValid at hv
       simp only [Bool.and_eq_true, beq_iff_eq] at hv
-      exact h e he hv.1.1.1.2
+      exact h e he hv.1.1.1.1.2
   have hf : failing x a = failing x { a with exceptions := [] } := by
     unfold failing
     apply List.filter_congr
@@ -499,7 +501,7 @@ theorem addition_scoped (p : Policy) (c : Change) (r : Addition)
 /-- An exception is never longer than the policy's TTL cap past its signing. -/
 theorem exception_ttl_capped (x : Ctx) (a : Atts) (st : Step) (h : waived x a st = true) :
     ∃ w e, st.waiver = some w ∧ e ∈ a.exceptions ∧ x.now < e.signedAt + w.maxTtl := by
-  obtain ⟨w, e, hw, he, _, _, _, _, ht, _⟩ := exception_soundness x a st h
+  obtain ⟨w, e, hw, he, _, _, _, _, ht, _, _⟩ := exception_soundness x a st h
   exact ⟨w, e, hw, he, ht⟩
 
 /-- Separation of duties: when a waiver says `separate`, the owner of the agent
@@ -507,7 +509,7 @@ that pushed the change cannot be the signer. -/
 theorem separation_of_duties (x : Ctx) (a : Atts) (st : Step) (h : waived x a st = true) :
     ∃ w e, st.waiver = some w ∧ e ∈ a.exceptions ∧
       (w.separate = true → e.signer.id ≠ x.change.pusherOwner) := by
-  obtain ⟨w, e, hw, he, _, _, _, _, _, hs⟩ := exception_soundness x a st h
+  obtain ⟨w, e, hw, he, _, _, _, _, _, _, hs⟩ := exception_soundness x a st h
   exact ⟨w, e, hw, he, hs⟩
 
 /-! ## Worked examples (kernel-checked) -/
@@ -516,16 +518,19 @@ section examples
 
 def alice : Signer := ⟨1, .person⟩          -- a person the policy names
 def agentA : Signer := ⟨7, .machine⟩        -- the agent that pushed
-private def agentB : Signer := ⟨8, .machine⟩        -- another agent in the tenant
+def agentB : Signer := ⟨8, .machine⟩        -- another agent in the tenant
 private def key1 : Key := ⟨100, 200, 300⟩
 private def key2 : Key := ⟨101, 201, 300⟩
 
 /-- Step 10: a person reviews, only when class 5 (deploy/**) is touched.
-Step 11: tests, always, by a machine. Class 6 = "person review requested". -/
+Step 11: tests, always, by a machine. Step 12: a person reviews, only when
+class 6 ("person review requested") is in scope, which only an addition puts
+there. -/
 def pol : Policy :=
   { steps :=
       [ ⟨10, [alice], some 5, some ⟨[alice, ⟨2, .person⟩], 100, true⟩⟩,
-        ⟨11, [agentA], none, none⟩ ]
+        ⟨11, [agentA], none, none⟩,
+        ⟨12, [alice], some 6, none⟩ ]
     requesters := fun k => if k = 5 then [] else [.self_] }
 
 private def chg : Change := ⟨key1, [100], 7, 2⟩
@@ -551,10 +556,16 @@ example : evaluate (ctx (.complete [1])) ⟨[tests], [], [⟨10, alice, key2, 40
 -- an exception with a TTL longer than the policy cap (100) does nothing once past signedAt+100
 example : evaluate { ctx (.complete [1]) with now := 150 }
     ⟨[tests], [], [⟨10, alice, key1, 40, 9999⟩]⟩ = .held [10] := by decide
--- the pusher adds an addition for class 6 (no step uses it yet): still allow
-example : evaluate (ctx (.complete [9])) ⟨[tests], [⟨6, agentA, 100⟩], []⟩ = .allow := by decide
--- another agent's addition for this change is ignored
-example : (addValid pol chg ⟨5, agentB, 100⟩) = false := by decide
+-- the pusher asks for a person review (class 6): the person step now holds the change
+example : evaluate (ctx (.complete [9])) ⟨[tests], [⟨6, agentA, 100⟩], []⟩ = .held [12] := by decide
+-- the same request from another agent is ignored: still allow
+example : evaluate (ctx (.complete [9])) ⟨[tests], [⟨6, agentB, 100⟩], []⟩ = .allow := by decide
+-- the pusher's request on a commit outside this change is ignored too
+example : evaluate (ctx (.complete [9])) ⟨[tests], [⟨6, agentA, 999⟩], []⟩ = .allow := by decide
+-- class 5 names no requester, so nobody can add it
+example : (addValid pol chg ⟨5, agentA, 100⟩) = false := by decide
+-- an exception signed after now (a clock skew or a forged time) does nothing
+example : evaluate (ctx (.complete [1])) ⟨[tests], [], [⟨10, alice, key1, 60, 90⟩]⟩ = .held [10] := by decide
 -- the owner of the pushing agent (person 2) cannot sign the exception when `separate`
 example : evaluate (ctx (.complete [1]))
     ⟨[tests], [], [⟨10, ⟨2, .person⟩, key1, 40, 90⟩]⟩ = .held [10] := by decide
@@ -565,11 +576,12 @@ example : evaluate (ctx (.complete [1]))
 theorem waiversPersonOnly_pol : waiversPersonOnly pol := by
   intro st hst w hw f hf
   simp only [pol, List.mem_cons, List.not_mem_nil, or_false] at hst
-  rcases hst with rfl | rfl
+  rcases hst with rfl | rfl | rfl
   · simp only [Option.some.injEq] at hw
     subst hw
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
     rcases hf with rfl | rfl <;> rfl
+  · cases hw
   · cases hw
 
 end examples

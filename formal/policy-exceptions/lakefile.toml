@@ -2,8 +2,18 @@ name = "policy_exceptions"
 version = "0.1.0"
 defaultTargets = ["PolicyExceptions"]
 
+# The Go differential test's table is a build INPUT: editing it re-runs the
+# staleness gate (PolicyExceptions/Gate.lean), which fails when the committed
+# file differs from what PolicyExceptions/Vectors.lean renders.
+[[input_file]]
+name = "policy_exceptions_vectors"
+path = "vectors/policy-exceptions.json"
+text = true
+
 [[lean_lib]]
 name = "PolicyExceptions"
+roots = ["PolicyExceptions", "PolicyExceptions.Gate"]
+needs = ["policy_exceptions_vectors"]
 
 [[require]]
 name = "nonvacuity"

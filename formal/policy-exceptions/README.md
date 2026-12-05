@@ -11,16 +11,18 @@ adjust that, for one change only:
 
 The model proves, among 19 theorems, that an addition can never turn a refusal into an allow; that an exception
 does nothing unless the step declares a waiver, the signer is a person that waiver names, the exception is for
-this exact head, tree and base, it has not expired and it is inside the policy's TTL cap; that an exception for
+this exact head, tree and base, it was signed no later than now, it has not expired and it is inside the
+policy's TTL cap; that an exception for
 another change does nothing; that an agent can never waive a step; that a change whose list of changed files is
 incomplete is refused rather than sent to a person; and that a person is asked only when nothing a machine could
 still supply is missing.
 
-**How the proof reaches the code: not yet.** The Go types for the three predicates are in
-`attestation/policyinput`, and policy v0.4 parses `waiver` and `additions` (`attestation/policy/waiver.go`), but
-the engine does not read the attestations yet: it refuses a policy with additions and gives a waiver no effect.
-The next step is the evaluation in `Verify` with Go tests generated from this model, so the model and the code
-are held equal on every run. Until then this is a specification, not a check of the Go code.
+**How the proof reaches the code.** The model writes the test table: `PolicyExceptions/Vectors.lean` renders
+`vectors/policy-exceptions.json`, 194 cases (every choice within two axes of a base case, over observation, step
+evidence, additions, exceptions and the clock), each with the verdict `evaluate` computes. The build fails when
+the committed table is stale. The Go engine that reads policy-addition and policy-exception attestations is the
+next change; its differential test reads this table. Until then the engine refuses a policy with an additions
+menu and gives a waiver no effect, so this is still a specification of the Go code, not a check of it.
 
 **What it does not cover:** signatures and certificates (a signer's kind, person or machine, is an input the
 verifier reads from a certificate), the Rego inside a step, timestamp authorities, git ancestry (the change's
@@ -33,13 +35,17 @@ The design is `docs/design/planned/policy-additions-and-exceptions.md` in the ju
 Lean `v4.34.1` (pinned in `lean-toolchain`). Core only, no Mathlib.
 
 ```bash
-lake build    # model, proofs, worked examples (checked by decide), axiom audit
+lake build    # model, proofs, worked examples (checked by decide), axiom audit, staleness gate
+lake env lean --run PolicyExceptions/Vectors.lean   # regenerate vectors/policy-exceptions.json
 ```
 
-Every `#print axioms` line in `PolicyExceptions/Audit.lean` must list only Lean's core axioms (`propext`,
-`Quot.sound`, `Classical.choice`).
+Every `#print axioms` line in `PolicyExceptions/Audit.lean` sits under `#guard_msgs` with the expected axiom list,
+so the build fails if a result comes to rest on anything but Lean's core axioms (`propext`, `Quot.sound`,
+`Classical.choice`).
 
 ## Files
 
 - `PolicyExceptions/Model.lean`: the types, `evaluate`, the theorems and the worked examples.
 - `PolicyExceptions/Audit.lean`: the axiom audit.
+- `PolicyExceptions/Vectors.lean`, `Gate.lean`, `Root.lean`: the test table, its staleness gate, and the
+  project-root lookup the gate reads through.
