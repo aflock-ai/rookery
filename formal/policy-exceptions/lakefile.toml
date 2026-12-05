@@ -1,0 +1,10 @@
+name = "policy_exceptions"
+version = "0.1.0"
+defaultTargets = ["PolicyExceptions"]
+
+[[lean_lib]]
+name = "PolicyExceptions"
+
+[[require]]
+name = "nonvacuity"
+path = "../nonvacuity"
