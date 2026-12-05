@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"os"
@@ -244,7 +245,7 @@ func TestSecurity_R3_252_DigestSetEqual_MixedGitOIDAndPlainDowngrade(t *testing.
 // Severity: MEDIUM -- the code silently accepts weak keys
 // ==========================================================================
 
-func TestSecurity_R3_253_RSA_WeakKeySize_1024_Accepted(t *testing.T) {
+func TestSecurity_R3_253_RSA_WeakKeySize_1024_Refused(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatalf("failed to generate 1024-bit RSA key: %v", err)
@@ -257,16 +258,13 @@ func TestSecurity_R3_253_RSA_WeakKeySize_1024_Accepted(t *testing.T) {
 		t.Fatalf("Sign with 1024-bit key failed: %v", err)
 	}
 
+	// Fixed by #24608: the RSA floor refuses a signature from a key below
+	// MinRSABits even though it verifies.
 	verifier := NewRSAVerifier(&priv.PublicKey, crypto.SHA256)
 	err = verifier.Verify(bytes.NewReader(data), sig)
-	if err != nil {
-		t.Fatalf("Verify with 1024-bit key failed: %v", err)
+	if !errors.Is(err, ErrRSABelowFloor) {
+		t.Fatalf("Verify with a 1024-bit key: err = %v, want ErrRSABelowFloor", err)
 	}
-
-	t.Logf("SECURITY BUG R3-253: 1024-bit RSA key accepted without warning. "+
-		"Key size: %d bits. NIST deprecated 1024-bit RSA in 2013. "+
-		"Supply chain attestations signed with weak keys can be forged.",
-		priv.PublicKey.N.BitLen())
 }
 
 func TestSecurity_R3_253_RSA_SHA1_Hash_Accepted(t *testing.T) {

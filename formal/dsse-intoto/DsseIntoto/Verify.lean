@@ -108,7 +108,8 @@ def ins (k : Key) (acc : List Key) : List Key := if k ∈ acc then acc else acc 
 -- cite: attestation/dsse/verify.go:307-325 sha256:9403f9d04d5b74d2
 -- cite: attestation/dsse/verify.go:343-349 sha256:600eebabb9690009
 -- cite: attestation/dsse/verify.go:426-435 sha256:b15fcde6aaa288b5
--- cite: attestation/cryptoutil/x509.go:65-119 sha256:2753099423a05e24
+-- The RSA floor `X509Verifier.Verify` applies to the chain (#24608) is not modelled; it only narrows acceptance.
+-- cite: attestation/cryptoutil/x509.go:70-124 sha256:0db2f524d8f70eb4
 def certPasses (o : Opts) (m : Bytes) (s : EnvSig) : Option Key :=
   match s.cert with
   | none => none

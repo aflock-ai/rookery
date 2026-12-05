@@ -197,6 +197,15 @@ func checkRecorded(t *testing.T, v Verifier, msg []byte, s agilitySigned, want s
 			t.Fatalf("verifier for %s refused the other padding but counted it as verified: %v -> %v", want, counted, after)
 		}
 	}
+	// The scheme model knows no modulus floor; the RSA floor (#24608) is a
+	// separate refusal. A below-floor key's signature is refused at the
+	// default floor, and its scheme is then checked at the lowest floor.
+	if pub, ok := s.pub.(*rsa.PublicKey); ok && pub.N.BitLen() < MinRSABits() {
+		if err := v.Verify(bytes.NewReader(msg), s.sig); !errors.Is(err, ErrRSABelowFloor) {
+			t.Fatalf("%d-bit key under %s: err = %v, want ErrRSABelowFloor", pub.N.BitLen(), want, err)
+		}
+		withRSAFloor(t, LowestMinRSABits)
+	}
 	before := AlgorithmVerifications()[InferredAlgorithmPrefix+want]
 	if err := v.Verify(bytes.NewReader(msg), s.sig); err != nil {
 		t.Fatalf("model accepts under %s; Verify: %v", want, err)

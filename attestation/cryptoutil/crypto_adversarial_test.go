@@ -32,8 +32,8 @@ import (
 // ==========================================================================
 
 func TestAdversarial_RSA_SmallKeySize(t *testing.T) {
-	// 1024-bit RSA keys are insecure but Go still supports them.
-	// Verify sign/verify works with them (no validation of key strength).
+	// 1024-bit RSA keys are insecure. Go still signs with them; the RSA
+	// floor (#24608) refuses their signatures.
 	priv, err := rsa.GenerateKey(rand.Reader, 1024)
 	require.NoError(t, err)
 
@@ -42,11 +42,10 @@ func TestAdversarial_RSA_SmallKeySize(t *testing.T) {
 
 	data := []byte("test with weak key")
 	sig, err := signer.Sign(bytes.NewReader(data))
-	require.NoError(t, err, "signing with 1024-bit key should succeed (no min key size enforcement)")
+	require.NoError(t, err, "signing with a 1024-bit key still works")
 
 	err = verifier.Verify(bytes.NewReader(data), sig)
-	require.NoError(t, err,
-		"DESIGN NOTE: no minimum RSA key size is enforced -- 1024-bit keys work fine")
+	require.ErrorIs(t, err, ErrRSABelowFloor, "a 1024-bit key's signature is refused")
 }
 
 func TestAdversarial_RSA_4096KeySize(t *testing.T) {

@@ -273,7 +273,10 @@ func (a *Attestor) Verify() error {
 		log.Debugf("(attestation/aws-iid) failed to verify signature: %v", err)
 		return err
 	}
-	cryptoutil.ObserveRSAVerify(awsIIDRSASite, pubKey, cryptoutil.SchemeRSAPKCS1v15) // RSA floor, observe only (#24608)
+	// AWS signs this document with its regional RSA-1024 keys, so the floor
+	// would refuse every one: counted only, never refused, until the attestor
+	// verifies the RSA-2048 PKCS#7 document instead (#24608).
+	cryptoutil.ObserveRSAVerify(awsIIDRSASite, pubKey, cryptoutil.SchemeRSAPKCS1v15)
 
 	return nil
 }

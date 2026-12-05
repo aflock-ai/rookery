@@ -231,10 +231,11 @@ func TestAttestor_Attest(t *testing.T) {
 	}
 }
 
-// TestAttestor_Attest_ObservesRSA (#24608, observe only): the instance
-// identity document is signed by AWS's regional RSA key and verified with
-// crypto/rsa directly, so the attestor reports it to the floor counter; a
-// signature that fails verification counts nothing.
+// TestAttestor_Attest_ObservesRSA (#24608): the instance identity document is
+// signed by AWS's regional RSA-1024 key and verified with crypto/rsa directly.
+// It is the one site the floor counts and never refuses, since the floor would
+// refuse every document AWS signs; a signature that fails verification counts
+// nothing.
 func TestAttestor_Attest_ObservesRSA(t *testing.T) {
 	blk, _ := pem.Decode([]byte(testCert))
 	require.NotNil(t, blk)
@@ -242,6 +243,7 @@ func TestAttestor_Attest_ObservesRSA(t *testing.T) {
 	require.NoError(t, err)
 	pub, ok := cert.PublicKey.(*rsa.PublicKey)
 	require.True(t, ok)
+	require.Less(t, pub.N.BitLen(), cryptoutil.MinRSABits(), "the test key is below the floor, as AWS's are")
 	kind := cryptoutil.RSAVerifyKind{Bits: pub.N.BitLen(), Scheme: cryptoutil.SchemeRSAPKCS1v15}
 
 	for _, tc := range []struct {

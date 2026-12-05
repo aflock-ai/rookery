@@ -107,6 +107,12 @@ type missingOverride struct {
 // via a separate versioning mechanism (digest algorithms, signing
 // curves).
 var deliberateExclusionsWhitelist = map[string]struct{}{
+	// attestation/cryptoutil: the RSA modulus floor (#24608). It IS overridable,
+	// by cryptoutil.SetMinRSABits, which judge-api calls from its validated
+	// CRYPTO_POLICY_MIN_RSA_BITS at boot; the library reads no environment
+	// itself, so a process environment cannot lower a verifier's floor.
+	"DefaultMinRSABits": {},
+
 	// plugins/attestors/nix: the fixed places the runner's own nix-store is looked for. Deliberately not
 	// overridable: the binary that answers "what is in the closure" is the runner's, never one a flag, an
 	// environment variable or a project's PATH names (nixstorebin.go; nix-fleet.md section 9.2).

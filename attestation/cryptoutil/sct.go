@@ -289,7 +289,7 @@ func checkCertificateTransparency(leaf *x509.Certificate, chains [][]*x509.Certi
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: leaf %q: %v", ErrSCTVerification, leaf.Subject.String(), lastErr)
+	return fmt.Errorf("%w: leaf %q: %w", ErrSCTVerification, leaf.Subject.String(), lastErr)
 }
 
 // embeddedSCTs returns the serialized SCTs in the leaf's SCT list extension,
@@ -450,7 +450,9 @@ func verifySCT(raw []byte, issuerKeyHash [sha256.Size]byte, tbs []byte, logs []C
 		if parsed.sigAlg != 1 || rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], parsed.signature) != nil {
 			return fmt.Errorf("SCT signature from %s does not verify", log.URL)
 		}
-		ObserveRSAVerify(ctSCTSite, pub, SchemeRSAPKCS1v15) // RSA floor, observe only (#24608)
+		if err := AdmitRSAVerify(ctSCTSite, pub, SchemeRSAPKCS1v15); err != nil { // RSA floor (#24608)
+			return fmt.Errorf("SCT from %s: %w", log.URL, err)
+		}
 	default:
 		return fmt.Errorf("ct log %s has unsupported key type %T", log.URL, log.PublicKey)
 	}

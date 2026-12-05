@@ -147,14 +147,15 @@ structure Ct where
 deriving DecidableEq, Repr
 
 /-- `checkCertificateTransparency` as built. -/
--- cite: attestation/cryptoutil/sct.go:254-293 sha256:42b0c74dd5a48c36
+-- cite: attestation/cryptoutil/sct.go:254-293 sha256:4f17cfb21c53a702
 def Ct.ok (c : Ct) : Bool :=
   if !c.covered && !c.hasScts then true else c.hasScts && c.sctVerifies
 
 /-- `X509Verifier.Verify` as built now: the path checks, then CT. (The code
     runs CT only after the chain verified; a conjunction has the same
     verdict.) The signature itself is a separate, ideal check. -/
--- cite: attestation/cryptoutil/x509.go:81-104 sha256:abf742682ac592a6
+-- The RSA floor `Verify` also applies to the chain (#24608) is not modelled; it only narrows acceptance.
+-- cite: attestation/cryptoutil/x509.go:86-109 sha256:157e1731aaa9dd77
 def x509VerifyCT (p : Path) (t : Time) (c : Ct) : Bool :=
   x509VerifyReq p t && c.ok
 

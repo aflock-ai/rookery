@@ -47,12 +47,13 @@ func rsaKey(t *testing.T, bits int) *rsa.PrivateKey {
 	return k
 }
 
-// TestX509VerifierObservesRSAChainSignatures (#24608): crypto/x509 checks every
+// TestX509VerifierAdmitsRSAChainSignatures (#24608): crypto/x509 checks every
 // certificate signature on the chain, and none of those went through
 // RSAVerifier. A verified X509Verifier.Verify counts each RSA link by the
-// issuer's modulus and the child's scheme; the root's own self-signature is
-// never checked, so it is not counted; a failed verification counts nothing.
-func TestX509VerifierObservesRSAChainSignatures(t *testing.T) {
+// issuer's modulus and the child's scheme, then refuses the chain when a link
+// is below the floor; the root's own self-signature is never checked, so it is
+// not counted; a failed verification counts nothing.
+func TestX509VerifierAdmitsRSAChainSignatures(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	rootKey, interKey := rsaKey(t, 1536), rsaKey(t, 1280)
 	root := chainCert(t, caTemplate("rsa root", now), caTemplate("rsa root", now), &rootKey.PublicKey, rootKey)
@@ -77,17 +78,58 @@ func TestX509VerifierObservesRSAChainSignatures(t *testing.T) {
 	rootLink := RSAVerifyKind{Bits: 1536, Scheme: SchemeRSAPKCS1v15}
 	interLink := RSAVerifyKind{Bits: 1280, Scheme: SchemeRSAPSS}
 	before := RSAVerifications()
-	require.NoError(t, v.Verify(bytes.NewReader(msg), sig))
-	require.NoError(t, v.Verify(bytes.NewReader(msg), sig))
-	require.Error(t, v.Verify(bytes.NewReader([]byte("other")), sig))
+	require.ErrorIs(t, v.Verify(bytes.NewReader(msg), sig), ErrRSABelowFloor)
+	require.ErrorIs(t, v.Verify(bytes.NewReader(msg), sig), ErrRSABelowFloor)
+	err = v.Verify(bytes.NewReader([]byte("other")), sig)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrRSABelowFloor)
 	after := RSAVerifications()
 	require.Equal(t, before[rootLink]+2, after[rootLink], "root->intermediate link")
 	require.Equal(t, before[interLink]+2, after[interLink], "intermediate->leaf link")
+
+	// The same shape above the floor verifies, and is counted the same way.
+	strongRoot, strongInter := rsaKey(t, 2112), rsaKey(t, 2176)
+	root = chainCert(t, caTemplate("strong root", now), caTemplate("strong root", now), &strongRoot.PublicKey, strongRoot)
+	inter = chainCert(t, caTemplate("strong intermediate", now), root, &strongInter.PublicKey, strongRoot)
+	leaf = chainCert(t, &x509.Certificate{
+		SerialNumber: big.NewInt(8), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}, inter, &leafKey.PublicKey, strongInter)
+	v, err = NewX509Verifier(leaf, []*x509.Certificate{inter}, []*x509.Certificate{root}, now)
+	require.NoError(t, err)
+	strongLink := RSAVerifyKind{Bits: 2176, Scheme: SchemeRSAPKCS1v15}
+	before = RSAVerifications()
+	require.NoError(t, v.Verify(bytes.NewReader(msg), sig))
+	require.Equal(t, before[strongLink]+1, RSAVerifications()[strongLink])
 }
 
-// TestObserveRSAChainsSkipsECDSAAndDuplicateLinks: an ECDSA issuer is not an
+// TestAdmitRSAChainsNeedsOneChainAboveTheFloor: crypto/x509 returns every
+// valid path to a trusted root. One whose links are all above the floor is
+// enough, even beside a path through a weak cross-signed intermediate; with
+// only the weak path, or no chain at all, nothing is admitted.
+func TestAdmitRSAChainsNeedsOneChainAboveTheFloor(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	weakRootKey, strongRootKey, interKey := rsaKey(t, 1024), rsaKey(t, 2048), rsaKey(t, 2048)
+	weakRoot := chainCert(t, caTemplate("weak root", now), caTemplate("weak root", now), &weakRootKey.PublicKey, weakRootKey)
+	strongRoot := chainCert(t, caTemplate("strong root", now), caTemplate("strong root", now), &strongRootKey.PublicKey, strongRootKey)
+	interByWeak := chainCert(t, caTemplate("inter", now), weakRoot, &interKey.PublicKey, weakRootKey)
+	interByStrong := chainCert(t, caTemplate("inter", now), strongRoot, &interKey.PublicKey, strongRootKey)
+	leafTmpl := caTemplate("leaf", now)
+	leafTmpl.IsCA = false
+	leaf := chainCert(t, leafTmpl, interByStrong, &interKey.PublicKey, interKey)
+
+	site := NewRSASite("test-chain-floor")
+	weak := []*x509.Certificate{leaf, interByWeak, weakRoot}
+	strong := []*x509.Certificate{leaf, interByStrong, strongRoot}
+	require.NoError(t, AdmitRSAChains(site, [][]*x509.Certificate{weak, strong}))
+	require.NoError(t, AdmitRSAChains(site, [][]*x509.Certificate{strong, weak}))
+	require.ErrorIs(t, AdmitRSAChains(site, [][]*x509.Certificate{weak}), ErrRSABelowFloor)
+	require.Error(t, AdmitRSAChains(site, nil))
+}
+
+// TestAdmitRSAChainsSkipsECDSAAndDuplicateLinks: an ECDSA issuer is not an
 // RSA verification, and a link shared by two returned chains was checked once.
-func TestObserveRSAChainsSkipsECDSAAndDuplicateLinks(t *testing.T) {
+func TestAdmitRSAChainsSkipsECDSAAndDuplicateLinks(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	ecRoot, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -109,8 +151,8 @@ func TestObserveRSAChainsSkipsECDSAAndDuplicateLinks(t *testing.T) {
 	require.NoError(t, err)
 	inter2, err := x509.ParseCertificate(inter.Raw)
 	require.NoError(t, err)
-	ObserveRSAChains(site, [][]*x509.Certificate{{leaf, inter, root}, {leaf2, inter2}})
-	ObserveRSAChains(site, [][]*x509.Certificate{{inter, root}}) // ECDSA issuer only
+	require.ErrorIs(t, AdmitRSAChains(site, [][]*x509.Certificate{{leaf, inter, root}, {leaf2, inter2}}), ErrRSABelowFloor)
+	require.NoError(t, AdmitRSAChains(site, [][]*x509.Certificate{{inter, root}})) // ECDSA issuer only
 	after := RSAVerifications()
 	require.Equal(t, before[rsaLink]+1, after[rsaLink])
 	require.Equal(t, beforeSite+1, RSAVerificationsBySite()[siteLink], "the link is credited to the site that verified it")
@@ -134,8 +176,8 @@ func TestSCTObservesRSALogSignature(t *testing.T) {
 
 	before := RSAVerifications()[kind]
 	leaf := p.issue(t, sctListExtension(t, signSCT(t, rsaLog, p.root, p.precertTBS(t), p.now)))
-	require.NoError(t, verifyLeaf(t, p, leaf, WithCTTrustRoots(root)))
-	require.Equal(t, before+1, RSAVerifications()[kind])
+	require.ErrorIs(t, verifyLeaf(t, p, leaf, WithCTTrustRoots(root)), ErrRSABelowFloor, "an SCT from a below-floor RSA log is refused")
+	require.Equal(t, before+1, RSAVerifications()[kind], "and counted")
 
 	ecLeaf := p.issue(t, sctListExtension(t, signSCT(t, p.logKey, p.root, p.precertTBS(t), p.now)))
 	require.NoError(t, verifyLeaf(t, p, ecLeaf, WithCTTrustRoots(p.trustRoot())))

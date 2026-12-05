@@ -107,22 +107,20 @@ func (v *RSAVerifier) Verify(data io.Reader, sig []byte) error {
 		return err
 	}
 	if v.pkcs1v15 {
-		err = rsa.VerifyPKCS1v15(v.pub, v.hash, digest, sig)
-		observeRSAVerified(v.pub, v.hash, SchemeRSAPKCS1v15, err)
-		return err
+		return admitRSAVerified(v.pub, v.hash, SchemeRSAPKCS1v15, rsa.VerifyPKCS1v15(v.pub, v.hash, digest, sig))
 	}
-	err = rsa.VerifyPSS(v.pub, v.hash, digest, sig, pssOptions(v.hash))
-	observeRSAVerified(v.pub, v.hash, SchemeRSAPSS, err)
-	return err
+	return admitRSAVerified(v.pub, v.hash, SchemeRSAPSS, rsa.VerifyPSS(v.pub, v.hash, digest, sig, pssOptions(v.hash)))
 }
 
-// observeRSAVerified reports a signature that verified; a failed attempt is
-// not a use of the key and is not counted.
-func observeRSAVerified(pub *rsa.PublicKey, hash crypto.Hash, scheme string, err error) {
-	if err == nil {
-		ObserveRSAVerify(rsaVerifierSite, pub, scheme)
-		observeAlgorithm(inferAlgorithm(pub, hash, scheme))
+// admitRSAVerified decides a signature that verified against the RSA floor
+// (AdmitRSAVerify) and returns a failed attempt's error unchanged: a failed
+// attempt is not a use of the key and is not counted.
+func admitRSAVerified(pub *rsa.PublicKey, hash crypto.Hash, scheme string, err error) error {
+	if err != nil {
+		return err
 	}
+	observeAlgorithm(inferAlgorithm(pub, hash, scheme))
+	return AdmitRSAVerify(rsaVerifierSite, pub, scheme)
 }
 
 // Bytes returns the key as a PEM PUBLIC KEY block. A PKCS#1 v1.5 verifier

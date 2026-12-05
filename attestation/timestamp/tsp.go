@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -494,23 +495,35 @@ func (v TSPVerifier) Verify(ctx context.Context, tsrData, signedData io.Reader) 
 	if err := p7.VerifyWithOpts(verifyOpts); err != nil {
 		return time.Time{}, err
 	}
-	observeTSARSA(p7.GetOnlySigner(), verifyOpts)
+	if err := admitTSARSA(p7.GetOnlySigner(), verifyOpts); err != nil {
+		return time.Time{}, err
+	}
 
 	return genTime, nil
 }
 
-// observeTSARSA counts the RSA signatures a verified token carried (#24608,
-// observe only): the CMS signer signature, which the pkcs7 library verifies as
-// PKCS#1 v1.5 (it has no RSASSA-PSS), and the chain's certificate signatures.
-// pkcs7 does not return the chain it built, so it is rebuilt with the same
-// options; that build cannot fail where pkcs7's just held.
-func observeTSARSA(signer *x509.Certificate, opts x509.VerifyOptions) {
+// admitTSARSA decides the RSA signatures a verified token carried against the
+// RSA floor (#24608): the CMS signer signature, which the pkcs7 library
+// verifies as PKCS#1 v1.5 (it has no RSASSA-PSS), and the chain's certificate
+// signatures. Both are counted before either refuses. pkcs7 does not return
+// the chain it built, so it is rebuilt with the same options; should that
+// build fail where pkcs7's held, the token is refused rather than admitted
+// unchecked.
+func admitTSARSA(signer *x509.Certificate, opts x509.VerifyOptions) error {
+	var signerErr error
 	if pub, ok := signer.PublicKey.(*rsa.PublicKey); ok {
-		cryptoutil.ObserveRSAVerify(tsaRSASite, pub, cryptoutil.SchemeRSAPKCS1v15)
+		if err := cryptoutil.AdmitRSAVerify(tsaRSASite, pub, cryptoutil.SchemeRSAPKCS1v15); err != nil {
+			signerErr = fmt.Errorf("timestamp token signer: %w", err)
+		}
 	}
-	if chains, err := signer.Verify(opts); err == nil {
-		cryptoutil.ObserveRSAChains(tsaRSASite, chains)
+	chains, err := signer.Verify(opts)
+	if err != nil {
+		return errors.Join(signerErr, fmt.Errorf("timestamp token chain: %w", err))
 	}
+	if err := cryptoutil.AdmitRSAChains(tsaRSASite, chains); err != nil {
+		return errors.Join(signerErr, fmt.Errorf("timestamp token chain: %w", err))
+	}
+	return signerErr
 }
 
 // timestampingIsSoleEKU reports whether id-kp-timeStamping is the certificate's
