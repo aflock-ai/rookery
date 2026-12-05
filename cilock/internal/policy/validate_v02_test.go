@@ -112,7 +112,7 @@ func TestValidatePolicy_V01WithoutAboutUnchanged(t *testing.T) {
 // Any type but exactly v0.2 is refused with about, not only the two v0.1
 // spellings: a later type is not this validator's to accept.
 func TestValidatePolicy_AboutUnderAnotherTypeIsRefused(t *testing.T) {
-	r := ValidatePolicy(context.Background(), v02Envelope("https://aflock.ai/policy/v0.4", v02Policy("source")), nil)
+	r := ValidatePolicy(context.Background(), v02Envelope("https://aflock.ai/policy/v0.5", v02Policy("source")), nil)
 	require.False(t, r.Valid)
 	require.Contains(t, strings.Join(r.Errors, "\n"), "about-needs-policy-v0.2")
 }
@@ -132,4 +132,36 @@ func TestValidatePolicy_V02MustDecodeStrictly(t *testing.T) {
 		r := ValidatePolicy(context.Background(), v02Envelope(pt, plain), nil)
 		require.True(t, r.Valid, "%s: %s", pt, joined(r))
 	}
+}
+
+func v04Policy(extra string) []byte {
+	return []byte(strings.Replace(string(v02Policy("")), `"steps":{"build":{"name":"build",`,
+		`"steps":{"build":{"name":"build",`+extra, 1))
+}
+
+const v04Waiver = `"waiver":{"functionaries":[{"type":"root","certConstraint":{"roots":["r"],` +
+	`"emails":["alice@example.com"],"minassurancelevel":"aal2"}}],"maxTtl":"24h"},`
+
+// Review finding: validate applies the verifier's v0.4 checks, so removing
+// CheckWaivers from the validation path fails here.
+func TestValidatePolicy_V04ChecksWaiversAndAdditions(t *testing.T) {
+	const v04 = "https://aflock.ai/policy/v0.4"
+	r := ValidatePolicy(context.Background(), v02Envelope(v04, v04Policy(v04Waiver)), nil)
+	require.NotContains(t, joined(r), "waiver-invalid")
+	require.NotContains(t, joined(r), "Unexpected PayloadType")
+
+	agent := strings.Replace(v04Waiver, `,"minassurancelevel":"aal2"`, "", 1)
+	r = ValidatePolicy(context.Background(), v02Envelope(v04, v04Policy(agent)), nil)
+	require.False(t, r.Valid)
+	require.Contains(t, joined(r), "waiver-invalid")
+
+	r = ValidatePolicy(context.Background(), v02Envelope(v02AflockV01, v04Policy(v04Waiver)), nil)
+	require.False(t, r.Valid)
+	require.Contains(t, joined(r), "waiver-needs-policy-v0.4")
+
+	withAdditions := []byte(strings.Replace(string(v04Policy("")), `"publickeys":`,
+		`"additions":{"person-review":{"requesters":["self"]}},"publickeys":`, 1))
+	r = ValidatePolicy(context.Background(), v02Envelope(v04, withAdditions), nil)
+	require.False(t, r.Valid)
+	require.Contains(t, joined(r), "additions-not-evaluated")
 }

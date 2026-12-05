@@ -34,11 +34,21 @@ const datatypeFlag = "datatype"
 // refused before anything is sent or signed: it would produce a policy the
 // verifier refuses on every run.
 func resolvePolicyPayloadType(explicit bool, datatype string, document []byte) (string, error) {
+	if waived := policy.StepsDeclaringWaiver(document); len(waived) > 0 {
+		if !explicit {
+			return policy.PolicyPredicateV04, nil
+		}
+		if datatype != policy.PolicyPredicateV04 {
+			return "", fmt.Errorf("waiver-needs-policy-v0.4: %s declare a waiver or additions, which a %s policy cannot carry; "+
+				"drop --%s so cilock signs it as %s", strings.Join(waived, ", "), datatype, datatypeFlag, policy.PolicyPredicateV04)
+		}
+		return datatype, nil
+	}
 	if scoped := policy.StepsDeclaringAppliesTo(document); len(scoped) > 0 {
 		if !explicit {
 			return policy.PolicyPredicateV03, nil
 		}
-		if datatype != policy.PolicyPredicateV03 {
+		if datatype != policy.PolicyPredicateV03 && datatype != policy.PolicyPredicateV04 {
 			return "", fmt.Errorf("applies-to-needs-policy-v0.3: step(s) %s declare appliesTo, which a %s policy cannot carry; "+
 				"drop --%s so cilock signs it as %s", strings.Join(scoped, ", "), datatype, datatypeFlag, policy.PolicyPredicateV03)
 		}
@@ -65,10 +75,15 @@ func resolvePolicyPayloadType(explicit bool, datatype string, document []byte) (
 // not checked here: v0.1 decodes leniently, and cilock sign also signs data
 // that is not a policy.
 func refuseUndecodableV02Policy(payloadType string, data []byte) error {
-	if payloadType != policy.PolicyPredicateV02 && payloadType != policy.PolicyPredicateV03 {
+	if payloadType != policy.PolicyPredicateV02 && payloadType != policy.PolicyPredicateV03 &&
+		payloadType != policy.PolicyPredicateV04 {
 		return nil
 	}
-	if _, err := policy.DecodePolicyEnvelope(payloadType, data); err != nil {
+	p, err := policy.DecodePolicyEnvelope(payloadType, data)
+	if err == nil {
+		err = p.CheckWaivers()
+	}
+	if err != nil {
 		return fmt.Errorf("refusing to sign: every verifier decodes a %s policy strictly and would refuse this one: %w",
 			payloadType, err)
 	}

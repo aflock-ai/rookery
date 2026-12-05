@@ -83,7 +83,7 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 				return err
 			}
 			so.DataType = dataType
-			if err := refuseUndecodableV02Policy(so.DataType, data); err != nil {
+			if err := refuseUnverifiableInput(so.DataType, data); err != nil {
 				return err
 			}
 			if err := refuseAgentStoredSessionSigning(cmd, *so, data); err != nil {
@@ -254,7 +254,8 @@ func refuseAgentStoredSessionSigning(cmd *cobra.Command, so options.SignOptions,
 // document is a JSON object carrying both `steps` and `expires`. Bytes that are
 // not a JSON object are simply not a policy.
 func isWitnessPolicyInput(data []byte, payloadType string) bool {
-	if witnesspolicy.IsPolicyV01Type(payloadType) || payloadType == witnesspolicy.PolicyPredicateV02 || payloadType == witnesspolicy.PolicyPredicateV03 {
+	if witnesspolicy.IsPolicyV01Type(payloadType) || payloadType == witnesspolicy.PolicyPredicateV02 ||
+		payloadType == witnesspolicy.PolicyPredicateV03 || payloadType == witnesspolicy.PolicyPredicateV04 {
 		return true
 	}
 	var document map[string]json.RawMessage

@@ -104,12 +104,18 @@ func DecodePolicyEnvelope(payloadType string, payload []byte) (Policy, error) {
 		if err != nil {
 			return Policy{}, fmt.Errorf("policy %s: %w", PolicyPredicateV02, explainDecodeError(payload, err))
 		}
+		if err := refuseV04Members(payload); err != nil {
+			return Policy{}, err
+		}
 		p.payloadVersion = policyVersionV02
 		return p, nil
 	case PolicyPredicateV03:
 		p, err := decodePolicyV02(payload)
 		if err != nil {
 			return Policy{}, fmt.Errorf("policy %s: %w", PolicyPredicateV03, explainDecodeError(payload, err))
+		}
+		if err := refuseV04Members(payload); err != nil {
+			return Policy{}, err
 		}
 		p.payloadVersion = policyVersionV03
 		return p, nil

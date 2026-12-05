@@ -112,14 +112,14 @@ func (p Policy) checkWaiversAndAdditions() error {
 			return ErrPolicyRefused{Reason: ReasonAdditionInvalid, Detail: err.Error()}
 		}
 	}
+	if len(p.Additions) == 0 {
+		return nil
+	}
 	// A policy-addition turns on steps. A verifier that read the menu but not
 	// the attestations would skip a step an agent asked for, so it refuses.
-	if len(p.Additions) > 0 {
-		return ErrPolicyRefused{Reason: ReasonAdditionsNotEvaluated,
-			Detail: "the policy declares additions, and this verifier does not yet read policy-addition attestations; " +
-				"it refuses rather than skip a step an addition would require"}
-	}
-	return nil
+	return ErrPolicyRefused{Reason: ReasonAdditionsNotEvaluated,
+		Detail: "the policy declares additions, and this verifier does not yet read policy-addition attestations; " +
+			"it refuses rather than skip a step an addition would require"}
 }
 
 func needsV04(what string) error {
@@ -133,6 +133,9 @@ func (w StepWaiver) check() error {
 		return errors.New("waiver names no functionary")
 	}
 	for i, f := range w.Functionaries {
+		if f.Type != "root" {
+			return fmt.Errorf("waiver functionary %d is type %q; a waiver names people by certificate (type root)", i, f.Type)
+		}
 		if rank := minAssuranceRanks[f.CertConstraint.MinAssuranceLevel]; rank < minAssuranceRanks["aal2"] {
 			return fmt.Errorf("waiver functionary %d does not pin minassurancelevel aal2 or aal3, so an agent could sign it", i)
 		}
@@ -160,28 +163,63 @@ func checkAddition(class string, a AdditionClass) error {
 }
 
 // StepsDeclaringWaiver returns, sorted, the keys of the steps in a policy
-// document that carry a "waiver", plus "additions" when the document declares
-// an additions menu. It reads only those members, so it works on a
-// hand-authored source that is not yet a complete policy.
+// document that carry a "waiver" member, plus "additions" when the document
+// carries an "additions" member. Only a document shaped like a policy, a
+// "steps" object and an "expires" member, declares anything, so a JSON
+// document that is not a policy keeps the type the caller gave. A member
+// counts by its presence, whatever its value (null, empty, malformed): a
+// verifier that predates v0.4 refuses the member itself, and the strict v0.4
+// decoder reports a bad value. Each clause is read on its own, so one never
+// hides the other.
 func StepsDeclaringWaiver(policyJSON []byte) []string {
-	var doc struct {
-		Steps map[string]struct {
-			Waiver *json.RawMessage `json:"waiver"`
-		} `json:"steps"`
-		Additions *json.RawMessage `json:"additions"`
+	var shape struct {
+		Steps   map[string]json.RawMessage `json:"steps"`
+		Expires json.RawMessage            `json:"expires"`
 	}
-	if json.Unmarshal(policyJSON, &doc) != nil {
+	if json.Unmarshal(policyJSON, &shape) != nil || shape.Steps == nil || len(shape.Expires) == 0 {
 		return nil
 	}
+	return v04Members(policyJSON)
+}
+
+// v04Members names, by presence and whatever the value, the members only a
+// v0.4 policy may carry: each step's "waiver" and the top-level "additions".
+// Names match the way the policy decoder matches them (encoding/json folds
+// case), and an explicit null counts. Each step and the additions member are
+// read on their own, so a malformed step hides nothing else.
+func v04Members(policyJSON []byte) []string {
+	var steps struct {
+		Steps map[string]json.RawMessage `json:"steps"`
+	}
+	var top struct {
+		Additions json.RawMessage `json:"additions"`
+	}
+	_ = json.Unmarshal(policyJSON, &steps)
+	_ = json.Unmarshal(policyJSON, &top)
 	var names []string
-	for name, step := range doc.Steps {
-		if step.Waiver != nil {
+	for name, raw := range steps.Steps {
+		var step struct {
+			Waiver json.RawMessage `json:"waiver"`
+		}
+		if json.Unmarshal(raw, &step) == nil && len(step.Waiver) > 0 {
 			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
-	if doc.Additions != nil {
+	if len(top.Additions) > 0 {
 		names = append(names, "additions")
 	}
 	return names
+}
+
+// refuseV04Members refuses a v0.2 or v0.3 payload that carries a v0.4 member,
+// null included. The Policy type now has the fields, so the strict decoder
+// would accept such a payload, and a null value decodes to nothing the version
+// check can see, while a verifier that predates v0.4 refuses the member. Both
+// must give the same answer for the same signed bytes.
+func refuseV04Members(payload []byte) error {
+	if names := v04Members(payload); len(names) > 0 {
+		return needsV04(fmt.Sprintf("%v declare(s) a waiver or additions member", names))
+	}
+	return nil
 }

@@ -41,6 +41,9 @@ const (
 	// ExpectedPolicyTypeAflockV03 is v0.2 plus a step-level appliesTo
 	// (attestation/policy.PolicyPredicateV03).
 	ExpectedPolicyTypeAflockV03 = "https://aflock.ai/policy/v0.3"
+	// ExpectedPolicyTypeAflockV04 is v0.3 plus a step's waiver and the
+	// policy's additions menu (attestation/policy.PolicyPredicateV04).
+	ExpectedPolicyTypeAflockV04 = "https://aflock.ai/policy/v0.4"
 	functionaryTypePublicKey    = "publickey"
 	// stepAboutSource is the one accepted value of a step's about.
 	stepAboutSource = "source"
@@ -362,10 +365,11 @@ func validatePolicyContent(policy *policyDocument, placeholderRoots map[string]b
 
 func validateEnvelopeStructure(envelope *dsse.Envelope, result *ValidationResult) {
 	switch envelope.PayloadType {
-	case ExpectedPolicyType, ExpectedPolicyTypeAflock, ExpectedPolicyTypeAflockV02, ExpectedPolicyTypeAflockV03:
+	case ExpectedPolicyType, ExpectedPolicyTypeAflock, ExpectedPolicyTypeAflockV02, ExpectedPolicyTypeAflockV03, ExpectedPolicyTypeAflockV04:
 	default:
-		result.Warnings = append(result.Warnings, fmt.Sprintf("Unexpected PayloadType: expected %s, %s, %s or %s, got %s",
-			ExpectedPolicyType, ExpectedPolicyTypeAflock, ExpectedPolicyTypeAflockV02, ExpectedPolicyTypeAflockV03, envelope.PayloadType))
+		result.Warnings = append(result.Warnings, fmt.Sprintf("Unexpected PayloadType: expected %s, %s, %s, %s or %s, got %s",
+			ExpectedPolicyType, ExpectedPolicyTypeAflock, ExpectedPolicyTypeAflockV02, ExpectedPolicyTypeAflockV03,
+			ExpectedPolicyTypeAflockV04, envelope.PayloadType))
 	}
 
 	if len(envelope.Payload) == 0 {
@@ -384,10 +388,23 @@ func validateEnvelopeStructure(envelope *dsse.Envelope, result *ValidationResult
 // verify; this reports it where the author can fix it. v0.1 decodes leniently
 // there, so it is not checked here.
 func validateV02Decodes(envelope dsse.Envelope, result *ValidationResult) {
-	if envelope.PayloadType != ExpectedPolicyTypeAflockV02 && envelope.PayloadType != ExpectedPolicyTypeAflockV03 {
+	strict := envelope.PayloadType == ExpectedPolicyTypeAflockV02 || envelope.PayloadType == ExpectedPolicyTypeAflockV03 ||
+		envelope.PayloadType == ExpectedPolicyTypeAflockV04
+	v01 := envelope.PayloadType == ExpectedPolicyType || envelope.PayloadType == ExpectedPolicyTypeAflock
+	if !strict && !v01 {
 		return
 	}
-	if _, err := attpolicy.DecodePolicyEnvelope(envelope.PayloadType, envelope.Payload); err != nil {
+	p, err := attpolicy.DecodePolicyEnvelope(envelope.PayloadType, envelope.Payload)
+	if err != nil && v01 {
+		// v0.1 decodes leniently; its decode errors are reported elsewhere.
+		return
+	}
+	if err == nil {
+		// Verify runs the same check on every version, so a v0.1 policy
+		// carrying a waiver or additions is refused there too.
+		err = p.CheckWaivers()
+	}
+	if err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("the verifier refuses this %s policy: %v", envelope.PayloadType, err))
 		result.Valid = false
 	}
@@ -413,7 +430,8 @@ func validateStepAbout(policy *policyDocument, payloadType string, typed bool, r
 			result.Errors = append(result.Errors, fmt.Sprintf("Step '%s': about-unknown-value: about %q is not supported (the only value is %q)", name, about, stepAboutSource))
 			result.Valid = false
 		}
-		if typed && payloadType != ExpectedPolicyTypeAflockV02 && payloadType != ExpectedPolicyTypeAflockV03 {
+		if typed && payloadType != ExpectedPolicyTypeAflockV02 && payloadType != ExpectedPolicyTypeAflockV03 &&
+			payloadType != ExpectedPolicyTypeAflockV04 {
 			result.Errors = append(result.Errors, fmt.Sprintf("Step '%s': about-needs-policy-v0.2: a step that declares about needs PayloadType %s, got %s; re-sign the policy without -t so cilock chooses it", name, ExpectedPolicyTypeAflockV02, payloadType))
 			result.Valid = false
 		}

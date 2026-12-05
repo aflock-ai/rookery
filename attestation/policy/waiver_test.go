@@ -99,15 +99,19 @@ func TestWaiverAndAdditionsNeedThePolicyV04Stamp(t *testing.T) {
 		raw := decPolicyJSON(t, "k", edit)
 		var unmarshaled Policy
 		require.NoError(t, json.Unmarshal(raw, &unmarshaled))
+		// v0.1 decodes leniently; the version check refuses it before evaluation.
 		for typ, pol := range map[string]Policy{
 			"v0.1":      decode(t, decTypeV01, raw),
-			"v0.2":      decode(t, decTypeV02, raw),
-			"v0.3":      decode(t, PolicyPredicateV03, raw),
 			"unmarshal": unmarshaled,
 		} {
 			t.Run(name+"/"+typ, func(t *testing.T) {
 				requireRefused(t, pol.CheckWaivers(), ReasonWaiverNeedsPolicyV04)
 			})
+		}
+		// The strict versions refuse the member at decode.
+		for _, typ := range []string{decTypeV02, PolicyPredicateV03} {
+			_, err := DecodePolicyEnvelope(typ, raw)
+			requireRefused(t, err, ReasonWaiverNeedsPolicyV04)
 		}
 	}
 	// A verifier that predates v0.4 does not know v0.5 and refuses it.
@@ -118,7 +122,7 @@ func TestWaiverAndAdditionsNeedThePolicyV04Stamp(t *testing.T) {
 func TestVerifyRefusesAWaiverOutsideV04BeforeReadingEvidence(t *testing.T) {
 	key := newHsecKey(t)
 	raw := decPolicyJSON(t, key.keyID, decWaiver(goodWaiver(), "secrets"))
-	ok, results, src, err := verifyWith(t, key, decode(t, PolicyPredicateV03, raw), []string{"C-build"})
+	ok, results, src, err := verifyWith(t, key, decode(t, decTypeV01, raw), []string{"C-build"})
 	requireRefused(t, err, ReasonWaiverNeedsPolicyV04)
 	require.False(t, ok)
 	require.Empty(t, results)
@@ -143,10 +147,27 @@ func TestVerifyRefusesAdditionsItCannotEvaluate(t *testing.T) {
 	require.Empty(t, src.searched, "refused before any evidence is searched")
 }
 
+// An additions member needs v0.4 whatever it holds, so a verifier from
+// before and after this change agree on the same signed bytes. Under v0.4 an
+// empty menu asks for nothing and is not refused.
 func TestEmptyAdditionsStillNeedV04(t *testing.T) {
 	raw := decPolicyJSON(t, "k", decAdditions(map[string]any{}))
-	requireRefused(t, decode(t, PolicyPredicateV03, raw).CheckWaivers(), ReasonWaiverNeedsPolicyV04)
+	_, err := DecodePolicyEnvelope(PolicyPredicateV03, raw)
+	requireRefused(t, err, ReasonWaiverNeedsPolicyV04)
+	requireRefused(t, decode(t, decTypeV01, raw).CheckWaivers(), ReasonWaiverNeedsPolicyV04)
 	require.NoError(t, decode(t, decTypeV04, raw).CheckWaivers())
+	require.Equal(t, []string{"additions"}, StepsDeclaringWaiver(raw))
+}
+
+// Review finding: a waiver that does not run is no proof the step still
+// runs. A v0.4 step with a waiver and no evidence fails verification.
+func TestVerifyFailsAWaivableStepWithNoEvidence(t *testing.T) {
+	key := newHsecKey(t)
+	raw := decPolicyJSON(t, key.keyID, decWaiver(goodWaiver(), "secrets"))
+	ok, results, _, err := verifyWith(t, key, decode(t, decTypeV04, raw), []string{"C-build"})
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.False(t, results["secrets"].HasPassed())
 }
 
 func TestPolicyV04CarriesV03AndV02Clauses(t *testing.T) {
@@ -167,10 +188,15 @@ func TestInvalidWaiversAndAdditionsAreRefused(t *testing.T) {
 		edit   func(map[string]any)
 		reason string
 	}{
-		"no functionaries":          {waiver(func(w map[string]any) { w["functionaries"] = []any{} }), ReasonWaiverInvalid},
-		"aal1 functionary":          {waiver(func(w map[string]any) { w["functionaries"] = []any{person("aal1")} }), ReasonWaiverInvalid},
-		"no assurance pinned":       {waiver(func(w map[string]any) { w["functionaries"] = []any{person("")} }), ReasonWaiverInvalid},
-		"one person, one agent":     {waiver(func(w map[string]any) { w["functionaries"] = []any{person("aal2"), person("")} }), ReasonWaiverInvalid},
+		"no functionaries":      {waiver(func(w map[string]any) { w["functionaries"] = []any{} }), ReasonWaiverInvalid},
+		"aal1 functionary":      {waiver(func(w map[string]any) { w["functionaries"] = []any{person("aal1")} }), ReasonWaiverInvalid},
+		"no assurance pinned":   {waiver(func(w map[string]any) { w["functionaries"] = []any{person("")} }), ReasonWaiverInvalid},
+		"one person, one agent": {waiver(func(w map[string]any) { w["functionaries"] = []any{person("aal2"), person("")} }), ReasonWaiverInvalid},
+		"key with an assurance pin": {waiver(func(w map[string]any) {
+			f := person("aal2")
+			f["type"] = "publickey"
+			w["functionaries"] = []any{f}
+		}), ReasonWaiverInvalid},
 		"zero maxTtl":               {waiver(func(w map[string]any) { w["maxTtl"] = "0s" }), ReasonWaiverInvalid},
 		"negative maxTtl":           {waiver(func(w map[string]any) { w["maxTtl"] = "-1h" }), ReasonWaiverInvalid},
 		"days are not Go":           {waiver(func(w map[string]any) { w["maxTtl"] = "1d" }), ReasonWaiverInvalid},
@@ -205,4 +231,37 @@ func TestStepsDeclaringWaiver(t *testing.T) {
 	raw := decPolicyJSON(t, "k", both(decWaiver(goodWaiver(), "secrets"), decAdditions(goodAdditions())))
 	require.Equal(t, []string{"secrets", "additions"}, StepsDeclaringWaiver(raw))
 	require.Empty(t, StepsDeclaringWaiver(decPolicyJSON(t, "k", nil)))
+
+	// Not a policy: a document with no steps, or no expires, declares no additions.
+	require.Empty(t, StepsDeclaringWaiver([]byte(`{"additions":{"README.md":2}}`)))
+	require.Empty(t, StepsDeclaringWaiver([]byte(`{"steps":{},"additions":{"README.md":2}}`)))
+	require.Empty(t, StepsDeclaringWaiver([]byte(`{"steps":{"review":{"waiver":false}}}`)))
+	// A v0.2 or v0.3 payload carrying a v0.4 member is refused at decode, null
+	// included, as a verifier that predates v0.4 refuses it.
+	for _, typ := range []string{decTypeV02, PolicyPredicateV03} {
+		for name, edit := range map[string]func(map[string]any){
+			"null additions": func(doc map[string]any) { doc["additions"] = nil },
+			"null waiver":    func(doc map[string]any) { decStep(doc, "secrets")["waiver"] = nil },
+		} {
+			_, err := DecodePolicyEnvelope(typ, decPolicyJSON(t, "k", edit))
+			require.Error(t, err, "%s under %s", name, typ)
+			requireRefused(t, err, ReasonWaiverNeedsPolicyV04)
+		}
+	}
+	// Case folds as in the policy decoder, and a malformed step hides nothing.
+	folded := decPolicyJSON(t, "k", func(doc map[string]any) { decStep(doc, "secrets")["Waiver"] = goodWaiver() })
+	require.Equal(t, []string{"secrets"}, StepsDeclaringWaiver(folded))
+	badStep := decPolicyJSON(t, "k", both(decAdditions(goodAdditions()), func(doc map[string]any) {
+		doc["steps"].(map[string]any)["odd"] = []any{}
+	}))
+	require.Equal(t, []string{"additions"}, StepsDeclaringWaiver(badStep))
+	// A policy counts a member by its presence, null included.
+	nullMenu := decPolicyJSON(t, "k", func(doc map[string]any) { doc["additions"] = nil })
+	require.Equal(t, []string{"additions"}, StepsDeclaringWaiver(nullMenu))
+	// Review finding: a malformed additions value neither hides a waiver nor
+	// hides itself; the strict decoder then reports it.
+	odd := decPolicyJSON(t, "k", both(decWaiver(goodWaiver(), "secrets"), func(doc map[string]any) { doc["additions"] = []any{} }))
+	require.Equal(t, []string{"secrets", "additions"}, StepsDeclaringWaiver(odd))
+	_, err := DecodePolicyEnvelope(decTypeV04, odd)
+	require.Error(t, err)
 }
