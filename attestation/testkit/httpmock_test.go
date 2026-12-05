@@ -23,8 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
+	"github.com/invopop/jsonschema"
 )
 
 // TestStartMetadataMockServesRecordedIMDS proves the http-mock driver's metadata
@@ -266,5 +268,55 @@ func mustWrite(t *testing.T, p string, b []byte) {
 	t.Helper()
 	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatalf("write %s: %v", p, err)
+	}
+}
+
+// fetchOnce is a post-product target that GETs one URL during Attest, as an
+// attestor that reads a product and then a network service does.
+type fetchOnce struct {
+	URL  string `json:"url"`
+	Body string `json:"body"`
+}
+
+func (f *fetchOnce) Name() string                 { return "fetch-once" }
+func (f *fetchOnce) Type() string                 { return "https://example.test/fetch-once/v0.1" }
+func (f *fetchOnce) RunType() attestation.RunType { return attestation.PostProductRunType }
+func (f *fetchOnce) Schema() *jsonschema.Schema   { return jsonschema.Reflect(f) }
+func (f *fetchOnce) Attest(ctx *attestation.AttestationContext) error {
+	req, err := http.NewRequestWithContext(ctx.Context(), http.MethodGet, f.URL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	f.Body = string(b)
+	return err
+}
+
+// A product-mode fixture may also declare replay endpoints: an attestor that
+// reads a product and then fetches what it names (image-resolution fetches the
+// manifests a captured PodList pins) replays the recorded responses, and no
+// request leaves the process.
+func TestProductReplayServesDeclaredEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "manifest.json"), []byte(`{"recorded":true}`))
+	input := filepath.Join(dir, "PodList.json")
+	mustWrite(t, input, []byte(`{}`))
+	const logical = "https://registry.example/v2/app/manifests/sha256:abc"
+	fx := &Fixture{Name: "product-endpoints", Dir: dir, Attestor: "fetch-once", Mode: ModeProduct, InputPath: input,
+		MimeType: "application/json", Options: map[string]any{optEndpoints: []any{
+			map[string]any{"env": "FETCH_ONCE_REPLAY", "file": "manifest.json", "path": "/m", "url": logical},
+		}}}
+	target := &fetchOnce{URL: logical}
+	res := RunAttestorWithFixture(t, fx, WithAttestor(target))
+	if res.RunErr != nil {
+		t.Fatalf("run: %v", res.RunErr)
+	}
+	if target.Body != `{"recorded":true}` {
+		t.Fatalf("body %q, want the recorded response", target.Body)
 	}
 }

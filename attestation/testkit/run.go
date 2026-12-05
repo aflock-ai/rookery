@@ -171,8 +171,13 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 	// time regardless.) `option:` endpoints (github-review's api-url) can't bind
 	// at construction time since the stub URL isn't known until the server is up;
 	// startHTTPMock returns them as option name -> stub base URL to apply below.
+	//
+	// A product-mode fixture that declares setup.options.endpoints gets the same
+	// stub: an attestor that reads a product and then fetches what it names
+	// (image-resolution fetches the manifests a captured PodList pins) replays
+	// the recorded responses instead of reaching the network.
 	var optionEndpointBindings map[string]any
-	if fx.Mode == ModeHTTPMock {
+	if fx.Mode == ModeHTTPMock || (fx.Mode == ModeProduct && hasEndpoints(fx)) {
 		optionEndpointBindings = startHTTPMock(t, fx)
 	}
 
@@ -320,6 +325,12 @@ func commandRunFor(t *testing.T, fx *Fixture, cfg *runConfig) attestation.Attest
 		t.Fatalf("testkit: the WithCommandRun builder must return the %q attestor (execute run type) for fixture %q", commandRunName, fx.Name)
 	}
 	return cr
+}
+
+// hasEndpoints is whether the fixture declares setup.options.endpoints.
+func hasEndpoints(fx *Fixture) bool {
+	_, ok := fx.Options[optEndpoints]
+	return ok
 }
 
 // driverOnlyOptionKeys are setup.options keys consumed by the testkit DRIVER

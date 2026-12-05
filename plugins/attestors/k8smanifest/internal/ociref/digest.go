@@ -15,6 +15,7 @@
 package ociref
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,25 +67,16 @@ func (r *Resolver) Resolve(reference string) (string, error) {
 		client = http.DefaultClient
 	}
 
-	host := ref.Host
-	if override, ok := r.HostOverride[host]; ok {
-		host = override
-	}
-
 	// Try the call with no auth first. If we get 401, follow the
 	// WWW-Authenticate challenge to a token endpoint and retry once.
-	scheme := "https"
-	if isPlainHTTPHost(host) {
-		scheme = "http"
-	}
-	manifestURL := fmt.Sprintf("%s://%s/v2/%s/manifests/%s", scheme, host, ref.Repo, ref.Identifier())
+	manifestURL, _ := r.manifestURL(ref, ref.Identifier())
 
 	resp, err := r.head(client, manifestURL, "")
 	if err != nil {
 		return "", err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		token, terr := r.fetchToken(client, resp.Header.Get("WWW-Authenticate"))
+		token, terr := r.fetchToken(context.Background(), client, resp.Header.Get("WWW-Authenticate"), "")
 		_ = resp.Body.Close()
 		if terr != nil {
 			return "", fmt.Errorf("bearer challenge for %s: %w", reference, terr)
@@ -122,8 +114,9 @@ func (r *Resolver) head(client *http.Client, url, auth string) (*http.Response, 
 //
 //	Bearer realm="https://auth.example/token",service="registry",scope="repository:foo:pull"
 //
-// and fetches a bearer token from the realm endpoint.
-func (r *Resolver) fetchToken(client *http.Client, challenge string) (string, error) {
+// and fetches a bearer token from the realm endpoint, sending auth (a Basic
+// login, or "" for an anonymous token) as the Authorization header.
+func (r *Resolver) fetchToken(ctx context.Context, client *http.Client, challenge, auth string) (string, error) {
 	scheme, params, err := parseChallenge(challenge)
 	if err != nil {
 		return "", err
@@ -136,39 +129,70 @@ func (r *Resolver) fetchToken(client *http.Client, challenge string) (string, er
 		return "", errors.New("bearer challenge missing realm")
 	}
 
-	tokenURL := realm
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL(realm, params), http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", &FetchError{ReasonRegistryError, err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if ferr := tokenStatusError(resp.StatusCode); ferr != nil {
+		return "", ferr
+	}
+	return decodeToken(io.LimitReader(resp.Body, maxTokenResponse))
+}
+
+// tokenStatusError is the fetch error a token endpoint's status means, or nil
+// for a 2xx: a refused login is unauthorized, anything else is the token
+// service failing (registry-error). The body is never read into the error:
+// the request carried the registry login, and an endpoint that echoes it would
+// put the secret in the log.
+func tokenStatusError(code int) *FetchError {
+	switch {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return &FetchError{ReasonUnauthorized, fmt.Errorf("token endpoint returned %d", code)}
+	case code < 200 || code >= 300:
+		return &FetchError{ReasonRegistryError, fmt.Errorf("token endpoint returned %d", code)}
+	}
+	return nil
+}
+
+// maxTokenResponse bounds a token endpoint's answer, as refreshToken does: a
+// realm that streams without end must not exhaust the runner's memory.
+const maxTokenResponse = 1 << 20
+
+// tokenURL is the realm with the challenge's service and scope as query
+// parameters.
+func tokenURL(realm string, params map[string]string) string {
 	q := url.Values{}
 	for _, k := range []string{"service", "scope"} {
 		if v := params[k]; v != "" {
 			q.Add(k, v)
 		}
 	}
-	if encoded := q.Encode(); encoded != "" {
-		if strings.Contains(tokenURL, "?") {
-			tokenURL += "&" + encoded
-		} else {
-			tokenURL += "?" + encoded
-		}
+	encoded := q.Encode()
+	switch {
+	case encoded == "":
+		return realm
+	case strings.Contains(realm, "?"):
+		return realm + "&" + encoded
+	default:
+		return realm + "?" + encoded
 	}
+}
 
-	req, err := http.NewRequest(http.MethodGet, tokenURL, http.NoBody)
-	if err != nil {
-		return "", err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return "", fmt.Errorf("token endpoint returned %d: %s", resp.StatusCode, body)
-	}
+// decodeToken reads a token endpoint's JSON answer: token, else access_token.
+func decodeToken(r io.Reader) (string, error) {
 	var body struct {
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(r).Decode(&body); err != nil {
 		return "", fmt.Errorf("decode token response: %w", err)
 	}
 	if body.Token != "" {
@@ -223,6 +247,27 @@ func splitCommaOutsideQuotes(s string) []string {
 	}
 	out = append(out, s[start:])
 	return out
+}
+
+// URL schemes a registry or token realm is reached over.
+const (
+	schemeHTTPS = "https"
+	schemeHTTP  = "http"
+)
+
+// manifestURL is the URL of repository ref's manifest named by identifier (a
+// tag or digest), at the host HostOverride maps ref.Host to; plain is true
+// when that host is reached over http (a loopback test registry).
+func (r *Resolver) manifestURL(ref Reference, identifier string) (u string, plain bool) {
+	host := ref.Host
+	if override, ok := r.HostOverride[host]; ok {
+		host = override
+	}
+	scheme := schemeHTTPS
+	if isPlainHTTPHost(host) {
+		scheme = schemeHTTP
+	}
+	return fmt.Sprintf("%s://%s/v2/%s/manifests/%s", scheme, host, ref.Repo, identifier), scheme == schemeHTTP
 }
 
 // isPlainHTTPHost returns true for hosts that should be reached over HTTP
