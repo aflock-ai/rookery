@@ -247,7 +247,45 @@ cilock run --step build \
   ...
 ```
 
-If you find yourself using `file` in production CI, the question to ask is: why don't I have OIDC available here? GitHub Actions, GitLab CI, AWS, GCP, and Azure all expose OIDC tokens.
+If you find yourself using `file` in production CI, the question to ask is: why don't I have OIDC available here? GitHub Actions, GitLab CI, AWS, GCP, and Azure all expose OIDC tokens. To move such a job to keyless signing, see [Move off a key in a masked CI variable](#move-off-a-key-in-a-masked-ci-variable).
+
+## Move off a key in a masked CI variable
+
+A common setup on locked-down runners: the cloud key vault exists, the runners may not reach it, so the job signs with a key pair kept in a masked CI variable and passed with `--signer-file-key-path`. That key lives until someone rotates it, anyone who can edit the job can print it, and a signature made with it names no job.
+
+Such a runner can sign keylessly when three things hold: it reaches the platform URL (Fulcio, the TSA and the evidence store are all served there, and the upload needs it anyway), its CI issuer is one the platform Fulcio maps ([per CI platform](#keyless-signing-per-ci-platform)), and, on GitHub Actions, Buildkite and CircleCI, it reaches the provider's OIDC token endpoint. The certificate lives minutes and names the job that ran.
+
+### What CI/lock and verify tell you today
+
+- **`cilock run`** in a detected CI job logs one warning when any `--signer-file-*` flag is set: the key sits where the job can read it, and what keyless signing needs instead. The run still signs as asked. KMS, Vault and SPIFFE signers get no warning, because their key does not sit in the job.
+- **`cilock verify`** passes the step as before, then reports each passing step whose passing collections were signed only by a raw key or by a certificate valid for more than 24 hours. Each one gets a `WARNING:` line on stderr. With `--format json` the verdict carries `weakSigners`:
+
+```json
+"weakSigners": [
+  {
+    "step": "build",
+    "signers": [ { "keyId": "3f1c...", "kind": "raw-key" } ]
+  }
+]
+```
+
+`kind` is `raw-key` (a bare public key, no certificate) or `long-lived-certificate` (a certificate valid for more than 24 hours, such as a CA certificate kept beside a file key). The report reads only the signers verify accepted, never anything the signer wrote about itself. A raw key held in a KMS shows as `raw-key` too: from the signature alone, verify cannot tell a KMS key from a file key, and it does not pretend to. A step with at least one short-lived certificate among its passing signers is not listed. The field is absent when no step is weak.
+
+The report is advisory: it changes no verdict. To refuse raw keys for a step outright, give the step no `publickey` functionary, only `root` functionaries with a `certConstraint`.
+
+### Migration steps
+
+1. **Open egress to the platform URL** (it is already needed for the upload). On GitHub Actions, Buildkite and CircleCI, CI/lock fetches the job's token at signing time, so also allow the provider's OIDC token endpoint. GitLab.com hands the token to the job as a variable and needs no extra egress.
+2. **Give the job an OIDC token with audience `sigstore`.**
+   - GitLab.com: declare it under `id_tokens:` with `aud: sigstore` (see [per CI platform](#keyless-signing-per-ci-platform)).
+   - GitHub Actions: add `id-token: write` to the job's existing `permissions:`. A `permissions:` block sets every scope it does not name to `none`, so keep `contents: read` (or whatever the job already had) beside it, or `actions/checkout` fails on a private repository.
+   - Buildkite and CircleCI: nothing to declare.
+3. **Drop `-k` and every `--signer-file-*` flag** from the `cilock run` line. With no signer flag, CI/lock signs keylessly through the platform.
+4. **Pin the job in the policy.** Replace the step's `publickey` functionary with a `root` functionary whose `certConstraint` names the issuer and the job identity for your CI (table above).
+5. **Confirm with verify.** Run `cilock verify --format json` on a new build's evidence. The step should pass and be absent from `weakSigners`.
+6. **Delete the masked variable** and revoke the old key once no policy still lists it.
+
+Self-managed GitLab, GitHub Enterprise Server and Azure DevOps issuers are not mapped by the platform Fulcio (see the table above), so this path does not apply to them yet; Jenkins jobs use a registered issuer ([Jenkins job identity](./jenkins-job-identity.md)). A job with no OIDC token and no signer flag is refused before the build starts. CI/lock has no fallback that signs later, because a signer that did not watch the build cannot vouch for it.
 
 ## Mixing signers across pipelines
 
