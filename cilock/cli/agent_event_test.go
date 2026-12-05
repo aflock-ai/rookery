@@ -30,6 +30,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aflock-ai/rookery/cilock/agentevent"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
 	_ "github.com/aflock-ai/rookery/plugins/signers/file"
 )
@@ -101,7 +102,10 @@ func TestAgentEventSignsTheMappedCheckpoint(t *testing.T) {
 	require.Equal(t, "start", got["checkpoint"], "stderr: %s", stderr)
 	sess, _ := got["session"].(map[string]any)
 	require.Equal(t, harness, sess["harness"])
-	require.NotEmpty(t, sess["id"])
+	stored, err := (agentevent.Store{Dir: filepath.Join(dir, "state", "agent-sessions"), Agent: agentEventTestPrincipal}).Session(harness)
+	require.NoError(t, err)
+	require.Equal(t, agentEventTestPrincipal, stored.Agent, "the session is bound to the signer")
+	require.Equal(t, agentevent.SessionID(stored.Agent, stored.Node, stored.StartedAt, stored.Nonce), sess["id"])
 
 	// A second event in the same harness session reuses the stored session id.
 	out2 := filepath.Join(dir, "stop.json")

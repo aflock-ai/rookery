@@ -29,7 +29,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,7 +36,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -242,10 +240,19 @@ func Digest(saltHex, prompt string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// Session is cilock's record of one harness session.
+// Session is cilock's record of one harness session. The fields after Salt
+// are those of sessions-by-observation.md §1.2 and §1.4; a session minted
+// before them has none, and its id does not recompute.
 type Session struct {
-	ID   string `json:"id"`
-	Salt string `json:"salt"`
+	ID        string `json:"id"`
+	Salt      string `json:"salt"`
+	Agent     string `json:"agent,omitempty"`
+	Node      string `json:"node,omitempty"`
+	StartedAt string `json:"started_at,omitempty"`
+	Nonce     string `json:"nonce,omitempty"`
+	Parent    string `json:"parent,omitempty"`
+	Depth     int    `json:"depth,omitempty"`
+	Ended     bool   `json:"ended,omitempty"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -254,60 +261,80 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 // UUID; it never becomes a path.
 var ErrHarnessID = errors.New("harness session id is not a lowercase UUID")
 
-// Store keeps one 0600 file per harness session under Dir.
+// Store keeps one 0600 file per harness session under Dir. Agent is the
+// signer's SPIFFE ID, which every mint needs; Node is the node's SPIFFE ID,
+// or NoNode when empty.
 type Store struct {
-	Dir  string
-	Now  func() time.Time
-	Rand io.Reader
+	Dir         string
+	Agent, Node string
+	Now         func() time.Time
+	Rand        io.Reader
 }
 
-// Session returns the record for harness, creating it on first sight. Two
-// hooks racing on a new session agree: the loser of the exclusive create
-// reads the winner's file.
+// Session returns the record for harness, minting a root session on first
+// sight. Two hooks racing on a new session agree: the loser of the exclusive
+// create reads the winner's file.
 func (st Store) Session(harness string) (Session, error) {
-	if !uuidRE.MatchString(harness) {
-		return Session{}, ErrHarnessID
-	}
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		return Session{}, err
-	}
-	if fi, err := os.Lstat(st.Dir); err != nil || !fi.IsDir() {
-		return Session{}, fmt.Errorf("session store %s is not a directory", st.Dir)
-	}
-	path := filepath.Join(st.Dir, harness+".json")
-	if s, err := readSession(path); err == nil {
-		return s, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return Session{}, err
-	}
-	s, err := st.mint()
+	path, err := st.path(harness)
 	if err != nil {
 		return Session{}, err
+	}
+	s, _, err := st.findOrMint(path, nil)
+	return s, err
+}
+
+// findOrMint reads path, or mints a session under parent (nil: a root) and
+// links it there. minted is true only for the caller whose link won.
+func (st Store) findOrMint(path string, parent *Session) (Session, bool, error) {
+	if s, err := readSession(path); err == nil {
+		s, err := st.mine(s)
+		return s, false, err
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Session{}, false, err
+	}
+	s, err := st.mint(parent)
+	if err != nil {
+		return Session{}, false, err
 	}
 	b, _ := json.Marshal(s)
 	// Write the whole record to a private temp file, then link it into place:
 	// the link is exclusive and the name appears only with full content, so a
 	// concurrent hook reads either nothing or the complete winner.
+	tmp, err := st.writeTemp(b)
+	if err != nil {
+		return Session{}, false, err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			s, err := readSession(path)
+			if err != nil {
+				return Session{}, false, err
+			}
+			s, err = st.mine(s)
+			return s, false, err
+		}
+		return Session{}, false, err
+	}
+	return s, true, nil
+}
+
+// writeTemp writes b to a new 0600 file in the store and returns its name.
+func (st Store) writeTemp(b []byte) (string, error) {
 	tmp, err := os.CreateTemp(st.Dir, ".session-*")
 	if err != nil {
-		return Session{}, err
+		return "", err
 	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.Write(b); err != nil {
 		_ = tmp.Close()
-		return Session{}, err
+		_ = os.Remove(tmp.Name())
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return Session{}, err
+		_ = os.Remove(tmp.Name())
+		return "", err
 	}
-	if err := os.Link(tmpName, path); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return readSession(path)
-		}
-		return Session{}, err
-	}
-	return s, nil
+	return tmp.Name(), nil
 }
 
 func readSession(path string) (Session, error) {
@@ -326,6 +353,9 @@ func readSession(path string) (Session, error) {
 	if err := json.Unmarshal(b, &s); err != nil || !uuidRE.MatchString(s.ID) || !validSalt(s.Salt) {
 		return Session{}, fmt.Errorf("session file %s is malformed", path)
 	}
+	if err := checkMinted(s); err != nil {
+		return Session{}, fmt.Errorf("session file %s is refused: %w", path, err)
+	}
 	return s, nil
 }
 
@@ -337,7 +367,12 @@ func validSalt(saltHex string) bool {
 	return err == nil && len(key) == 32
 }
 
-func (st Store) mint() (Session, error) {
+// mint makes a new session for st.Agent, a child of parent when parent is
+// not nil. The id is SessionID of the stored inputs (§1.2).
+func (st Store) mint(parent *Session) (Session, error) {
+	if st.Agent == "" {
+		return Session{}, ErrNoAgent
+	}
 	now := time.Now
 	rnd := rand.Reader
 	if st.Now != nil {
@@ -346,31 +381,30 @@ func (st Store) mint() (Session, error) {
 	if st.Rand != nil {
 		rnd = st.Rand
 	}
-	id, err := UUIDv7(now(), rnd)
-	if err != nil {
+	node := st.Node
+	if node == "" {
+		node = NoNode
+	}
+	nonce := make([]byte, 16)
+	salt := make([]byte, 32)
+	if _, err := io.ReadFull(rnd, nonce); err != nil {
 		return Session{}, err
 	}
-	salt := make([]byte, 32)
 	if _, err := io.ReadFull(rnd, salt); err != nil {
 		return Session{}, err
 	}
-	return Session{ID: id, Salt: hex.EncodeToString(salt)}, nil
-}
-
-// UUIDv7 formats a version 7 UUID (RFC 9562 §5.7): 48 bits of Unix
-// milliseconds, then random bits, with the version and variant set.
-func UUIDv7(t time.Time, rnd io.Reader) (string, error) {
-	var b [16]byte
-	if _, err := io.ReadFull(rnd, b[6:]); err != nil {
-		return "", err
+	s := Session{
+		Salt:      hex.EncodeToString(salt),
+		Agent:     st.Agent,
+		Node:      node,
+		StartedAt: now().UTC().Format(time.RFC3339Nano),
+		Nonce:     hex.EncodeToString(nonce),
 	}
-	var ts [8]byte
-	binary.BigEndian.PutUint64(ts[:], uint64(t.UnixMilli())) // #nosec G115 -- a post-1970 clock; only the low 48 bits are used
-	copy(b[0:6], ts[2:8])
-	b[6] = 0x70 | (b[6] & 0x0f)
-	b[8] = 0x80 | (b[8] & 0x3f)
-	h := hex.EncodeToString(b[:])
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32], nil
+	s.ID = SessionID(s.Agent, s.Node, s.StartedAt, s.Nonce)
+	if parent != nil {
+		s.Parent, s.Depth = parent.ID, parent.Depth+1
+	}
+	return s, nil
 }
 
 // Args renders a plan as the agent-session attestor's options, in order.

@@ -125,26 +125,19 @@ func signingCommand(ctx context.Context, outer *cobra.Command, platformURL, work
 	return inner, o, nil
 }
 
-// agentEvent is one payload read, its session found and its checkpoint mapped.
+// agentEvent is one payload read and its checkpoint mapped; the session is
+// found only once the signer is known, since a new session's id is bound to
+// it (sessions-by-observation.md §1.2).
 type agentEvent struct {
 	payload agentevent.Payload
-	sess    agentevent.Session
-	plan    agentevent.Plan
+	origin  string
 	workDir string
 }
 
-// planAgentEvent reads the payload and maps it. ok is false for an event that
-// signs nothing.
+// planAgentEvent reads the payload and checks it maps. ok is false for an
+// event that signs nothing, which then reaches no platform.
 func planAgentEvent(ctx context.Context, cmd *cobra.Command, adapter string) (agentEvent, bool, error) {
 	payload, err := agentevent.ParseWithin(ctx, cmd.InOrStdin())
-	if err != nil {
-		return agentEvent{}, false, err
-	}
-	dir, err := agentSessionDir()
-	if err != nil {
-		return agentEvent{}, false, err
-	}
-	sess, err := agentevent.Store{Dir: dir}.Session(payload.SessionID)
 	if err != nil {
 		return agentEvent{}, false, err
 	}
@@ -152,8 +145,9 @@ func planAgentEvent(ctx context.Context, cmd *cobra.Command, adapter string) (ag
 	if err != nil {
 		return agentEvent{}, false, err
 	}
-	plan, ok := agentevent.Map(adapter, payload, gitHubOrigin(ctx, workDir), sess)
-	return agentEvent{payload, sess, plan, workDir}, ok, nil
+	origin := gitHubOrigin(ctx, workDir)
+	_, ok := agentevent.Map(adapter, payload, origin, agentevent.Session{})
+	return agentEvent{payload, origin, workDir}, ok, nil
 }
 
 func runAgentEvent(cmd *cobra.Command, adapter, platformURL string) (err error) {
@@ -173,37 +167,92 @@ func runAgentEvent(cmd *cobra.Command, adapter, platformURL string) (err error) 
 	if err != nil || !ok {
 		return err
 	}
-	payload, sess, plan, workDir := ev.payload, ev.sess, ev.plan, ev.workDir
-	inner, o, err := signingCommand(ctx, cmd, platformURL, workDir)
+	signer, err := newAgentSigner(ctx, cmd, platformURL, ev.workDir)
 	if err != nil {
 		return err
 	}
-	for _, kv := range agentevent.Args(plan, sess, payload.SessionID, adapter) {
-		if err := inner.Flags().Set(registry.AttestorFlagName(agentSessionAttestor, kv[0]), kv[1]); err != nil {
-			return err
-		}
+	st, err := agentSessionStore(signer.principal)
+	if err != nil {
+		return err
+	}
+	sess, err := st.Session(ev.payload.SessionID)
+	if err != nil {
+		return err
+	}
+	plan, ok := agentevent.Map(adapter, ev.payload, ev.origin, sess)
+	if !ok {
+		return nil
+	}
+	return signer.sign(ctx, agentevent.Args(plan, sess, ev.payload.SessionID, adapter))
+}
+
+// agentEventTestPrincipal stands in for the enrolled agent's SPIFFE ID when
+// a test signs with an offline file key (agentEventRequireAgent false).
+var agentEventTestPrincipal = "spiffe://cilock.test/tenant/00000000-0000-4000-8000-000000000001/agent/00000000-0000-4000-8000-000000000002"
+
+// agentSigner signs one agent-session checkpoint as the enrolled agent.
+type agentSigner struct {
+	inner *cobra.Command
+	o     *options.RunOptions
+	// principal is the agent's SPIFFE ID, as the platform's credential
+	// exchange answered it: the leaf that signs.
+	principal string
+}
+
+// newAgentSigner resolves the signing identity before anything is signed, so
+// a session id can be bound to it. It refuses every signer but an enrolled
+// agent.
+func newAgentSigner(ctx context.Context, cmd *cobra.Command, platformURL, workDir string) (*agentSigner, error) {
+	inner, o, err := signingCommand(ctx, cmd, platformURL, workDir)
+	if err != nil {
+		return nil, err
 	}
 	if o.StepName == "" {
 		o.StepName = agentSessionAttestor
 	}
 	o.Attestations = appendAttestor(o.Attestations, agentSessionAttestor)
-
 	o.ResolvePlatformDefaults(inner)
 	if err := o.AgentIdentityError(); err != nil {
+		return nil, err
+	}
+	principal := o.ResolvedAgentPrincipal()
+	if principal == "" && !agentEventRequireAgent {
+		principal = agentEventTestPrincipal
+	}
+	if principal == "" {
+		return nil, fmt.Errorf("no enrolled agent signs on this machine for %s; an agent-session checkpoint is signed only by the agent, never by a human login or a key", o.PlatformURL)
+	}
+	return &agentSigner{inner: inner, o: o, principal: principal}, nil
+}
+
+// sign signs args as the agent-session attestor's options. One signer signs
+// once: the attestor's repeatable options would carry over to a second.
+func (s *agentSigner) sign(ctx context.Context, args [][2]string) error {
+	for _, kv := range args {
+		if err := s.inner.Flags().Set(registry.AttestorFlagName(agentSessionAttestor, kv[0]), kv[1]); err != nil {
+			return err
+		}
+	}
+	if err := preRunGates(s.inner, s.o); err != nil {
 		return err
 	}
-	if agentEventRequireAgent && o.ResolvedAgentPrincipal() == "" {
-		return fmt.Errorf("no enrolled agent signs on this machine for %s; an agent-session checkpoint is signed only by the agent, never by a human login or a key", o.PlatformURL)
-	}
-	if err := preRunGates(inner, o); err != nil {
-		return err
-	}
-	providers := providersFromFlags("signer", inner.Flags())
-	signers, err := loadRunSigners(ctx, o, providers)
+	providers := providersFromFlags("signer", s.inner.Flags())
+	signers, err := loadRunSigners(ctx, s.o, providers)
 	if err != nil {
 		return fmt.Errorf("failed to load signers: %w", err)
 	}
-	return runRun(ctx, *o, []string{noopCommand}, map[string]bool{}, providers, signers...)
+	return runRun(ctx, *s.o, []string{noopCommand}, map[string]bool{}, providers, signers...)
+}
+
+// agentSessionStore is the session store, minting for agent. The node is
+// agentevent.NoNode: no unprivileged process can read the node's
+// registration, and cilockd will answer it (sessions-by-observation.md §2).
+func agentSessionStore(agent string) (agentevent.Store, error) {
+	dir, err := agentSessionDir()
+	if err != nil {
+		return agentevent.Store{}, err
+	}
+	return agentevent.Store{Dir: dir, Agent: agent, Node: agentevent.NoNode}, nil
 }
 
 // agentSessionDir is where per-session records live: $CILOCK_STATE_DIR, else

@@ -17,7 +17,6 @@
 package agentevent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -145,20 +144,9 @@ func TestDigestIsSaltedPerSession(t *testing.T) {
 	}
 }
 
-func TestUUIDv7(t *testing.T) {
-	at := time.UnixMilli(0x0193b2c41a2b)
-	id, err := UUIDv7(at, bytes.NewReader(bytes.Repeat([]byte{0xff}, 16)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id != "0193b2c4-1a2b-7fff-bfff-ffffffffffff" {
-		t.Errorf("got %s", id)
-	}
-}
-
 func TestStoreCreatesOnceAndRefusesPaths(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
-	st := Store{Dir: dir}
+	st := Store{Dir: dir, Agent: agentA}
 	a, err := st.Session(harness)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +167,7 @@ func TestStoreCreatesOnceAndRefusesPaths(t *testing.T) {
 }
 
 func TestStoreRacersAgree(t *testing.T) {
-	st := Store{Dir: t.TempDir()}
+	st := Store{Dir: t.TempDir(), Agent: agentA}
 	var wg sync.WaitGroup
 	got := make([]Session, 16)
 	for i := range got {
@@ -210,7 +198,7 @@ func TestStoreRefusesASymlinkedFile(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, harness+".json")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
-	if _, err := (Store{Dir: dir}).Session(harness); err == nil {
+	if _, err := (Store{Dir: dir, Agent: agentA}).Session(harness); err == nil {
 		t.Error("a symlinked session file was read")
 	}
 }
@@ -247,7 +235,7 @@ func TestStoreRefusesASaltThatIsNotHex(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, harness+".json"), []byte(rec), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := (Store{Dir: dir}).Session(harness); err == nil {
+		if _, err := (Store{Dir: dir, Agent: agentA}).Session(harness); err == nil {
 			t.Errorf("%s: accepted salt %q", name, salt)
 		}
 	}
@@ -289,7 +277,7 @@ func TestCompactionAfterStartupSignsOneStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := (Store{Dir: dir}).Session(p.SessionID)
+		s, err := (Store{Dir: dir, Agent: agentA}).Session(p.SessionID)
 		if err != nil {
 			t.Fatal(err)
 		}
