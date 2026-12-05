@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation/filecap"
 	"golang.org/x/sys/unix"
 )
 
@@ -188,7 +189,8 @@ func ptraceWarningBlock(w ptraceWhy, h ptraceHost) string {
 	line("")
 	line("What to do (eBPF needs a 5.11+ kernel with BTF, and CAP_BPF + CAP_PERFMON):")
 	line("  Host / VM / self-hosted runner: run cilock as root (sudo cilock run ...) or")
-	line("      sudo setcap cap_bpf,cap_perfmon+ep $(which cilock)")
+	line("      sudo setcap %s \"$(command -v cilock)\"", filecap.TraceGrant)
+	line("      (with fanotify: sudo setcap %s \"$(command -v cilock)\")", filecap.TraceGrantFanotify)
 	line("  GitHub-hosted runner: run the cilock CLI under sudo. cilock-action grants no caps.")
 	line("  Docker:         docker run --cap-add BPF --cap-add PERFMON ...")
 	line("  Docker Compose: cap_add: [BPF, PERFMON]")

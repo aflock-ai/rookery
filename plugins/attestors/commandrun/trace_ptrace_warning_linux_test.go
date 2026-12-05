@@ -21,11 +21,37 @@ import (
 	"bytes"
 	"errors"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/filecap"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
+
+// TestRemediationSetcapIsAGrantCilockAccepts: every setcap the two remediation
+// messages print is one of filecap's grants, which filecap's
+// TestTheDocumentedGrantIsAccepted proves a traced run accepts. They used to
+// print cap_bpf,cap_perfmon+ep, which cilock refuses at start.
+func TestRemediationSetcapIsAGrantCilockAccepts(t *testing.T) {
+	probe := ebpfProbeResult{bpfSyscallExists: true, progLoadError: "operation not permitted", capEffective: "0", euid: 1000}
+	msgs := []string{
+		ebpfUnavailableError(probe).Error(),
+		ptraceWarningBlock(ptraceWhy{kind: ptraceWhyProbe, probe: probe}, ptraceHost{btf: true, major: 6, minor: 8, kernel: "6.8.0"}),
+	}
+	setcap := regexp.MustCompile(`setcap (\S+)`)
+	for _, msg := range msgs {
+		got := setcap.FindAllStringSubmatch(msg, -1)
+		if len(got) == 0 {
+			t.Errorf("no setcap in:\n%s", msg)
+		}
+		for _, m := range got {
+			if m[1] != filecap.TraceGrant && m[1] != filecap.TraceGrantFanotify {
+				t.Errorf("prints setcap %s, want %s or %s", m[1], filecap.TraceGrant, filecap.TraceGrantFanotify)
+			}
+		}
+	}
+}
 
 const warnHeadline = "WARNING: cilock is tracing this build with PTRACE"
 

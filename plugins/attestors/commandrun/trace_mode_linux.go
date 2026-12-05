@@ -45,6 +45,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/aflock-ai/rookery/attestation/filecap"
 	"golang.org/x/sys/unix"
 )
 
@@ -342,7 +343,8 @@ func ebpfUnavailableError(p ebpfProbeResult) error {
 
 	b.WriteString("To enable eBPF tracing (significantly faster than ptrace+seccomp):\n\n")
 	b.WriteString("  [1] Grant capabilities to the cilock binary:\n")
-	b.WriteString("        sudo setcap cap_bpf,cap_perfmon+ep $(which cilock)\n")
+	b.WriteString("        sudo setcap " + filecap.TraceGrant + " \"$(command -v cilock)\"\n")
+	b.WriteString("      (with fanotify: sudo setcap " + filecap.TraceGrantFanotify + " \"$(command -v cilock)\")\n")
 	b.WriteString("      (cilock-action does not do this; on a hosted GitHub Actions runner,\n")
 	b.WriteString("      run the cilock CLI under sudo instead)\n\n")
 	b.WriteString("  [2] Or run cilock as root:\n")
