@@ -236,38 +236,95 @@ func New(url string, opts ...Option) *Client {
 // would be wasted work, and reusing a spent io.Reader would silently upload an
 // empty body on the second try.
 func (c *Client) Store(ctx context.Context, env dsse.Envelope) (string, error) {
+	gitoid, _, err := c.store(ctx, env, false)
+	return gitoid, err
+}
+
+// UploadTrustHeader asks the platform, on the upload itself, whether the
+// tenant the envelope is stored in trusts its signer
+// (docs/design/planned/upload-trust-check.md in testifysec/judge).
+const (
+	UploadTrustHeader   = "X-Archivista-Trust-Check"
+	UploadTrustHeaderV1 = "v1"
+)
+
+// UploadTrust is the platform's answer: the uploader's own tenant's verdict on
+// the envelope just stored, against its trust pool as it is now.
+type UploadTrust struct {
+	Version int    `json:"version"`
+	State   string `json:"state"`
+}
+
+// UploadTrustVersion is the UploadTrust shape this client reads; an answer of
+// another version is not read.
+const UploadTrustVersion = 1
+
+// The states an UploadTrust of version 1 carries.
+const (
+	UploadTrustVerified = "VERIFIED"
+	UploadTrustRejected = "REJECTED"
+	UploadTrustUnknown  = "UNKNOWN"
+)
+
+// StoreChecked is Store that also asks for the upload trust check. trust is
+// nil when the server did not answer it (a server older than the check, or
+// one that has none installed); a nil trust says nothing about the envelope.
+// The upload itself, its retries and its errors are exactly Store's.
+func (c *Client) StoreChecked(ctx context.Context, env dsse.Envelope) (gitoid string, trust *UploadTrust, err error) {
+	return c.store(ctx, env, true)
+}
+
+func (c *Client) store(ctx context.Context, env dsse.Envelope, askTrust bool) (string, *UploadTrust, error) {
 	body, err := json.Marshal(env)
 	if err != nil {
 		// Deterministic and local to this process: no server involvement, so
 		// nothing to retry. Returned before the retry loop is entered.
-		return "", fmt.Errorf("marshal envelope: %w", err)
+		return "", nil, fmt.Errorf("marshal envelope: %w", err)
 	}
 
-	attempt := func(ctx context.Context) (string, error) { return c.storeOnce(ctx, body) }
+	// The answer of the attempt that succeeded; attempts that failed set none.
+	var trust *UploadTrust
+	attempt := func(ctx context.Context) (string, error) {
+		gitoid, t, err := c.storeOnce(ctx, body, askTrust)
+		if err == nil {
+			trust = t
+		}
+		return gitoid, err
+	}
 	stored, err := c.storeWithRetry(ctx, body, attempt)
 	var statusErr *StatusError
 	if err == nil || c.authRefresh == nil || c.tokenSource == nil ||
 		!errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusUnauthorized {
-		return stored, err
+		if err != nil {
+			return stored, nil, err
+		}
+		return stored, trust, nil
 	}
 	// A 401 is not retryable as-is, but it is retryable after the credential is
 	// renewed: re-exchange once, then upload again. One renewal, never a loop.
 	log.Warnf("archivista upload refused with 401; renewing the credential and retrying once")
 	if rerr := c.authRefresh(); rerr != nil {
-		return "", errors.Join(err, fmt.Errorf("renewing the upload credential after a 401: %w", rerr))
+		return "", nil, errors.Join(err, fmt.Errorf("renewing the upload credential after a 401: %w", rerr))
 	}
-	return c.storeWithRetry(ctx, body, attempt)
+	stored, err = c.storeWithRetry(ctx, body, attempt)
+	if err != nil {
+		return stored, nil, err
+	}
+	return stored, trust, nil
 }
 
 // storeOnce performs a single upload attempt with the already-marshalled body.
-func (c *Client) storeOnce(ctx context.Context, body []byte) (string, error) {
+func (c *Client) storeOnce(ctx context.Context, body []byte, askTrust bool) (string, *UploadTrust, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/upload", bytes.NewReader(body))
 	if err != nil {
-		return "", fmt.Errorf("create request: %w", err)
+		return "", nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if askTrust {
+		req.Header.Set(UploadTrustHeader, UploadTrustHeaderV1)
+	}
 	if err := c.applyHeaders(req); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	bearer := bearerOf(req)
@@ -275,7 +332,7 @@ func (c *Client) storeOnce(ctx context.Context, body []byte) (string, error) {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("archivista store: %w", err)
+		return "", nil, fmt.Errorf("archivista store: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -284,7 +341,7 @@ func (c *Client) storeOnce(ctx context.Context, body []byte) (string, error) {
 			len(body), TokenSummary(bearer), responseDiagnostics(resp.Header))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", &StatusError{
+		return "", nil, &StatusError{
 			Op:         "store",
 			StatusCode: resp.StatusCode,
 			Body:       readLimitedErrorBody(resp.Body),
@@ -294,9 +351,30 @@ func (c *Client) storeOnce(ctx context.Context, body []byte) (string, error) {
 
 	var result storeResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, MaxDownloadBytes+1)).Decode(&result); err != nil {
-		return "", fmt.Errorf("decode store response: %w", err)
+		return "", nil, fmt.Errorf("decode store response: %w", err)
 	}
-	return result.Gitoid, nil
+	if !askTrust {
+		return result.Gitoid, nil, nil
+	}
+	return result.Gitoid, readUploadTrust(result.Trust), nil
+}
+
+// readUploadTrust reads the advisory trust field, or nil: an absent field,
+// one that does not parse, another version or another state is no answer, and
+// never fails the upload it rode on.
+func readUploadTrust(raw json.RawMessage) *UploadTrust {
+	if len(raw) == 0 {
+		return nil
+	}
+	var t UploadTrust
+	if err := json.Unmarshal(raw, &t); err != nil || t.Version != UploadTrustVersion {
+		return nil
+	}
+	switch t.State {
+	case UploadTrustVerified, UploadTrustRejected, UploadTrustUnknown:
+		return &t
+	}
+	return nil
 }
 
 // Download retrieves a DSSE envelope by its gitoid.
@@ -779,6 +857,9 @@ func (e *GraphQLError) Error() string {
 
 type storeResponse struct {
 	Gitoid string `json:"gitoid"`
+	// Trust is kept raw: an advisory field this client cannot read must not
+	// fail the upload receipt it rides on (readUploadTrust).
+	Trust json.RawMessage `json:"trust,omitempty"`
 }
 
 type searchGitoidResponse struct {
