@@ -19,6 +19,7 @@ package agentevent
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -160,5 +161,181 @@ func TestStartFailsOnARecordItCannotRead(t *testing.T) {
 	}
 	if got, err := st.Start(harnessN(3), root.Session.ID); err != nil || got.Session.Parent != root.Session.ID {
 		t.Errorf("a malformed record blocked a start: %+v %v", got, err)
+	}
+}
+
+func ids(owned []Owned) []string {
+	out := make([]string, 0, len(owned))
+	for _, o := range owned {
+		out = append(out, o.Session.ID)
+	}
+	return out
+}
+
+func TestCloseClosesTheSubtreeAndListsPendingEndsDeepestFirst(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	sessions := chain(t, st)
+	if _, err := (Store{Dir: st.Dir, Agent: agentB}).Start(harnessN(30), ""); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.Close(harnessN(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{sessions[4].ID, sessions[3].ID, sessions[2].ID, sessions[1].ID}
+	if fmt.Sprint(ids(pending)) != fmt.Sprint(want) {
+		t.Fatalf("pending = %v, want %v", ids(pending), want)
+	}
+	// No child is admitted under a closing session, before any end is signed.
+	if got, err := st.Start(harnessN(40), sessions[3].ID); err != nil || got.Session.Parent != "" {
+		t.Errorf("a child was admitted under a closed session: %+v %v", got, err)
+	}
+	// A failed end stays pending; a signed one does not come back.
+	if err := st.MarkEndSigned(harnessN(5)); err != nil {
+		t.Fatal(err)
+	}
+	again, err := st.Close(harnessN(2))
+	if err != nil || fmt.Sprint(ids(again)) != fmt.Sprint(want[1:]) {
+		t.Errorf("after one signed end: %v %v", ids(again), err)
+	}
+	root, err := st.Close(harnessN(1))
+	if err != nil || fmt.Sprint(ids(root)) != fmt.Sprint(append(want[1:], sessions[0].ID)) {
+		t.Errorf("the root's close: %v %v", ids(root), err)
+	}
+}
+
+func TestAnEndBeforeTheStartMintsNothingLater(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	if pending, err := st.Close(harnessN(1)); err != nil || len(pending) != 0 {
+		t.Fatalf("close of a harness with no session: %v %v", pending, err)
+	}
+	if got, err := st.Start(harnessN(1), ""); !errors.Is(err, ErrHarnessEnded) {
+		t.Errorf("a start after its end: %+v %v", got, err)
+	}
+}
+
+func TestReopenOnlyOnResume(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	root, _ := st.Start(harnessN(1), "")
+	if _, err := st.Close(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkEndSigned(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if late, err := st.Start(harnessN(1), ""); err != nil || !late.Session.Ended {
+		t.Errorf("a late hook reopened a closed session: %+v %v", late, err)
+	}
+	if err := st.Reopen(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.Start(harnessN(2), root.Session.ID)
+	if err != nil || child.Session.Parent != root.Session.ID {
+		t.Errorf("a resumed session's child: %+v %v", child, err)
+	}
+	if pending, err := st.Close(harnessN(1)); err != nil || len(pending) != 2 {
+		t.Errorf("a resumed session's next end: %v %v", ids(pending), err)
+	}
+}
+
+func TestClaimEndIsHeldByOneProcess(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	if _, err := st.Session(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	release, err := st.ClaimEnd(harnessN(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimEnd(harnessN(1)); !errors.Is(err, ErrEndClaimed) {
+		t.Errorf("a second claim: %v", err)
+	}
+	release()
+	if release, err = st.ClaimEnd(harnessN(1)); err != nil {
+		t.Fatalf("a released claim was not free: %v", err)
+	}
+	release()
+	if err := st.MarkEndSigned(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimEnd(harnessN(1)); !errors.Is(err, ErrEndClaimed) {
+		t.Errorf("a signed end was claimed: %v", err)
+	}
+}
+
+func TestCloseFailsOnARecordItCannotRead(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	if _, err := st.Session(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(st.Dir, harnessN(2)+".json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Close(harnessN(1)); err == nil {
+		t.Errorf("close passed over an unreadable record: %v", ids(got))
+	}
+	if err := os.Remove(filepath.Join(st.Dir, harnessN(2)+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.Dir, harnessN(3)+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Close(harnessN(1)); err != nil || len(got) != 1 {
+		t.Errorf("a malformed record blocked a close: %v %v", ids(got), err)
+	}
+}
+
+func TestEveryChangeRefusesAnotherAgentsRecord(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := (Store{Dir: dir, Agent: agentA}).Start(harnessN(1), ""); err != nil {
+		t.Fatal(err)
+	}
+	b := Store{Dir: dir, Agent: agentB}
+	if _, err := b.Start(harnessN(1), ""); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("start: %v", err)
+	}
+	if _, err := b.Close(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("close: %v", err)
+	}
+	if err := b.Reopen(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("reopen: %v", err)
+	}
+	if err := b.MarkEndSigned(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("end signed: %v", err)
+	}
+	if s, ok := b.Resolve("", harnessN(1)); ok {
+		t.Errorf("resolve: %s", s.ID)
+	}
+}
+
+func TestACappedHarnessIsRefusedToAnotherAgentAndAnUnreadableCapFails(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	deepest := chain(t, st)[MaxDepth]
+	if _, err := st.Start(harnessN(99), deepest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Store{Dir: st.Dir, Agent: agentB}).Start(harnessN(99), ""); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("agent B got agent A's parent through a cap: %+v %v", got, err)
+	}
+	if err := os.Chmod(filepath.Join(st.Dir, harnessN(99)+".capped"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(st.Dir, harnessN(99)+".capped")); err == nil {
+		t.Skip("this process reads a 0000 file")
+	}
+	if got, err := st.Start(harnessN(99), ""); err == nil {
+		t.Errorf("an unreadable cap was read as no cap: %+v", got)
+	}
+}
+
+func TestResolveGivesNoAnswerWhenTheStoreCannotBeRead(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	own, _ := st.Start(harnessN(1), "")
+	other, _ := st.Start(harnessN(2), "")
+	if err := os.Mkdir(filepath.Join(st.Dir, harnessN(3)+".json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := st.Resolve(other.Session.ID, harnessN(1)); ok {
+		t.Errorf("resolved %s (own %s) from a store it could not read", s.ID, own.Session.ID)
 	}
 }

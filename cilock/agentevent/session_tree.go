@@ -15,17 +15,22 @@
 package agentevent
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 )
 
-// Hooks run asynchronously and race. Every change to the session tree is
-// made under one lock on the store, so whether a child is admitted is decided
-// against the parent as it is at that moment (sessions-by-observation.md 1.4).
+// Hooks run asynchronously and race. Every change to the tree (a mint, a cap,
+// a close, a reopen, an end signed) is made under one lock on the store, so a
+// child is admitted only under a parent that is not closing. An end is two
+// phases: Close marks the whole subtree closed at once, then each pending end
+// is signed and recorded with EndSigned. A failed or interrupted end stays
+// pending, and the next end of that session or an ancestor signs it.
 
 // Started is what Start did.
 type Started struct {
@@ -41,12 +46,17 @@ type Started struct {
 	Refused string
 }
 
+// ErrHarnessEnded is returned by Start for a harness session whose end
+// arrived before any start minted its session: it ran and is gone.
+var ErrHarnessEnded = errors.New("this harness session ended before its session was minted")
+
 // Start finds or mints the session of harness. inherited is the
 // CILOCK_SESSION_ID the process inherited, or "". It is the parent only when
 // it names a different, open session of st.Agent; otherwise the start is a
 // root and Refused says why. A start that would pass MaxDepth mints nothing
 // and returns the parent, which this harness then does not own; that decision
-// is kept, so the harness stays capped whatever its environment says later.
+// is kept, so the harness stays capped after the parent ends. A closed session
+// stays closed; only Reopen, on an explicit resume, opens it.
 func (st Store) Start(harness, inherited string) (got Started, err error) {
 	path, err := st.path(harness)
 	if err != nil {
@@ -60,29 +70,18 @@ func (st Store) Start(harness, inherited string) (got Started, err error) {
 }
 
 func (st Store) start(path, inherited string) (Started, error) {
-	if s, err := readSession(path); err == nil {
-		s, err := st.mine(s)
-		return Started{Session: s}, err
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return Started{}, err
-	}
-	if b, err := os.ReadFile(marker(path, "capped")); err == nil { // #nosec G304 -- <store dir>/<validated UUID>.capped; Find checks its content
-		_, p, err := st.Find(string(b))
-		return Started{Session: p, Capped: true}, err
+	if got, ok, err := st.known(path); ok || err != nil {
+		return got, err
 	}
 	var parent *Session
-	var refused string
+	refused := ""
 	if inherited != "" {
-		_, p, err := st.Find(inherited)
+		p, why, err := st.admit(inherited)
 		switch {
-		case errors.Is(err, os.ErrNotExist):
-			refused = "names no session in the store"
 		case err != nil:
 			return Started{}, err
-		case p.Agent != st.Agent:
-			refused = "names another agent's session"
-		case p.Ended:
-			refused = "names an ended session"
+		case why != "":
+			refused = "CILOCK_SESSION_ID " + why + "; started a root session"
 		case p.Depth >= MaxDepth:
 			if err := st.link(marker(path, "capped"), []byte(p.ID)); err != nil && !errors.Is(err, os.ErrExist) {
 				return Started{}, err
@@ -93,10 +92,49 @@ func (st Store) start(path, inherited string) (Started, error) {
 		}
 	}
 	s, minted, err := st.findOrMint(path, parent)
-	if refused != "" {
-		refused = "CILOCK_SESSION_ID " + refused + "; started a root session"
-	}
 	return Started{Session: s, Minted: minted, Refused: refused}, err
+}
+
+// known answers for a harness seen before: its own record, its end that came
+// before any start, or its cap. ok is false when the harness is new.
+func (st Store) known(path string) (Started, bool, error) {
+	if s, err := readSession(path); err == nil {
+		s, err := st.mine(s)
+		return Started{Session: s}, true, err
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Started{}, true, err
+	}
+	if _, err := os.Lstat(marker(path, "ended")); err == nil {
+		return Started{}, true, ErrHarnessEnded
+	}
+	b, err := os.ReadFile(marker(path, "capped")) // #nosec G304 -- <store dir>/<validated UUID>.capped; Find checks its content
+	if errors.Is(err, os.ErrNotExist) {
+		return Started{}, false, nil
+	} else if err != nil {
+		return Started{}, true, err
+	}
+	_, p, err := st.Find(string(b))
+	if err == nil {
+		p, err = st.mine(p)
+	}
+	return Started{Session: p, Capped: true}, true, err
+}
+
+// admit checks inherited as a parent. why is "" when it may be one, else why
+// it may not.
+func (st Store) admit(inherited string) (Session, string, error) {
+	_, p, err := st.Find(inherited)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return Session{}, "names no session in the store", nil
+	case err != nil:
+		return Session{}, "", err
+	case p.Agent != st.Agent:
+		return Session{}, "names another agent's session", nil
+	case p.Ended:
+		return Session{}, "names an ended session", nil
+	}
+	return p, "", nil
 }
 
 // Find returns the session whose id is id and the harness session that owns
@@ -123,8 +161,11 @@ func (st Store) Find(id string) (string, Session, error) {
 // with an Agent never resolves a record another agent minted.
 func (st Store) Resolve(envID, harness string) (Session, bool) {
 	if envID != "" && st.Agent != "" {
-		if _, s, err := st.Find(envID); err == nil && s.Agent == st.Agent {
+		_, s, err := st.Find(envID)
+		if err == nil && s.Agent == st.Agent {
 			return s, true
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Session{}, false // the store could not be read: no answer, not a guess
 		}
 	}
 	if s, err := st.Lookup(harness); err == nil && (st.Agent == "" || s.Agent == "" || s.Agent == st.Agent) {
@@ -143,10 +184,139 @@ func (st Store) Lookup(harness string) (Session, error) {
 	return readSession(path)
 }
 
+// Reopen opens harness's closed session again: the harness resumed it, and
+// its next end is signed anew. It signs nothing.
+func (st Store) Reopen(harness string) error {
+	return st.update(harness, func(s *Session) { s.Ended, s.EndSigned = false, false })
+}
+
 // Owned is one stored session and the harness session that minted it.
 type Owned struct {
 	Harness string
 	Session Session
+}
+
+// Close closes harness's session and every descendant at once, so no child
+// is admitted under them from here on, and returns every end still to sign
+// in that subtree, deepest first, the session last. A harness that minted no
+// session (a start at the depth cap, or an end that beat its start) closes
+// nothing, and its end is remembered so a late start mints nothing.
+func (st Store) Close(harness string) (pending []Owned, err error) {
+	path, err := st.path(harness)
+	if err != nil {
+		return nil, err
+	}
+	err = st.locked(func() error {
+		pending, err = st.close(path, harness)
+		return err
+	})
+	return pending, err
+}
+
+func (st Store) close(path, harness string) ([]Owned, error) {
+	self, err := readSession(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := st.link(marker(path, "ended"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if self, err = st.mine(self); err != nil {
+		return nil, err
+	}
+	subtree, err := st.subtree(Owned{Harness: harness, Session: self})
+	if err != nil {
+		return nil, err
+	}
+	var pending []Owned
+	for _, o := range subtree {
+		if !o.Session.Ended {
+			o.Session.Ended = true
+			if err := st.write(filepath.Join(st.Dir, o.Harness+".json"), o.Session); err != nil {
+				return nil, err
+			}
+		}
+		if !o.Session.EndSigned {
+			pending = append(pending, o)
+		}
+	}
+	sort.SliceStable(pending, func(i, j int) bool { return pending[i].Session.Depth > pending[j].Session.Depth })
+	return pending, nil
+}
+
+// subtree is root and every descendant of its agent, top-down.
+func (st Store) subtree(root Owned) ([]Owned, error) {
+	all, err := st.all()
+	if err != nil {
+		return nil, err
+	}
+	children := map[string][]Owned{}
+	for _, o := range all {
+		if o.Session.Parent != "" && o.Session.Agent == root.Session.Agent {
+			children[o.Session.Parent] = append(children[o.Session.Parent], o)
+		}
+	}
+	out := []Owned{root}
+	for i := 0; i < len(out); i++ {
+		out = append(out, children[out[i].Session.ID]...)
+	}
+	return out, nil
+}
+
+// ErrEndClaimed is returned by ClaimEnd when another process holds the end of
+// that session, or it is already signed.
+var ErrEndClaimed = errors.New("another process is ending this session")
+
+// ClaimEnd takes the one right to sign harness's end. release gives it back,
+// signed or not, so a failed end stays pending for the next end to sign. A
+// claim whose holder died is broken only by removing the file by hand: an end
+// signed twice is worse than one signed late.
+func (st Store) ClaimEnd(harness string) (release func(), err error) {
+	path, err := st.path(harness)
+	if err != nil {
+		return nil, err
+	}
+	claim := marker(path, "ending")
+	if err := st.link(claim, nil); errors.Is(err, os.ErrExist) {
+		return nil, ErrEndClaimed
+	} else if err != nil {
+		return nil, err
+	}
+	release = func() { _ = os.Remove(claim) }
+	if s, err := readSession(path); err != nil || s.EndSigned {
+		release()
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrEndClaimed
+	}
+	return release, nil
+}
+
+// MarkEndSigned records that harness's end checkpoint was signed.
+func (st Store) MarkEndSigned(harness string) error {
+	return st.update(harness, func(s *Session) { s.Ended, s.EndSigned = true, true })
+}
+
+// update changes harness's record under the lock; it refuses another agent's.
+func (st Store) update(harness string, change func(*Session)) error {
+	path, err := st.path(harness)
+	if err != nil {
+		return err
+	}
+	return st.locked(func() error {
+		s, err := readSession(path)
+		if err != nil {
+			return err
+		}
+		if s, err = st.mine(s); err != nil {
+			return err
+		}
+		change(&s)
+		return st.write(path, s)
+	})
 }
 
 // locked runs fn holding the store's lock.
@@ -156,6 +326,17 @@ func (st Store) locked(fn func() error) error {
 
 // marker is the file beside a harness's record that holds one fact about it.
 func marker(path, kind string) string { return strings.TrimSuffix(path, ".json") + "." + kind }
+
+// write replaces path with s, whole or not at all.
+func (st Store) write(path string, s Session) error {
+	b, _ := json.Marshal(s)
+	tmp, err := st.writeTemp(b)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	return os.Rename(tmp, path)
+}
 
 // link creates path holding b, failing with os.ErrExist when it is there.
 func (st Store) link(path string, b []byte) error {
@@ -168,8 +349,8 @@ func (st Store) link(path string, b []byte) error {
 }
 
 // all reads every session in the store. A malformed record is skipped; any
-// other failure to read one fails the whole read, so no decision passes over
-// a session it could not read.
+// other failure to read one fails the whole read, so a close never passes
+// over a child it could not read.
 func (st Store) all() ([]Owned, error) {
 	entries, err := os.ReadDir(st.Dir)
 	if errors.Is(err, os.ErrNotExist) {

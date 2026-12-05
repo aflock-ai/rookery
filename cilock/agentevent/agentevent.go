@@ -252,7 +252,10 @@ type Session struct {
 	Nonce     string `json:"nonce,omitempty"`
 	Parent    string `json:"parent,omitempty"`
 	Depth     int    `json:"depth,omitempty"`
-	Ended     bool   `json:"ended,omitempty"`
+	// Ended is closed: no child is admitted under it. EndSigned is its end
+	// checkpoint signed; a closed session not yet signed is pending.
+	Ended     bool `json:"ended,omitempty"`
+	EndSigned bool `json:"end_signed,omitempty"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -275,10 +278,17 @@ type Store struct {
 	Rand        io.Reader
 }
 
+// ErrCapped is returned by Session for a harness capped at the depth limit:
+// it owns no session, so nothing may be signed under its id.
+var ErrCapped = errors.New("this harness session is capped at the depth limit and owns no session")
+
 // Session returns the record for harness, minting a root session on first
 // sight: Start with no inherited parent.
 func (st Store) Session(harness string) (Session, error) {
 	got, err := st.Start(harness, "")
+	if err == nil && got.Capped {
+		return Session{}, ErrCapped
+	}
 	return got.Session, err
 }
 
