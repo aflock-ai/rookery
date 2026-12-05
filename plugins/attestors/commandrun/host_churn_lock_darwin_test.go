@@ -80,6 +80,9 @@ const hostLockHeldEnv = "ROOKERY_COMMANDRUN_HOST_LOCK_HELD"
 var hostLock *os.File
 
 func init() {
+	// First, before the lock wait: a binary whose parent died while it
+	// waited must not go on to take the host.
+	go exitWithParent(os.Getppid())
 	if os.Getenv(hostLockHeldEnv) != "" || os.Getenv("CILOCK_TEST_NESTED_CHILD") != "" {
 		return
 	}
@@ -107,6 +110,35 @@ func init() {
 	if err := os.Setenv(hostLockHeldEnv, strconv.Itoa(os.Getpid())); err != nil {
 		fmt.Fprintf(os.Stderr, "commandrun tests: mark the host lock held: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+// parentWatchInterval is how often exitWithParent checks the parent.
+const parentWatchInterval = 250 * time.Millisecond
+
+// exitWithParent ends this binary once the process that started it is gone.
+//
+// A commandrun test binary that outlives its parent is an orphan nobody
+// reads: go test's watchdog, a killed ring or a killed mint ended the run, and
+// the binary keeps tracing, and keeps the host lock if it holds it, so every
+// later run on the Mac waits it out and fails (#25153, mint-4). macOS has no
+// parent-death signal, so this polls getppid: on darwin an orphan is
+// reparented to launchd, and the ppid changes. A ppid of 1 at start means the
+// parent was already gone. Exiting closes the lock descriptor, which releases
+// the lock. A binary that leads its own process group (the nested child's
+// harness starts it that way) kills the group, so a process it forked goes
+// with it; one in its parent's group (go test's binary, in cmd/go's group)
+// exits alone, and its own children see their parent go the same way.
+func exitWithParent(ppid int) {
+	for {
+		if p := os.Getppid(); p != ppid || p == 1 {
+			fmt.Fprintf(os.Stderr, "commandrun tests: parent %d is gone (ppid now %d), exiting rather than run as an orphan\n", ppid, p)
+			if pid := os.Getpid(); unix.Getpgrp() == pid {
+				_ = unix.Kill(-pid, unix.SIGKILL)
+			}
+			os.Exit(1)
+		}
+		time.Sleep(parentWatchInterval)
 	}
 }
 

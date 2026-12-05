@@ -464,6 +464,10 @@ func TestDarwinTraceRefusesWhenLogChannelIsDead(t *testing.T) {
 // attestation, so this asserts on the message the inner run prints.
 func TestDarwinNestedSandboxFailsLoudly(t *testing.T) {
 	if os.Getenv("CILOCK_TEST_NESTED_CHILD") == "1" {
+		if os.Getenv(nestedChildHangEnv) == "1" {
+			hangLikeAStuckNestedSandbox(t)
+			return
+		}
 		_, err := traceScript(t, []string{"/bin/sh", "-c", "/usr/bin/true"})
 		if err == nil {
 			fmt.Println("NESTED-RESULT: attestor did NOT refuse")
@@ -473,11 +477,7 @@ func TestDarwinNestedSandboxFailsLoudly(t *testing.T) {
 		return
 	}
 
-	// #nosec G204 -- the test binary's own path and fixed arguments.
-	child := exec.Command(sandboxExecPath, "-p", sandboxProfile, "--",
-		os.Args[0], "-test.run", "TestDarwinNestedSandboxFailsLoudly", "-test.v")
-	child.Env = append(os.Environ(), "CILOCK_TEST_NESTED_CHILD=1")
-	out, err := child.CombinedOutput()
+	out, err := runNestedSandboxChild(t, nestedChildDeadline)
 	if err != nil {
 		t.Fatalf("nested child run failed outright: %v\n%s", err, out)
 	}
