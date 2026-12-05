@@ -216,5 +216,4 @@ Both are compliance scanners; the differences are the rule language, the ecosyst
 - [Chef InSpec upstream](https://github.com/inspec/inspec) — the tool itself, maintained by Progress Software
 - [dev-sec.io community profiles](https://dev-sec.io) — Linux, SSH, NGINX, Apache, MySQL, PostgreSQL, Windows hardening baselines
 - [`kube-bench`](./kube-bench), [`oscap`](./oscap), [`prowler`](./prowler)
-- Upstream: [witness/inspec.md](https://github.com/in-toto/witness/blob/main/docs/attestors/inspec.md)
 - [Tools index](../tools/index)

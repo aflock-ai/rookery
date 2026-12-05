@@ -99,7 +99,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`oscap` tool integration](../attestors/oscap) — sibling compliance scanner with the same `cilock verify` gating pattern\n- [Validated example: `30-inspec`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/30-inspec) — real `dev-sec/linux-baseline` scan against an AL2023 EC2 host\n- [Chef InSpec upstream](https://github.com/inspec/inspec) — the tool itself, maintained by Progress Software\n- [dev-sec.io community profiles](https://dev-sec.io) — Linux, SSH, NGINX, Apache, MySQL, PostgreSQL, Windows hardening baselines\n- [`kube-bench`](./kube-bench), [`oscap`](./oscap), [`prowler`](./prowler)\n- Upstream: [witness/inspec.md](https://github.com/in-toto/witness/blob/main/docs/attestors/inspec.md)\n- [Tools index](../tools/index)"
+      "markdown": "## See also\n\n- [`oscap` tool integration](../attestors/oscap) — sibling compliance scanner with the same `cilock verify` gating pattern\n- [Validated example: `30-inspec`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/30-inspec) — real `dev-sec/linux-baseline` scan against an AL2023 EC2 host\n- [Chef InSpec upstream](https://github.com/inspec/inspec) — the tool itself, maintained by Progress Software\n- [dev-sec.io community profiles](https://dev-sec.io) — Linux, SSH, NGINX, Apache, MySQL, PostgreSQL, Windows hardening baselines\n- [`kube-bench`](./kube-bench), [`oscap`](./oscap), [`prowler`](./prowler)\n- [Tools index](../tools/index)"
     }
   ],
   "hasDoc": true
