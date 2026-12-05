@@ -42,6 +42,7 @@ func keepBuildPrivileged(t *testing.T) {
 // fakeTraceeHost is a traceeHost with its calls counted.
 type fakeTraceeHost struct {
 	env        map[string]string
+	held       uint64
 	privs      threadPrivs
 	hardenErr  error
 	hardened   int
@@ -53,7 +54,7 @@ var cleanThread = threadPrivs{read: true, noNewPrivs: true}
 
 func (f *fakeTraceeHost) host(euid int) traceeHost {
 	return traceeHost{
-		euid: euid, uid: euid, gid: 4242,
+		euid: euid, uid: euid, gid: 4242, held: f.held,
 		getenv: func(k string) string { return f.env[k] },
 		harden: func() (threadPrivs, error) { f.hardened++; return f.privs, f.hardenErr },
 		sudoDrop: func(c *exec.Cmd) {
@@ -256,6 +257,32 @@ func TestTracedDropNonRootIsUnchanged(t *testing.T) {
 			c.SysProcAttr.Credential != nil || c.Path != "/bin/true" {
 			t.Errorf("non-root: record %+v hardened %d sudo %d cmd %s", rec, f.hardened, f.sudoCalled, c.Path)
 		}
+	}
+}
+
+// TestTracedDropNonRootHoldingCapabilitiesIsHardened is #25179: a non-root
+// cilock that holds capabilities it did not get from file capabilities
+// (systemd AmbientCapabilities=) takes the hardened drop, keeps its uid, and
+// records it; one that cannot empty the bounding set is refused with the
+// remedy. Any held set counts, inheritable alone included.
+func TestTracedDropNonRootHoldingCapabilitiesIsHardened(t *testing.T) {
+	for _, held := range []uint64{1 << 39, 1 << 21, ^uint64(0)} {
+		f := &fakeTraceeHost{env: map[string]string{"SUDO_UID": "2000", "SUDO_GID": "2000"}, held: held, privs: cleanThread}
+		c := exec.Command("/bin/true")
+		rec, err := dropTracedPrivilegesWith(c, f.host(1000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Drop != TraceeDropAmbient || *rec.UID != 1000 || f.hardened != 1 || f.sudoCalled != 0 ||
+			c.SysProcAttr.Credential != nil || c.Path != "/bin/true" || rec.NoNewPrivs == nil || !*rec.NoNewPrivs {
+			t.Errorf("held %#x: record %+v hardened %d sudo %d cmd %s", held, rec, f.hardened, f.sudoCalled, c.Path)
+		}
+	}
+	f := &fakeTraceeHost{held: 1 << 39, privs: threadPrivs{read: true, noNewPrivs: true, bounding: 1 << 39}}
+	rec, err := dropTracedPrivilegesWith(exec.Command("/bin/true"), f.host(1000))
+	if err == nil || rec != nil || !strings.Contains(err.Error(), "bounding set") ||
+		!strings.Contains(err.Error(), "AmbientCapabilities") {
+		t.Fatalf("bounding set kept: record %+v err %v, want refused naming the remedy", rec, err)
 	}
 }
 

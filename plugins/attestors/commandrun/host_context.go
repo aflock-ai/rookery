@@ -124,8 +124,15 @@ type V02HostTracerPrivilege struct {
 
 // Values of V02HostTracee.Drop.
 const (
-	// TraceeDropNone: cilock was not root, so the build has cilock's own uid.
+	// TraceeDropNone: cilock was not root and held no capabilities, so the
+	// build has cilock's own uid and nothing more.
 	TraceeDropNone = "none"
+	// TraceeDropAmbient: cilock was not root and held capabilities its parent
+	// gave it, not file capabilities (systemd AmbientCapabilities=, setpriv or
+	// capsh --ambient-caps). The ambient set survives a non-root exec, so the
+	// build keeps cilock's uid and starts with every set empty, an empty
+	// bounding set and no_new_privs, read back as for root-capless (#25179).
+	TraceeDropAmbient = "ambient"
 	// TraceeDropSudo: root under sudo; the build runs as SUDO_UID:SUDO_GID,
 	// under setpriv --no-new-privs when setpriv is on PATH, with the same empty
 	// bounding, inheritable and ambient sets and no_new_privs as the others.

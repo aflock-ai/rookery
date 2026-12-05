@@ -52,7 +52,12 @@ import (
 //     --no-new-privs when setpriv is on PATH. The thread is hardened too.
 //   - Any other root: the build keeps uid 0, which a container build usually
 //     needs to write its own tree, and execs with no capabilities.
-//   - Not root: nothing changes.
+//   - Not root, holding capabilities that are not file capabilities (a
+//     parent's ambient or inheritable set, systemd AmbientCapabilities=):
+//     the build keeps the uid and the thread is hardened as for root, since
+//     the ambient set survives a non-root exec (#25179). Without CAP_SETPCAP
+//     the bounding set stays full and the drop refuses.
+//   - Not root and holding nothing: nothing changes.
 //
 // The drop is not a setpriv wrapper. Rewriting c.Path would make the first
 // exec setpriv's and turn every container build's program record into
@@ -83,6 +88,7 @@ func (r *CommandRun) dropTracedPrivileges(c *exec.Cmd) error {
 		uid:      uid,
 		gid:      gid,
 		fileCaps: filecap.Active(),
+		held:     heldCaps(),
 		getenv:   os.Getenv,
 		harden:   traceeHarden,
 		sudoDrop: applyTraceePrivilegeDrop,
@@ -115,6 +121,21 @@ func (r *CommandRun) recordTraceeExec(pid int) {
 	}
 }
 
+// heldCaps is the union of the calling thread's permitted, effective,
+// inheritable and ambient sets. An unreadable status counts as holding
+// everything, so the drop runs and its read-back decides.
+func heldCaps() uint64 {
+	b, err := os.ReadFile("/proc/thread-self/status")
+	if err != nil {
+		return ^uint64(0)
+	}
+	s, err := filecap.ParseStatus(string(b))
+	if err != nil {
+		return ^uint64(0)
+	}
+	return s.Permitted | s.Effective | s.Inheritable | s.Ambient
+}
+
 // traceeHarden is hardenForkThread; a test of a simulated file-capability
 // run, whose real thread was never dropped, reads the simulation instead.
 var traceeHarden = hardenForkThread
@@ -138,6 +159,9 @@ type traceeHost struct {
 	euid, uid, gid int
 	// fileCaps: cilock was exec'd from file capabilities (filecap.Active).
 	fileCaps bool
+	// held is every capability the calling thread holds or could pass on
+	// at an exec: permitted, effective, inheritable and ambient (heldCaps).
+	held     uint64
 	getenv   func(string) string
 	harden   func() (threadPrivs, error)
 	sudoDrop func(*exec.Cmd)
@@ -173,6 +197,20 @@ func dropTracedPrivilegesWith(c *exec.Cmd, h traceeHost) (*V02HostTracee, error)
 		// bounding, inheritable and ambient sets of the thread it forks
 		// from (fileCapDrop); the read-back here is of that thread.
 		return hardenedRecord(TraceeDropFileCap, uint32(h.uid), uint32(h.gid), h.harden) //nolint:gosec // G115: ids the kernel handed back
+	}
+	if h.euid != 0 && h.held != 0 {
+		// Capabilities a parent gave a non-root cilock (systemd
+		// AmbientCapabilities=, setpriv or capsh --ambient-caps): the ambient
+		// set survives a non-root exec, so without this drop the build held
+		// every one of them (#25179). The thread keeps its own effective set
+		// for the tracer.
+		rec, err := hardenedRecord(TraceeDropAmbient, uint32(h.uid), uint32(h.gid), h.harden) //nolint:gosec // G115: ids the kernel handed back
+		if err != nil {
+			return nil, fmt.Errorf("%w (cilock runs as uid %d with capabilities its parent gave it, such as systemd "+
+				"AmbientCapabilities=: add CAP_SETPCAP to them, or install the capabilities on the binary with setcap <set>=p instead)",
+				err, h.uid)
+		}
+		return rec, nil
 	}
 	if h.euid != 0 {
 		return &V02HostTracee{Drop: TraceeDropNone, UID: u32(h.uid), GID: u32(h.gid)}, nil

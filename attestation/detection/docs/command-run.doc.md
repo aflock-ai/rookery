@@ -159,7 +159,7 @@ A traced run (`--trace`) records the machine it ran on in `_meta.host`, read onc
 | `process` | `capEffective`, `capPermitted`, `seccompMode`, `noNewPrivs` of cilock itself |
 | `virtualization` | `hypervisor`, `dmiVendor`, `dmiProduct`, and `container`: every indicator found (`/.dockerenv`, `/run/.containerenv`, `systemd:<manager>`, `kubernetes`), `[]` when none |
 | `tracer` | `backend` (`ebpf` or `ptrace+seccomp`), `requested` (`CILOCK_TRACE_MODE`, `auto` when unset) and `reason`, such as `auto; eBPF probe passed` or `auto; eBPF unavailable: <why>`; and `privilege` when cilock ran from Linux file capabilities (see "Traced build privileges") |
-| `tracee` | what the traced build was started with: `drop`, `uid`, `gid`, and for `root-capless`, `user` and `sudo` the `capBounding`, `capInheritable`, `capAmbient` and `noNewPrivs` read back from the thread the build was forked from. See "Traced build privileges" below |
+| `tracee` | what the traced build was started with: `drop`, `uid`, `gid`, and for `root-capless`, `user`, `sudo` and `ambient` the `capBounding`, `capInheritable`, `capAmbient` and `noNewPrivs` read back from the thread the build was forked from. See "Traced build privileges" below |
 | `cilock` | `version`, `revision` and `modified` of the cilock build that signed the trace |
 | `unreadable` | a map from each dotted field name that could not be read to why |
 
@@ -176,6 +176,7 @@ On Linux the tracer holds `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN` and `CAP_SYS
 | `sudo` | root under sudo with a non-zero `SUDO_UID` | runs as `SUDO_UID:SUDO_GID`, under `setpriv --no-new-privs` when setpriv is on `PATH`, with the same empty bounding, inheritable and ambient sets and `no_new_privs` as the other drops |
 | `inherited` | `CILOCK_TRACEE_USER=inherit` | keeps cilock's root and every capability in `process.capEffective` |
 | `file-capabilities` | cilock is not root and runs from Linux file capabilities | keeps cilock's uid and starts with every set empty, an empty bounding set and `no_new_privs` |
+| `ambient` | cilock is not root and holds capabilities its parent gave it, not file capabilities (systemd `AmbientCapabilities=`, `setpriv --ambient-caps`) | keeps cilock's uid and starts with every set empty, an empty bounding set and `no_new_privs`. Emptying the bounding set needs `CAP_SETPCAP` among those capabilities; without it the run stops |
 | `none` | cilock is not root and holds no capabilities | has cilock's own uid |
 
 If cilock cannot prove the drop (for example a container without `CAP_SETPCAP` cannot empty the bounding set), the run stops before the build starts and names the remedy. A uid-0 build without capabilities can still read and write files root owns and can signal cilock, so it can stop or kill it. Set `CILOCK_TRACEE_USER` to a build user to close that too. A trace with no `tracee` record comes from an older cilock, and a policy must read it as `inherited`.
