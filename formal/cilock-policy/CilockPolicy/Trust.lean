@@ -389,7 +389,7 @@ def policySignerOk (h : Hardening) (policyRoots : List RootId) (minAssurance : S
   an SCT that verifies. That check is modelled, and differentially tested, in
   formal/signing-trust (`x509VerifyCT_iff`); here it is part of what
   `chainsTo` reports.
-  -- cite: attestation/dsse/verify.go:160-399 sha256:de65f2a0b4d4e86b860767ce5edccdbc75a755b13e0035d12fd8bf63b51a82ef
+  -- cite: attestation/dsse/verify.go:160-414 sha256:5e2ebfcab2714191f63da5e8ec83ae912bd846b3a1a1693d1df1207a320f762d
 -/
 
 /-- A verifier that passed: the credential and its TSA-verified times. -/
@@ -410,7 +410,7 @@ def certTimes (p : Policy) (c : Cert) (s : Sig) : List Time :=
 /-- The TSA-verified times of a raw-key signature: a token that verified
     against a policy TSA (verifyRawKeyTimestamps, `verify.go`). A raw key has
     no validity window; the token's imprint covers the signature bytes.
-    -- cite: attestation/dsse/verify.go:412-429 sha256:e147b4447c4b3e27edcc440127fe792317653638788135b8572824fb34b441ed
+    -- cite: attestation/dsse/verify.go:437-454 sha256:e147b4447c4b3e27edcc440127fe792317653638788135b8572824fb34b441ed
     -/
 def keyTimes (p : Policy) (s : Sig) : List Time :=
   (s.tokens.filter fun t => t.ok && p.tsas.contains t.tsa).map (·.time)
@@ -421,7 +421,7 @@ def keyTimes (p : Policy) (s : Sig) : List Time :=
     since policyverify never enables the current-time fallback
     (`verify.go`); otherwise the chain must reach a policy root and
     some token must verify at a time the certificate was valid.
-    -- cite: attestation/dsse/verify.go:366-384 sha256:b0ad7fbb93586661e5104258c0a5de161455164383b8126c826d6c9a0b55f7cb
+    -- cite: attestation/dsse/verify.go:381-399 sha256:d8b8521a6f79035e9ab2a11e143c2559233d9f2b33611534296a92c0100f4089
     -- cite: attestation/dsse/verify.go:249-274 sha256:16db005dff7abf4f120e4fcc563eaa04368d0e515fe2cd67c6c762f9e607c2cf
     -/
 def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
@@ -434,7 +434,7 @@ def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
 /-- The passing verifiers of an envelope (`verified.go`). Empty means the
     envelope failed (`verify.go`).
     -- cite: attestation/source/verified.go:587-602 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
-    -- cite: attestation/dsse/verify.go:387-393 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
+    -- cite: attestation/dsse/verify.go:402-408 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
     -/
 def verifiers (p : Policy) (e : Envelope) : List Verifier := e.sigs.filterMap (sigVerifier p)
 

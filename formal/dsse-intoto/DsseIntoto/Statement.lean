@@ -382,7 +382,7 @@ def decodes (j : EnvJson) : Bool :=
 /-- The parsing rules, and as built since #10057: `Envelope.UnmarshalJSON`
     and `Signature.UnmarshalJSON` require the keys and read either base64
     alphabet. -/
--- cite: attestation/dsse/dsse.go:208-229 sha256:124ced99c6c60f7e
+-- cite: attestation/dsse/dsse.go:244-265 sha256:124ced99c6c60f7e
 -- cite: attestation/dsse/envelope_json.go:30-110 sha256:7522b75c0709acdd
 def decodesReq (j : EnvJson) : Bool :=
   j.hasPayload && j.hasPayloadType && j.hasSignatures && b64Either j.payload &&

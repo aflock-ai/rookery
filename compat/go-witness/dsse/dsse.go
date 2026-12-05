@@ -18,6 +18,8 @@ type ErrNoMatchingSigs = rookery.ErrNoMatchingSigs
 type ErrThresholdNotMet = rookery.ErrThresholdNotMet
 type ErrInvalidThreshold = rookery.ErrInvalidThreshold
 type ErrNoTimestamp = rookery.ErrNoTimestamp
+type ErrNoVerifiedTimestamp = rookery.ErrNoVerifiedTimestamp
+type ErrSignatureByOtherKey = rookery.ErrSignatureByOtherKey
 type ErrCertNotValidAtSigningTime = rookery.ErrCertNotValidAtSigningTime
 
 // Constants

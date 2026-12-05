@@ -69,8 +69,8 @@ func (e ErrNoMatchingSigs) Error() string {
 	// The cause is working-as-designed: when timestamp verifiers ARE configured,
 	// Verify only attempts a cert-based signature once one of that signature's
 	// RFC3161 timestamps verifies. A signature that never clears that gate is
-	// skipped without recording a per-verifier error, so the list comes back
-	// empty.
+	// recorded with ErrNoVerifiedTimestamp (#25010) when its certificate yields
+	// a verifier, and skipped otherwise, so the list can still come back empty.
 	//
 	// TWO different things clear that gate, and they need OPPOSITE fixes:
 	// a signature carrying no timestamp at all (the signer is not stamping),
@@ -137,6 +137,42 @@ type ErrNoTimestamp struct{}
 func (e ErrNoTimestamp) Error() string {
 	return "cert-based signature rejected: no trusted timestamp verifier configured and current-time fallback not enabled (proof-of-signing-time required)"
 }
+
+// ErrNoVerifiedTimestamp is the per-signature error recorded when timestamp
+// verifiers ARE configured but none of a cert-based signature's timestamps
+// verifies, so its certificate was never checked at a trusted signing time.
+// Timestamps is how many the signature carried: zero means the signer did not
+// stamp, more means the stamps come from a TSA the caller does not trust.
+// Without this entry the signature left no trace, and an unrelated raw key's
+// mismatch read as the envelope's only failure (#25010).
+type ErrNoVerifiedTimestamp struct {
+	Timestamps int
+}
+
+func (e ErrNoVerifiedTimestamp) Error() string {
+	if e.Timestamps == 0 {
+		return "cert-based signature carries no RFC3161 timestamp, so its certificate cannot be checked at a trusted signing time"
+	}
+	return fmt.Sprintf("cert-based signature rejected: none of its %d RFC3161 timestamp(s) verifies against a trusted timestamp authority", e.Timestamps)
+}
+
+// ErrSignatureByOtherKey is the per-verifier error recorded when a raw key
+// refuses a signature whose key id names a different key. Verify tries every
+// raw verifier on every signature, since a key id is only a hint, so without
+// this a pool key that signed nothing on the envelope reports a bare
+// "verification error", which reads as that key's own signature failing
+// (#25010). SignatureKeyID is the envelope's text, not a verified fact. Err is
+// the verifier's error.
+type ErrSignatureByOtherKey struct {
+	SignatureKeyID string
+	Err            error
+}
+
+func (e ErrSignatureByOtherKey) Error() string {
+	return fmt.Sprintf("signature names key %s, not this one: %v", e.SignatureKeyID, e.Err)
+}
+
+func (e ErrSignatureByOtherKey) Unwrap() error { return e.Err }
 
 // ErrCertNotValidAtSigningTime is the per-signature error recorded when a
 // cert-based signature carries an RFC3161 timestamp that VERIFIED, but the

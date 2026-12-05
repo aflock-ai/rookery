@@ -211,7 +211,7 @@ def goD (n : Nat) : Bytes := (Nat.toDigits 10 n).map Char.toNat
 
 /-- `preauthEncode(bodyType, body)` as built: one `fmt.Sprintf` head, then the
     body appended. `len(bodyType)` is Go's byte length of the string. -/
--- cite: attestation/dsse/dsse.go:240-247 sha256:1552241a2cd0fde3
+-- cite: attestation/dsse/dsse.go:276-283 sha256:1552241a2cd0fde3
 def preauthEncode (ty body : Bytes) : Bytes :=
   ("DSSEv1".toList.map Char.toNat ++ [SP] ++ goD ty.length ++ [SP] ++ ty ++ [SP] ++
     goD body.length ++ [SP]) ++ body

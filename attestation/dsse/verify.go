@@ -358,6 +358,21 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 								Error:              lastFailure,
 							})
 						}
+						// Nothing in `failed`: no timestamp verified, or one did and
+						// no verifier could be built. Record the signature anyway, or
+						// an unrelated raw key's mismatch reads as its only cause
+						// (#25010). The entry carries an error, so it never counts.
+						if len(failed) == 0 {
+							cause := lastFailure
+							if cause == nil {
+								cause = ErrNoVerifiedTimestamp{Timestamps: len(sig.Timestamps)}
+							}
+							if verifier, verr := cryptoutil.NewX509Verifier(cert, sigIntermediates, options.roots, time.Time{}, cryptoutil.WithCTTrustRoots(options.ctTrustRoots...)); verr == nil && verifier != nil {
+								checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier, Error: cause})
+							} else {
+								log.Debugf("failed to create x509 verifier for unverified-timestamp rejection: %v", verr)
+							}
+						}
 					}
 				}
 			}
@@ -378,7 +393,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 					tsVerifiers, stamps := verifyRawKeyTimestamps(sig, options.timestampVerifiers)
 					checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier, TimestampVerifiers: tsVerifiers, VerifiedTimestamps: stamps})
 				} else {
-					checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier, Error: err})
+					checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier, Error: rawKeyFailure(sig, kid, err)})
 				}
 			}
 		}
@@ -396,6 +411,16 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 	}
 
 	return checkedVerifiers, nil
+}
+
+// rawKeyFailure is the error recorded for a raw key that refused sig. When the
+// signature names another key it says so, or this key's refusal reads as its
+// own signature failing (#25010).
+func rawKeyFailure(sig Signature, kid string, err error) error {
+	if sig.KeyID != "" && sig.KeyID != kid {
+		return ErrSignatureByOtherKey{SignatureKeyID: sig.KeyID, Err: err}
+	}
+	return err
 }
 
 func verifyX509Time(cert *x509.Certificate, sigIntermediates, roots []*x509.Certificate, pae, sig []byte, trustedTime time.Time, ctRoots []cryptoutil.CTTrustRoot) (cryptoutil.Verifier, error) {

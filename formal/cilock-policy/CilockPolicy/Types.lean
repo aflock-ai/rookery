@@ -82,7 +82,7 @@ def Cred.keyId : Cred → KeyId
 /-- One DSSE signature. `ok` is the signature check over PAE(payload) with the
     presented credential (`verify.go`, `verify.go`).
     -- cite: attestation/dsse/verify.go:321 sha256:a0a7dd9f9396524294eabc0736a9de050a854f65d6f98b727556cf3869a34ffe
-    -- cite: attestation/dsse/verify.go:371 sha256:df1add63d18d6582fe33e436f9eec490dd9e4b98a47ae69497b428ab74dad56e
+    -- cite: attestation/dsse/verify.go:386 sha256:df1add63d18d6582fe33e436f9eec490dd9e4b98a47ae69497b428ab74dad56e
     -/
 structure Sig where
   cred   : Cred
