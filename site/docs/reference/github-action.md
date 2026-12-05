@@ -162,7 +162,7 @@ The Action has no Vault login of its own and takes no token input. Log in first 
 | Input | Default | Description |
 |---|---|---|
 | `kms-ref` | (none) | `hashivault://<key>`, the Transit key name. |
-| `vault-url` | `VAULT_ADDR` | Vault address. Set without a `hashivault://` `kms-ref`, it is refused. |
+| `vault-url` | `VAULT_ADDR` | Vault address. Set without a `hashivault://` `kms-ref` or a `vault-pki-role`, it is refused. |
 | `vault-transit-path` | `transit` | Mount path of the Transit secrets engine. Set without a `hashivault://` `kms-ref`, it is refused. |
 
 ```yaml
@@ -186,6 +186,78 @@ steps:
       enable-sigstore: "false"
       platform-binding: skip   # only when not attesting to a platform product
 ```
+
+### Vault PKI signer
+
+`vault-pki-role` signs with a certificate that Vault's PKI secrets engine issues for this run. Vault returns a new key and a short-lived certificate for the role; the envelope carries the certificate and its chain, and the policy functionary trusts the PKI's CA root (an X.509 root) instead of a public key. Vault Transit, where the key stays in Vault, is the `hashivault://` signer above.
+
+The login is the same as for Transit: `hashicorp/vault-action` with `method: jwt` and `exportToken: true` exchanges the job's GitHub OIDC token for a Vault token and exports `VAULT_TOKEN`, which the signer reads. Bind the JWT role to `bound_audiences` and to `bound_claims` on `repository` and `job_workflow_ref`, and give its policy `update` on `pki/issue/<role>` only (with `vault-pki-path` set, replace `pki` with that mount). The PKI role decides which common names and alt names it will sign, and its `max_ttl` caps `vault-pki-ttl`.
+
+The Action asks for one certificate while it builds the signer, before the wrapped command, so a refused token, a missing role or a name the role does not allow fails the step before the build. A build can outlive that certificate. If less than a minute of it is left when the Action signs, it asks for a new one and signs with that, so the signature and its timestamp always fall inside the certificate's validity.
+
+A timestamp server is required. The certificate expires minutes after the run, and a signature carries no time of its own: without an RFC 3161 timestamp the verifier can only check the certificate against the current time, which `cilock verify` refuses, so the envelope would stop verifying once the certificate expired. `vault-pki-role` with an empty `timestamp-servers` is refused before the command runs. The default, derived from `platform-url`, satisfies it; with DigiCert's public TSA set `timestamp-allow-http: "true"` as shown under [Timestamps](#timestamps).
+
+| Input | Default | Description |
+|---|---|---|
+| `vault-pki-role` | (none) | PKI role that issues the certificate. Setting it turns the signer on. |
+| `vault-url` | `VAULT_ADDR` | Vault address. Must be `https://` unless the host is loopback. |
+| `vault-pki-path` | `pki` | Mount path of the PKI secrets engine. |
+| `vault-pki-common-name` | (none) | Common name for the certificate. |
+| `vault-pki-alt-names` | (none) | Subject alt names, separated by commas or spaces. |
+| `vault-pki-ttl` | the role's `ttl` | Certificate lifetime as a duration, such as `10m`; at least `2m`. A bare number is refused. |
+| `vault-namespace` | `VAULT_NAMESPACE` | Vault Enterprise namespace. |
+
+Each of `vault-pki-path`, `vault-pki-common-name`, `vault-pki-alt-names`, `vault-pki-ttl` and `vault-namespace` is refused without `vault-pki-role`. On GitLab the inputs are `CILOCK_VAULT_PKI_ROLE`, `CILOCK_VAULT_PKI_PATH`, `CILOCK_VAULT_PKI_COMMON_NAME`, `CILOCK_VAULT_PKI_ALT_NAMES`, `CILOCK_VAULT_PKI_TTL` and `CILOCK_VAULT_NAMESPACE`.
+
+```yaml
+permissions:
+  id-token: write   # the GitHub OIDC token vault-action exchanges
+  contents: read
+steps:
+  - uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+    with:
+      url: https://vault.example.com:8200
+      method: jwt
+      role: cilock-build
+      jwtGithubAudience: https://vault.example.com
+      exportToken: true
+  - uses: aflock-ai/cilock-action@<40-hex commit>
+    with:
+      step: build
+      command: mvn -B clean install
+      vault-url: https://vault.example.com:8200
+      vault-pki-role: cilock-build
+      vault-pki-common-name: build.ci.example.com
+      vault-pki-ttl: 15m
+      enable-sigstore: "false"
+      platform-binding: skip   # only when not attesting to a platform product
+```
+
+The policy trusts the PKI's root certificate, base64-encoded, and the TSA's certificate, and pins the common name the role issues. Take the root from the mount that holds the root CA or from your trusted CA bundle. `vault read -field=certificate <mount>/cert/ca` returns that mount's issuing CA, which is the root only when the mount issues directly from it; pinning an intermediate breaks verification when the intermediate rotates.
+
+```json
+{
+  "expires": "2027-12-31T00:00:00Z",
+  "roots": {
+    "vault-pki-root": {"certificate": "<base64 PEM of the PKI root>"}
+  },
+  "timestampauthorities": {
+    "tsa": {"certificate": "<base64 PEM of the TSA certificate>"}
+  },
+  "steps": {
+    "build": {
+      "name": "build",
+      "functionaries": [{"type": "root", "certConstraint": {
+        "commonname": "build.ci.example.com",
+        "dnsnames": ["*"], "emails": ["*"], "organizations": ["*"], "uris": ["*"],
+        "roots": ["vault-pki-root"]}}],
+      "attestations": [{"type": "https://aflock.ai/attestations/git/v0.1"}]
+    }
+  }
+}
+```
+
+If the PKI mount issues from an intermediate, Vault returns it in the chain and the envelope carries it, so the policy names only the root. When the role's ttl is under a minute and `vault-pki-ttl` is unset, the Action refuses to sign rather than produce a signature whose timestamp falls after the certificate expired.
 
 ### Timestamps
 
@@ -221,7 +293,7 @@ TSA URLs use HTTPS by default. `timestamp-allow-http: "true"` loosens the transp
 
 ### Declared but not supported
 
-The Action signs with Fulcio, a key file, AWS KMS or Vault Transit, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input and never its value. Releases before the refusal parsed them and silently ignored them.
+The Action signs with Fulcio, a key file, AWS KMS, Vault Transit or Vault PKI, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input and never its value. Releases before the refusal parsed them and silently ignored them.
 
 | Input | Use instead |
 |---|---|

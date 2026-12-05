@@ -29,10 +29,13 @@ import (
 // for information on the following structs and requests
 
 type issueRequest struct {
-	CommonName           string        `json:"common_name,omitempty"`
-	AltNames             []string      `json:"alt_names,omitempty"`
-	Ttl                  time.Duration `json:"ttl,omitempty"`
-	RemoveRootsFromChain bool          `json:"remove_roots_from_chain,omitempty"`
+	CommonName string   `json:"common_name,omitempty"`
+	AltNames   []string `json:"alt_names,omitempty"`
+	// Ttl is a Vault duration string ("600s"). Vault reads a bare number as
+	// seconds, so a time.Duration, which marshals to nanoseconds, asked for a
+	// ttl a billion times too long.
+	Ttl                  string `json:"ttl,omitempty"`
+	RemoveRootsFromChain bool   `json:"remove_roots_from_chain,omitempty"`
 }
 
 type issueResponseData struct {
@@ -52,6 +55,16 @@ type issueResponse struct {
 	Data          issueResponseData `json:"data"`
 }
 
+// vaultTTL renders ttl as whole seconds, rounded up so a sub-second ttl does
+// not become zero, which Vault reads as "use the role's ttl". Zero or less is
+// omitted for the same reason.
+func vaultTTL(ttl time.Duration) string {
+	if ttl <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%ds", int64((ttl+time.Second-1)/time.Second))
+}
+
 func (vsp *VaultSignerProvider) requestCertificate(ctx context.Context) (issueResponse, error) {
 	url, err := url.JoinPath(vsp.url, "v1", vsp.pkiSecretsEnginePath, "issue", vsp.role)
 	if err != nil {
@@ -63,7 +76,7 @@ func (vsp *VaultSignerProvider) requestCertificate(ctx context.Context) (issueRe
 	if err := enc.Encode(issueRequest{
 		CommonName:           vsp.commonName,
 		AltNames:             vsp.altNames,
-		Ttl:                  vsp.ttl,
+		Ttl:                  vaultTTL(vsp.ttl),
 		RemoveRootsFromChain: true,
 	}); err != nil {
 		return issueResponse{}, err

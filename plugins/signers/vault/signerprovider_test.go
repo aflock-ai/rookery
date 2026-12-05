@@ -20,8 +20,11 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -183,4 +186,40 @@ func TestValidation(t *testing.T) {
 		assert.ErrorContains(t, err, "role is a required option")
 	})
 
+}
+
+// Vault reads a numeric ttl as seconds. A time.Duration marshals to its
+// nanosecond count, so a 10m ttl reached Vault as ~19,000 years and was
+// silently clamped to the role's max_ttl. The request carries the ttl as a
+// Vault duration string, and omits it when unset so the role's ttl applies.
+func TestRequestCertificateSendsTTLAsVaultDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ttl  time.Duration
+		want any
+	}{
+		{name: "ten minutes", ttl: 10 * time.Minute, want: "600s"},
+		{name: "sub-second rounds up", ttl: 1500 * time.Millisecond, want: "2s"},
+		{name: "unset", ttl: 0, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/v1/pki/issue/ci", r.URL.Path)
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				_, _ = w.Write([]byte(`{"data":{}}`))
+			}))
+			defer srv.Close()
+
+			vsp := New(WithUrl(srv.URL), WithPkiSecretsEnginePath("pki"), WithRole("ci"), WithToken("t"), WithTtl(tc.ttl))
+			_, err := vsp.requestCertificate(context.Background())
+			require.NoError(t, err)
+			got, present := body["ttl"]
+			if tc.want == nil {
+				assert.False(t, present, "an unset ttl must be omitted so the role's ttl applies")
+				return
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
