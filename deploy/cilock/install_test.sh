@@ -55,7 +55,8 @@
 # and, in every case, pass or fail, remove its staging directory.
 # The installer under test is install.sh with its pinned trust root replaced
 # by a stand-in Sigstore this harness generates; P checks the real pinned root
-# is self-consistent.
+# is self-consistent, and A that it is Sigstore's public-good root and holds no
+# platform Fulcio or TSA certificate (#24997).
 #
 # The docs also print copy-paste recipes for installing by hand, and they
 # must refuse the same archives. A reader pastes a recipe into an interactive
@@ -845,6 +846,45 @@ if (
   pass P "the pinned Rekor key matches its log ID, and the intermediate chains to the root"
 else
   fail P "the pinned trust root is inconsistent"
+fi
+
+# --- A. the anchor is public Sigstore, never the platform Fulcio (#24997) --------
+# Decided from release-signing-service.md (signed): every binary carries a
+# public Sigstore envelope for installers and `cosign verify-blob`, and a
+# separate platform envelope for `cilock verify`. install.sh checks only the
+# first, so its trust root block holds exactly these four names, the root is
+# Sigstore's, and no platform Fulcio or TSA certificate from this directory is
+# pinned anywhere in the script. Adding the platform root is a decision to
+# reverse, not a drive-by edit; see installer-signature-verification.md, Decided.
+# The root is held by its DER SHA-256, not its subject (a look-alike CA can copy
+# a subject): the fulcio.sigstore.dev root in Sigstore's TUF trusted_root.json
+# (github.com/sigstore/root-signing, targets/trusted_root.json, read 2026-12-05).
+SIGSTORE_FULCIO_ROOT_SHA256=3ba7b6cc4e95469d4d334b49cb257ad8537076fa84b0ca87ff4ecfe6a54680c1
+# pinned_anchor_is_public_sigstore SCRIPT prints why SCRIPT fails, or nothing.
+pinned_anchor_is_public_sigstore() (
+  block="$(sed -n '/^# BEGIN pinned trust root/,/^# END pinned trust root/p' "$1")"
+  names="$(printf '%s\n' "$block" | sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')"
+  [ "$names" = "FULCIO_INTERMEDIATE FULCIO_ROOT REKOR_KEY REKOR_LOG_ID " ] \
+    || { echo "the pinned trust root names $names, not exactly the Sigstore root, intermediate, Rekor key and log ID"; exit 1; }
+  # Read the root as data, never by running the block: a block that exits early
+  # must not make this check pass unread.
+  printf '%s\n' "$block" | sed -n "/^FULCIO_ROOT='-----BEGIN CERTIFICATE-----\$/,/^-----END CERTIFICATE-----'\$/p" \
+    | sed "s/^FULCIO_ROOT='//; s/'\$//" > "$work/a-root.pem"
+  fp="$(openssl x509 -outform der -in "$work/a-root.pem" 2>/dev/null | openssl dgst -sha256 | sed 's/.* //')"
+  [ "$fp" = "$SIGSTORE_FULCIO_ROOT_SHA256" ] \
+    || { echo "the pinned Fulcio root (sha256 ${fp:-unreadable}) is not Sigstore's public-good root ($SIGSTORE_FULCIO_ROOT_SHA256)"; exit 1; }
+  flat="$(tr -d ' \n\r' < "$1")"
+  for pem in "$HERE"/platform-fulcio-root.pem "$HERE"/platform-fulcio-intermediate.pem "$HERE"/platform-tsa-root.pem; do
+    [ -s "$pem" ] || { echo "$pem is missing: nothing to compare against"; exit 1; }
+    body="$(sed '/^-----/d' "$pem" | tr -d ' \n\r')"
+    case "$flat" in *"$body"*) echo "install.sh pins $(basename "$pem")"; exit 1;; esac
+  done
+)
+rm -f "$work/err"
+if pinned_anchor_is_public_sigstore "$INSTALL_SH" > "$work/err" 2>&1; then
+  pass A "install.sh pins only Sigstore's public-good root, no platform Fulcio or TSA certificate"
+else
+  fail A "install.sh's trust anchor is not the decided public Sigstore root"
 fi
 
 # --- 7/8 shared: the documented recipes -----------------------------------------
