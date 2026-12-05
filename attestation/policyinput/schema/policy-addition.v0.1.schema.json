@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://testifysec.com/attestations/policy-addition/v0.1",
+  "title": "policy-addition predicate v0.1",
+  "description": "An agent adds a step to its own change (stricter only). Subject: commit:<sha>; counts for every later head that contains that commit. The requester comes from the signing certificate, never from fields. Applies at once, needs no approval, cannot be withdrawn by the agent.",
+  "type": "object",
+  "required": ["class", "content"],
+  "additionalProperties": false,
+  "properties": {
+    "class": { "type": "string", "minLength": 1, "description": "One class from the policy's additions menu, e.g. design-signed, person-review. Unknown class: inert." },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "Shown to the person; never evaluated. Required when content is full, absent when content is digests." },
+    "inputs": {
+      "type": "array",
+      "description": "Evidence by digest: a design doc, review rounds, tests.",
+      "items": { "$ref": "#/$defs/input" }
+    },
+    "tool": { "$ref": "#/$defs/tool" },
+    "content": { "enum": ["full", "digests"] }
+  },
+  "if": { "properties": { "content": { "const": "full" } } },
+  "then": { "required": ["reason"] },
+  "else": { "not": { "required": ["reason"] } },
+  "$defs": {
+    "digest": {
+      "type": "object",
+      "required": ["sha256"],
+      "additionalProperties": { "type": "string", "minLength": 1 },
+      "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+    },
+    "input": {
+      "type": "object",
+      "required": ["name", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "<role>:<id>, e.g. doc:docs/design/webhook-retries.md, review-round:3" },
+        "uri": { "type": "string", "minLength": 1 },
+        "digest": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": { "name": { "type": "string", "minLength": 1 }, "version": { "type": "string", "minLength": 1 } }
+    }
+  }
+}

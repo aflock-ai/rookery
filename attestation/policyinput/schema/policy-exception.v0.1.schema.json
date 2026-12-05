@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://testifysec.com/attestations/policy-exception/v0.1",
+  "title": "policy-exception predicate v0.1",
+  "description": "A person waives one policy step for one change (looser). Subjects: change:<id> whose digest binds {repo, head, tree, base}, and request:<uuidv5> naming the agent's signed request. Signed by the person at aal2 after a passkey ceremony; signedAt comes from the timestamp authority. Effective only for a step the policy declares waivable, only for a signer the step's waiver names, only before expires.",
+  "type": "object",
+  "required": ["repo", "head", "tree", "base", "step", "expires", "content"],
+  "additionalProperties": false,
+  "properties": {
+    "repo": { "type": "string", "minLength": 1, "description": "github.com/<owner>/<name>; repeated from the change subject for readers." },
+    "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "base": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "step": { "type": "string", "minLength": 1, "description": "The policy step waived. Exactly one." },
+    "finding": { "type": "string", "minLength": 1, "description": "Optional finding id shown to the approver (e.g. F2). Step-level waiver in v0.1; the finding is informative." },
+    "policy": { "$ref": "#/$defs/digest", "description": "Digest of the signed policy release the waiver was granted under." },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "Shown to people, never evaluated. Absent when content is digests." },
+    "expires": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$", "description": "Capped by the step's waiver.maxTtl from signedAt." },
+    "inputs": { "type": "array", "items": { "$ref": "#/$defs/input" } },
+    "content": { "enum": ["full", "digests"] }
+  },
+  "if": { "properties": { "content": { "const": "digests" } } },
+  "then": { "not": { "required": ["reason"] } },
+  "$defs": {
+    "digest": {
+      "type": "object",
+      "required": ["sha256"],
+      "additionalProperties": { "type": "string", "minLength": 1 },
+      "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+    },
+    "input": {
+      "type": "object",
+      "required": ["name", "digest"],
+      "additionalProperties": false,
+      "properties": { "name": { "type": "string", "minLength": 1 }, "uri": { "type": "string", "minLength": 1 }, "digest": { "$ref": "#/$defs/digest" } }
+    }
+  }
+}
