@@ -167,49 +167,11 @@ func (e signTokenRefusal) Unwrap() error { return ErrSignTokenRefused }
 // ExchangeSignTokenResult is ExchangeSignToken plus the platform-reported
 // assurance level, for callers that surface it (the run summary).
 func ExchangeSignTokenResult(platformURL, sessionToken string) (SignTokenResult, error) {
-	// Refuse to attach the session bearer over cleartext to a non-loopback host
-	// (#5997): this bearer can mint Fulcio signing tokens, so it must never leak
-	// to an on-path observer via a downgraded http:// platform URL.
-	if err := config.RequireSecurePlatformURL(platformURL); err != nil {
+	resp, err := signTokenRequest(platformURL, sessionToken, http.MethodPost, signTokenPath)
+	if err != nil {
 		return SignTokenResult{}, err
 	}
-	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + signTokenPath
-
-	req, err := http.NewRequest(http.MethodPost, endpoint, http.NoBody)
-	if err != nil {
-		return SignTokenResult{}, fmt.Errorf("build sign-token request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+sessionToken)
-	req.Header.Set("Accept", "application/json")
-
-	// SameOriginRedirect: net/http resends Authorization to the same name on
-	// any port or scheme, and to any subdomain, that a redirect names.
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: config.SameOriginRedirect}
-	resp, err := client.Do(req)
-	if err != nil {
-		return SignTokenResult{}, fmt.Errorf("sign-token request: %w", err)
-	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024)) //nolint:errcheck // diagnostic only
-		if resp.StatusCode == http.StatusForbidden {
-			var refusal struct {
-				Error       string `json:"error"`
-				Remediation string `json:"remediation"`
-				StepUpURL   string `json:"step_up_url"`
-			}
-			if json.Unmarshal(body, &refusal) == nil && refusal.Error != "" && refusal.Remediation != "" {
-				// The refusal's remediation says "at the URL below", so the URL
-				// has to reach the human. The server sends a PATH, since only
-				// the client knows which platform it is talking to; dropping it
-				// leaves the user reading about a URL that is not there, and
-				// `cilock login` alone never raises the session's level.
-				return SignTokenResult{}, signTokenRefusal(withStepUpURL(refusal.Remediation, platformURL, refusal.StepUpURL))
-			}
-		}
-		return SignTokenResult{}, fmt.Errorf("sign-token exchange returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
 
 	var out struct {
 		Token          string `json:"token"`
@@ -234,4 +196,102 @@ func ExchangeSignTokenResult(platformURL, sessionToken string) (SignTokenResult,
 		}
 	}
 	return SignTokenResult{Token: out.Token, AssuranceLevel: out.AssuranceLevel}, nil
+}
+
+// signTokenCheckPath answers whether the session may sign without minting
+// anything: the same gates as signTokenPath, the same refusal bodies (#25015).
+const signTokenCheckPath = signTokenPath + "/check"
+
+// SignCheckResult is the platform's yes from the sign-token check: who the
+// session would sign as, and at what assurance level.
+type SignCheckResult struct {
+	Email          string
+	AssuranceLevel string
+}
+
+// CheckSignToken asks the platform whether sessionToken may sign, without
+// minting a signing token, for `cilock doctor`. A policy refusal matches
+// ErrSignTokenRefused and carries the remediation and step-up URL. Any answer
+// that is not an explicit yes is an error: a caller that cannot read the
+// requirement must not read it as permission.
+func CheckSignToken(platformURL, sessionToken string) (SignCheckResult, error) {
+	resp, err := signTokenRequest(platformURL, sessionToken, http.MethodGet, signTokenCheckPath)
+	if err != nil {
+		return SignCheckResult{}, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
+
+	var out struct {
+		CanSign        bool   `json:"can_sign"`
+		Email          string `json:"email"`
+		AssuranceLevel string `json:"assurance_level"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return SignCheckResult{}, fmt.Errorf("decode sign-token check response: %w", err)
+	}
+	if !out.CanSign || out.Email == "" || out.AssuranceLevel == "" {
+		return SignCheckResult{}, fmt.Errorf("sign-token check answered 200 without saying who this session signs as and at what level")
+	}
+	return SignCheckResult{Email: out.Email, AssuranceLevel: out.AssuranceLevel}, nil
+}
+
+// signTokenRequest sends one bearer-authenticated request to a sign-token
+// route and returns the 200 response for the caller to decode. A 403 that
+// carries error and remediation is a signTokenRefusal; any other status is a
+// plain error.
+func signTokenRequest(platformURL, sessionToken, method, path string) (*http.Response, error) {
+	// Refuse to attach the session bearer over cleartext to a non-loopback host
+	// (#5997): this bearer can mint Fulcio signing tokens, so it must never leak
+	// to an on-path observer via a downgraded http:// platform URL.
+	if err := config.RequireSecurePlatformURL(platformURL); err != nil {
+		return nil, err
+	}
+	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + path
+
+	req, err := http.NewRequest(method, endpoint, http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("build sign-token request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sessionToken)
+	req.Header.Set("Accept", "application/json")
+
+	// SameOriginRedirect: net/http resends Authorization to the same name on
+	// any port or scheme, and to any subdomain, that a redirect names.
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: config.SameOriginRedirect}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("sign-token request: %w", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024)) //nolint:errcheck // diagnostic only
+	if resp.StatusCode == http.StatusForbidden {
+		var refusal struct {
+			Error       string `json:"error"`
+			Remediation string `json:"remediation"`
+			StepUpURL   string `json:"step_up_url"`
+		}
+		if json.Unmarshal(body, &refusal) == nil && refusal.Error != "" && refusal.Remediation != "" {
+			// The refusal's remediation says "at the URL below", so the URL
+			// has to reach the human. The server sends a PATH, since only
+			// the client knows which platform it is talking to; dropping it
+			// leaves the user reading about a URL that is not there, and
+			// `cilock login` alone never raises the session's level.
+			return nil, signTokenRefusal(withStepUpURL(refusal.Remediation, platformURL, refusal.StepUpURL))
+		}
+		// Some gates (a missing sign scope) refuse in plain text. To the
+		// check that is still the platform saying no, not an unreachable
+		// platform, so doctor shows the reason instead of connectivity advice.
+		if path == signTokenCheckPath {
+			return nil, signTokenRefusal(strings.TrimSpace(string(body)))
+		}
+	}
+	what := "sign-token exchange"
+	if path == signTokenCheckPath {
+		what = "sign-token check"
+	}
+	return nil, fmt.Errorf("%s returned %d: %s", what, resp.StatusCode, strings.TrimSpace(string(body)))
 }

@@ -460,7 +460,7 @@ cilock trust --issuer https://oidc.corp/foo --subject sub:acme:prod
 
 ### `cilock doctor`
 
-Read-only preflight (no build, no upload) of a cilock attestation environment. Prints a green/red checklist: logged in? platform reachable (`.well-known/judge-configuration` discovery)? Fulcio / TSA / Archivista destinations (derived + discovered); upload authorization (login session origin matches Archivista origin). Run it before a multi-minute `cilock run` to confirm signing + upload will work. `--json` emits a machine-readable report an agent can gate on (`report.ok`).
+Read-only preflight (no build, no upload) of a cilock attestation environment. Prints a green/red checklist: logged in? platform reachable (`.well-known/judge-configuration` discovery)? Fulcio / TSA / Archivista destinations (derived + discovered); upload authorization (login session origin matches Archivista origin); can sign (a human session asks the platform's `/oauth/sign-token/check`, which runs the signing gates, AAL included, and mints nothing; an answer it cannot read is a fail). Run it before a multi-minute `cilock run` to confirm signing + upload will work. `--json` emits a machine-readable report an agent can gate on (`report.ok`).
 
 | Flag | Default | Description |
 |---|---|---|

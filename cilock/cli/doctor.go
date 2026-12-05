@@ -56,6 +56,7 @@ const (
 	checkNameTSA               = "tsa"
 	checkNameArchivista        = "archivista"
 	checkNameUploadAuth        = "upload-auth"
+	checkNameCanSign           = "can-sign"
 	checkNameTelemetry         = "telemetry"
 )
 
@@ -92,9 +93,10 @@ func (r *DoctorReport) add(c DoctorCheck) {
 // the login session actually authorize an upload (same-origin)? Agents love a
 // single "is my environment sane" call before a multi-minute run.
 //
-// It is strictly READ-ONLY: it fetches the unauthenticated discovery document
-// and inspects the local credential store. It deliberately does NOT perform a
-// throwaway upload — writing test data into a real tenant is a side effect the
+// It is strictly READ-ONLY: it fetches the unauthenticated discovery document,
+// inspects the local credential store, and asks the platform's sign-token
+// check whether a human session may sign, which runs the exchange's gates and
+// mints nothing (#25015). It deliberately does NOT perform a throwaway upload — writing test data into a real tenant is a side effect the
 // operator didn't ask for. The same-origin + login checks report whether an
 // upload WOULD be authorized.
 func DoctorCmd() *cobra.Command {
@@ -111,6 +113,7 @@ environment. Prints a green/red checklist:
   - platform reachable?   (.well-known/judge-configuration discovery)
   - Fulcio / TSA / Archivista destinations (derived + discovered)
   - upload authorization?  (login session origin matches Archivista origin)
+  - can sign?             (the platform's sign-token check: AAL, scope, age, email)
   - usage telemetry on or off for this binary and platform, and how to turn it off
 
 Use it before a multi-minute 'cilock run' to confirm signing + upload will
@@ -271,6 +274,53 @@ func checkIdentity(report *DoctorReport, platformURL string, cred *auth.Credenti
 	}
 	checkLoggedIn(report, platformURL, cred, posture, err)
 	checkUploadAuth(report, cred, archivistaTarget, platformArchivista)
+	checkCanSign(report, platformURL, cred, agent)
+}
+
+// doctorCheckSign asks the platform whether a session may sign; tests stub it.
+var doctorCheckSign = auth.CheckSignToken
+
+// checkCanSign asks the platform whether the stored human session may sign
+// (#25015). The tenant's AAL requirement, the sign scope, the credential's age
+// and the signer's email are decided server-side, and the API credential
+// carries none of them, so only the platform can answer. Its check route runs
+// sign-token's gates and mints nothing.
+//
+// FAIL CLOSED: an answer doctor could not read (unreachable, a platform that
+// predates the route, a 5xx) is a fail, never a pass.
+//
+// An enrolled agent signs in place of the session (auth.ResolveSigningToken),
+// and an expired or bearer-less session signs nothing through this door, so
+// those are skipped rather than asked about.
+func checkCanSign(report *DoctorReport, platformURL string, cred *auth.Credential, agent *auth.AgentCredential) {
+	if cred == nil {
+		return
+	}
+	switch {
+	case agent != nil:
+		report.add(DoctorCheck{Name: checkNameCanSign, Status: doctorSkip, Detail: "an enrolled agent signs on this machine in place of this session; run `cilock agent status`"})
+		return
+	case cred.AuthMode == auth.AuthModeWorkflowOIDC || cred.Token == "":
+		report.add(DoctorCheck{Name: checkNameCanSign, Status: doctorSkip, Detail: "no stored session bearer to ask the platform about"})
+		return
+	case cred.Expired():
+		report.add(DoctorCheck{Name: checkNameCanSign, Status: doctorSkip, Detail: "the stored session is expired (see logged-in)"})
+		return
+	}
+	res, err := doctorCheckSign(platformURL, cred.Token)
+	switch {
+	case err == nil:
+		report.add(DoctorCheck{Name: checkNameCanSign, Status: doctorPass, Detail: fmt.Sprintf("the platform will issue a signing identity for %s at %s", res.Email, res.AssuranceLevel)})
+	case errors.Is(err, auth.ErrSignTokenRefused):
+		report.add(DoctorCheck{Name: checkNameCanSign, Status: doctorFail, Detail: "the platform refuses this session a signing token: " + err.Error()})
+	default:
+		report.add(DoctorCheck{
+			Name:   checkNameCanSign,
+			Status: doctorFail,
+			Detail: "could not ask the platform whether this session may sign: " + err.Error(),
+			Hint:   "confirm the platform is reachable; a platform older than this cilock has no /oauth/sign-token/check, and the next run may still be refused",
+		})
+	}
 }
 
 // Ambient CI identity seams; tests stub them.
