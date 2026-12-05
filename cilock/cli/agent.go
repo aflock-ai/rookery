@@ -311,8 +311,18 @@ func pinAndActivate(url string, cred auth.AgentCredential) (auth.AgentSigningIde
 // obtain or record one, refuses the enrollment and discards the pending
 // credential so a later `cilock run` cannot redeem an enrollment that was
 // refused. A previously active identity is never touched.
-func realPinEnrollTrust(url string, cred auth.AgentCredential) error {
-	err := pinPendingTrust(url, cred)
+//
+// delivered carries identifiers only (the ceremonies keep the bearer inside
+// auth), so the pin and the discard compare against the stored pending entry
+// those identifiers name; comparing delivered itself never matched a bearer
+// principal and refused every such enrollment (judge#25165).
+func realPinEnrollTrust(url string, delivered auth.AgentCredential) error {
+	stored, err := auth.LookupDeliveredPendingAgent(delivered)
+	if err != nil {
+		return fmt.Errorf("enrollment refused, nothing was activated: read back the delivered credential: %w", err)
+	}
+	cred := *stored
+	err = pinPendingTrust(url, cred)
 	if err == nil {
 		return nil
 	}

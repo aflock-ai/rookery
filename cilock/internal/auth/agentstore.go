@@ -739,6 +739,29 @@ func (c AgentCredential) sameIdentity(o AgentCredential) bool {
 		c.WorkloadTokenFile == o.WorkloadTokenFile
 }
 
+// LookupDeliveredPendingAgent returns the stored pending credential a ceremony
+// delivered, given the identifiers it handed back. Both ceremonies blank the
+// bearer on what they return (judge#25165), so this matches every field
+// sameIdentity compares except RefreshCredential. A pending slot that is
+// empty or differs in any of them is ErrAgentCredentialReplaced. The result
+// is the full stored entry, fit to be the expect of a compare-and-swap.
+func LookupDeliveredPendingAgent(delivered AgentCredential) (*AgentCredential, error) {
+	s, err := loadAgents()
+	if err != nil {
+		return nil, err
+	}
+	c, ok := s.Pending[agentKey(delivered.PlatformURL, delivered.AgentID)]
+	if !ok {
+		return nil, ErrAgentCredentialReplaced
+	}
+	probe := delivered
+	probe.RefreshCredential = c.RefreshCredential
+	if !c.sameIdentity(probe) {
+		return nil, ErrAgentCredentialReplaced
+	}
+	return &c, nil
+}
+
 // ErrAgentCredentialReplaced is returned by the compare-and-swap mutators when
 // the store no longer holds the credential the caller derived its update
 // from: another enroll or login replaced it in the meantime.

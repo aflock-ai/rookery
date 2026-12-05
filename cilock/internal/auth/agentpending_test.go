@@ -38,6 +38,38 @@ func TestSavePendingAgentLeavesTheActiveCredentialAlone(t *testing.T) {
 	assert.Equal(t, "a-new", p.AgentID)
 }
 
+// judge#25165: a ceremony hands back identifiers only, never the bearer, so
+// reading back what it delivered must ignore RefreshCredential and match on
+// every other field sameIdentity compares. Each variant below changes one of
+// those fields and must be refused.
+func TestLookupDeliveredPendingAgentMatchesEverythingButTheBearer(t *testing.T) {
+	useV2Store(t)
+	stored := AgentCredential{PlatformURL: "https://p.example.com", TenantID: "t-1", AgentID: "a-1", RefreshCredential: pendingSecret}
+	require.NoError(t, SavePendingAgent(stored))
+	delivered := stored
+	delivered.RefreshCredential = ""
+
+	got, err := LookupDeliveredPendingAgent(delivered)
+	require.NoError(t, err)
+	assert.Equal(t, pendingSecret, got.RefreshCredential, "the full stored entry comes back")
+	require.NoError(t, PromotePendingAgentIf(*got), "fit to be a compare-and-swap expect")
+
+	require.NoError(t, SavePendingAgent(stored))
+	for name, mutate := range map[string]func(*AgentCredential){
+		"tenant":     func(c *AgentCredential) { c.TenantID = "t-2" },
+		"agent":      func(c *AgentCredential) { c.AgentID = "a-2" },
+		"platform":   func(c *AgentCredential) { c.PlatformURL = "https://q.example.com" },
+		"kind":       func(c *AgentCredential) { c.CredentialKind = CredentialKindDeviceKey },
+		"thumbprint": func(c *AgentCredential) { c.DeviceKeyThumbprint = "tp" },
+		"workload":   func(c *AgentCredential) { c.WorkloadTokenFile = "/var/run/token" },
+	} {
+		d := delivered
+		mutate(&d)
+		_, err := LookupDeliveredPendingAgent(d)
+		assert.ErrorIs(t, err, ErrAgentCredentialReplaced, name)
+	}
+}
+
 func TestPromotePendingAgentIfMovesItWholeIntoTheActiveSlot(t *testing.T) {
 	useV2Store(t)
 	require.NoError(t, SaveAgent(AgentCredential{PlatformURL: "https://p.example.com", TenantID: "t-1", AgentID: "a-active", RefreshCredential: "active-secret"}))
