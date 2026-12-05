@@ -48,6 +48,10 @@ import (
 // mutex and must not wrap anything that blocks, least of all an HTTP exchange:
 // a lock held across a network call is how a transient platform outage becomes
 // every subsequent run hanging on a lockfile.
+// WithStoreLock is withStoreLock for another store of this user's: the agent
+// session store (agentevent) takes it for the same microseconds-long edits.
+func WithStoreLock(storePath string, fn func() error) error { return withStoreLock(storePath, fn) }
+
 func withStoreLock(storePath string, fn func() error) error {
 	lockPath := storePath + ".lock"
 

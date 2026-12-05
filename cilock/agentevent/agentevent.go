@@ -261,6 +261,10 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 // UUID; it never becomes a path.
 var ErrHarnessID = errors.New("harness session id is not a lowercase UUID")
 
+// ErrMalformed is returned for a session record that does not parse or whose
+// id does not recompute.
+var ErrMalformed = errors.New("malformed session record")
+
 // Store keeps one 0600 file per harness session under Dir. Agent is the
 // signer's SPIFFE ID, which every mint needs; Node is the node's SPIFFE ID,
 // or NoNode when empty.
@@ -272,19 +276,15 @@ type Store struct {
 }
 
 // Session returns the record for harness, minting a root session on first
-// sight. Two hooks racing on a new session agree: the loser of the exclusive
-// create reads the winner's file.
+// sight: Start with no inherited parent.
 func (st Store) Session(harness string) (Session, error) {
-	path, err := st.path(harness)
-	if err != nil {
-		return Session{}, err
-	}
-	s, _, err := st.findOrMint(path, nil)
-	return s, err
+	got, err := st.Start(harness, "")
+	return got.Session, err
 }
 
 // findOrMint reads path, or mints a session under parent (nil: a root) and
-// links it there. minted is true only for the caller whose link won.
+// links it there. minted is true only for the caller whose link won: two
+// hooks racing on a new session agree, the loser reading the winner's file.
 func (st Store) findOrMint(path string, parent *Session) (Session, bool, error) {
 	if s, err := readSession(path); err == nil {
 		s, err := st.mine(s)
@@ -351,10 +351,10 @@ func readSession(path string) (Session, error) {
 	}
 	var s Session
 	if err := json.Unmarshal(b, &s); err != nil || !uuidRE.MatchString(s.ID) || !validSalt(s.Salt) {
-		return Session{}, fmt.Errorf("session file %s is malformed", path)
+		return Session{}, fmt.Errorf("session file %s: %w", path, ErrMalformed)
 	}
 	if err := checkMinted(s); err != nil {
-		return Session{}, fmt.Errorf("session file %s is refused: %w", path, err)
+		return Session{}, fmt.Errorf("session file %s: %w: %w", path, ErrMalformed, err)
 	}
 	return s, nil
 }
@@ -402,6 +402,9 @@ func (st Store) mint(parent *Session) (Session, error) {
 	}
 	s.ID = SessionID(s.Agent, s.Node, s.StartedAt, s.Nonce)
 	if parent != nil {
+		if parent.Depth >= MaxDepth {
+			return Session{}, fmt.Errorf("a child of a depth-%d session would pass the depth cap", parent.Depth)
+		}
 		s.Parent, s.Depth = parent.ID, parent.Depth+1
 	}
 	return s, nil
