@@ -134,7 +134,7 @@ func runPolicyBind(cmd *cobra.Command, o policyBindOpts) error {
 		return err
 	}
 	if def == nil {
-		return fmt.Errorf("no policy definition named %q — publish it first with `cilock policy publish -f <policy source> --definition %q --tag <tag>`", o.definition, o.definition)
+		return fmt.Errorf("no policy definition named %q — publish it first with `cilock policy publish -f <policy source> --definition %s --tag <tag>%s`", o.definition, shellQuote(o.definition), platformFlag(sess.platformURL))
 	}
 
 	// Resolve the release: explicit id wins; else resolve --tag under the
@@ -190,7 +190,7 @@ func resolveBindRelease(ctx context.Context, pc *options.PolicyClient, def *opti
 		return "", "", rerr
 	}
 	if rel == nil {
-		return "", "", fmt.Errorf("no release tagged %q under definition %q — publish it with `cilock policy publish -f <policy source> --definition %q --tag %q`", tagFlag, def.Name, def.Name, tagFlag)
+		return "", "", fmt.Errorf("no release tagged %q under definition %q — publish it with `cilock policy publish -f <policy source> --definition %s --tag %s%s`", tagFlag, def.Name, shellQuote(def.Name), shellQuote(tagFlag), platformFlag(pc.PlatformURL))
 	}
 	return rel.ID, rel.Tag, nil
 }

@@ -168,7 +168,7 @@ func runPolicyDraftLocal(cmd *cobra.Command, o policyDraftOpts) error {
 		}
 		_, _ = fmt.Fprintf(out, "✓ %s has no empty %s / %s sentinel to fill; wrote it unchanged to %s (UNSIGNED)\n",
 			o.file, localHydrateFulcioRootID, localHydrateTSAID, output)
-		printDraftNextSteps(out, output, datatype)
+		printDraftNextSteps(out, draftNextSteps{source: o.file, datatype: datatype, platformURL: platformURL, localOutput: output})
 		return nil
 	}
 
@@ -199,7 +199,7 @@ func runPolicyDraftLocal(cmd *cobra.Command, o policyDraftOpts) error {
 	for _, pl := range placed {
 		_, _ = fmt.Fprintf(out, "  %-38s %-12s %s\n  %-38s %-12s sha256:%s\n", pl.slot, pl.role, pl.subject, "", "", pl.sha256)
 	}
-	printDraftNextSteps(out, output, datatype)
+	printDraftNextSteps(out, draftNextSteps{source: o.file, datatype: datatype, platformURL: platformURL, localOutput: output})
 	return nil
 }
 

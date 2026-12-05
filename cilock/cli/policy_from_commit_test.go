@@ -314,6 +314,9 @@ func TestFromCommit_OneShotSignsPushesAndBinds(t *testing.T) {
 			} else {
 				_, _ = io.WriteString(w, `{"data":{"policyDefinitions":{"edges":[]}}}`) // not found → create
 			}
+		case strings.Contains(q, "CilockCheckPolicyRelease"):
+			ops = append(ops, "checkRelease")
+			_, _ = io.WriteString(w, `{"data":{"checkPolicyRelease":true}}`)
 		case strings.Contains(q, "CilockCreatePolicyDef"):
 			ops = append(ops, "createDefinition")
 			defExists = true
@@ -369,7 +372,7 @@ func TestFromCommit_OneShotSignsPushesAndBinds(t *testing.T) {
 	// The publish ops must occur in order: resolveDsse → createDefinition →
 	// createRelease → createBinding (definition lookup/product lookups interleave
 	// but the mutating ops must be ordered).
-	require.Equal(t, []string{"resolveDsse", "createDefinition", "createRelease", "createBinding"}, ops,
+	require.Equal(t, []string{"resolveDsse", "checkRelease", "createDefinition", "createRelease", "createBinding"}, ops,
 		"one-shot must createDsse(resolve)→createPolicyDefinition→createPolicyRelease→createPolicyBinding in order")
 	assert.Contains(t, out, "bound")
 }

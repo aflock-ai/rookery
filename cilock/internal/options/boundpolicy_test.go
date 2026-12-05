@@ -173,7 +173,11 @@ func TestResolveBoundPolicy_ReleaseWithoutEnvelopeFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error for a release with no stored envelope")
 	}
-	if !strings.Contains(err.Error(), "cilock policy publish") {
-		t.Fatalf("error should name the `cilock policy publish` fix, got %q", err.Error())
+	// Re-publishing makes a new release; the product still names the old
+	// one until it is bound again (judge #25054).
+	for _, want := range []string{"cilock policy publish -f <policy source> -d 'supply-chain' -t <new tag>", "cilock policy bind -d 'supply-chain' -t <new tag> --product"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error should contain %q, got %q", want, err.Error())
+		}
 	}
 }

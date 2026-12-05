@@ -94,7 +94,17 @@ func storedAgent(platformURL string) (agent *auth.AgentCredential, pending bool)
 // policyClient builds the GraphQL policy client for this session, resolving the
 // platform's advertised GraphQL endpoint (discovery → ${platform}/query).
 func (s *policySession) policyClient() *options.PolicyClient {
-	return &options.PolicyClient{GraphQLURL: resolveGraphQLURL(s.platformURL), Token: s.cred.Token}
+	return &options.PolicyClient{GraphQLURL: resolveGraphQLURL(s.platformURL), Token: s.cred.Token, PlatformURL: s.platformURL}
+}
+
+// platformFlag is the --platform-url a printed command carries, so a person
+// following a hint acts on the platform this command talked to rather than
+// the default one. Empty when the platform is unknown.
+func platformFlag(platformURL string) string {
+	if platformURL == "" {
+		return ""
+	}
+	return " --platform-url " + shellQuote(platformURL)
 }
 
 // resolveArchivistaURL resolves the Archivista upload endpoint: the

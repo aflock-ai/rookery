@@ -72,6 +72,10 @@ const (
 type PolicyClient struct {
 	GraphQLURL string
 	Token      string
+	// PlatformURL names the platform in the commands an error tells a person
+	// to run, so a hint never sends them to the default platform instead.
+	// Empty leaves --platform-url out.
+	PlatformURL string
 	// HTTPClient is the transport; nil uses a default 30s-timeout client.
 	HTTPClient *http.Client
 }
@@ -89,6 +93,11 @@ type gqlError struct {
 // (judge #24908). The release can only be published through the passkey
 // ceremony (`cilock policy publish`).
 const CodePasskeyApprovalRequired = "PASSKEY_APPROVAL_REQUIRED"
+
+// CodeGraphQLValidationFailed is the extensions.code gqlgen gives a document
+// the server cannot validate, such as one naming a field an older platform
+// does not have.
+const CodeGraphQLValidationFailed = "GRAPHQL_VALIDATION_FAILED"
 
 // platformCodedError carries the extensions.code of a GraphQL refusal beside
 // the error text, so a caller branches on the platform's stable code rather
@@ -164,27 +173,30 @@ func (c *PolicyClient) post(ctx context.Context, query string, variables map[str
 // unmarshals its `data` field into out. Split out of post so that function's
 // cyclomatic complexity stays within the linter bound (#5987).
 func decodeGraphQLResponse(status int, raw []byte, out any) error {
-	if status != http.StatusOK {
-		return classifyGQLErr(status, strings.TrimSpace(string(raw)))
-	}
-
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []gqlError      `json:"errors"`
+	}
+	if status != http.StatusOK {
+		// gqlgen answers a document it cannot validate (a field this server
+		// does not have) with 422 and a coded GraphQL error body. Keep the
+		// code so a caller can tell "this platform has no such field" apart
+		// from a refusal.
+		if json.Unmarshal(raw, &envelope) == nil && len(envelope.Errors) > 0 {
+			err := classifyGQLErr(status, gqlErrorMessages(envelope.Errors))
+			if code := firstGQLErrorCode(envelope.Errors); code != "" {
+				return &platformCodedError{code: code, err: err}
+			}
+			return err
+		}
+		return classifyGQLErr(status, strings.TrimSpace(string(raw)))
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	if len(envelope.Errors) > 0 {
-		msgs := make([]string, 0, len(envelope.Errors))
-		code := ""
-		for _, e := range envelope.Errors {
-			msgs = append(msgs, e.Message)
-			if code == "" {
-				code = e.Extensions.Code
-			}
-		}
-		err := classifyGQLErr(http.StatusOK, strings.Join(msgs, "; "))
+		err := classifyGQLErr(http.StatusOK, gqlErrorMessages(envelope.Errors))
+		code := firstGQLErrorCode(envelope.Errors)
 		if code == "" {
 			return err
 		}
@@ -196,6 +208,46 @@ func decodeGraphQLResponse(status int, raw []byte, out any) error {
 		}
 	}
 	return nil
+}
+
+// missingEnvelopeError says a bound release has no stored policy envelope,
+// and how to recover: re-publish under a new tag (the old one is taken), then
+// bind that release, both on the platform verify asked (judge #25054).
+func (c *PolicyClient) missingEnvelopeError(definition, tag, productID string) error {
+	platform := ""
+	if c.PlatformURL != "" {
+		platform = " --platform-url " + shellQuoteArg(c.PlatformURL)
+	}
+	name := shellQuoteArg(definition)
+	return fmt.Errorf("policy %q release %q has no stored policy envelope (missing dsse gitoid): publish it again under a new tag with `cilock policy publish -f <policy source> -d %s -t <new tag>%s`, then bind that release with `cilock policy bind -d %s -t <new tag> --product %s%s`, or pass -p",
+		definition, tag, name, platform, name, shellQuoteArg(productID), platform)
+}
+
+// shellQuoteArg renders s as one POSIX single-quoted word, for a command a
+// person is told to paste. A definition name is tenant data: unquoted, a space
+// splits it and $(...) or a backtick runs when the operator pastes the line.
+// Double quotes (%q) do not stop either expansion. Same rule as cli.shellQuote.
+func shellQuoteArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// gqlErrorMessages joins the messages of errs.
+func gqlErrorMessages(errs []gqlError) string {
+	msgs := make([]string, 0, len(errs))
+	for _, e := range errs {
+		msgs = append(msgs, e.Message)
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// firstGQLErrorCode is the first extensions.code among errs, or "".
+func firstGQLErrorCode(errs []gqlError) string {
+	for _, e := range errs {
+		if e.Extensions.Code != "" {
+			return e.Extensions.Code
+		}
+	}
+	return ""
 }
 
 // classifyGQLErr turns a transport/GraphQL error into a user-actionable one. A
@@ -777,7 +829,7 @@ func (c *PolicyClient) ResolveBoundPolicy(ctx context.Context, productID string)
 	}
 	bp.ReleaseTag = rel.Tag
 	if rel.Dsse == nil || rel.Dsse.GitoidSha256 == "" {
-		return nil, fmt.Errorf("policy %q release %q has no stored policy envelope (missing dsse gitoid) — publish it again with `cilock policy publish`, or pass -p", bp.DefinitionName, rel.Tag)
+		return nil, c.missingEnvelopeError(bp.DefinitionName, rel.Tag, productID)
 	}
 	bp.Gitoid = rel.Dsse.GitoidSha256
 	return bp, nil
@@ -818,6 +870,34 @@ func (c *PolicyClient) CreatePolicyDefinition(ctx context.Context, tenantID, nam
 		return nil, fmt.Errorf("platform returned no policy definition id")
 	}
 	return &PolicyDefinitionRef{ID: out.CreatePolicyDefinition.ID, Name: out.CreatePolicyDefinition.Name}, nil
+}
+
+const checkPolicyReleaseQuery = `query CilockCheckPolicyRelease($tenantID: ID!, $dsseID: ID!) {
+  checkPolicyRelease(tenantID: $tenantID, dsseID: $dsseID)
+}`
+
+// CheckPolicyRelease asks the platform whether createPolicyRelease would
+// accept dsseID as a release in tenantID, writing nothing (judge #25054).
+// supported is false, with a nil error, when the platform predates the check;
+// a refusal is the error createPolicyRelease would return, its code intact.
+func (c *PolicyClient) CheckPolicyRelease(ctx context.Context, tenantID, dsseID string) (supported bool, err error) {
+	var out struct {
+		CheckPolicyRelease bool `json:"checkPolicyRelease"`
+	}
+	err = c.post(ctx, checkPolicyReleaseQuery, map[string]any{gqlFieldTenantID: tenantID, "dsseID": dsseID}, &out)
+	// Only an unknown checkPolicyRelease field means the platform predates the
+	// check. Any other validation failure is a refusal like the rest.
+	if PlatformErrorCode(err) == CodeGraphQLValidationFailed &&
+		strings.Contains(err.Error(), `Cannot query field "checkPolicyRelease" on type "Query"`) {
+		return false, nil
+	}
+	if err != nil {
+		return true, fmt.Errorf("check policy release: %w", err)
+	}
+	if !out.CheckPolicyRelease {
+		return true, fmt.Errorf("check policy release: the platform answered neither yes nor a refusal")
+	}
+	return true, nil
 }
 
 const createPolicyReleaseMutation = `mutation CilockCreatePolicyRelease($input: CreatePolicyReleaseInput!) {

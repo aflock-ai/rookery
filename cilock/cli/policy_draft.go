@@ -121,8 +121,10 @@ type policyDraftOpts struct {
 // one part authors should not have to hand-write (trust roots), and to stop
 // there.
 //
-// Flow: draft (this) → sign (`cilock sign`, human) → push (`cilock policy push`)
-// → bind (`cilock policy bind`).
+// Flow: draft (this, to review the hydrated bytes) → publish (`cilock policy
+// publish`, a human approves with a passkey) → bind (`cilock policy bind`).
+// One flow, the one push's refusal names too (judge #25054): the default
+// platform refuses a release signed with `cilock sign` alone.
 func PolicyDraftCmd() *cobra.Command {
 	var o policyDraftOpts
 
@@ -139,11 +141,10 @@ authorities, validates the result, and returns it. draft verifies the returned
 digest against the bytes it actually received, then writes the hydrated
 document to --output.
 
-What draft does NOT do is sign it. The hydrated document is inert until a human
-signs it, and that is on purpose: signing is what makes a policy authoritative,
-so it stays an explicit human act with a human identity. draft never signs and
-never invokes ` + "`cilock sign`" + ` for you — it prints the exact command for you
-to run.
+draft never signs or publishes: approval is what makes a policy authoritative,
+so it stays a human act. It prints ` + "`cilock policy publish`" + `, which hydrates the
+same source and has a person approve those bytes with a passkey, never
+` + "`cilock sign`" + ` then ` + "`cilock policy push`" + `, which the platform refuses by default.
 
 Auth: a logged-in session with the policy:validate scope. If the platform
 rejects the call for a missing scope, run ` + "`cilock login`" + ` again to pick it up.
@@ -160,15 +161,16 @@ loopback), the TSA chain must be on the platform's own origin, and a trust
 bundle that differs from the one ` + "`cilock verify`" + ` pinned for this platform is
 refused. Each placed certificate is printed with its subject and sha256 so you
 can check it before signing. The output is still UNSIGNED, and a policy with no
-empty sentinel is written back byte-for-byte.
+empty sentinel is written back byte-for-byte. draft also prints the
+` + "`cilock sign`" + ` command for checking that copy with ` + "`cilock verify`" + `.
 
 Without --hydrate-local nothing is filled locally: the source goes to the
 platform unchanged and the platform does the hydration, as it does on publish.`,
 		Example: `  # Hydrate a hand-authored policy — writes policy.hydrated.json, UNSIGNED
   cilock policy draft -f policy.json
 
-  # Then sign it yourself; cilock never signs a policy for you:
-  #   cilock sign -f policy.hydrated.json -o policy.hydrated.signed.json
+  # Then publish the source; a person approves the hydrated bytes with a passkey:
+  #   cilock policy publish -f policy.json -d <definition> -t <tag>
 
   # Explicit output, overwriting a previous draft
   cilock policy draft -f policy.json -o hydrated.json --force
@@ -254,7 +256,7 @@ func runPolicyDraft(cmd *cobra.Command, o policyDraftOpts) error {
 		_, _ = fmt.Fprintf(out, "  note:     not enforcement-eligible yet — it must be signed and published first\n")
 	}
 	printDraftSummary(out, resp.Summary)
-	printDraftNextSteps(out, output, o.datatype)
+	printDraftNextSteps(out, draftNextSteps{source: o.file, datatype: o.datatype, platformURL: sess.platformURL})
 	return nil
 }
 
@@ -597,14 +599,30 @@ func createHydratedPolicyExclusively(path, content string) error {
 	return f.Close()
 }
 
-// printDraftNextSteps prints the exact commands that finish the flow. The sign
-// step is the human's: cilock will not run it, here or anywhere else.
-func printDraftNextSteps(out io.Writer, output, datatype string) {
-	signed := strings.TrimSuffix(output, ".json") + ".signed.json"
-	_, _ = fmt.Fprintf(out, "\nNext steps — signing is deliberately left to you; cilock will not sign a policy on your behalf:\n")
-	_, _ = fmt.Fprintf(out, "  1. review %s, then sign it yourself:\n", output)
-	_, _ = fmt.Fprintf(out, "     cilock sign -f %s -o %s -t %s\n",
-		shellQuote(output), shellQuote(signed), shellQuote(datatype))
-	_, _ = fmt.Fprintf(out, "  2. publish the signed policy:\n")
-	_, _ = fmt.Fprintf(out, "     cilock policy push -f %s -d <definition> -t <tag>\n", shellQuote(signed))
+// draftNextSteps is what the next-step commands name.
+type draftNextSteps struct {
+	source      string // the hand-authored source publish takes
+	datatype    string
+	platformURL string
+	// localOutput is set for --hydrate-local: the copy a person signs with
+	// their own key for `cilock verify`, never a release.
+	localOutput string
+}
+
+// printDraftNextSteps prints the exact commands that finish the flow. Both
+// end in a human act cilock will not perform for anyone: the passkey approval
+// of publish, or the local signature of a scratch copy.
+func printDraftNextSteps(out io.Writer, n draftNextSteps) {
+	_, _ = fmt.Fprintf(out, "\nNext steps (approving a policy is left to a person; cilock will not approve or sign one on your behalf):\n")
+	step := 1
+	if n.localOutput != "" {
+		signed := strings.TrimSuffix(n.localOutput, ".json") + ".signed.json"
+		_, _ = fmt.Fprintf(out, "  %d. to verify locally, sign %s with your own key:\n", step, n.localOutput)
+		_, _ = fmt.Fprintf(out, "     cilock sign -f %s -o %s -t %s\n",
+			shellQuote(n.localOutput), shellQuote(signed), shellQuote(n.datatype))
+		step++
+	}
+	_, _ = fmt.Fprintf(out, "  %d. publish it; a person approves the hydrated bytes with a passkey:\n", step)
+	_, _ = fmt.Fprintf(out, "     cilock policy publish -f %s -d <definition> -t <tag> --%s %s --platform-url %s\n",
+		shellQuote(n.source), datatypeFlag, shellQuote(n.datatype), shellQuote(n.platformURL))
 }

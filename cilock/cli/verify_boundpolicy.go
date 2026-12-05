@@ -51,7 +51,7 @@ func resolveBoundPolicyRef(ctx context.Context, vo *options.VerifyOptions) (stri
 		return "", fmt.Errorf("no policy given and the session has no working product: run `cilock use` to select a product, or pass -p/--policy")
 	}
 
-	pc := &options.PolicyClient{GraphQLURL: resolveGraphQLURL(vo.PlatformURL), Token: cred.Token}
+	pc := &options.PolicyClient{GraphQLURL: resolveGraphQLURL(vo.PlatformURL), Token: cred.Token, PlatformURL: vo.PlatformURL}
 	bound, err := pc.ResolveBoundPolicy(ctx, cred.ProductID)
 	if err != nil {
 		return "", err

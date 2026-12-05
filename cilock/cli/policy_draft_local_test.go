@@ -279,6 +279,22 @@ func TestDraftHydrateLocal_FillsBothSentinelsFromDiscovery(t *testing.T) {
 	if !strings.Contains(stdout, "UNSIGNED") {
 		t.Errorf("stdout must say the output is UNSIGNED:\n%s", stdout)
 	}
+
+	// A local copy is signed for `cilock verify`; a release is published, the
+	// same flow the platform draft and push's refusal name (judge #25054).
+	for _, want := range []string{
+		"to verify locally",
+		"cilock sign -f " + shellQuote(out),
+		"cilock policy publish -f " + shellQuote(src) + " -d <definition> -t <tag>",
+		"--platform-url " + shellQuote(p.URL),
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("next steps lack %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "cilock policy push") {
+		t.Errorf("next steps name `cilock policy push`, which the default platform refuses:\n%s", stdout)
+	}
 }
 
 func TestDraftHydrateLocal_InjectsAnExplicitlyReferencedAbsentFulcioRoot(t *testing.T) {

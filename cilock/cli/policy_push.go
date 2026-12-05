@@ -50,7 +50,9 @@ var newArchivistaUploader = func(archivistaURL, bearer string) dsseUploader {
 // (create-if-missing), and creates a PolicyRelease pinning that definition to
 // the uploaded policy under a tag.
 //
-// Flow: sign (`cilock sign`) → push (this) → bind (`cilock policy bind`).
+// Flow: sign (`cilock sign`) → push (this) → bind (`cilock policy bind`), on
+// a platform whose operator turned passkey approval off; everywhere else the
+// flow is publish (`cilock policy publish`) → bind.
 func PolicyPushCmd() *cobra.Command {
 	var (
 		file          string
@@ -72,7 +74,10 @@ func PolicyPushCmd() *cobra.Command {
 			"push uploads the signed policy DSSE to the platform's Archivista (reusing\n" +
 			"the same upload path as `cilock run --enable-archivista`), ensures the named\n" +
 			"PolicyDefinition exists (creating it if absent), then creates a PolicyRelease\n" +
-			"that pins the definition to the uploaded policy under --tag.\n\n" +
+			"that pins the definition to the uploaded policy under --tag. Before it creates\n" +
+			"a definition it asks the platform whether the release would be accepted, so a\n" +
+			"push the platform refuses there creates no definition. A release that fails\n" +
+			"after that check names the definition the push created.\n\n" +
 			"The policy file must already be DSSE-signed — produce it with `cilock sign`\n" +
 			"against the platform's keyless Fulcio (a trusted root, so no trust-source\n" +
 			"registration is needed).\n\n" +
@@ -176,38 +181,24 @@ func runPolicyPush(cmd *cobra.Command, o policyPushOpts) error {
 	}
 
 	// (b) Ensure the PolicyDefinition exists (query first, create if absent).
-	def, err := pc.ResolvePolicyDefinitionByName(ctx, o.definition)
+	def, createdDef, err := ensurePushDefinition(cmd, pc, sess, o, dsseID)
 	if err != nil {
 		return err
-	}
-	createdDef := def == nil
-	if createdDef {
-		_, _ = fmt.Fprintf(out, "Creating policy definition %q ...\n", o.definition)
-		def, err = pc.CreatePolicyDefinition(ctx, sess.cred.TenantID, o.definition, o.description)
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(out, "  created definition id: %s\n", def.ID)
-	} else {
-		_, _ = fmt.Fprintf(out, "Using existing policy definition %q (id %s)\n", def.Name, def.ID)
 	}
 
 	// (c) Create the PolicyRelease pinning the definition to the uploaded DSSE.
 	rel, err := pc.CreatePolicyRelease(ctx, sess.cred.TenantID, def.ID, dsseID, o.tag)
 	if err != nil {
-		if options.PlatformErrorCode(err) == options.CodePasskeyApprovalRequired {
-			return passkeyRefusalError(err, def, createdDef, o.tag)
-		}
-		return err
+		return releaseFailure(err, def, createdDef, o.tag, sess.platformURL)
 	}
 
 	_, _ = fmt.Fprintf(out, "\n✓ published %q release %q\n", def.Name, rel.Tag)
 	_, _ = fmt.Fprintf(out, "  definition: %s\n  release:    %s\n  dsse:       %s (gitoid %s)\n",
 		def.ID, rel.ID, dsseID, gitoid)
 	_, _ = fmt.Fprintf(out, "\nBind it to a product with:\n"+
-		"  cilock policy bind --definition %q --tag %q --product <id-or-name>\n"+
+		"  cilock policy bind --definition %s --tag %s --product <id-or-name>%s\n"+
 		"  (--product matching is exact; an unmatched one lists the products you can bind to)\n",
-		def.Name, rel.Tag)
+		shellQuote(def.Name), shellQuote(rel.Tag), platformFlag(sess.platformURL))
 	// push never binds, so the release it just created gates nothing yet. Say
 	// so on stderr, where a caller that only checks the exit code and logs
 	// stderr still sees it (#9097). The exit code stays 0 for now: push then
@@ -218,21 +209,80 @@ func runPolicyPush(cmd *cobra.Command, o policyPushOpts) error {
 	return nil
 }
 
+// ensurePushDefinition returns the named definition, creating it when it is
+// absent, and reports whether this push created it. Before it creates
+// anything it asks checkPolicyRelease: there is no delete for a definition,
+// and an archived one still holds its name (judge #25054). A platform that
+// predates the check gets the old order, and a refused release then says what
+// it left behind.
+func ensurePushDefinition(cmd *cobra.Command, pc *options.PolicyClient, sess *policySession, o policyPushOpts, dsseID string) (*options.PolicyDefinitionRef, bool, error) {
+	ctx := cmdContext(cmd)
+	out := cmd.OutOrStdout()
+	def, err := pc.ResolvePolicyDefinitionByName(ctx, o.definition)
+	if err != nil {
+		return nil, false, err
+	}
+	if def != nil {
+		_, _ = fmt.Fprintf(out, "Using existing policy definition %q (id %s)\n", def.Name, def.ID)
+		return def, false, nil
+	}
+	supported, err := pc.CheckPolicyRelease(ctx, sess.cred.TenantID, dsseID)
+	if options.PlatformErrorCode(err) == options.CodePasskeyApprovalRequired {
+		return nil, false, passkeyRefusalError(err, o.definition, "", o.tag, sess.platformURL)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("the platform would not accept this release, so definition %q was not created: %w", o.definition, err)
+	}
+	if !supported {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "note: %s cannot check a release before it exists, so a refused release leaves definition %q behind\n",
+			sess.platformURL, o.definition)
+	}
+	_, _ = fmt.Fprintf(out, "Creating policy definition %q ...\n", o.definition)
+	def, err = pc.CreatePolicyDefinition(ctx, sess.cred.TenantID, o.definition, o.description)
+	if err != nil {
+		return nil, false, err
+	}
+	_, _ = fmt.Fprintf(out, "  created definition id: %s\n", def.ID)
+	return def, true, nil
+}
+
+// releaseFailure maps a failed createPolicyRelease to what the user is told:
+// the publish command on a passkey refusal, and in every case the definition
+// this push created, if it created one.
+func releaseFailure(err error, def *options.PolicyDefinitionRef, createdDef bool, tag, platformURL string) error {
+	createdID := ""
+	if createdDef {
+		createdID = def.ID
+	}
+	if options.PlatformErrorCode(err) == options.CodePasskeyApprovalRequired {
+		return passkeyRefusalError(err, def.Name, createdID, tag, platformURL)
+	}
+	if createdID == "" {
+		return err
+	}
+	// The check passed, then the release failed (a session that expired, a
+	// store blip): say what this push left behind.
+	return fmt.Errorf("%w\n\ndefinition %q (id %s) was created by this push and kept; retry the push or publish into it",
+		err, def.Name, def.ID)
+}
+
 // passkeyRefusalError turns the platform's PASSKEY_APPROVAL_REQUIRED refusal
 // of the release into the command that publishes it (judge #24908), and says
-// what the refused push left behind. The definition is kept, not archived:
-// `cilock policy publish -d <name>` reuses a definition of that name, and an
-// archived one would still hold the name (unique per tenant).
-func passkeyRefusalError(err error, def *options.PolicyDefinitionRef, createdDef bool, tag string) error {
-	left := "The uploaded DSSE is stored; nothing else was changed."
-	if createdDef {
+// what the refused push left behind. createdDefID is the id of a definition
+// this push created before the platform refused, which only a platform
+// without checkPolicyRelease lets happen (judge #25054). It is kept, not
+// archived: `cilock policy publish -d <name>` reuses a definition of that
+// name, and an archived one would still hold the name (unique per tenant).
+func passkeyRefusalError(err error, defName, createdDefID, tag, platformURL string) error {
+	left := "The uploaded DSSE is stored; nothing else was created or changed."
+	if createdDefID != "" {
 		left = fmt.Sprintf("The uploaded DSSE is stored, and definition %q (id %s) was created by this push "+
-			"and kept: publish reuses it.", def.Name, def.ID)
+			"and kept: publish reuses it.", defName, createdDefID)
 	}
 	return fmt.Errorf("create policy release %q: the platform requires a human's passkey approval of this policy, "+
 		"and a DSSE signed with `cilock sign` alone is not one. Publish it from the unsigned source instead:\n\n"+
-		"  cilock policy publish -f <policy source> -d %s -t %s\n\n%s\n\nplatform said: %w",
-		tag, shellQuote(def.Name), shellQuote(tag), left, err)
+		"  cilock policy publish -f <policy source> -d %s -t %s%s\n\n%s\n\nplatform said: %w",
+		tag, shellQuote(defName), shellQuote(tag), platformFlag(platformURL), left, err)
 }
 
 // loadSignedEnvelope reads a DSSE-signed policy file and parses it into a

@@ -111,7 +111,7 @@ func TestSign_ExplicitV01WithAboutIsRefused(t *testing.T) {
 }
 
 // PV7 (draft): the hydration request carries v0.2 for a source that declares
-// about, and the printed sign command names v0.2.
+// about, and the printed publish command names v0.2.
 func TestPolicyDraft_AboutChoosesV02(t *testing.T) {
 	const hydrated = `{"expires":"2030-01-01T00:00:00Z","steps":{"secrets":{"name":"secrets","about":"source"}}}`
 	fake := newDraftFake(t, func(req draftReqWire) (int, draftRespWire) {
@@ -124,7 +124,7 @@ func TestPolicyDraft_AboutChoosesV02(t *testing.T) {
 	stdout, err := runCmd(t, PolicyDraftCmd(), "-f", src, "-o", out, "--platform-url", fake.URL)
 	require.NoError(t, err, stdout)
 	require.Equal(t, pv7AflockV02, fake.gotReq.PayloadType)
-	require.Contains(t, stdout, " -t "+shellQuote(pv7AflockV02))
+	require.Contains(t, stdout, " --datatype "+shellQuote(pv7AflockV02))
 }
 
 // Draft without about still asks for v0.1, and an explicit v0.1 with about is

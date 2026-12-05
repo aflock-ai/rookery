@@ -195,24 +195,24 @@ func TestPolicyDraft_WritesHydratedPolicyByteExact(t *testing.T) {
 		t.Errorf("request source = %q, want the file contents %q", fake.gotReq.Source, srcBytes)
 	}
 
-	// Next steps: exactly the human-only sign, then push. Never a signature.
-	// Shell-quoted, because these lines are advertised as the exact commands to
-	// paste. An unquoted path with a space becomes two arguments.
-	wantSign := "cilock sign -f " + shellQuote(out) +
-		" -o " + shellQuote(strings.TrimSuffix(out, ".json")+".signed.json") +
-		" -t " + shellQuote(policy.PolicyPredicate)
-	if !strings.Contains(stdout, wantSign) {
-		t.Errorf("missing sign next-step %q in:\n%s", wantSign, stdout)
+	// Next steps: the one publish flow push's refusal names too (judge
+	// #25054), against the platform that hydrated it. The default platform
+	// refuses a release signed with `cilock sign` and pushed, so draft must
+	// not point there. Shell-quoted, because these lines are advertised as the
+	// exact commands to paste.
+	wantPublish := "cilock policy publish -f " + shellQuote(source) +
+		" -d <definition> -t <tag> --datatype " + shellQuote(policy.PolicyPredicate) +
+		" --platform-url " + shellQuote(fake.URL)
+	if !strings.Contains(stdout, wantPublish) {
+		t.Errorf("missing publish next-step %q in:\n%s", wantPublish, stdout)
 	}
-	if !strings.Contains(stdout, "cilock policy push -f ") {
-		t.Errorf("missing push next-step in:\n%s", stdout)
+	for _, stale := range []string{"cilock policy push", "cilock sign"} {
+		if strings.Contains(stdout, stale) {
+			t.Errorf("next steps name %q, a flow the default platform refuses:\n%s", stale, stdout)
+		}
 	}
-	if !strings.Contains(stdout, "-d <definition>") || !strings.Contains(stdout, "-t <tag>") {
-		t.Errorf("push next-step must name -d <definition> and -t <tag>; got:\n%s", stdout)
-	}
-	if !strings.Contains(strings.ToLower(stdout), "sign") ||
-		!strings.Contains(strings.ToLower(stdout), "you") {
-		t.Errorf("next steps must say signing is left to the human; got:\n%s", stdout)
+	if !strings.Contains(strings.ToLower(stdout), "passkey") {
+		t.Errorf("next steps must say a person approves with a passkey; got:\n%s", stdout)
 	}
 }
 
@@ -492,9 +492,18 @@ func TestPolicyDraft_NextStepCommandsQuoteHostileFilenames(t *testing.T) {
 
 	dir := t.TempDir()
 	hostile := filepath.Join(dir, "a b; touch $(whoami)`id`.json")
+	src, err := os.ReadFile(writeDraftSource(t, dir)) //nolint:gosec // test temp path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostile, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
+	// publish takes the source, so the source path is the one that reaches
+	// the copyable command.
 	stdout, err := runCmd(t, PolicyDraftCmd(),
-		"-f", writeDraftSource(t, dir), "-o", hostile, "--platform-url", fake.URL)
+		"-f", hostile, "-o", filepath.Join(dir, "out.json"), "--platform-url", fake.URL)
 	if err != nil {
 		t.Fatalf("draft: %v\n%s", err, stdout)
 	}
@@ -506,7 +515,7 @@ func TestPolicyDraft_NextStepCommandsQuoteHostileFilenames(t *testing.T) {
 	}
 	// And no metacharacter is left bare for the shell to act on.
 	for _, line := range strings.Split(stdout, "\n") {
-		if !strings.Contains(line, "cilock sign") && !strings.Contains(line, "cilock policy push") {
+		if !strings.Contains(line, "cilock sign") && !strings.Contains(line, "cilock policy publish") {
 			continue
 		}
 		for _, bad := range []string{"$(", "`"} {

@@ -155,6 +155,8 @@ func TestPolicyPush_CreatesDefinitionAndRelease(t *testing.T) {
 		case strings.Contains(q, "CilockPolicyDefByName"):
 			// Not found → push must create it.
 			_, _ = io.WriteString(w, `{"data":{"policyDefinitions":{"edges":[]}}}`)
+		case strings.Contains(q, "CilockCheckPolicyRelease"):
+			_, _ = io.WriteString(w, `{"data":{"checkPolicyRelease":true}}`)
 		case strings.Contains(q, "CilockCreatePolicyDef"):
 			createdDef = true
 			_, _ = io.WriteString(w, `{"data":{"createPolicyDefinition":{"id":"def-new","name":"supply-chain"}}}`)
