@@ -76,7 +76,7 @@ func TestAppliesToNeedsThePolicyV03Stamp(t *testing.T) {
 		})
 	}
 	// A verifier that predates v0.3 does not know the type and refuses it.
-	_, err := DecodePolicyEnvelope("https://aflock.ai/policy/v0.4", raw)
+	_, err := DecodePolicyEnvelope("https://aflock.ai/policy/v0.5", raw)
 	requireRefused(t, err, ReasonPolicyTypeUnknown)
 	require.False(t, IsPolicyV01Type(PolicyPredicateV03))
 }

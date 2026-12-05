@@ -58,6 +58,11 @@ type Policy struct {
 	Steps                map[string]Step                `json:"steps" jsonschema:"title=Steps,description=Verification steps that must be satisfied,required"`
 	ExternalAttestations map[string]ExternalAttestation `json:"externalAttestations,omitempty" jsonschema:"title=External Attestations,description=Bare predicate DSSE envelopes (SLSA provenance, VSAs, cosign attestations) verified as first-class policy evidence"`
 
+	// Additions is the menu of classes an agent may add to its own change with
+	// a policy-addition/v0.1 attestation, and who may add each. Requires
+	// policy predicate type PolicyPredicateV04; see waiver.go.
+	Additions map[string]AdditionClass `json:"additions,omitempty" jsonschema:"title=Additions,description=Classes a policy-addition attestation may add to one change and who may add each. Requires policy predicate type https://aflock.ai/policy/v0.4."`
+
 	// payloadVersion is the predicate version DecodePolicyEnvelope decoded
 	// this policy under. Only the decoder sets it; it is never serialized.
 	// Its zero value is policyVersionUnknown, never v0.2, so a Policy built
@@ -809,6 +814,10 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	// Step.AppliesTo: refuse what this engine cannot honour, then drop the
 	// steps the class scope does not require. Before any evidence is read.
 	if err := p.checkStepAppliesTo(); err != nil {
+		return false, nil, nil, err
+	}
+	// Waiver and Additions: refuse what this engine cannot honour.
+	if err := p.checkWaiversAndAdditions(); err != nil {
 		return false, nil, nil, err
 	}
 	p, err := p.scoped(vo)

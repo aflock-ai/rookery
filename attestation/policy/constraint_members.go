@@ -79,6 +79,8 @@ func checkV01ConstraintMembers(payload []byte) error {
 			kind = "step"
 		case strings.EqualFold(key, "externalAttestations"):
 			kind = "external attestation"
+		case strings.EqualFold(key, "additions"):
+			kind = "addition"
 		default:
 			return nil
 		}
@@ -104,6 +106,8 @@ func checkConstraintCarrier(where string, carrier json.RawMessage) error {
 					return unknownConstraintMember(fmt.Sprintf("%s functionary %d", where, i), err)
 				}
 			}
+		case strings.EqualFold(key, "waiver"):
+			return checkConstraintCarrier(where+" waiver", value)
 		case strings.EqualFold(key, "timestampConstraint"):
 			var tc TimestampConstraint
 			if err := decodeStrictMember(value, &tc); err != nil {

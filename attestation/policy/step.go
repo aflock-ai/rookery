@@ -149,6 +149,11 @@ type Step struct {
 	// requirement: its collections are verified like any step's, but a
 	// missing or failing optional step does not fail the policy. Only an
 	// external's AttestationsFrom may read it (external_attestations_from.go).
+	// Waiver lets a person the policy names waive this step for one change with
+	// a policy-exception/v0.1 attestation. Absent, the step cannot be waived.
+	// Requires policy predicate type PolicyPredicateV04; see waiver.go.
+	Waiver *StepWaiver `json:"waiver,omitempty" jsonschema:"title=Waiver,description=Who may waive this step for one change and for how long. Requires policy predicate type https://aflock.ai/policy/v0.4."`
+
 	Optional bool `json:"optional,omitempty" jsonschema:"title=Optional,description=Never required: the step's passed collections are evidence for an external that names it in attestationsFrom; its absence or failure does not fail the policy"`
 }
 

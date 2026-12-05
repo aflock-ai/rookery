@@ -129,7 +129,7 @@ func (p Policy) checkStepAppliesTo() error {
 			continue
 		}
 		conditional++
-		if p.payloadVersion != policyVersionV03 {
+		if p.payloadVersion < policyVersionV03 {
 			return ErrPolicyRefused{Reason: ReasonAppliesToNeedsPolicyV03,
 				Detail: fmt.Sprintf("step %q declares appliesTo, which only a policy decoded from a %s envelope "+
 					"(policy.DecodePolicyEnvelope) may carry", name, PolicyPredicateV03)}

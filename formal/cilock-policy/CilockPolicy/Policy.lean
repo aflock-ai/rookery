@@ -5,8 +5,12 @@
   RegoPolicy.checks), which verification never reads, and Step.optional with
   ExternalAttestation.attestationsFrom (external_attestations_from.go), which
   this model does not carry yet: a policy using them is outside the model.
-  -- cite: attestation/policy/policy.go:50-68 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
-  -- cite: attestation/policy/step.go:39-153 sha256:71f11db51b06602b0cef2dbcf56daa3eb6d8c640b5f45fd0226cd7d68205669a
+  Step.waiver and Policy.additions (policy v0.4, waiver.go) are not carried
+  either. Verify refuses a non-empty additions menu before any evidence is
+  read, and reads a waiver nowhere else, so a policy with a waiver verifies as
+  the same policy without it does.
+  -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
+  -- cite: attestation/policy/step.go:39-158 sha256:60e16b861644552284819f0d34a79032eaa5f692a0a8351d0a27f47260c5dc88
 -/
 import CilockPolicy.Types
 
@@ -66,7 +70,7 @@ deriving DecidableEq, Repr
   the engine treats as no requirement. Threshold is not modelled either: every
   step here leaves it at 0, the any-one-functionary rule `triage` (Trust.lean)
   states; a threshold above 1 only rejects more (checkThreshold, threshold.go).
-  -- cite: attestation/policy/step.go:39-153 sha256:71f11db51b06602b0cef2dbcf56daa3eb6d8c640b5f45fd0226cd7d68205669a
+  -- cite: attestation/policy/step.go:39-158 sha256:60e16b861644552284819f0d34a79032eaa5f692a0a8351d0a27f47260c5dc88
   -- cite: cilock/internal/policy/validate.go:513-516 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
   -- cite: attestation/policy/policy.go:572 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/
@@ -92,7 +96,7 @@ deriving DecidableEq, Repr
   where the newest admitted VSA decides; modelled in formal/cilock-evaluators
   Nested.lean). Every external here sets none of them, nor signerInput (which only adds the verified
   signers to the rego input): the stock semantics.
-  -- cite: attestation/policy/step.go:164-207 sha256:89216642d78699cc4101a11f8aeae8f0ac69358bb31c93e10e300bde51ba46ac
+  -- cite: attestation/policy/step.go:169-212 sha256:89216642d78699cc4101a11f8aeae8f0ac69358bb31c93e10e300bde51ba46ac
 -/
 structure External where
   name          : String
@@ -104,7 +108,7 @@ deriving DecidableEq, Repr
 
 /-- Policy (`policy.go`). Steps are listed in the engine's topological
     order (`policy.go`); see `stepsOrdered`.
-    -- cite: attestation/policy/policy.go:50-68 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
+    -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
     -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
     -/
 structure Policy where
@@ -115,7 +119,7 @@ structure Policy where
   steps     : List Step
   externals : List External := []
   /-- Decoded from a v0.2 envelope (payloadVersion, `policy.go`).
-  -- cite: attestation/policy/policy.go:67 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
+  -- cite: attestation/policy/policy.go:72 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
   -/
   v02       : Bool := false
 deriving DecidableEq, Repr
