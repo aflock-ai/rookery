@@ -1,0 +1,60 @@
+apiVersion: cilock.detection/v0.1
+name: image-resolution
+description: "Resolves every digest-pinned image a step's Kubernetes products name (a Pod's container imageIDs, a workload's digest-pinned images) against its registry, and records each as an index with its member manifests and their platforms, a single manifest, or unresolved with a fixed reason."
+
+# Attached to a cluster capture: a step that ran `kubectl get` and produced a
+# JSON or YAML product. It contacts only the registries the step names with
+# --attestor-image-resolution-registry; any other host is recorded
+# registry-not-allowed and never contacted, and an unresolved digest never
+# fails the step.
+
+# Light trace observes the `kubectl get` a wrapper script (make, a CI step)
+# runs, which the post gate's exec_observed needs.
+recommended_trace: light
+
+post:
+  match:
+    all_of:
+      - exec_observed:
+          argv_prefix: ["kubectl", "get"]
+      - product_glob: ["*.json", "**/*.json", "*.yaml", "**/*.yaml", "*.yml", "**/*.yml"]
+
+contract:
+  tier: recommended
+  predicate_type: https://aflock.ai/attestations/image-resolution/v0.1
+  run_type: postproduct
+  stability:
+    level: stable
+    notes: >-
+      Images are sorted by repository then digest, an index's members keep the
+      index's order, and every resolved record comes from registry bytes whose
+      sha256 equals the digest, so the same products and registry content give
+      the same predicate. An unresolved reason is a fixed code. What can differ
+      between runs is registry reachability: a registry that is down or refuses
+      the login yields unresolved records instead of resolved ones.
+    volatile_fields: []
+  subjects:
+    - prefix: "imagemanifest:"
+      description: >-
+        imagemanifest:sha256:<hex> for every resolved digest and every manifest
+        a resolved index lists. LOOKUP ONLY: it lets a holder of the digest find
+        the capture that resolved it; it is not an anchor and vouches for
+        nothing about who built the image
+        (docs/design/planned/platform-resolved-image-digests.md).
+      digest_algs: ["sha256"]
+  schema_required: true
+  credentials:
+    - name: Docker config registry logins
+      type: api-token
+      provided: file
+      env_vars: ["DOCKER_CONFIG"]
+      scopes: ["registry pull (read) on the repositories the products name"]
+      required: false
+      description: >-
+        Read from the auths entries (identity tokens included) of
+        $DOCKER_CONFIG/config.json or ~/.docker/config.json. No credential
+        helper is run (credHelpers, credsStore). Without a login a public image
+        still resolves; a private one is recorded unauthorized.
+  fixtures:
+    - name: cgr-static-index
+      role: canonical

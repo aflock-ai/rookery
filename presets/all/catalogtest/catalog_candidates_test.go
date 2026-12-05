@@ -17,7 +17,6 @@
 package catalogtest
 
 import (
-	"path/filepath"
 	"sort"
 	"testing"
 
@@ -38,7 +37,7 @@ const candidateRuns = 12
 // and fails here.
 func TestEveryAttestorChoosesBetweenCandidatesDeterministically(t *testing.T) {
 	root := pluginsRoot(t)
-	dirs, err := filepath.Glob(filepath.Join(root, "*", "testdata", "fixtures"))
+	dirs, err := globFixtureDirs(root)
 	if err != nil {
 		t.Fatalf("glob fixtures: %v", err)
 	}

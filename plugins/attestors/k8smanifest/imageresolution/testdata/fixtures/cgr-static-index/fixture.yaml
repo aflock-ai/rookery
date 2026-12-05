@@ -1,0 +1,56 @@
+schema_version: "0.1"
+attestor: image-resolution
+description: >-
+  image-resolution proven from a REAL registry. A one-Pod PodList whose
+  container status pins cgr.dev/chainguard/static by its multi-arch index
+  digest (sha256:218b3cb8...) was signed under cilock-all built from this tree:
+
+    cilock run --step cluster-state --signer-file-key-path key.pem
+      --outfile attestation.json --attestations image-resolution
+      --attestor-image-resolution-registry cgr.dev --enable-archivista=false
+      -- cp podlist.src.json PodList.json
+
+  with an empty DOCKER_CONFIG (anonymous pull; cgr.dev answers with a Bearer
+  challenge whose realm is https://cgr.dev/token, on the registry's own host).
+  The attestor fetched the index from cgr.dev, checked its sha256 against the
+  digest, and recorded both platform manifests (linux/amd64, linux/arm64).
+  attestation.json is that signed collection. index.json is the registry's
+  bytes for the digest, fetched with the attestor's Accept header; its sha256
+  is the digest, so the replay proves the same thing the live run did.
+
+  The replay serves index.json at the registry's logical URL (the testkit
+  routes it to its stub; nothing leaves the process). The anonymous GET gets
+  the bytes at once, so no token request is made; the predicate does not
+  record the handshake. Re-record by repeating the command above with a
+  current cilock-all and copying PodList.json, attestation.json and the
+  fetched index bytes here.
+setup:
+  mode: product
+  input: PodList.json
+  mime_type: application/json
+  options:
+    registry: ["cgr.dev"]
+    endpoints:
+      # env names an unused variable: the testkit requires an env binding for a
+      # logical URL. The attestor reads the URL from the image name itself.
+      - env: IMAGE_RESOLUTION_REPLAY_INDEX
+        file: index.json
+        path: /v2/chainguard/static/manifests/sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44
+        url: https://cgr.dev/v2/chainguard/static/manifests/sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44
+recording:
+  tool: cilock
+  version: "dev"
+  binary_sha256: "bc3abf9774bcc52cc4ea5f4ea9a55a6bbffa80f5fa99df4146fceb55e95a1d3d"
+  recorded_with: cilock
+  attestation: attestation.json
+  argv: ["cp", "podlist.src.json", "PodList.json"]
+  recorded_at: "2026-12-05"
+expect:
+  predicate_type: https://aflock.ai/attestations/image-resolution/v0.1
+  run_type: postproduct
+  subjects:
+    match: prefix
+    keys:
+      - "imagemanifest:sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44"
+      - "imagemanifest:sha256:1aaa661860aedb82424919ed9b83fe651bad21555af018c56d09cda75d849091"
+      - "imagemanifest:sha256:d9c7094316fab3ade06ef56558a9667c55392ed2e1c6a7c1ee855b36f607eccd"

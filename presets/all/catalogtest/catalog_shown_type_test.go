@@ -47,7 +47,7 @@ func TestShownPredicateTypeIsTheEmittedType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve plugins dir: %v", err)
 	}
-	fixtureDirs, err := filepath.Glob(filepath.Join(root, "*", "testdata", "fixtures"))
+	fixtureDirs, err := globFixtureDirs(root)
 	if err != nil {
 		t.Fatalf("glob fixtures: %v", err)
 	}

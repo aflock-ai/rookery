@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 168,
+  "attestor_count": 169,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -1649,6 +1649,50 @@
             },
             {
               "file_exists": "stack.yaml"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "image-resolution",
+      "predicate_type": "https://aflock.ai/attestations/image-resolution/v0.1",
+      "run_type": "postproduct",
+      "tier": "recommended",
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "imagemanifest:",
+          "description": "imagemanifest:sha256:<hex> for every resolved digest and every manifest a resolved index lists. LOOKUP ONLY: it lets a holder of the digest find the capture that resolved it; it is not an anchor and vouches for nothing about who built the image (docs/design/planned/platform-resolved-image-digests.md).",
+          "digest_algs": [
+            "sha256"
+          ]
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "post": "all_of(exec_observed(argv_prefix:[kubectl get]), product_glob:[*.json, **/*.json, *.yaml, **/*.yaml, *.yml, **/*.yml])"
+      },
+      "detection": {
+        "post": {
+          "all_of": [
+            {
+              "exec_observed": {
+                "argv_prefix": [
+                  "kubectl",
+                  "get"
+                ]
+              }
+            },
+            {
+              "product_glob": [
+                "*.json",
+                "**/*.json",
+                "*.yaml",
+                "**/*.yaml",
+                "*.yml",
+                "**/*.yml"
+              ]
             }
           ]
         }

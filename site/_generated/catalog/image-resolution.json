@@ -1,0 +1,40 @@
+{
+  "name": "image-resolution",
+  "source": "attestor-backed",
+  "description": "Resolves every digest-pinned image a step's Kubernetes products name (a Pod's container imageIDs, a workload's digest-pinned images) against its registry, and records each as an index with its member manifests and their platforms, a single manifest, or unresolved with a fixed reason.",
+  "title": "image-resolution",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [],
+  "primaryCategory": null,
+  "upstream": null,
+  "gates": [
+    "post"
+  ],
+  "recommendedTrace": "light",
+  "triggers": [
+    {
+      "gate": "post",
+      "kind": "exec_observed_argv_prefix",
+      "value": "kubectl get"
+    },
+    {
+      "gate": "post",
+      "kind": "product_glob",
+      "value": "*.json | **/*.json | *.yaml | **/*.yaml | *.yml | **/*.yml"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {},
+  "predicateType": "https://aflock.ai/attestations/image-resolution/v0.1",
+  "runType": "postproduct",
+  "defaultOn": false,
+  "runExample": null,
+  "detectionCommand": "cilock run --trace -- make build  # where make invokes \"kubectl\" internally",
+  "positiveSetup": "Run cilock as a wrapper that observes the child exec \"kubectl get\" via the eBPF trace",
+  "negativeSetup": "Inputs not matching the predicate",
+  "docSections": [],
+  "hasDoc": false
+}

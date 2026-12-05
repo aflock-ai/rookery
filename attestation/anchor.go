@@ -647,8 +647,12 @@ var anchorPrefixDenylist = []string{
 	// oci imagemanifest: is a pinned manifest the step wrote, lookup only
 	// (docs/design/planned/image-manifest-subject.md): it proves a file equal to a
 	// registry manifest, not that the step built or pushed the image.
-	"imagemanifest:", traceCompanionSubject,
+	imageManifestSubject, traceCompanionSubject,
 }
+
+// imageManifestSubject is a registry manifest's digest subject (oci,
+// image-resolution): lookup only.
+const imageManifestSubject = "imagemanifest:"
 
 // traceCompanionSubject is the one subject a command-run trace companion
 // carries: the sha256 its command-run/v0.3 skeleton names
@@ -694,7 +698,8 @@ var consumedSubjects = append(slices.DeleteFunc(slices.Clone(seedDenylist), func
 // lookupOnlySubjects are subject keys that exist to find evidence and never
 // vouch for their value.
 var lookupOnlySubjects = append([]SeedDenylistEntry{
-	{Attestor: "oci", Prefix: "imagemanifest:", Note: "derived from a product file; a copied public manifest is not proof the step built that image"},
+	{Attestor: "oci", Prefix: imageManifestSubject, Note: "derived from a product file; a copied public manifest is not proof the step built that image"},
+	{Attestor: "image-resolution", Prefix: imageManifestSubject, Note: "a digest a cluster capture names, or a manifest its index lists, as the registry served it; finds the capture and vouches for nothing"},
 	{Attestor: traceCompanionSubject, Prefix: traceCompanionSubject, Note: "the sha256 a command-run/v0.3 skeleton names for its trace companion; it finds the companion and vouches for nothing"},
 	{Attestor: "command-run", Prefix: traceCompanionSubject, Note: "the same key, as the command-run plugin spells it: the companion is signed under its own type, never the collection's"},
 	{Attestor: "dagger", Prefix: "dagger:", Note: "a Dagger check's input content key; it finds earlier evidence for the same content and vouches for nothing"},

@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools list, tools show <name> and tools test-plan (--format json)",
-  "count": 172,
+  "count": 173,
   "withDoc": 75,
   "emittedBy": {
     "sbom": [
@@ -1185,6 +1185,17 @@
       "emitsFormats": [],
       "predicateType": null,
       "runType": null,
+      "hasDoc": false
+    },
+    {
+      "name": "image-resolution",
+      "source": "attestor-backed",
+      "categories": [],
+      "primaryCategory": null,
+      "description": "Resolves every digest-pinned image a step's Kubernetes products name (a Pod's container imageIDs, a workload's digest-pinned images) against its registry, and records each as an index with its member manifests and their platforms, a single manifest, or unresolved with a fixed reason.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/image-resolution/v0.1",
+      "runType": "postproduct",
       "hasDoc": false
     },
     {

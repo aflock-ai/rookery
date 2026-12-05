@@ -31,6 +31,10 @@ import (
 	"github.com/aflock-ai/rookery/plugins/attestors/k8smanifest/internal/k8sparse"
 	"github.com/invopop/jsonschema"
 	"gopkg.in/yaml.v3"
+
+	// image-resolution ships with k8smanifest: every binary that can sign a
+	// cluster capture can also resolve the digests it names.
+	_ "github.com/aflock-ai/rookery/plugins/attestors/k8smanifest/imageresolution"
 )
 
 // Name is the identifier for this attestor.

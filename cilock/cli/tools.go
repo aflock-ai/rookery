@@ -615,7 +615,7 @@ func describePositive(detector string, t toolTrigger) (setup, assertion, command
 		}
 	case triggerExecObservedPrefix + triggerArgvPrefix:
 		setup = fmt.Sprintf("Run cilock as a wrapper that observes the child exec %q via the eBPF trace", t.Value)
-		command = fmt.Sprintf("cilock run --tracing -- make build  # where make invokes %q internally", strings.Split(t.Value, " ")[0])
+		command = fmt.Sprintf("cilock run --trace -- make build  # where make invokes %q internally", strings.Split(t.Value, " ")[0])
 	case triggerProductGlob:
 		setup = fmt.Sprintf("After the wrapped command runs, expect a product file matching %q to be present", t.Value)
 		command = fmt.Sprintf("cilock run -o out.bundle -- <cmd-that-produces> %s", t.Value)

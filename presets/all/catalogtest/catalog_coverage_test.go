@@ -81,17 +81,18 @@ var liveOnly = map[string]string{
 // there is nothing for a live re-run to re-derive; an allowlist entry for them
 // would wrongly imply "untested".
 var liveExempt = map[string]string{
-	"oci":           "crane pulls a remote public image (cgr.dev/.../hello-world) — the recorded image.tar IS the real pulled artifact; there is no local recording-input to re-derive it hermetically in CI without network",
-	"prowler":       "prowler scans a live AWS account (testifysec-demo 898769392027, needs read-only creds + network) — the recorded prowler-output.json IS the real scan; cannot re-derive hermetically in CI",
-	"asff":          "ASFF produced by a live prowler AWS scan (needs creds + network) — the recorded findings.asff.json IS the real artifact; cannot re-derive hermetically in CI",
-	"steampipe":     "steampipe queries a live AWS account via the aws plugin (needs creds) — the recorded steampipe-output.json IS the real query result; cannot re-derive hermetically in CI",
-	"aws-config":    "aws-config reads a live AWS Config service (needs creds) — the recorded get-compliance-details JSON IS the real artifact; cannot re-derive hermetically in CI",
-	"docker-bench":  "docker-bench audits a live Docker daemon via /var/run/docker.sock (host-specific) — the recorded JSON IS the real audit; not hermetically re-runnable in CI",
-	"oscap":         "oscap runs openscap-scanner against SCAP content in a Linux container — the recorded results XML IS the real scan; not hermetically re-runnable in CI",
-	"inspec":        "inspec/cinc-auditor runs a remote dev-sec profile in a container (needs network + image) — the recorded json reporter IS the real run output",
-	"kube-bench":    "kube-bench runs against a live Kubernetes node/cluster — the recorded JSON IS the real benchmark output; not hermetically re-runnable in CI",
-	"linkerd-check": "linkerd check runs against a live cluster with linkerd installed — the recorded JSON IS the real check output; not hermetically re-runnable in CI",
-	"falco":         "live Falco eBPF event stream — per-event timestamps + short-lived container ids vary every run, so a second real run never reproduces byte-for-byte (same class as prowler); the recorded falco-events.jsonl IS the real capture",
+	"oci":              "crane pulls a remote public image (cgr.dev/.../hello-world) — the recorded image.tar IS the real pulled artifact; there is no local recording-input to re-derive it hermetically in CI without network",
+	"prowler":          "prowler scans a live AWS account (testifysec-demo 898769392027, needs read-only creds + network) — the recorded prowler-output.json IS the real scan; cannot re-derive hermetically in CI",
+	"asff":             "ASFF produced by a live prowler AWS scan (needs creds + network) — the recorded findings.asff.json IS the real artifact; cannot re-derive hermetically in CI",
+	"steampipe":        "steampipe queries a live AWS account via the aws plugin (needs creds) — the recorded steampipe-output.json IS the real query result; cannot re-derive hermetically in CI",
+	"aws-config":       "aws-config reads a live AWS Config service (needs creds) — the recorded get-compliance-details JSON IS the real artifact; cannot re-derive hermetically in CI",
+	"docker-bench":     "docker-bench audits a live Docker daemon via /var/run/docker.sock (host-specific) — the recorded JSON IS the real audit; not hermetically re-runnable in CI",
+	"oscap":            "oscap runs openscap-scanner against SCAP content in a Linux container — the recorded results XML IS the real scan; not hermetically re-runnable in CI",
+	"inspec":           "inspec/cinc-auditor runs a remote dev-sec profile in a container (needs network + image) — the recorded json reporter IS the real run output",
+	"kube-bench":       "kube-bench runs against a live Kubernetes node/cluster — the recorded JSON IS the real benchmark output; not hermetically re-runnable in CI",
+	"linkerd-check":    "linkerd check runs against a live cluster with linkerd installed — the recorded JSON IS the real check output; not hermetically re-runnable in CI",
+	"image-resolution": "resolves digests against a live registry (cgr.dev for the canonical fixture, needs network) — the recorded index bytes and signed collection ARE the real run; the hermetic gate replays them, and a live re-run would only re-fetch the same digest-addressed bytes",
+	"falco":            "live Falco eBPF event stream — per-event timestamps + short-lived container ids vary every run, so a second real run never reproduces byte-for-byte (same class as prowler); the recorded falco-events.jsonl IS the real capture",
 }
 
 // TestCatalogLiveReRunnableOrExempt enforces the live gate's exception list
@@ -117,14 +118,7 @@ func TestCatalogLiveReRunnableOrExempt(t *testing.T) {
 		fxs, err := testkit.LoadFixtures(filepath.Join(dir, "testdata", "fixtures"))
 		if err == nil {
 			for _, fx := range fxs {
-				// Hermetic-by-construction modes replay COMMITTED bytes (the
-				// recorded metadata response / repo tree) through pure-Go attestor
-				// code — there is no external tool whose output could drift, so the
-				// hermetic gate IS the full proof and there is nothing for a live
-				// re-run to re-derive. (Same honest basis as the lockfiles/oci
-				// liveExempt entries, but recognized structurally instead of by an
-				// allowlist, so these can't masquerade as "untested".)
-				if fx.Mode == testkit.ModeHTTPMock || fx.Mode == testkit.ModeWorkdir || fx.Mode == testkit.ModeEnv {
+				if hermeticByConstruction(fx) {
 					hermetic = true
 				}
 				if fx.Recording == nil || len(fx.Recording.Argv) == 0 {
@@ -152,6 +146,22 @@ func TestCatalogLiveReRunnableOrExempt(t *testing.T) {
 			t.Errorf("liveExempt lists %q but it is not a proven attestor — remove the stale entry", name)
 		}
 	}
+}
+
+// hermeticByConstruction is whether a fixture replays COMMITTED bytes (the
+// recorded metadata response / repo tree) through pure-Go attestor code: there
+// is no external tool whose output could drift, so the hermetic gate IS the
+// full proof and there is nothing for a live re-run to re-derive. (Same honest
+// basis as the lockfiles/oci liveExempt entries, but recognized structurally
+// instead of by an allowlist, so these can't masquerade as "untested".) A
+// product fixture is never hermetic this way, even when it replays endpoints:
+// its product came from a producer the live gate may need to re-run.
+func hermeticByConstruction(fx *testkit.Fixture) bool {
+	switch fx.Mode {
+	case testkit.ModeHTTPMock, testkit.ModeWorkdir, testkit.ModeEnv:
+		return true
+	}
+	return false
 }
 
 // TestCatalogCoverageEnforced is the anti-false-green gate. It makes "declared
@@ -256,16 +266,19 @@ func TestCatalogCoverageEnforced(t *testing.T) {
 // don't silently miss a renamed plugin's fixtures.
 func pluginDirs(t *testing.T, root string) map[string]string {
 	t.Helper()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatalf("read plugins dir %s: %v", root, err)
-	}
-	out := make(map[string]string, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	out := map[string]string{}
+	// A plugin's detector.yaml sits in its directory, or in a package one level
+	// down when one plugin module ships several attestors (k8smanifest's
+	// imageresolution).
+	var detectors []string
+	for _, pattern := range []string{"*/detector.yaml", "*/*/detector.yaml"} {
+		m, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			t.Fatalf("glob %s: %v", pattern, err)
 		}
-		dy := filepath.Join(root, e.Name(), "detector.yaml")
+		detectors = append(detectors, m...)
+	}
+	for _, dy := range detectors {
 		raw, err := os.ReadFile(dy) //nolint:gosec // test-only read of in-repo detector files
 		if err != nil {
 			continue
@@ -276,9 +289,24 @@ func pluginDirs(t *testing.T, root string) map[string]string {
 		if err := yaml.Unmarshal(raw, &d); err != nil || d.Name == "" {
 			continue
 		}
-		out[d.Name] = filepath.Join(root, e.Name())
+		out[d.Name] = filepath.Dir(dy)
 	}
 	return out
+}
+
+// globFixtureDirs is every testdata/fixtures directory of a plugin, or of a
+// package one level down when one plugin module ships several attestors
+// (pluginDirs).
+func globFixtureDirs(root string) ([]string, error) {
+	var out []string
+	for _, pattern := range []string{"*/testdata/fixtures", "*/*/testdata/fixtures"} {
+		m, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m...)
+	}
+	return out, nil
 }
 
 func pluginsRoot(t *testing.T) string {

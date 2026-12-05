@@ -17,7 +17,6 @@
 package catalogtest
 
 import (
-	"path/filepath"
 	"sort"
 	"testing"
 
@@ -34,7 +33,7 @@ import (
 // default replay, which chdirs into the working dir, stays green and hides it.
 func TestEveryAttestorReadsTheWorkingDirNotTheProcessCwd(t *testing.T) {
 	root := pluginsRoot(t)
-	dirs, err := filepath.Glob(filepath.Join(root, "*", "testdata", "fixtures"))
+	dirs, err := globFixtureDirs(root)
 	if err != nil {
 		t.Fatalf("glob fixtures: %v", err)
 	}
