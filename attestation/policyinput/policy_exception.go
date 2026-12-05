@@ -15,6 +15,7 @@
 package policyinput
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -49,8 +50,8 @@ type PolicyException struct {
 // Validate checks every field and reports the first problem.
 func (p PolicyException) Validate() error {
 	switch {
-	case p.Repo == "":
-		return errors.New("repo is missing")
+	case !printablePattern.MatchString(p.Repo):
+		return fmt.Errorf("repo %q is empty or not printable ASCII without quotes or backslashes", p.Repo)
 	case !commitPattern.MatchString(p.Head):
 		return fmt.Errorf("head %q is not a full lowercase sha1 commit id", p.Head)
 	case !commitPattern.MatchString(p.Tree):
@@ -81,6 +82,12 @@ func ParsePolicyException(raw []byte) (PolicyException, error) {
 	var p PolicyException
 	if err := decodeStrict(raw, &p, "expires"); err != nil {
 		return PolicyException{}, fmt.Errorf("policy-exception predicate: %w", err)
+	}
+	var spelled struct {
+		Expires string `json:"expires"`
+	}
+	if err := json.Unmarshal(raw, &spelled); err != nil || !timePattern.MatchString(spelled.Expires) {
+		return PolicyException{}, fmt.Errorf("policy-exception predicate: expires %q is not RFC 3339 as the schema spells it", spelled.Expires)
 	}
 	if err := p.Validate(); err != nil {
 		return PolicyException{}, fmt.Errorf("policy-exception predicate: %w", err)

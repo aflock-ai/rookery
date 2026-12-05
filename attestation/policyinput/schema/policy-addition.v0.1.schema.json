@@ -24,6 +24,7 @@
     "digest": {
       "type": "object",
       "required": ["sha256"],
+      "propertyNames": { "minLength": 1 },
       "additionalProperties": { "type": "string", "minLength": 1 },
       "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
     },

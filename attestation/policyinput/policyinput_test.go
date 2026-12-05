@@ -167,6 +167,11 @@ func vectors() []vector {
 		{"pe expiry not a time", pe, policyException, set("expires", "tomorrow"), false},
 		{"pe expiry date only", pe, policyException, set("expires", "2026-12-06"), false},
 		{"pe expiry lowercase t and z", pe, policyException, set("expires", "2026-12-06t17:00:00z"), false},
+		{"pe expiry comma fraction", pe, policyException, set("expires", "2026-12-06T17:00:00,5Z"), false},
+		{"pe repo with a space", pe, policyException, set("repo", "github.com/a b"), false},
+		{"pe repo with a quote", pe, policyException, set("repo", `github.com/a"b`), false},
+		{"pe repo not ascii", pe, policyException, set("repo", "github.com/\u00e9"), false},
+		{"pe policy digest empty algorithm", pe, policyException, set("policy", map[string]any{"sha256": hex64, "": "x"}), false},
 		{"pe policy digest empty", pe, policyException, set("policy", map[string]any{}), false},
 		{"pe policy digest null", pe, policyException, set("policy", nil), false},
 		{"pe reason over the cap", pe, policyException, set("reason", strings.Repeat("x", 2001)), false},
@@ -358,6 +363,14 @@ func TestParseRefusesCaseFoldedAndRepeatedMembers(t *testing.T) {
 				t.Fatalf("accepted %s", in)
 			}
 		})
+	}
+}
+
+func TestParseRefusesDeepNesting(t *testing.T) {
+	deep := `{"class":"x","reason":"r","content":"full","inputs":[{"name":"n","digest":{"sha256":"` + hex64 + `"},"uri":` +
+		strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + `}]}`
+	if _, err := ParsePolicyAddition([]byte(deep)); err == nil || !strings.Contains(err.Error(), "deeper") {
+		t.Fatalf("err %v", err)
 	}
 }
 

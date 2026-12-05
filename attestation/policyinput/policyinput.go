@@ -53,6 +53,12 @@ const MaxReasonRunes = 2000
 var (
 	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// timePattern is the schema's expires pattern: RFC 3339 with an upper-case
+	// T and Z and a '.' before fractional seconds. time.Time alone also takes a
+	// ',' there.
+	timePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+	// printablePattern is printable ASCII without '"' or '\'.
+	printablePattern = regexp.MustCompile(`^[!#-\[\]-~]+$`)
 )
 
 // Digest is an in-toto digest set. It must carry a lowercase hex sha256; other
@@ -239,42 +245,55 @@ func exactStructMembers(obj map[string]any, t reflect.Type, at string) error {
 // refuseDuplicateMembers refuses an object, at any depth, that names a member
 // twice.
 func refuseDuplicateMembers(raw []byte) error {
-	return walkValue(json.NewDecoder(bytes.NewReader(raw)))
+	return walkValue(json.NewDecoder(bytes.NewReader(raw)), 0)
 }
 
-func walkValue(dec *json.Decoder) error {
+// maxDepth bounds how deeply a predicate nests. The deepest member of these
+// shapes is three levels down (inputs[].digest.sha256).
+const maxDepth = 16
+
+func walkValue(dec *json.Decoder, depth int) error {
+	if depth > maxDepth {
+		return fmt.Errorf("JSON nests deeper than %d levels", maxDepth)
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return err
 	}
 	switch tok {
 	case json.Delim('{'):
-		seen := map[string]bool{}
-		for dec.More() {
-			k, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			key, _ := k.(string)
-			if seen[key] {
-				return fmt.Errorf("member %q appears twice", key)
-			}
-			seen[key] = true
-			if err := walkValue(dec); err != nil {
-				return err
-			}
-		}
+		err = walkObject(dec, depth)
 	case json.Delim('['):
-		for dec.More() {
-			if err := walkValue(dec); err != nil {
-				return err
-			}
+		for err == nil && dec.More() {
+			err = walkValue(dec, depth+1)
 		}
 	default:
 		return nil
 	}
+	if err != nil {
+		return err
+	}
 	_, err = dec.Token()
 	return err
+}
+
+func walkObject(dec *json.Decoder, depth int) error {
+	seen := map[string]bool{}
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := k.(string)
+		if seen[key] {
+			return fmt.Errorf("member %q appears twice", key)
+		}
+		seen[key] = true
+		if err := walkValue(dec, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func hasNullOrEmpty(v any) bool {

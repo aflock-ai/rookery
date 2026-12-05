@@ -7,7 +7,7 @@
   "required": ["repo", "head", "tree", "base", "step", "expires", "content"],
   "additionalProperties": false,
   "properties": {
-    "repo": { "type": "string", "minLength": 1, "description": "github.com/<owner>/<name>; repeated from the change subject for readers." },
+    "repo": { "type": "string", "pattern": "^[!#-\\[\\]-~]+$", "description": "github.com/<owner>/<name>; repeated from the change subject for readers." },
     "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "base": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
@@ -25,6 +25,7 @@
     "digest": {
       "type": "object",
       "required": ["sha256"],
+      "propertyNames": { "minLength": 1 },
       "additionalProperties": { "type": "string", "minLength": 1 },
       "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
     },
