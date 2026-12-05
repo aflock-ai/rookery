@@ -102,7 +102,7 @@ build:
 | `cilock_sha256` | `""` | sha256 of the `cilock` binary to accept. Empty takes the hash the platform lists for the runner's architecture. |
 | `image` | (required) | Job image, by its full name with the registry host. Needs `curl`, `sha256sum` and a POSIX shell. There is no default, so an air-gapped runner never reaches for a public registry. A job's own `image:` overrides it. |
 
-A tenant admin first trusts the project: `cilock trust gitlab <group>/<project> --host <gitlab-host> --platform-url <platform_url>`. A job that defines its own `before_script` replaces the template's, so call the setup from it with `!reference [.cilock, before_script]`.
+A tenant admin first trusts the project: `cilock trust gitlab <project-id> --host <gitlab-host> --platform-url <platform_url>`. A job that defines its own `before_script` replaces the template's, so call the setup from it with `!reference [.cilock, before_script]`.
 
 ## Example pipelines
 

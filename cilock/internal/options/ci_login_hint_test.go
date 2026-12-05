@@ -57,9 +57,9 @@ func TestCILoginHintNamesTheJobsOwnCI(t *testing.T) {
 // should be able to use cilock trust").
 func TestCITrustHintIsTheOneTimeRecipe(t *testing.T) {
 	const url = "https://appliance.example.com"
-	gl := CITrustHint(envOf(map[string]string{"GITLAB_CI": "true", "CI_PROJECT_PATH": "example-org/case-api",
+	gl := CITrustHint(envOf(map[string]string{"GITLAB_CI": "true", "CI_PROJECT_PATH": "example-org/case-api", "CI_PROJECT_ID": "77",
 		"CI_SERVER_HOST": "gitlab.example-org.example"}), url)
-	for _, want := range []string{"cilock trust gitlab example-org/case-api --host gitlab.example-org.example --platform-url " + url,
+	for _, want := range []string{"cilock trust gitlab 77 --host gitlab.example-org.example --platform-url " + url,
 		"--allow-trust", "SIGSTORE_ID_TOKEN:", "aud: sigstore", "CILOCK_ARCHIVISTA_ID_TOKEN:", "aud: " + url + "/archivista",
 		"CILOCK_LOGIN_ID_TOKEN:", "aud: " + url + "/login", "cilock-platform.gitlab-ci.yml"} {
 		if !strings.Contains(gl, want) {
@@ -94,13 +94,14 @@ func TestBindingGateNamesTrustWhenTheIdentityIsNotTrusted(t *testing.T) {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("GITLAB_CI", "true")
 	t.Setenv("CI_PROJECT_PATH", "example-org/case-api")
+	t.Setenv("CI_PROJECT_ID", "77")
 	t.Setenv("CI_SERVER_HOST", "gitlab-wp-test.previews.testifysec.io")
 	err := classifyBindingGateError("https://appliance.example.com",
 		&platformauth.IdentityNotTrustedError{Status: 401, Msg: "resolve-binding: https://appliance.example.com/api/auth/resolve-binding returned 401: {}"})
 	if err == nil {
 		t.Fatal("an untrusted identity must fail closed")
 	}
-	for _, want := range []string{"not trusted", "cilock trust gitlab example-org/case-api --host gitlab-wp-test.previews.testifysec.io"} {
+	for _, want := range []string{"not trusted", "cilock trust gitlab 77 --host gitlab-wp-test.previews.testifysec.io"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal lacks %q:\n%v", want, err)
 		}

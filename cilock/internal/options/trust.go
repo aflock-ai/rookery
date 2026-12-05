@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,11 @@ type Provider struct {
 	// exactSegments is the required number of "/"-separated slug segments, or 0
 	// to allow any count >= 2 (e.g. GitLab nested groups: group/subgroup/proj).
 	exactSegments int
+	// byProjectID: the "slug" is the project's numeric id, never its path
+	// (GitLab: a rename or a transfer keeps the id and hands the path to the
+	// next project, docs/design/gitlab-parity.md section 5.7; the platform
+	// matches project_id:<id> against the job token's verified project_id).
+	byProjectID bool
 	// slugLabel is what the slug is called in help/errors for this provider.
 	slugLabel string
 }
@@ -77,12 +83,12 @@ var providers = map[string]Provider{
 		slugLabel:     "owner/repo",
 	},
 	providerGitLab: {
-		Name:          providerGitLab,
-		saasIssuer:    "https://gitlab.com",
-		onPremIssuer:  "https://%s",
-		subjectGlob:   "project_path:%s:*",
-		exactSegments: 0, // nested groups allowed
-		slugLabel:     "group/project",
+		Name:         providerGitLab,
+		saasIssuer:   "https://gitlab.com",
+		onPremIssuer: "https://%s",
+		subjectGlob:  "project_id:%s:*",
+		byProjectID:  true,
+		slugLabel:    "project-id",
 	},
 }
 
@@ -272,12 +278,32 @@ func deriveIssuer(p Provider, host string) string {
 }
 
 func validateSlug(p Provider, slug string) error {
+	if p.byProjectID {
+		return validateProjectID(p, slug)
+	}
 	if !slugRe.MatchString(slug) {
 		return fmt.Errorf("invalid %s repository %q: want %q (no scheme, no .git, no trailing slash) — e.g. %s",
 			p.Name, slug, p.slugLabel, exampleSlug(p))
 	}
 	if p.exactSegments > 0 && strings.Count(slug, "/")+1 != p.exactSegments {
 		return fmt.Errorf("invalid %s repository %q: want exactly %q — e.g. %s", p.Name, slug, p.slugLabel, exampleSlug(p))
+	}
+	return nil
+}
+
+// validateProjectID admits a GitLab project id in GitLab's own spelling:
+// decimal digits, no sign, no leading zero, inside int64, the form the
+// platform matches against the job token's project_id claim. A path is
+// refused with where to find the id.
+func validateProjectID(p Provider, id string) error {
+	where := "the number under the project name in Settings > General, or $CI_PROJECT_ID in a job"
+	if slugRe.MatchString(id) {
+		return fmt.Errorf("%s projects are trusted by numeric project id, not by path %q: a rename or a transfer "+
+			"hands the path to another project. Pass the id (%s), e.g. %s", p.Name, id, where, exampleSlug(p))
+	}
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != id {
+		return fmt.Errorf("invalid %s project id %q: want GitLab's numeric id (%s), e.g. %s", p.Name, id, where, exampleSlug(p))
 	}
 	return nil
 }
@@ -296,7 +322,7 @@ func validateIssuer(issuer string) error {
 func exampleSlug(p Provider) string {
 	switch p.Name {
 	case providerGitLab:
-		return "gitlab acme/app"
+		return "gitlab 4242"
 	default:
 		return "github testifysec/judge"
 	}

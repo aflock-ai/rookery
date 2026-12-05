@@ -65,9 +65,10 @@ func TestUploadError_GitLabJobGetsItsExactTrustCommand(t *testing.T) {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("GITLAB_CI", "true")
 	t.Setenv("CI_PROJECT_PATH", "example-org/case-api")
+	t.Setenv("CI_PROJECT_ID", "77")
 	t.Setenv("CI_SERVER_HOST", "gitlab.example-org.example")
 	err := uploadError(testPlatform, storeStatus(http.StatusUnauthorized, "Invalid API credential"))
-	require.ErrorContains(t, err, "cilock trust gitlab example-org/case-api --host gitlab.example-org.example")
+	require.ErrorContains(t, err, "cilock trust gitlab 77 --host gitlab.example-org.example")
 	require.NotContains(t, err.Error(), "archivista-headers")
 }
 

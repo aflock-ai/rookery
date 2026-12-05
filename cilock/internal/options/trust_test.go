@@ -46,17 +46,45 @@ func TestResolve_GitHubOnPrem(t *testing.T) {
 	}
 }
 
-func TestResolve_GitLabNestedGroup(t *testing.T) {
-	o := &TrustOptions{PlatformURL: testPlatform, Provider: "gitlab", Slug: "acme/team/app"}
-	r, err := o.Resolve("t")
-	if err != nil {
-		t.Fatal(err)
+// #24887: a GitLab project is trusted by its numeric id, never its path. A
+// rename or a transfer keeps the id and frees the path for another project
+// (docs/design/gitlab-parity.md section 5.7), so a path credential would
+// trust whichever project holds the path next.
+func TestResolve_GitLabRegistersByProjectID(t *testing.T) {
+	for _, tc := range []struct{ host, issuer string }{
+		{"", "https://gitlab.com"},
+		{"gitlab.acme.com", "https://gitlab.acme.com"},
+	} {
+		o := &TrustOptions{PlatformURL: testPlatform, Provider: "gitlab", Slug: "4242", Host: tc.host}
+		r, err := o.Resolve("t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.IssuerURL != tc.issuer {
+			t.Errorf("gitlab issuer = %q, want %q", r.IssuerURL, tc.issuer)
+		}
+		if r.Subject != "project_id:4242:*" {
+			t.Errorf("subject = %q, want project_id:4242:*", r.Subject)
+		}
+		if r.Name != "gitlab:4242" {
+			t.Errorf("name = %q", r.Name)
+		}
 	}
-	if r.IssuerURL != "https://gitlab.com" {
-		t.Fatalf("gitlab issuer = %q", r.IssuerURL)
-	}
-	if r.Subject != "project_path:acme/team/app:*" {
-		t.Fatalf("subject = %q", r.Subject)
+}
+
+// A path, or an id in any spelling but GitLab's own, is refused, and the
+// refusal says where to find the id.
+func TestResolve_GitLabRefusesAPathOrNonCanonicalID(t *testing.T) {
+	for _, slug := range []string{"acme/team/app", "acme/app", "042", "0", "-4", "+4", "4.2", "4a", "9223372036854775808", " 42"} {
+		o := &TrustOptions{PlatformURL: testPlatform, Provider: "gitlab", Slug: slug, Host: "gitlab.acme.com"}
+		_, err := o.Resolve("t")
+		if err == nil {
+			t.Errorf("slug %q must be refused", slug)
+			continue
+		}
+		if !strings.Contains(err.Error(), "CI_PROJECT_ID") {
+			t.Errorf("slug %q: refusal does not say where the id is: %v", slug, err)
+		}
 	}
 }
 
@@ -94,7 +122,7 @@ func TestResolve_ProviderHonoursSubjectOverride(t *testing.T) {
 		provider, slug, subject, issuer string
 	}{
 		{"github", "testifysec/ion-evidence-mock", "repo:testifysec@87545603/ion-evidence-mock@1452747239:*", "https://token.actions.githubusercontent.com"},
-		{"gitlab", "acme/team/app", "project_path:acme/team/app:ref_type:branch:ref:main", "https://gitlab.com"},
+		{"gitlab", "4242", "project_id:4242:ref_type:branch:ref:main", "https://gitlab.com"},
 	}
 	for _, tc := range cases {
 		o := &TrustOptions{PlatformURL: testPlatform, Provider: tc.provider, Slug: tc.slug, Subject: tc.subject}

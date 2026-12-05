@@ -49,7 +49,9 @@ func TrustCmd() *cobra.Command {
 			"same `${platform}/archivista` that `cilock run` mints for, and the subject is\n" +
 			"templated from the provider's claim convention, so trust and run can't drift.\n\n" +
 			"Providers: " + strings.Join(options.KnownProviders(), ", ") + " (or --issuer + --subject for any other).\n" +
-			"On-prem (GHES / self-hosted GitLab): add --host <instance-host>.\n\n" +
+			"On-prem (GHES / self-hosted GitLab): add --host <instance-host>.\n" +
+			"GitLab takes the project's numeric id, not its path: a rename or a transfer\n" +
+			"hands the path to another project, the id never.\n\n" +
 			"Without a terminal to confirm on (CI, a script, a coding agent) trust refuses\n" +
 			"and exits 1 unless --yes is passed; --dry-run needs no confirmation.",
 		Example: "  # Trust a GitHub repo's Actions to upload (most common)\n" +
@@ -60,6 +62,8 @@ func TrustCmd() *cobra.Command {
 			"  cilock trust\n\n" +
 			"  # On-prem GitHub Enterprise Server\n" +
 			"  cilock trust github acme/app --host github.acme.com\n\n" +
+			"  # GitLab, by numeric project id (never the path; $CI_PROJECT_ID in a job)\n" +
+			"  cilock trust gitlab 4242 --host gitlab.acme.com\n\n" +
 			"  # Any OIDC provider (generic escape hatch)\n" +
 			"  cilock trust --issuer https://oidc.corp/foo --subject sub:acme:prod",
 		Args:          cobra.MaximumNArgs(2),

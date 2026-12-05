@@ -64,9 +64,10 @@ func CITrustHint(getenv func(string) string, platformURL string) string {
 	admin := "a tenant admin, once: `cilock login --platform-url " + u + " --allow-trust`, then "
 	switch auth.CIProviderFromEnv(getenv) {
 	case auth.CIGitLab:
-		project := getenv("CI_PROJECT_PATH")
+		// By id, never by path: `cilock trust gitlab` registers project_id:<id>.
+		project := getenv("CI_PROJECT_ID")
 		if project == "" {
-			project = "<group>/<project>"
+			project = "<project-id>"
 		}
 		host := ""
 		if h := getenv("CI_SERVER_HOST"); h != "" && h != "gitlab.com" {
