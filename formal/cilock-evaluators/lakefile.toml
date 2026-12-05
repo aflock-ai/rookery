@@ -7,7 +7,7 @@ name = "CilockEvaluators"
 
 [[lean_exe]]
 name = "cilock-evaluators-oracle"
-root = "OracleMain"
+root = "CilockEvaluatorsOracleMain"
 
 [[require]]
 name = "nonvacuity"

@@ -23,7 +23,7 @@ depend only on `propext`, `Quot.sound` and `Classical.choice`. No `sorry`, no
 | `Subjects.lean` | Provenance subjects equal the product digests, per algorithm; value-only matching (#9816). |
 | `Verdict.lean` | The alps-evidence ancestry verdict, the function the differential test runs. |
 | `Actors.lean` | What each actor observes, forges and withholds, tied to `emit`. |
-| `Eval.lean`, `Main.lean` | `ciprov-eval`: JSON cases in, results out, for differential testing. |
+| `Eval.lean`, `CiProvenanceMain.lean` | `ciprov-eval`: JSON cases in, results out, for differential testing. |
 
 ## Results
 

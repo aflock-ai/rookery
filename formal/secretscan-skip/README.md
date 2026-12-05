@@ -44,7 +44,7 @@ and would compare the real `skipAsOwnOutput` with the oracle
 | --- | --- |
 | `Model.lean` | `Facts` (ground truth about one path), `WellFormed` (with no symlink along the path and no submodule above it, the spelled name is the file's name in the same repository), the Go decision `skip` over its observables, and the earlier rules `skipRound0` / `skipRound1` / `skipRound2`. |
 | `Theorems.lean` | The results below. |
-| `Oracle.lean`, `OracleMain.lean` | The model as an executable for the differential test. |
+| `Oracle.lean`, `SecretscanSkipOracleMain.lean` | The model as an executable for the differential test. |
 | `Audit.lean` | `#print axioms` for every result. |
 
 ## Results

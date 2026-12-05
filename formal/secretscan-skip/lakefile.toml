@@ -7,7 +7,7 @@ name = "SecretscanSkip"
 
 [[lean_exe]]
 name = "secretscan-skip-oracle"
-root = "OracleMain"
+root = "SecretscanSkipOracleMain"
 
 [[require]]
 name = "nonvacuity"

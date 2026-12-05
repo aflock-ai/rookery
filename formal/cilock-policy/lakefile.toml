@@ -7,7 +7,7 @@ name = "CilockPolicy"
 
 [[lean_exe]]
 name = "cilock-policy-eval"
-root = "Main"
+root = "CilockPolicyMain"
 
 [[require]]
 name = "nonvacuity"

@@ -7,4 +7,4 @@ name = "SemgrepAttestor"
 
 [[lean_exe]]
 name = "semgrep-eval"
-root = "Main"
+root = "SemgrepAttestorMain"

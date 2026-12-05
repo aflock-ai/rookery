@@ -102,7 +102,7 @@ OID, foreign or case-variant namespace, no segment boundary, not hardened). The
 engine runs under `EnforcedHardening()`, read from the engine, never a
 hand-copied flag list: such a list missed EnforceAllowedUntracked, and the test
 then agreed with a model that ignored the flag. Rego is a fixed three-module
-catalog mirrored in `Main.lean`.
+catalog mirrored in `CilockPolicyMain.lean`.
 
 The test has two arms over the same generator. `TestFormalDifferential` hands
 the engine hand-built verification results: DSSE and the subject guard are a
@@ -164,7 +164,7 @@ shapes by 3 types by 12 signer shapes, 300 random, 18 pinned verdicts), batch an
 arms, **0 mismatches**; 745 carry provenance (108 admitted, 637 refused); 541 are refused
 only by the check, and a model with `Options.slsa` off disagrees with the engine on those 541,
 so the harness sees the check. It also requires that the check never turns a fail into a pass.
-Externals are not in this arm: `Main.lean` decodes none, so `extSlsaOk` is proved and traced.
+Externals are not in this arm: `CilockPolicyMain.lean` decodes none, so `extSlsaOk` is proved and traced.
 
 `TestFormalDifferentialGlobs` runs `cilock-policy-eval --glob` against the two
 matchers the verdict reads: the cert-constraint matcher (`certGlob`, RE2 since
@@ -226,7 +226,7 @@ compiles.
 | `SlsaProofs.lean` | `slsa_sound`, the refusals, monotonicity, and the traces |
 | `AuditCmd.lean`, `Negative.lean` | `#core_axioms` (fails the build on a non-core axiom) and its negative test |
 | `Audit.lean` | `#print axioms` and `#core_axioms` |
-| `Main.lean` | the differential-test entry point |
+| `CilockPolicyMain.lean` | the differential-test entry point |
 
 ## Results
 
@@ -342,7 +342,7 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   Lower-casing is ASCII (Go folds the Kelvin sign). A certificate URI is compared
   as the string the case gives, where Go compares `url.URL.String()`.
   The externals arm is proved and traced but not run against the engine
-  (`Main.lean` decodes no externals), and the nested latest-decides marking
+  (`CilockPolicyMain.lean` decodes no externals), and the nested latest-decides marking
   (`mark(false)`) and `env.Attestor == nil` are not modelled. `Options.slsa` is a
   model switch the engine does not have, for monotonicity and the sensitivity check.
 - `data.rookery.predicateType` (#9827): Rego is an opaque predicate here, so

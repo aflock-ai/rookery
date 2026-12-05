@@ -14,7 +14,7 @@ attestor's PR binds it to the Go:
   for the as-built code it models (`Attest`'s selection, `buildSummary`'s
   roll-up, the severity buckets, `Subjects`). `jade check formal-citations`
   re-hashes them and fails on drift.
-- **Differential tests.** `semgrep-eval` (`Main.lean`, `SemgrepAttestor/Eval.lean`)
+- **Differential tests.** `semgrep-eval` (`SemgrepAttestorMain.lean`, `SemgrepAttestor/Eval.lean`)
   evaluates `select` and the summary functions on JSON cases.
   `TestSelectMatchesLeanModel` and `TestSummaryMatchesLeanModel`
   (`plugins/attestors/semgrep/formal_differential_test.go`) run the same cases

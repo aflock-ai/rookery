@@ -7,7 +7,7 @@ name = "CiProvenance"
 
 [[lean_exe]]
 name = "ciprov-eval"
-root = "Main"
+root = "CiProvenanceMain"
 
 [[require]]
 name = "nonvacuity"

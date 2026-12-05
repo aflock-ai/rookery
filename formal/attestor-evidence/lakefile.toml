@@ -7,4 +7,4 @@ name = "AttestorEvidence"
 
 [[lean_exe]]
 name = "attestor-evidence-eval"
-root = "Main"
+root = "AttestorEvidenceMain"

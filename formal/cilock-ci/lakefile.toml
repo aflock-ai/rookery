@@ -7,4 +7,4 @@ name = "CilockCi"
 
 [[lean_exe]]
 name = "cilock-ci-eval"
-root = "Main"
+root = "CilockCiMain"
