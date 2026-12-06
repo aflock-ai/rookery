@@ -256,6 +256,9 @@ type Session struct {
 	// checkpoint signed; a closed session not yet signed is pending.
 	Ended     bool `json:"ended,omitempty"`
 	EndSigned bool `json:"end_signed,omitempty"`
+	// Closes counts the closes of this session; an end signed for one close
+	// is never recorded against a later one.
+	Closes int `json:"closes,omitempty"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

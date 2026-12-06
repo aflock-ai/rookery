@@ -123,18 +123,41 @@ func (st Store) known(path string) (Started, bool, error) {
 // admit checks inherited as a parent. why is "" when it may be one, else why
 // it may not.
 func (st Store) admit(inherited string) (Session, string, error) {
-	_, p, err := st.Find(inherited)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return Session{}, "names no session in the store", nil
-	case err != nil:
+	all, err := st.all()
+	if err != nil {
 		return Session{}, "", err
+	}
+	byID := make(map[string]Session, len(all))
+	for _, o := range all {
+		byID[o.Session.ID] = o.Session
+	}
+	p, found := byID[inherited]
+	switch {
+	case !found:
+		return Session{}, "names no session in the store", nil
 	case p.Agent != st.Agent:
 		return Session{}, "names another agent's session", nil
-	case p.Ended:
-		return Session{}, "names an ended session", nil
+	case endedLine(byID, p):
+		return Session{}, "names an ended session, or one under an ended session", nil
 	}
 	return p, "", nil
+}
+
+// endedLine reports whether s or any ancestor is ended. A close writes the
+// top of the subtree first, so a close cut short still admits nothing under
+// it.
+func endedLine(byID map[string]Session, s Session) bool {
+	for i := 0; i <= MaxDepth; i++ {
+		if s.Ended {
+			return true
+		}
+		p, ok := byID[s.Parent]
+		if s.Parent == "" || !ok {
+			return false
+		}
+		s = p
+	}
+	return false
 }
 
 // Find returns the session whose id is id and the harness session that owns
@@ -187,7 +210,10 @@ func (st Store) Lookup(harness string) (Session, error) {
 // Reopen opens harness's closed session again: the harness resumed it, and
 // its next end is signed anew. It signs nothing.
 func (st Store) Reopen(harness string) error {
-	return st.update(harness, func(s *Session) { s.Ended, s.EndSigned = false, false })
+	return st.update(harness, func(s *Session) error {
+		s.Ended, s.EndSigned = false, false
+		return nil
+	})
 }
 
 // Owned is one stored session and the harness session that minted it.
@@ -216,10 +242,7 @@ func (st Store) Close(harness string) (pending []Owned, err error) {
 func (st Store) close(path, harness string) ([]Owned, error) {
 	self, err := readSession(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := st.link(marker(path, "ended"), nil); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		return nil, nil
+		return nil, st.closeUnminted(path)
 	} else if err != nil {
 		return nil, err
 	}
@@ -234,6 +257,7 @@ func (st Store) close(path, harness string) ([]Owned, error) {
 	for _, o := range subtree {
 		if !o.Session.Ended {
 			o.Session.Ended = true
+			o.Session.Closes++
 			if err := st.write(filepath.Join(st.Dir, o.Harness+".json"), o.Session); err != nil {
 				return nil, err
 			}
@@ -244,6 +268,26 @@ func (st Store) close(path, harness string) ([]Owned, error) {
 	}
 	sort.SliceStable(pending, func(i, j int) bool { return pending[i].Session.Depth > pending[j].Session.Depth })
 	return pending, nil
+}
+
+// closeUnminted closes a harness that minted no session: a capped one owns
+// nothing, and only its parent's agent may say so; any other is remembered as
+// ended, so a late start mints nothing.
+func (st Store) closeUnminted(path string) error {
+	b, err := os.ReadFile(marker(path, "capped")) // #nosec G304 -- <store dir>/<validated UUID>.capped; Find checks its content
+	if err == nil {
+		_, p, err := st.Find(string(b))
+		if err == nil {
+			_, err = st.mine(p)
+		}
+		return err
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := st.link(marker(path, "ended"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 // subtree is root and every descendant of its agent, top-down.
@@ -265,43 +309,65 @@ func (st Store) subtree(root Owned) ([]Owned, error) {
 	return out, nil
 }
 
-// ErrEndClaimed is returned by ClaimEnd when another process holds the end of
-// that session, or it is already signed.
-var ErrEndClaimed = errors.New("another process is ending this session")
+// ErrEndClaimed is returned by ClaimEnd and MarkEndSigned when another
+// process holds that end, it is already signed, or the session was reopened
+// since the close it was for.
+var ErrEndClaimed = errors.New("another process is ending this session, or the close it was for is over")
 
-// ClaimEnd takes the one right to sign harness's end. release gives it back,
-// signed or not, so a failed end stays pending for the next end to sign. A
-// claim whose holder died is broken only by removing the file by hand: an end
-// signed twice is worse than one signed late.
-func (st Store) ClaimEnd(harness string) (release func(), err error) {
-	path, err := st.path(harness)
+// ClaimEnd takes the one right to sign the end of o, a pending end Close
+// returned. release gives it back, signed or not, so a failed end stays
+// pending for the next end to sign. The claim is a kernel lock, so a holder
+// that dies releases it; one that dies after signing and before
+// MarkEndSigned leaves the end to be signed again, twice rather than never.
+func (st Store) ClaimEnd(o Owned) (release func(), err error) {
+	path, err := st.path(o.Harness)
 	if err != nil {
 		return nil, err
 	}
-	claim := marker(path, "ending")
-	if err := st.link(claim, nil); errors.Is(err, os.ErrExist) {
-		return nil, ErrEndClaimed
-	} else if err != nil {
+	f, err := os.OpenFile(marker(path, "ending"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- <store dir>/<validated UUID>.ending
+	if err != nil {
 		return nil, err
 	}
-	release = func() { _ = os.Remove(claim) }
-	if s, err := readSession(path); err != nil || s.EndSigned {
-		release()
+	held, err := auth.TryLockFile(f)
+	if err != nil || !held {
+		_ = f.Close()
 		if err != nil {
 			return nil, err
 		}
 		return nil, ErrEndClaimed
 	}
+	release = func() {
+		auth.UnlockFile(f)
+		_ = f.Close()
+	}
+	s, err := readSession(path)
+	if err == nil {
+		s, err = st.mine(s)
+	}
+	if err == nil && (s.EndSigned || !s.Ended || s.Closes != o.Session.Closes) {
+		err = ErrEndClaimed
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
 	return release, nil
 }
 
-// MarkEndSigned records that harness's end checkpoint was signed.
-func (st Store) MarkEndSigned(harness string) error {
-	return st.update(harness, func(s *Session) { s.Ended, s.EndSigned = true, true })
+// MarkEndSigned records that o's end checkpoint was signed, for the close it
+// was claimed for only.
+func (st Store) MarkEndSigned(o Owned) error {
+	return st.update(o.Harness, func(s *Session) error {
+		if !s.Ended || s.Closes != o.Session.Closes {
+			return ErrEndClaimed
+		}
+		s.EndSigned = true
+		return nil
+	})
 }
 
 // update changes harness's record under the lock; it refuses another agent's.
-func (st Store) update(harness string, change func(*Session)) error {
+func (st Store) update(harness string, change func(*Session) error) error {
 	path, err := st.path(harness)
 	if err != nil {
 		return err
@@ -314,7 +380,9 @@ func (st Store) update(harness string, change func(*Session)) error {
 		if s, err = st.mine(s); err != nil {
 			return err
 		}
-		change(&s)
+		if err := change(&s); err != nil {
+			return err
+		}
 		return st.write(path, s)
 	})
 }

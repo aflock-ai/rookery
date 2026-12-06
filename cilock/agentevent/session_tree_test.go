@@ -191,7 +191,7 @@ func TestCloseClosesTheSubtreeAndListsPendingEndsDeepestFirst(t *testing.T) {
 		t.Errorf("a child was admitted under a closed session: %+v %v", got, err)
 	}
 	// A failed end stays pending; a signed one does not come back.
-	if err := st.MarkEndSigned(harnessN(5)); err != nil {
+	if err := st.MarkEndSigned(pending[0]); err != nil {
 		t.Fatal(err)
 	}
 	again, err := st.Close(harnessN(2))
@@ -217,10 +217,11 @@ func TestAnEndBeforeTheStartMintsNothingLater(t *testing.T) {
 func TestReopenOnlyOnResume(t *testing.T) {
 	st := Store{Dir: t.TempDir(), Agent: agentA}
 	root, _ := st.Start(harnessN(1), "")
-	if _, err := st.Close(harnessN(1)); err != nil {
+	pending, err := st.Close(harnessN(1))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkEndSigned(harnessN(1)); err != nil {
+	if err := st.MarkEndSigned(pending[0]); err != nil {
 		t.Fatal(err)
 	}
 	if late, err := st.Start(harnessN(1), ""); err != nil || !late.Session.Ended {
@@ -238,28 +239,68 @@ func TestReopenOnlyOnResume(t *testing.T) {
 	}
 }
 
-func TestClaimEndIsHeldByOneProcess(t *testing.T) {
+func TestClaimEndIsHeldByOneProcessForOneClose(t *testing.T) {
 	st := Store{Dir: t.TempDir(), Agent: agentA}
 	if _, err := st.Session(harnessN(1)); err != nil {
 		t.Fatal(err)
 	}
-	release, err := st.ClaimEnd(harnessN(1))
+	pending, err := st.Close(harnessN(1))
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("close: %v %v", ids(pending), err)
+	}
+	o := pending[0]
+	release, err := st.ClaimEnd(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ClaimEnd(harnessN(1)); !errors.Is(err, ErrEndClaimed) {
+	if _, err := st.ClaimEnd(o); !errors.Is(err, ErrEndClaimed) {
 		t.Errorf("a second claim: %v", err)
 	}
-	release()
-	if release, err = st.ClaimEnd(harnessN(1)); err != nil {
-		t.Fatalf("a released claim was not free: %v", err)
-	}
-	release()
-	if err := st.MarkEndSigned(harnessN(1)); err != nil {
+	// A resume while the old end is in flight: the old end must not close
+	// the resumed session or count as its next end.
+	if err := st.Reopen(harnessN(1)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ClaimEnd(harnessN(1)); !errors.Is(err, ErrEndClaimed) {
+	if err := st.MarkEndSigned(o); !errors.Is(err, ErrEndClaimed) {
+		t.Errorf("an end for an earlier close was recorded: %v", err)
+	}
+	release()
+	if s, _ := st.Lookup(harnessN(1)); s.Ended || s.EndSigned {
+		t.Errorf("the resumed session was closed by the old end: %+v", s)
+	}
+	next, err := st.Close(harnessN(1))
+	if err != nil || len(next) != 1 || next[0].Session.Closes != o.Session.Closes+1 {
+		t.Fatalf("the next close: %+v %v", next, err)
+	}
+	if _, err := st.ClaimEnd(o); !errors.Is(err, ErrEndClaimed) {
+		t.Errorf("a claim for an earlier close: %v", err)
+	}
+	release, err = st.ClaimEnd(next[0])
+	if err != nil {
+		t.Fatalf("a released claim was not free: %v", err)
+	}
+	if err := st.MarkEndSigned(next[0]); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := st.ClaimEnd(next[0]); !errors.Is(err, ErrEndClaimed) {
 		t.Errorf("a signed end was claimed: %v", err)
+	}
+}
+
+func TestAClosedAncestorAdmitsNothingBelowIt(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	sessions := chain(t, st)
+	// A close cut short after the top of the subtree was written.
+	top := sessions[0]
+	top.Ended = true
+	b, _ := json.Marshal(top)
+	if err := os.WriteFile(filepath.Join(st.Dir, harnessN(1)+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Start(harnessN(50), sessions[2].ID)
+	if err != nil || got.Session.Parent != "" || got.Refused == "" {
+		t.Errorf("a child was admitted under an ended ancestor: %+v %v", got, err)
 	}
 }
 
@@ -300,8 +341,15 @@ func TestEveryChangeRefusesAnotherAgentsRecord(t *testing.T) {
 	if err := b.Reopen(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("reopen: %v", err)
 	}
-	if err := b.MarkEndSigned(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
+	if err := b.MarkEndSigned(Owned{Harness: harnessN(1)}); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("end signed: %v", err)
+	}
+	pending, err := (Store{Dir: dir, Agent: agentA}).Close(harnessN(1))
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("close: %v %v", ids(pending), err)
+	}
+	if _, err := b.ClaimEnd(pending[0]); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("claim: %v", err)
 	}
 	if s, ok := b.Resolve("", harnessN(1)); ok {
 		t.Errorf("resolve: %s", s.ID)
@@ -316,6 +364,9 @@ func TestACappedHarnessIsRefusedToAnotherAgentAndAnUnreadableCapFails(t *testing
 	}
 	if got, err := (Store{Dir: st.Dir, Agent: agentB}).Start(harnessN(99), ""); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("agent B got agent A's parent through a cap: %+v %v", got, err)
+	}
+	if _, err := (Store{Dir: st.Dir, Agent: agentB}).Close(harnessN(99)); !errors.Is(err, ErrOtherAgent) {
+		t.Errorf("agent B closed agent A's capped harness: %v", err)
 	}
 	if err := os.Chmod(filepath.Join(st.Dir, harnessN(99)+".capped"), 0); err != nil {
 		t.Fatal(err)

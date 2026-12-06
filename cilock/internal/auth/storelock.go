@@ -48,6 +48,14 @@ import (
 // mutex and must not wrap anything that blocks, least of all an HTTP exchange:
 // a lock held across a network call is how a transient platform outage becomes
 // every subsequent run hanging on a lockfile.
+// TryLockFile takes an exclusive lock on f without waiting and reports
+// whether it got it. The kernel drops it when the process exits, however it
+// exits, so a dead holder never leaves it behind.
+func TryLockFile(f *os.File) (bool, error) { return tryLockStoreFile(f) }
+
+// UnlockFile releases TryLockFile's lock.
+func UnlockFile(f *os.File) { unlockStoreFile(f) }
+
 // WithStoreLock is withStoreLock for another store of this user's: the agent
 // session store (agentevent) takes it for the same microseconds-long edits.
 func WithStoreLock(storePath string, fn func() error) error { return withStoreLock(storePath, fn) }
