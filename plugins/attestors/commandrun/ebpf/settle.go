@@ -41,14 +41,17 @@ type settleClock struct {
 	sleep func(time.Duration)
 }
 
-// clock is the wall clock unless a test has staged one
+// clock is the kernel's stamp clock unless a test has staged one
 // (SetSettleClockForTesting); atomic, so a swap never races a reader.
 var clock atomic.Pointer[settleClock]
 
-func init() { clock.Store(&settleClock{now: time.Now, sleep: time.Sleep}) }
+// The default reads the clock the kernel stamps ctime with (stampClockNow),
+// because the age that matters is the one the NEXT write's stamp will show,
+// and sleeps at least one tick of it (stampClockSleep).
+func init() { clock.Store(&settleClock{now: stampClockNow, sleep: stampClockSleep}) }
 
 // SetSettleClockForTesting makes SettleForRead read the time from now and wait
-// through sleep, and returns the function that restores the wall clock. It
+// through sleep, and returns the function that restores the default clock. It
 // lets a test stage a file's age exactly: on the wall clock a slow machine
 // ages a fixture past the window before the call, and the wait the test sets
 // out to observe never happens. For tests only; nothing in production calls it.
@@ -68,6 +71,16 @@ func SetSettleClockForTesting(now func() time.Time, sleep func(time.Duration)) (
 // need S - C to exceed one tick. Waiting until it does is what widens the
 // bracket to cover the same-tick case: the ambiguity was never inherent to
 // stat, it was inherent to statting a file that had just been written.
+//
+// S is read from that same coarse clock (stampClockNow), never from the fine
+// clock time.Now reads. The two drift apart when the coarse clock stalls: in
+// a VM whose timekeeping vCPU the host has descheduled, jiffies stop while
+// the other vCPUs keep running. Kernels before 5.18 never detect the stall
+// (torvalds/linux a1ff03cd6fb9), later ones only after five ticks. On the
+// rocky8 (4.18) kernel-matrix cell the coarse clock was measured standing
+// still for 95 and 220 ms; writes that began 88 and 167 ms after the file's
+// ctime on the fine clock were stamped with that same ctime, and torn reads
+// passed the bracket (#25247, kernel matrix run 47657116707).
 //
 // What waiting does NOT do is make ctime a content version. A store through
 // a writable mapping the tracee already holds updates no timestamp at all --
@@ -142,18 +155,20 @@ func SettleForRead(f *os.File) (os.FileInfo, error) {
 			return fi, nil // older than the ceiling: no probe, no wait
 		}
 		window := settleWindowFor(f, fi)
-		wait := window - age
+		// A ctime in the future (clock skew, granularity, or the zero time
+		// stampClockNow returns when the clock cannot be read) is a negative
+		// age. Wait the whole window then, rather than window - age, which
+		// for an age near the minimum Duration overflows to a negative wait
+		// and would return the stat unsettled.
+		wait := window
+		if age > 0 {
+			wait = window - age
+		}
 		if wait <= 0 {
 			return fi, nil
 		}
 		if attempt >= settleAttempts {
 			return nil, ErrWillNotSettle
-		}
-		// A ctime in the future (clock skew, granularity) yields a wait
-		// longer than the window; clamp so a skewed stamp cannot stall the
-		// trace for an unbounded time.
-		if wait > window {
-			wait = window
 		}
 		SettleSleeps.Add(1)
 		SettleSleptNs.Add(int64(wait))

@@ -27,3 +27,11 @@ import (
 func changeTime(os.FileInfo) (time.Time, bool) {
 	return time.Time{}, false
 }
+
+// stampClockNow is the clock SettleForRead ages a file by. Only Linux reads
+// the kernel's coarse clock (settle_ctime_linux.go); elsewhere it is the wall
+// clock, as it always was.
+func stampClockNow() time.Time { return time.Now() }
+
+// stampClockSleep is the settle's wait; the wall clock needs no tick floor.
+func stampClockSleep(d time.Duration) { time.Sleep(d) }
