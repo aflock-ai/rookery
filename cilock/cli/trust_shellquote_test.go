@@ -48,35 +48,15 @@ var hostileIssuers = []string{
 // and would pass for any consistent-looking scheme. Asking /bin/sh to expand
 // the quoted string and print its argument count is the reviewer's actual
 // claim — "causing command execution if copied" — evaluated by the thing that
-// would do the executing.
+// would do the executing. A value holding a newline is written as $'...'
+// (judge #25106), so the exact-bytes check runs in bash, and /bin/sh must
+// still read one word: the value, or the literal $ and body for a sh without
+// $'...'.
 func TestShellQuote_ProducesExactlyOneWord(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skipf("no POSIX shell available: %v", err)
-	}
-
 	for _, raw := range hostileIssuers {
 		t.Run(strings.ReplaceAll(raw, "\n", "\\n"), func(t *testing.T) {
 			quoted := shellQuote(raw)
-
-			// printf %s\n on each positional parameter: one line per WORD the
-			// shell produced. Anything that expanded, split or executed shows
-			// up as a differing count or differing bytes.
-			out, runErr := exec.Command(sh, "-c", `set -- `+quoted+`; printf '%s\n' "$#"; printf '%s' "$1"`).Output() //nolint:gosec // the whole point is to feed the shell this exact string
-			if runErr != nil {
-				t.Fatalf("shell rejected the quoted value (%s): %v", quoted, runErr)
-			}
-
-			count, rest, ok := strings.Cut(string(out), "\n")
-			if !ok {
-				t.Fatalf("unexpected shell output %q", out)
-			}
-			if count != "1" {
-				t.Errorf("%s expanded to %s shell words, want exactly 1", quoted, count)
-			}
-			if rest != raw {
-				t.Errorf("shell saw %q, want the literal %q — the value was altered in transit", rest, raw)
-			}
+			requireOneInertWord(t, quoted, raw)
 		})
 	}
 }

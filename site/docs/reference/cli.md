@@ -1329,6 +1329,7 @@ cilock policy push --file policy.signed.json --definition supply-chain --tag v1.
 | `--datatype <type>` | `https://aflock.ai/policy/v0.1` | Policy payload type. |
 | `--as-human` | `false` | Run the ceremony with your own `cilock login` even though an agent is enrolled here; you approve a fresh sign-in in your browser first. |
 | `--catalog <path>` | (none) | Policy catalog published beside the release: `{"namespace": "<ns>", "codes": {"<ns>/<code>": {"params": [...]}}}`, the refusal codes the policy's rego denies emit. Before the approval is asked for, every deny must be a string or a literal `{"code", "params"}` object whose code the catalog declares with those params; a miss, a code built at runtime, or a catalog that does not parse refuses the publish. A declared code no deny emits is reported. The approval names the catalog's sha256. Not with an enrolled agent: add `--as-human`. |
+| `--expect-sha256 <hex>` | (none) | The hydrated digest `cilock policy draft` printed (bare or `sha256:`-prefixed). Publish refuses, before anyone is asked to approve, when the platform now hydrates the source to other bytes, because the source or the platform's trust roots changed since the draft. `cilock policy draft` prints it in its publish command. |
 
 ```bash
 # Publish v1 of judge-gates from a hand-authored source

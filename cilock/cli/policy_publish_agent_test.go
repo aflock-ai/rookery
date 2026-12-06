@@ -147,7 +147,7 @@ func enrollPublishAgent(t *testing.T, platform string, pending bool) {
 	require.NoError(t, auth.SaveAgent(c))
 }
 
-func runAgentPublish(t *testing.T, platform string) (string, error) {
+func runAgentPublish(t *testing.T, platform string, extra ...string) (string, error) {
 	t.Helper()
 	orig := agentCeremonyPollInterval
 	agentCeremonyPollInterval = time.Millisecond
@@ -158,7 +158,7 @@ func runAgentPublish(t *testing.T, platform string) (string, error) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"-f", src, "-d", "gates", "-t", "v1", "--platform-url", platform})
+	cmd.SetArgs(append([]string{"-f", src, "-d", "gates", "-t", "v1", "--platform-url", platform}, extra...))
 	err := cmd.Execute()
 	return out.String(), err
 }

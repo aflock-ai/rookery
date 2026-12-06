@@ -79,6 +79,10 @@ type policyPublishOpts struct {
 	datatype    string
 	asHuman     bool
 	catalog     string
+	// expectSHA256 is the hydrated digest `policy draft` printed: publish
+	// refuses before anyone is asked to approve when the platform now
+	// hydrates the source to other bytes (judge #25106).
+	expectSHA256 string
 }
 
 // publishHumanSignIn is --as-human's identity: a fresh browser sign-in the
@@ -199,6 +203,7 @@ Pushgate.`,
 	f.StringVar(&o.description, "description", "", "Description used only when the ceremony creates a new PolicyDefinition")
 	f.StringVar(&o.platformURL, "platform-url", "", "TestifySec platform URL (default: the logged-in platform)")
 	f.StringVar(&o.catalog, "catalog", "", "Path to the policy catalog to publish beside the release: the refusal codes its rego denies emit. Checked against the policy before anyone is asked to approve")
+	f.StringVar(&o.expectSHA256, "expect-sha256", "", "Refuse before asking for approval unless the hydrated policy is exactly these bytes: the hex sha256 `cilock policy draft` printed")
 	f.BoolVar(&o.asHuman, "as-human", false, "Run the ceremony with your own cilock login even though an agent is enrolled here (you approve a fresh sign-in in your browser first)")
 	f.StringVar(&o.datatype, datatypeFlag, policy.PolicyPredicate, "Policy payload type (unset: "+policy.PolicyPredicateV02+" when a step declares about)")
 	_ = cmd.MarkFlagRequired("file")
@@ -217,6 +222,9 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	// and proven by a sign-in they approve now, never by a stored session
 	// (docs/design/planned/policy-terminal-ux.md, B1).
 	platformURL := resolvePolicyPlatformURL(o.platformURL)
+	if err := normalizeExpectSHA256(&o, cmd.Flags().Changed("expect-sha256")); err != nil {
+		return err
+	}
 	catalog, err := readPublishCatalog(o.catalog, cmd.Flags().Changed("catalog"))
 	if err != nil {
 		return err
@@ -317,8 +325,41 @@ func hydrateForPublish(cmd *cobra.Command, sess *policySession, o policyPublishO
 	if err := verifyResponseTenant(hyd, sess.cred.TenantID); err != nil {
 		return nil, err
 	}
+	if err := checkExpectedHydration(hyd, o.expectSHA256); err != nil {
+		return nil, err
+	}
 	printDraftSummary(out, hyd.Summary)
 	return hyd, nil
+}
+
+// normalizeExpectSHA256 accepts --expect-sha256 as draft prints it, bare or
+// with its sha256: prefix, and refuses anything that is not a sha256. A flag
+// given empty is refused too: a script whose digest variable came out empty
+// must not publish unpinned (judge #25106 review).
+func normalizeExpectSHA256(o *policyPublishOpts, given bool) error {
+	if !given {
+		return nil
+	}
+	want := strings.ToLower(strings.TrimPrefix(o.expectSHA256, "sha256:"))
+	if b, err := hex.DecodeString(want); err != nil || len(b) != sha256.Size {
+		return fmt.Errorf("--expect-sha256 %q is not a hex sha256; pass the hydrated digest `cilock policy draft` printed", o.expectSHA256)
+	}
+	o.expectSHA256 = want
+	return nil
+}
+
+// checkExpectedHydration refuses hydrated bytes other than the ones a person
+// reviewed after `policy draft`: the source or the platform's trust roots
+// changed since, and the approval would be over a document nobody read.
+func checkExpectedHydration(hyd *policyHydrateResponse, want string) error {
+	if want == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(hyd.HydratedSource))
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return fmt.Errorf("the platform hydrated the source to sha256:%s, not the sha256:%s you reviewed (--expect-sha256); the source or the platform's trust roots changed since the draft, so nobody is asked to approve it. Run `cilock policy draft` again and review the new document", got, want)
+	}
+	return nil
 }
 
 // selectPublishIdentity is who publishes: --as-human's fresh sign-in, else an

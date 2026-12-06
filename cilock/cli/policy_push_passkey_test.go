@@ -159,6 +159,54 @@ func TestPolicyPush_CheckRefusalCreatesNoDefinition(t *testing.T) {
 	}
 }
 
+// judge #25106: the unknown-field error beside another refusal is not "this
+// platform predates the check". The code read is the first error's, and the
+// message search spans all of them, so falling back here would let push
+// create a definition the platform already said it would not release.
+func TestPolicyPush_UnknownCheckFieldBesideARefusalCreatesNoDefinition(t *testing.T) {
+	const mixed = `{"errors":[` +
+		`{"message":"Cannot query field \"checkPolicyRelease\" on type \"Query\".","extensions":{"code":"GRAPHQL_VALIDATION_FAILED"}},` +
+		`{"message":"tenant is suspended","extensions":{"code":"FORBIDDEN"}}],"data":null}`
+	for _, status := range []int{http.StatusOK, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var createdDef bool
+			srv := newPolicyTestServer(t, func(q string, _ map[string]any, w http.ResponseWriter) bool {
+				switch {
+				case strings.Contains(q, "CilockDsseByGitoid"):
+					_, _ = io.WriteString(w, `{"data":{"dsses":{"edges":[{"node":{"id":"dsse-1"}}]}}}`)
+				case strings.Contains(q, "CilockPolicyDefByName"):
+					_, _ = io.WriteString(w, `{"data":{"policyDefinitions":{"edges":[]}}}`)
+				case strings.Contains(q, "CilockCheckPolicyRelease"):
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, mixed)
+				case strings.Contains(q, "CilockCreatePolicyDef"), strings.Contains(q, "CilockCreatePolicyRelease"):
+					createdDef = true
+					_, _ = io.WriteString(w, `{"data":{}}`)
+				default:
+					return false
+				}
+				return true
+			})
+			stubSession(t, srv.URL)
+			installFakeUploader(t, &fakeUploader{gitoid: "g"})
+			file := writeSignedPolicyFile(t, t.TempDir(), 1)
+
+			_, err := runCmd(t, PolicyPushCmd(), "-f", file, "-d", "d", "-t", "v1", "--platform-url", srv.URL)
+			if err == nil {
+				t.Fatal("push must fail when the check carries a refusal")
+			}
+			if createdDef {
+				t.Error("an unknown-field error beside a refusal must create nothing")
+			}
+			for _, want := range []string{`definition "d" was not created`, "tenant is suspended"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error does not contain %q:\n%s", want, err)
+				}
+			}
+		})
+	}
+}
+
 // Any other refusal of the release keeps its old, generic shape: only the
 // typed code earns the publish hint.
 func TestPolicyPush_OtherReleaseErrorGetsNoPublishHint(t *testing.T) {

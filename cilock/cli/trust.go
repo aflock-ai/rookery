@@ -270,8 +270,10 @@ var lookupIssuerHost = func(ctx context.Context, host string) ([]string, error) 
 // Single quotes are used because inside them the shell expands nothing at all.
 // The only byte that cannot appear within them is the single quote itself, so
 // each one closes the literal, contributes an escaped quote, and reopens it.
-// Callers pair this with "curl --" so that a value beginning with a dash is
-// read as an operand rather than a flag.
+// A value holding a terminal control is written as $'...' with the control
+// escaped instead, so printing the hint cannot drive the operator's terminal
+// (options.ShellQuote, judge #25106). Callers pair this with "curl --" so that
+// a value beginning with a dash is read as an operand rather than a flag.
 //
 // NOT a duplicate of shellQuoteArgs (stepinfer.go), and the two must not be
 // merged. That one renders argv for DISPLAY using %q, which emits DOUBLE
@@ -280,7 +282,7 @@ var lookupIssuerHost = func(ctx context.Context, host string) ([]string, error) 
 // dump nobody is invited to run. This one is for the opposite job: a string a
 // human is explicitly told to paste. Similar name, different guarantee.
 func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return options.ShellQuote(s)
 }
 
 func preflightIssuerResolvable(ctx context.Context, issuerURL string) error {

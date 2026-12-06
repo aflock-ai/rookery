@@ -82,4 +82,7 @@ func TestRenderStepDiagAmbiguousListsCandidates(t *testing.T) {
 func TestShellQuoteArgs(t *testing.T) {
 	assert.Equal(t, "go build ./...", shellQuoteArgs([]string{"go", "build", "./..."}))
 	assert.Equal(t, `sh -c "echo hi"`, shellQuoteArgs([]string{"sh", "-c", "echo hi"}))
+	// judge #25106: a control char with no whitespace beside it is escaped too.
+	assert.Equal(t, `make "a\x1b]0;t\ab" "x\ry" "n\x00ul" "\x9b2J" "\u202e"`,
+		shellQuoteArgs([]string{"make", "a\x1b]0;t\ab", "x\ry", "n\x00ul", "\x9b2J", "\u202e"}))
 }

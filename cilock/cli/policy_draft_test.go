@@ -202,7 +202,9 @@ func TestPolicyDraft_WritesHydratedPolicyByteExact(t *testing.T) {
 	// exact commands to paste.
 	wantPublish := "cilock policy publish -f " + shellQuote(source) +
 		" -d <definition> -t <tag> --datatype " + shellQuote(policy.PolicyPredicate) +
-		" --platform-url " + shellQuote(fake.URL)
+		" --platform-url " + shellQuote(fake.URL) +
+		// judge #25106: publish refuses other bytes than the ones reviewed.
+		" --expect-sha256 " + draftSHA256(hydrated) + "\n"
 	if !strings.Contains(stdout, wantPublish) {
 		t.Errorf("missing publish next-step %q in:\n%s", wantPublish, stdout)
 	}

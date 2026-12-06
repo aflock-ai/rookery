@@ -256,7 +256,7 @@ func runPolicyDraft(cmd *cobra.Command, o policyDraftOpts) error {
 		_, _ = fmt.Fprintf(out, "  note:     not enforcement-eligible yet — it must be signed and published first\n")
 	}
 	printDraftSummary(out, resp.Summary)
-	printDraftNextSteps(out, draftNextSteps{source: o.file, datatype: o.datatype, platformURL: sess.platformURL})
+	printDraftNextSteps(out, draftNextSteps{source: o.file, datatype: o.datatype, platformURL: sess.platformURL, hydratedSHA256: strings.ToLower(resp.HydratedSHA256)})
 	return nil
 }
 
@@ -607,6 +607,10 @@ type draftNextSteps struct {
 	// localOutput is set for --hydrate-local: the copy a person signs with
 	// their own key for `cilock verify`, never a release.
 	localOutput string
+	// hydratedSHA256 is the verified digest of the document draft wrote, so
+	// publish refuses other bytes before anyone approves them. Empty for a
+	// local hydration, which the platform's own need not equal.
+	hydratedSHA256 string
 }
 
 // printDraftNextSteps prints the exact commands that finish the flow. Both
@@ -623,6 +627,10 @@ func printDraftNextSteps(out io.Writer, n draftNextSteps) {
 		step++
 	}
 	_, _ = fmt.Fprintf(out, "  %d. publish it; a person approves the hydrated bytes with a passkey:\n", step)
-	_, _ = fmt.Fprintf(out, "     cilock policy publish -f %s -d <definition> -t <tag> --%s %s --platform-url %s\n",
-		shellQuote(n.source), datatypeFlag, shellQuote(n.datatype), shellQuote(n.platformURL))
+	expect := ""
+	if n.hydratedSHA256 != "" {
+		expect = " --expect-sha256 " + n.hydratedSHA256
+	}
+	_, _ = fmt.Fprintf(out, "     cilock policy publish -f %s -d <definition> -t <tag> --%s %s --platform-url %s%s\n",
+		shellQuote(n.source), datatypeFlag, shellQuote(n.datatype), shellQuote(n.platformURL), expect)
 }

@@ -31,22 +31,31 @@ import (
 // quote, a space, $(...), a backtick, ${...}, a semicolon and a newline.
 const hostilePolicyName = "a b'; $(echo PWNED) `echo PWNED` ${HOME};\nnext"
 
-// requireOneInertWord asks a real shell to expand quoted and checks it is one
-// word holding exactly raw. A pattern match on the hint alone would pass for
-// any consistent-looking quoting scheme.
+// requireOneInertWord asks real shells to expand quoted: bash must read one
+// word holding exactly raw, and /bin/sh one word, raw or, for a sh without
+// $'...' (dash before 0.5.13), the literal $ and body. A pattern match on the
+// hint alone would pass for any consistent-looking quoting scheme. A name
+// holding a control character (the newline here) is written as $'...'
+// (judge #25106).
 func requireOneInertWord(t *testing.T, quoted, raw string) {
 	t.Helper()
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skipf("no POSIX shell available: %v", err)
+	literal := ""
+	if strings.HasPrefix(quoted, "$'") {
+		literal = "$" + quoted[2:len(quoted)-1]
 	}
-	out, err := exec.Command(sh, "-c", `set -- `+quoted+`; printf '%s\n' "$#"; printf '%s' "$1"`).Output() //nolint:gosec // the test feeds the shell this exact string
-	if err != nil {
-		t.Fatalf("shell rejected %s: %v", quoted, err)
-	}
-	count, got, _ := strings.Cut(string(out), "\n")
-	if count != "1" || got != raw {
-		t.Fatalf("%s expanded to %s word(s) %q, want one word %q", quoted, count, got, raw)
+	for _, shell := range []string{"bash", "sh"} {
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			t.Skipf("no %s available: %v", shell, err)
+		}
+		out, err := exec.Command(path, "-c", `set -- `+quoted+`; printf '%s\n' "$#"; printf '%s' "$1"`).Output() //nolint:gosec // the test feeds the shell this exact string
+		if err != nil {
+			t.Fatalf("%s rejected %s: %v", shell, quoted, err)
+		}
+		count, got, _ := strings.Cut(string(out), "\n")
+		if count != "1" || (got != raw && (shell == "bash" || got != literal)) {
+			t.Fatalf("%s: %s expanded to %s word(s) %q, want one word %q", shell, quoted, count, got, raw)
+		}
 	}
 }
 

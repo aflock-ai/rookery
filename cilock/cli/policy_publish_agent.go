@@ -117,7 +117,7 @@ func runAgentPolicyPublish(cmd *cobra.Command, o policyPublishOpts, platformURL 
 
 	// 1. HYDRATE with the ceremony bearer, keeping the login path's three checks.
 	_, _ = fmt.Fprintf(out, "Hydrating %s against %s as enrolled agent %s ...\n", o.file, platformURL, agent.AgentID)
-	hyd, err := agentHydrate(cmd, platformURL, bearer, agent.TenantID, o.file, datatype, source)
+	hyd, err := agentHydrate(cmd, platformURL, bearer, agent.TenantID, o.file, datatype, source, o.expectSHA256)
 	if err != nil {
 		return err
 	}
@@ -184,9 +184,9 @@ func signedRelease(done, opened *ceremonyView, tenantID string) (*policyPublishR
 	return res, nil
 }
 
-// agentHydrate is the login path's hydration and its three checks, on the
-// ceremony bearer and the agent's tenant.
-func agentHydrate(cmd *cobra.Command, platformURL, bearer, tenantID, file, datatype, source string) (*policyHydrateResponse, error) {
+// agentHydrate is the login path's hydration and its checks, on the ceremony
+// bearer and the agent's tenant.
+func agentHydrate(cmd *cobra.Command, platformURL, bearer, tenantID, file, datatype, source, expectSHA256 string) (*policyHydrateResponse, error) {
 	sess := &policySession{platformURL: platformURL, cred: &auth.Credential{Token: bearer, TenantID: tenantID}}
 	hyd, err := hydratePolicySource(cmdContext(cmd), sess, datatype, source)
 	if err != nil {
@@ -198,7 +198,7 @@ func agentHydrate(cmd *cobra.Command, platformURL, bearer, tenantID, file, datat
 	if hyd.HydratedSource == "" {
 		return nil, fmt.Errorf("platform reported %s valid but returned no hydrated policy", file)
 	}
-	for _, check := range []error{verifyHydratedDigest(hyd), verifySourceDigest(hyd, source), verifyResponseTenant(hyd, tenantID)} {
+	for _, check := range []error{verifyHydratedDigest(hyd), verifySourceDigest(hyd, source), verifyResponseTenant(hyd, tenantID), checkExpectedHydration(hyd, expectSHA256)} {
 		if check != nil {
 			return nil, check
 		}

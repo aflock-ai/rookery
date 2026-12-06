@@ -18,7 +18,6 @@ package options
 import (
 	"context"
 	"encoding/json"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -27,23 +26,12 @@ import (
 // expand or run when an operator pastes the recovery commands that carry it.
 const hostileDefinitionName = "a b'; $(echo PWNED) `echo PWNED` ${HOME};\nnext"
 
-// A real shell reads shellQuoteArg's output back as one word holding exactly
-// the input (judge #25054). Same property as cli.shellQuote's test.
+// A real shell reads ShellQuote's output back as one word holding exactly
+// the input (judge #25054), and /bin/sh one inert word. Same property as
+// cli.shellQuote's test. The newline makes ShellQuote write $'...' (#25106).
 func TestShellQuoteArg_IsOneInertWord(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skipf("no POSIX shell available: %v", err)
-	}
 	for _, raw := range []string{hostileDefinitionName, "it's", "", "'", `"$x"`} {
-		quoted := shellQuoteArg(raw)
-		out, err := exec.Command(sh, "-c", `set -- `+quoted+`; printf '%s\n' "$#"; printf '%s' "$1"`).Output() //nolint:gosec // the test feeds the shell this exact string
-		if err != nil {
-			t.Fatalf("shell rejected %s: %v", quoted, err)
-		}
-		count, got, _ := strings.Cut(string(out), "\n")
-		if count != "1" || got != raw {
-			t.Errorf("%s expanded to %s word(s) %q, want one word %q", quoted, count, got, raw)
-		}
+		requireOneWordInEveryShell(t, ShellQuote(raw), raw)
 	}
 }
 
@@ -68,11 +56,11 @@ func TestResolveBoundPolicy_MissingEnvelopeHintIsOneInertWord(t *testing.T) {
 	}
 	// Both commands name the platform verify asked, and bind names the
 	// product, so neither lands on the default platform or another product.
-	quoted := shellQuoteArg(hostileDefinitionName)
-	onPlatform := " --platform-url " + shellQuoteArg(platform)
+	quoted := ShellQuote(hostileDefinitionName)
+	onPlatform := " --platform-url " + ShellQuote(platform)
 	for _, want := range []string{
 		"publish -f <policy source> -d " + quoted + " -t <new tag>" + onPlatform + "`",
-		"bind -d " + quoted + " -t <new tag> --product " + shellQuoteArg("prod 1") + onPlatform + "`",
+		"bind -d " + quoted + " -t <new tag> --product " + ShellQuote("prod 1") + onPlatform + "`",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error should contain %q, got %q", want, err.Error())

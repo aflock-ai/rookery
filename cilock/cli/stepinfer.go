@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/detection"
@@ -154,12 +155,13 @@ func categoriesToStrings(cats []detection.Category) []string {
 }
 
 // shellQuoteArgs joins argv for display, quoting any element that contains
-// whitespace so the observed command is unambiguous and a control char in
-// user-controlled argv can't smuggle formatting into the diagnostic.
+// whitespace so the observed command is unambiguous, and any element %q
+// would escape (a control char, a byte that is not UTF-8) so user-controlled
+// argv can't smuggle formatting into the diagnostic (judge #25106).
 func shellQuoteArgs(args []string) string {
 	parts := make([]string, len(args))
 	for i, a := range args {
-		if a == "" || strings.ContainsAny(a, " \t\n\"'") {
+		if a == "" || strings.ContainsAny(a, " '") || strconv.Quote(a) != `"`+a+`"` {
 			parts[i] = fmt.Sprintf("%q", a)
 		} else {
 			parts[i] = a

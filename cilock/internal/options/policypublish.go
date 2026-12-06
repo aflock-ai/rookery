@@ -105,10 +105,20 @@ const CodeGraphQLValidationFailed = "GRAPHQL_VALIDATION_FAILED"
 type platformCodedError struct {
 	code string
 	err  error
+	// errors is how many GraphQL errors the response carried; code is the
+	// first one's, so a caller reading code alone must know it was alone.
+	errors int
 }
 
 func (e *platformCodedError) Error() string { return e.err.Error() }
 func (e *platformCodedError) Unwrap() error { return e.err }
+
+// onlyPlatformError reports whether err's chain holds a platform refusal that
+// was the response's only GraphQL error, carrying code.
+func onlyPlatformError(err error, code string) bool {
+	var coded *platformCodedError
+	return errors.As(err, &coded) && coded.errors == 1 && coded.code == code
+}
 
 // PlatformErrorCode returns the extensions.code the platform attached to the
 // refusal in err's chain, or "" when it attached none.
@@ -185,7 +195,7 @@ func decodeGraphQLResponse(status int, raw []byte, out any) error {
 		if json.Unmarshal(raw, &envelope) == nil && len(envelope.Errors) > 0 {
 			err := classifyGQLErr(status, gqlErrorMessages(envelope.Errors))
 			if code := firstGQLErrorCode(envelope.Errors); code != "" {
-				return &platformCodedError{code: code, err: err}
+				return &platformCodedError{code: code, err: err, errors: len(envelope.Errors)}
 			}
 			return err
 		}
@@ -200,7 +210,7 @@ func decodeGraphQLResponse(status int, raw []byte, out any) error {
 		if code == "" {
 			return err
 		}
-		return &platformCodedError{code: code, err: err}
+		return &platformCodedError{code: code, err: err, errors: len(envelope.Errors)}
 	}
 	if out != nil && len(envelope.Data) > 0 {
 		if err := json.Unmarshal(envelope.Data, out); err != nil {
@@ -216,19 +226,61 @@ func decodeGraphQLResponse(status int, raw []byte, out any) error {
 func (c *PolicyClient) missingEnvelopeError(definition, tag, productID string) error {
 	platform := ""
 	if c.PlatformURL != "" {
-		platform = " --platform-url " + shellQuoteArg(c.PlatformURL)
+		platform = " --platform-url " + ShellQuote(c.PlatformURL)
 	}
-	name := shellQuoteArg(definition)
+	name := ShellQuote(definition)
 	return fmt.Errorf("policy %q release %q has no stored policy envelope (missing dsse gitoid): publish it again under a new tag with `cilock policy publish -f <policy source> -d %s -t <new tag>%s`, then bind that release with `cilock policy bind -d %s -t <new tag> --product %s%s`, or pass -p",
-		definition, tag, name, platform, name, shellQuoteArg(productID), platform)
+		definition, tag, name, platform, name, ShellQuote(productID), platform)
 }
 
-// shellQuoteArg renders s as one POSIX single-quoted word, for a command a
-// person is told to paste. A definition name is tenant data: unquoted, a space
-// splits it and $(...) or a backtick runs when the operator pastes the line.
-// Double quotes (%q) do not stop either expansion. Same rule as cli.shellQuote.
-func shellQuoteArg(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+// ShellQuote renders s as one shell word, for a command a person is told to
+// paste. A definition name is tenant data: unquoted, a space splits it and
+// $(...) or a backtick runs when the operator pastes the line. Double quotes
+// (%q) do not stop either expansion. cli.shellQuote is this function.
+//
+// A plain s is one POSIX single-quoted word. An s holding a terminal control
+// (an escape sequence, CR, NUL, an 8-bit control, a bidi override) or a byte
+// that is not UTF-8 would drive the operator's terminal when printed, so it is
+// written as $'...' with each such byte, and every quote and backslash, as
+// \xHH (judge #25106). Nothing expands inside $'...'. A shell without it
+// (an older dash) reads a literal $ and a single-quoted word holding no
+// quote: still one inert word, though not the value. No argv can hold a NUL,
+// so the pasted word stops there.
+func ShellQuote(s string) string {
+	if !hasTerminalControl(s) {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	var b strings.Builder
+	b.WriteString("$'")
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1, isTerminalControl(r), r == '\\', r == '\'':
+			// The quote and the backslash are hex too, so the body holds no
+			// quote at all: a shell that reads it as a plain single-quoted
+			// word cannot be ended early by one (judge #25106 review).
+			for _, c := range []byte(s[i : i+size]) {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			}
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+// hasTerminalControl reports whether s, printed raw, carries a control a
+// terminal acts on or a byte that is not UTF-8.
+func hasTerminalControl(s string) bool {
+	return !utf8.ValidString(s) || strings.IndexFunc(s, isTerminalControl) >= 0
+}
+
+// isTerminalControl is a C0 or C1 control, DEL, a line or paragraph
+// separator, or a bidi control, which reorders what the operator reads.
+func isTerminalControl(r rune) bool {
+	return r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029' || unicode.Is(unicode.Bidi_Control, r)
 }
 
 // gqlErrorMessages joins the messages of errs.
@@ -886,8 +938,10 @@ func (c *PolicyClient) CheckPolicyRelease(ctx context.Context, tenantID, dsseID 
 	}
 	err = c.post(ctx, checkPolicyReleaseQuery, map[string]any{gqlFieldTenantID: tenantID, "dsseID": dsseID}, &out)
 	// Only an unknown checkPolicyRelease field means the platform predates the
-	// check. Any other validation failure is a refusal like the rest.
-	if PlatformErrorCode(err) == CodeGraphQLValidationFailed &&
+	// check. Any other validation failure is a refusal like the rest, and so
+	// is that error beside any other: the code is the first error's, and the
+	// message search spans them all (judge #25106).
+	if onlyPlatformError(err, CodeGraphQLValidationFailed) &&
 		strings.Contains(err.Error(), `Cannot query field "checkPolicyRelease" on type "Query"`) {
 		return false, nil
 	}
