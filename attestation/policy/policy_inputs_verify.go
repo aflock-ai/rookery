@@ -86,6 +86,10 @@ func (p Policy) readExceptionsFor(ctx context.Context, vo *verifyOptions) ([]Ver
 }
 
 func readAdditions(ctx context.Context, src source.VerifiedSourcer, cc ChangeContext) ([]VerifiedAddition, error) {
+	if !slices.Contains(cc.Lineage, cc.Head) {
+		return nil, ErrPolicyRefused{Reason: ReasonLineageIncomplete,
+			Detail: fmt.Sprintf("the lineage does not name the head %s", cc.Head)}
+	}
 	for _, c := range cc.Lineage {
 		if cc.LineageGitoids[c] == "" {
 			return nil, ErrPolicyRefused{Reason: ReasonLineageIncomplete,
@@ -230,10 +234,19 @@ func (p Policy) scopeWithAdditions(ctx context.Context, vo *verifyOptions, match
 // applyWaivers marks each failing step a valid exception waives, and records
 // on every step whether only a person can satisfy it.
 func (p Policy) applyWaivers(vo *verifyOptions, results map[string]StepResult, exceptions []VerifiedException, match signerMatcher) {
+	if vo.change == nil {
+		for name, result := range results {
+			result.NeedsPerson = stepNeedsPerson(p.Steps[name])
+			results[name] = result
+		}
+		return
+	}
+	// One clock reading for every step: each is judged at the same instant.
+	cc := changeNow(vo)
 	for name, result := range results {
 		result.NeedsPerson = stepNeedsPerson(p.Steps[name])
-		if vo.change != nil && !result.HasPassed() {
-			if e, ok := waivingException(p, name, changeNow(vo), exceptions, match); ok {
+		if !result.HasPassed() {
+			if e, ok := waivingException(p, name, cc, exceptions, match); ok {
 				result.Waived = &StepWaived{Signer: e.Signer.ID, SignedAt: e.SignedAt, Expires: e.Expires}
 			}
 		}

@@ -43,7 +43,7 @@ func TestDecideReadsAVerification(t *testing.T) {
 		t.Helper()
 		ok, results, err := piVerify(t, key, pol, envs, WithClassScope(scope), WithChange(piChange()))
 		require.NoError(t, err)
-		return pol.Decide(ok, results, &scope)
+		return pol.Decide(ok, results, nil, &scope)
 	}
 
 	require.Equal(t, Decision{Verdict: VerdictAllow, Steps: []string{}}, decision(complete))
@@ -62,13 +62,27 @@ func TestDecideReadsAVerification(t *testing.T) {
 	build := results["build"]
 	build.Passed = nil
 	results["build"] = build
-	require.Equal(t, Decision{Verdict: VerdictRefusedMissing, Steps: []string{"build"}}, pol.Decide(false, results, &complete))
+	require.Equal(t, Decision{Verdict: VerdictRefusedMissing, Steps: []string{"build"}}, pol.Decide(false, results, nil, &complete))
 
 	// Every step satisfied but Verify refused, as a failed external makes it:
 	// never allowed.
 	ok, results, err := piVerify(t, key, pol, nil, WithClassScope(complete), WithChange(piChange()))
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, Decision{Verdict: VerdictAllow, Steps: []string{}}, pol.Decide(ok, results, &complete))
-	require.Equal(t, Decision{Verdict: VerdictRefusedMissing, Steps: []string{}}, pol.Decide(false, results, &complete))
+	require.Equal(t, Decision{Verdict: VerdictAllow, Steps: []string{}}, pol.Decide(ok, results, nil, &complete))
+	require.Equal(t, Decision{Verdict: VerdictRefusedMissing, Steps: []string{}}, pol.Decide(false, results, nil, &complete))
+
+	// A failed external with a person step held: refused, naming the
+	// external, since no person can supply it.
+	_, results, err = piVerify(t, key, pol, []source.StatementEnvelope{piAddition(t, pusher)},
+		WithClassScope(complete), WithChange(piChange()))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Verdict: VerdictHeld, Steps: []string{"secrets"}}, pol.Decide(false, results, nil, &complete))
+	failedExt := map[string]ExternalResult{"slsa": {Name: "slsa"}}
+	require.Equal(t, Decision{Verdict: VerdictRefusedMissing, Steps: []string{"slsa"}},
+		pol.Decide(false, results, failedExt, &complete))
+	// And with a machine step missing too, both are named.
+	results["build"] = StepResult{Step: "build"}
+	require.Equal(t, Decision{Verdict: VerdictRefusedMissing, Steps: []string{"build", "slsa"}},
+		pol.Decide(false, results, failedExt, &complete))
 }

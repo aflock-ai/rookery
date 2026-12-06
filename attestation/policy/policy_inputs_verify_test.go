@@ -282,6 +282,13 @@ func TestVerifyReadsAdditionsIntoTheClassScope(t *testing.T) {
 	_, _, err = piVerify(t, key, pol, []source.StatementEnvelope{piAddition(t, pusher)}, scope, WithChange(missing))
 	requireRefused(t, err, ReasonLineageIncomplete)
 
+	// A lineage that leaves out the head cannot read the head's additions.
+	noHead := piChange()
+	noHead.Lineage = []string{strings.Repeat("6", 40)}
+	noHead.LineageGitoids = map[string]string{strings.Repeat("6", 40): strings.Repeat("ef", 32)}
+	_, _, err = piVerify(t, key, pol, []source.StatementEnvelope{piAddition(t, pusher)}, scope, WithChange(noHead))
+	requireRefused(t, err, ReasonLineageIncomplete)
+
 	// The menu cannot be read without the change: refused, never skipped.
 	_, _, err = piVerify(t, key, pol, []source.StatementEnvelope{piAddition(t, pusher)}, scope)
 	requireRefused(t, err, ReasonAdditionsNeedChange)
