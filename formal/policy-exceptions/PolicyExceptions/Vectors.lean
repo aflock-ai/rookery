@@ -95,6 +95,7 @@ def exceptionSets : List (List Exception) :=
     [],
     [⟨10, alice, key1, 40, 50⟩],                 -- expires exactly now
     [⟨10, alice, key1, 60, 90⟩],                 -- signed after now
+    [⟨10, alice, key1, 50, 90⟩],                 -- signed exactly now
     [⟨10, alice, key1, 40, 9999⟩],               -- valid now, past the TTL cap at 150
     [⟨10, alice, ⟨101, 200, 300⟩, 40, 90⟩],      -- another head
     [⟨10, alice, ⟨100, 201, 300⟩, 40, 90⟩],      -- another tree
@@ -120,10 +121,17 @@ def pick {α} [Inhabited α] (xs : List α) (i : Nat) : α := xs.getD i default
 
 instance : Inhabited Observed := ⟨.incomplete⟩
 
+/-- Cases three axes from the base, where the ball cannot reach: the pusher
+asks for class 5, which names no requester, on a change that touches no
+class-5 path and carries no exception. Accepting it would hold step 10. -/
+def extraCases : List (Nat × Observed × List Evidence × List Addition × List Exception) :=
+  [ (50, .complete [9], [⟨11, agentA, key1⟩], [⟨5, agentA, 100⟩], []),
+    (50, .complete [9], [⟨11, agentA, key1⟩], [⟨6, agentA, 100⟩], []) ]
+
 def cases : List (Nat × Observed × List Evidence × List Addition × List Exception) :=
-  ball.map fun v =>
+  ball.map (fun v =>
     (pick clocks (pick v 0), pick observations (pick v 1), pick evidences (pick v 2),
-      pick additionSets (pick v 3), pick exceptionSets (pick v 4))
+      pick additionSets (pick v 3), pick exceptionSets (pick v 4))) ++ extraCases
 
 /-- The base is a change a valid exception lets through. -/
 example : evaluate ⟨pol, cmap, .complete [1], 50, chg⟩ ⟨[⟨11, agentA, key1⟩], [], [⟨10, alice, key1, 40, 90⟩]⟩
@@ -145,14 +153,13 @@ def json : String :=
     toString chg.pusher ++ ",\"owner\":" ++ toString chg.pusherOwner ++ "},\n" ++
   "\"cases\":[\n" ++ ",\n".intercalate (cases.map caseJ) ++ "]}\n"
 
-def vectorsPath : System.FilePath :=
-  project_root% / "vectors" / "policy-exceptions.json"
-
-/- Staleness gate, run by PolicyExceptions.Gate; nothing skips it (#13969). -/
-def staleGate : IO Unit := do
-  unless (← IO.FS.readFile vectorsPath) == json do
-    throw <| IO.userError s!"{vectorsPath} is stale; regenerate: lake env lean --run PolicyExceptions/Vectors.lean"
+/- Staleness gate, run by PolicyExceptions.Gate with the path it resolves
+when it runs, so a moved checkout reads its own table (#13969). -/
+def staleGate (path : System.FilePath) : IO Unit := do
+  unless (← IO.FS.readFile path) == json do
+    throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run PolicyExceptions/Vectors.lean"
 
 end PolicyExceptions.Vectors
 
-def main : IO Unit := IO.FS.writeFile PolicyExceptions.Vectors.vectorsPath PolicyExceptions.Vectors.json
+def main : IO Unit :=
+  IO.FS.writeFile (project_root% / "vectors" / "policy-exceptions.json") PolicyExceptions.Vectors.json

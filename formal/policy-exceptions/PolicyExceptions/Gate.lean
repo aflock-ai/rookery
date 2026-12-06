@@ -2,4 +2,4 @@
    environment, so no switch can skip it into a cached pass. -/
 import PolicyExceptions.Vectors
 
-#eval PolicyExceptions.Vectors.staleGate
+#eval PolicyExceptions.Vectors.staleGate (project_root% / "vectors" / "policy-exceptions.json")
