@@ -16,8 +16,8 @@
 // repository's Claude Code project settings (.claude/settings.json).
 //
 // It is repo-scoped by design: it never touches a user's home settings. It
-// adds one async command hook per mapped event, leaves every other key and
-// hook alone, and is idempotent both ways
+// adds one command hook per mapped event, leaves every other key and hook
+// alone, and is idempotent both ways
 // (docs/design/planned/agent-work-provenance.md §6). Its own entry is the
 // entry Merge writes, field for field, in a group with no matcher. A user's
 // hook running the same command under a matcher, or with its own timeout or
@@ -39,9 +39,23 @@ import (
 // Events are the Claude Code hook events `cilock agent event` maps.
 var Events = []string{"SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"}
 
-// Timeout is each hook's budget in seconds. Hooks run async, so the agent
-// never waits on it.
+// Timeout is each hook's budget in seconds.
 const Timeout = 60
+
+// Sync are the events whose hook runs synchronously, so the harness orders a
+// session's start and end against each other and against a resume
+// (sessions-by-observation.md 1.1, hook order). Every other hook runs async,
+// so the agent never waits on it.
+var Sync = []string{"SessionStart", "SessionEnd"}
+
+func isSync(event string) bool {
+	for _, e := range Sync {
+		if e == event {
+			return true
+		}
+	}
+	return false
+}
 
 // Command is the hook command for an adapter.
 func Command(adapter string) string { return "cilock agent event --adapter " + adapter }
@@ -63,10 +77,18 @@ func Merge(settings []byte, adapter string) ([]byte, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		if hasCommand(groups, cmd) {
+		// An install from before start and end ran synchronously, or an older
+		// installer run after this one, holds the async form beside or instead
+		// of the current one; it goes, so each event converges to one hook.
+		var stale bool
+		if isSync(ev) {
+			groups, stale = pruneLegacy(groups, cmd)
+		}
+		if !hasCommand(groups, cmd, ev) {
+			groups = append(groups, map[string]any{"hooks": []any{entry(cmd, ev)}})
+		} else if !stale {
 			continue
 		}
-		groups = append(groups, map[string]any{"hooks": []any{entry(cmd)}})
 		hooks[ev] = groups
 		changed = true
 	}
@@ -92,7 +114,7 @@ func Remove(settings []byte, adapter string) ([]byte, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		kept, removed := prune(groups, cmd)
+		kept, removed := prune(groups, cmd, ev)
 		if !removed {
 			continue
 		}
@@ -116,7 +138,7 @@ func Remove(settings []byte, adapter string) ([]byte, bool, error) {
 }
 
 // prune drops cmd's entries from each group, and a group they leave empty.
-func prune(groups []any, cmd string) ([]any, bool) {
+func prune(groups []any, cmd, event string) ([]any, bool) {
 	var kept []any
 	removed := false
 	for _, g := range groups {
@@ -126,7 +148,7 @@ func prune(groups []any, cmd string) ([]any, bool) {
 			continue
 		}
 		entries, _ := gm["hooks"].([]any)
-		left := withoutCommand(entries, cmd)
+		left := withoutCommand(entries, cmd, event)
 		if len(left) == len(entries) {
 			kept = append(kept, g)
 			continue
@@ -140,16 +162,61 @@ func prune(groups []any, cmd string) ([]any, bool) {
 	return kept, removed
 }
 
-// entry is the one hook Merge writes for cmd. The timeout is a json.Number so
-// it compares equal to the same entry decoded back by load.
-func entry(cmd string) map[string]any {
+// entry is the one hook Merge writes for cmd on event: async unless event is
+// in Sync. The timeout is a json.Number so it compares equal to the same entry
+// decoded back by load.
+func entry(cmd, event string) map[string]any {
+	e := asyncEntry(cmd)
+	if isSync(event) {
+		delete(e, "async")
+	}
+	return e
+}
+
+// pruneLegacy removes the async form of cmd's entry from a sync event's
+// managed groups, and reports whether it found one.
+func pruneLegacy(groups []any, cmd string) ([]any, bool) {
+	var kept []any
+	removed := false
+	for _, g := range groups {
+		gm, _ := g.(map[string]any)
+		if !managed(gm) {
+			kept = append(kept, g)
+			continue
+		}
+		entries, _ := gm["hooks"].([]any)
+		var left []any
+		for _, e := range entries {
+			if same(e, asyncEntry(cmd)) {
+				removed = true
+				continue
+			}
+			left = append(left, e)
+		}
+		if len(left) == len(entries) {
+			kept = append(kept, g)
+		} else if len(left) > 0 {
+			gm["hooks"] = left
+			kept = append(kept, gm)
+		}
+	}
+	return kept, removed
+}
+
+// asyncEntry is the entry every event got before Sync existed.
+func asyncEntry(cmd string) map[string]any {
 	return map[string]any{"type": "command", "command": cmd, "async": true, "timeout": json.Number(strconv.Itoa(Timeout))}
 }
 
-// own reports an entry identical to entry(cmd): every key, no others.
-func own(e any, cmd string) bool {
+// own reports an entry Merge wrote for cmd on event: entry(cmd, event), or the
+// async form an older install wrote for it.
+func own(e any, cmd, event string) bool {
+	return same(e, entry(cmd, event)) || same(e, asyncEntry(cmd))
+}
+
+// same reports an entry identical to want: every key, no others.
+func same(e any, want map[string]any) bool {
 	em, ok := e.(map[string]any)
-	want := entry(cmd)
 	if !ok || len(em) != len(want) {
 		return false
 	}
@@ -161,10 +228,10 @@ func own(e any, cmd string) bool {
 	return true
 }
 
-func withoutCommand(entries []any, cmd string) []any {
+func withoutCommand(entries []any, cmd, event string) []any {
 	var left []any
 	for _, e := range entries {
-		if own(e, cmd) {
+		if own(e, cmd, event) {
 			continue
 		}
 		left = append(left, e)
@@ -230,7 +297,8 @@ func managed(gm map[string]any) bool {
 	return !scoped
 }
 
-func hasCommand(groups []any, cmd string) bool {
+// hasCommand reports the current entry for cmd on event in a managed group.
+func hasCommand(groups []any, cmd, event string) bool {
 	for _, g := range groups {
 		gm, _ := g.(map[string]any)
 		if !managed(gm) {
@@ -238,7 +306,7 @@ func hasCommand(groups []any, cmd string) bool {
 		}
 		entries, _ := gm["hooks"].([]any)
 		for _, e := range entries {
-			if own(e, cmd) {
+			if same(e, entry(cmd, event)) {
 				return true
 			}
 		}

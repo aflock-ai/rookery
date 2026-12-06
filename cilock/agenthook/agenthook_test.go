@@ -47,7 +47,7 @@ func commands(t *testing.T, b []byte, ev string) []string {
 	return out
 }
 
-func TestMergeIntoEmptyAddsEveryEventAsync(t *testing.T) {
+func TestMergeIntoEmptyAddsEveryEvent(t *testing.T) {
 	out, changed, err := Merge(nil, "claude-code")
 	if err != nil || !changed {
 		t.Fatalf("merge: %v changed=%v", err, changed)
@@ -58,7 +58,104 @@ func TestMergeIntoEmptyAddsEveryEventAsync(t *testing.T) {
 		}
 	}
 	if !strings.Contains(string(out), `"async": true`) {
-		t.Error("hooks are not async")
+		t.Error("no hook is async")
+	}
+}
+
+// entries decodes the entries under event.
+func entries(t *testing.T, settings []byte, event string) []map[string]any {
+	t.Helper()
+	var doc struct {
+		Hooks map[string][]struct {
+			Hooks []map[string]any `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(settings, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for _, g := range doc.Hooks[event] {
+		out = append(out, g.Hooks...)
+	}
+	return out
+}
+
+func TestStartAndEndRunSynchronously(t *testing.T) {
+	out, _, err := Merge(nil, "claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range Events {
+		got := entries(t, out, ev)
+		if len(got) != 1 {
+			t.Fatalf("%s: %v", ev, got)
+		}
+		// The expectation is spelled out here, not read from Sync.
+		want := map[string]bool{"SessionStart": false, "UserPromptSubmit": true, "Notification": true, "Stop": true, "SessionEnd": false}[ev]
+		if _, async := got[0]["async"]; async != want {
+			t.Errorf("%s: async=%v, want %v", ev, async, want)
+		}
+	}
+}
+
+func TestAnAllAsyncInstallIsUpgradedAndRemoved(t *testing.T) {
+	old := `{"type":"command","command":"` + Command("claude-code") + `","async":true,"timeout":60}`
+	in := []byte(`{"hooks":{"SessionStart":[{"hooks":[` + old + `]}],"Stop":[{"hooks":[` + old + `]}],"SessionEnd":[{"hooks":[` + old + `]}]}}`)
+	up, changed, err := Merge(in, "claude-code")
+	if err != nil || !changed {
+		t.Fatalf("merge: %v %v", err, changed)
+	}
+	for _, ev := range Sync {
+		got := entries(t, up, ev)
+		if len(got) != 1 {
+			t.Fatalf("%s kept the old async hook beside the new one: %v", ev, got)
+		}
+		if _, async := got[0]["async"]; async {
+			t.Errorf("%s is still async after the upgrade", ev)
+		}
+	}
+	if got := entries(t, up, "Stop"); len(got) != 1 || got[0]["async"] != true {
+		t.Errorf("Stop: %v", got)
+	}
+	if _, again, err := Merge(up, "claude-code"); err != nil || again {
+		t.Errorf("a second merge changed the upgraded settings: %v %v", again, err)
+	}
+	// An older installer run after this one adds the async form beside the
+	// sync one; the next install converges to one hook per event.
+	var doc map[string]any
+	if err := json.Unmarshal(up, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var legacy any
+	if err := json.Unmarshal([]byte(old), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	hooks := doc["hooks"].(map[string]any)
+	for _, ev := range []string{"SessionStart", "SessionEnd"} {
+		hooks[ev] = append(hooks[ev].([]any), map[string]any{"hooks": []any{legacy}})
+	}
+	mixed, _ := json.Marshal(doc)
+	fixed, changed, err := Merge(mixed, "claude-code")
+	if err != nil || !changed {
+		t.Fatalf("merge of a mixed install: %v %v", err, changed)
+	}
+	for _, ev := range []string{"SessionStart", "SessionEnd"} {
+		got := entries(t, fixed, ev)
+		if len(got) != 1 {
+			t.Fatalf("%s did not converge to one hook: %v", ev, got)
+		}
+		if _, async := got[0]["async"]; async {
+			t.Errorf("%s kept the async form", ev)
+		}
+	}
+	gone, _, err := Remove(in, "claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range Events {
+		if got := entries(t, gone, ev); len(got) != 0 {
+			t.Errorf("%s: remove left the old install's hook: %v", ev, got)
+		}
 	}
 }
 
