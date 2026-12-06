@@ -267,6 +267,10 @@ type Session struct {
 	// StartSigned is its start checkpoint signed, by whichever hook got the
 	// signing lock first after the session was minted.
 	StartSigned bool `json:"start_signed,omitempty"`
+	// Adapter is the harness adapter whose hook minted the session, so an end
+	// signed by an ancestor's hook names the child's own harness. It is not in
+	// the id; a record kept before it has none.
+	Adapter string `json:"adapter,omitempty"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -281,10 +285,11 @@ var ErrMalformed = errors.New("malformed session record")
 
 // Store keeps one 0600 file per harness session under Dir. Agent is the
 // signer's SPIFFE ID, which every mint needs; Node is the node's SPIFFE ID,
-// or NoNode when empty.
+// or NoNode when empty. Adapter is recorded on every session it mints.
 type Store struct {
 	Dir         string
 	Agent, Node string
+	Adapter     string
 	Now         func() time.Time
 	Rand        io.Reader
 }
@@ -420,6 +425,7 @@ func (st Store) mint(parent *Session) (Session, error) {
 		Node:      node,
 		StartedAt: now().UTC().Format(time.RFC3339Nano),
 		Nonce:     hex.EncodeToString(nonce),
+		Adapter:   st.Adapter,
 	}
 	s.ID = SessionID(s.Agent, s.Node, s.StartedAt, s.Nonce)
 	s.OpenedAt = s.StartedAt

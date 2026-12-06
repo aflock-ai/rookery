@@ -43,6 +43,29 @@ func TestStartChildNamesItsParentAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestASessionRecordsTheAdapterThatMintedIt(t *testing.T) {
+	dir := t.TempDir()
+	root, err := Store{Dir: dir, Agent: agentA, Adapter: "claude-code"}.Start(harnessN(1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := Store{Dir: dir, Agent: agentA, Adapter: "codex"}.Start(harnessN(2), root.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The parent's hook ends the subtree; each end names its own harness.
+	pending, err := Store{Dir: dir, Agent: agentA, Adapter: "claude-code"}.Close(harnessN(1), "")
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("close: %v %v", pending, err)
+	}
+	if pending[0].Session.ID != child.Session.ID || pending[0].Session.Adapter != "codex" || pending[1].Session.Adapter != "claude-code" {
+		t.Errorf("pending ends: %+v", pending)
+	}
+	if err := checkMinted(child.Session); err != nil {
+		t.Errorf("the adapter changed the id: %v", err)
+	}
+}
+
 func TestStartRefusesAnotherAgentsSessionAsParent(t *testing.T) {
 	dir := t.TempDir()
 	theirs, err := (Store{Dir: dir, Agent: agentB}).Start(harnessN(1), "")
