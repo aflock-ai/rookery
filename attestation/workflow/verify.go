@@ -77,6 +77,7 @@ type verifyOptions struct {
 	servedMain                   policy.ServedMain
 	mergeBase                    policy.MergeBase
 	classScope                   *policy.ClassScope
+	change                       *policy.ChangeContext
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
 	traceLookup                  func(string) ([]byte, bool)
@@ -245,6 +246,13 @@ func VerifyWithMergeBase(f policy.MergeBase) VerifyOption {
 	}
 }
 
+// VerifyWithChange supplies policy.WithChange: the change a policy's
+// additions and waivers are judged against. An attestor that cannot take it
+// refuses rather than verify as if no change was named.
+func VerifyWithChange(cc policy.ChangeContext) VerifyOption {
+	return func(vo *verifyOptions) { vo.change = &cc }
+}
+
 // VerifyWithMaterialManifests supplies legacy manifests and modern inventories
 // to policy.WithMaterialManifests. Legacy digests bind compact JSON; modern
 // digests bind exact predicate bytes.
@@ -370,6 +378,13 @@ func applyMainAnswers(att attestation.Attestor, vo *verifyOptions) error {
 			return fmt.Errorf("policyverify attestor %T cannot take a merge base; refusing to verify without it", att)
 		}
 		mb.SetMergeBase(vo.mergeBase)
+	}
+	// Written on every call, nil included, so a reused attestor never keeps
+	// the previous verify's change.
+	if ch, ok := att.(interface{ SetChange(*policy.ChangeContext) }); ok {
+		ch.SetChange(vo.change)
+	} else if vo.change != nil {
+		return fmt.Errorf("policyverify attestor %T cannot take a change; refusing to verify without it", att)
 	}
 	return nil
 }

@@ -74,3 +74,24 @@ func TestAttestor_MergeBaseReachesTheEngine(t *testing.T) {
 		t.Fatalf("optionalVerifyOpts: %d options, want %d", got, before+1)
 	}
 }
+
+// The change a policy's additions and waivers are judged against
+// (policy.WithChange) reaches the engine the same way, and nil clears it.
+func TestAttestor_ChangeReachesTheEngine(t *testing.T) {
+	a := New()
+	before := len(a.optionalVerifyOpts())
+	var att any = a
+	ch, ok := att.(interface{ SetChange(*policy.ChangeContext) })
+	if !ok {
+		t.Fatal("*Attestor does not satisfy interface{ SetChange(*policy.ChangeContext) }; " +
+			"attestation/workflow/verify.go asserts exactly this shape")
+	}
+	ch.SetChange(&policy.ChangeContext{Head: "h"})
+	if got := len(a.optionalVerifyOpts()); got != before+1 {
+		t.Fatalf("optionalVerifyOpts: %d options, want %d", got, before+1)
+	}
+	ch.SetChange(nil)
+	if got := len(a.optionalVerifyOpts()); got != before {
+		t.Fatalf("a cleared change still adds an option: %d, want %d", got, before)
+	}
+}

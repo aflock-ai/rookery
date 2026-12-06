@@ -52,6 +52,24 @@ func WithChange(cc ChangeContext) VerifyOption {
 	return func(vo *verifyOptions) { c := cc; vo.change = &c }
 }
 
+// changeIsSubject reports whether head is one of the subject digests, given
+// bare or as a commit id's match key (sha1:<id>, sha256:<id>), the form
+// cilock and the platform seed a commit with (cryptoutil.SubjectDigestKey).
+func changeIsSubject(subjectDigests []string, head string) bool {
+	if head == "" {
+		return false
+	}
+	for _, d := range subjectDigests {
+		if d == head {
+			return true
+		}
+		if alg, v, ok := cryptoutil.ParseSubjectDigestKey(d); ok && v == head && (alg == "sha1" || alg == "sha256") {
+			return true
+		}
+	}
+	return false
+}
+
 // changeNow is the caller's change judged at this verification's clock.
 func changeNow(vo *verifyOptions) ChangeContext {
 	cc := *vo.change
@@ -206,7 +224,7 @@ func verifierMatcher(trustBundles map[string]TrustBundle) signerMatcher {
 // caller's class scope. A search error is returned, never read as "none": an
 // absent addition would skip a step.
 func (p Policy) scopeWithAdditions(ctx context.Context, vo *verifyOptions, match signerMatcher) error {
-	if vo.change != nil && !slices.Contains(vo.subjectDigests, vo.change.Head) {
+	if vo.change != nil && !changeIsSubject(vo.subjectDigests, vo.change.Head) {
 		return ErrPolicyRefused{Reason: ReasonChangeNotSubject,
 			Detail: fmt.Sprintf("the change head %q is not one of the subject digests", vo.change.Head)}
 	}

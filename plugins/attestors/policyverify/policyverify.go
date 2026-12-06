@@ -76,6 +76,7 @@ type Attestor struct {
 	servedMain         policy.ServedMain
 	mergeBase          policy.MergeBase
 	classScope         *policy.ClassScope
+	change             *policy.ChangeContext
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
 	traceLookup        func(string) ([]byte, bool)
@@ -198,6 +199,18 @@ func (a *Attestor) SetServedMain(f policy.ServedMain) {
 // (policy.WithMergeBase).
 func (a *Attestor) SetMergeBase(f policy.MergeBase) {
 	a.mergeBase = f
+}
+
+// SetChange supplies the change a policy's additions and waivers are judged
+// against (policy.WithChange). Nil clears it: the verify then reads no policy
+// inputs, and a policy with an additions menu is refused.
+func (a *Attestor) SetChange(cc *policy.ChangeContext) {
+	if cc == nil {
+		a.change = nil
+		return
+	}
+	c := *cc
+	a.change = &c
 }
 
 // SetClassScope supplies the review classes the change touches
@@ -410,6 +423,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	}
 	if a.classScope != nil {
 		opts = append(opts, policy.WithClassScope(*a.classScope))
+	}
+	if a.change != nil {
+		opts = append(opts, policy.WithChange(*a.change))
 	}
 	return opts
 }

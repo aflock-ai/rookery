@@ -219,6 +219,13 @@ func TestVerifyWaivesAFailingStepWithAValidException(t *testing.T) {
 	_, _, err = piVerify(t, key, pol, []source.StatementEnvelope{piException(t, other.Head, alice, piNow.Add(-time.Minute))},
 		WithChange(other))
 	requireRefused(t, err, ReasonChangeNotSubject)
+
+	// cilock and the platform seed a commit as its match key (sha1:<id>):
+	// that names the head as well as the bare id does.
+	require.True(t, changeIsSubject([]string{"sha1:" + hsecC}, hsecC))
+	require.True(t, changeIsSubject([]string{hsecC}, hsecC))
+	require.False(t, changeIsSubject([]string{"gitoid:sha1:" + hsecC}, hsecC), "a gitoid is not the commit id")
+	require.False(t, changeIsSubject([]string{"sha1:" + hsecC}, ""))
 }
 
 // A waiver on a step the class scope leaves out reads no exceptions: a
