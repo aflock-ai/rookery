@@ -259,6 +259,14 @@ type Session struct {
 	// Closes counts the closes of this session; an end signed for one close
 	// is never recorded against a later one.
 	Closes int `json:"closes,omitempty"`
+	// OpenedAt is when the session was minted or last reopened by a resume,
+	// RFC 3339 UTC with nanoseconds. An end hook that may run out of order
+	// names it, so an end meant for an earlier opening is refused instead of
+	// closing a resumed session (sessions-by-observation.md 1.4).
+	OpenedAt string `json:"opened_at,omitempty"`
+	// StartSigned is its start checkpoint signed, by whichever hook got the
+	// signing lock first after the session was minted.
+	StartSigned bool `json:"start_signed,omitempty"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -414,6 +422,7 @@ func (st Store) mint(parent *Session) (Session, error) {
 		Nonce:     hex.EncodeToString(nonce),
 	}
 	s.ID = SessionID(s.Agent, s.Node, s.StartedAt, s.Nonce)
+	s.OpenedAt = s.StartedAt
 	if parent != nil {
 		if parent.Depth >= MaxDepth {
 			return Session{}, fmt.Errorf("a child of a depth-%d session would pass the depth cap", parent.Depth)

@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestStartChildNamesItsParentAndIsIdempotent(t *testing.T) {
@@ -178,7 +180,7 @@ func TestCloseClosesTheSubtreeAndListsPendingEndsDeepestFirst(t *testing.T) {
 	if _, err := (Store{Dir: st.Dir, Agent: agentB}).Start(harnessN(30), ""); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := st.Close(harnessN(2))
+	pending, err := st.Close(harnessN(2), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,11 +196,11 @@ func TestCloseClosesTheSubtreeAndListsPendingEndsDeepestFirst(t *testing.T) {
 	if err := st.MarkEndSigned(pending[0]); err != nil {
 		t.Fatal(err)
 	}
-	again, err := st.Close(harnessN(2))
+	again, err := st.Close(harnessN(2), "")
 	if err != nil || fmt.Sprint(ids(again)) != fmt.Sprint(want[1:]) {
 		t.Errorf("after one signed end: %v %v", ids(again), err)
 	}
-	root, err := st.Close(harnessN(1))
+	root, err := st.Close(harnessN(1), "")
 	if err != nil || fmt.Sprint(ids(root)) != fmt.Sprint(append(want[1:], sessions[0].ID)) {
 		t.Errorf("the root's close: %v %v", ids(root), err)
 	}
@@ -206,7 +208,7 @@ func TestCloseClosesTheSubtreeAndListsPendingEndsDeepestFirst(t *testing.T) {
 
 func TestAnEndBeforeTheStartMintsNothingLater(t *testing.T) {
 	st := Store{Dir: t.TempDir(), Agent: agentA}
-	if pending, err := st.Close(harnessN(1)); err != nil || len(pending) != 0 {
+	if pending, err := st.Close(harnessN(1), ""); err != nil || len(pending) != 0 {
 		t.Fatalf("close of a harness with no session: %v %v", pending, err)
 	}
 	if got, err := st.Start(harnessN(1), ""); !errors.Is(err, ErrHarnessEnded) {
@@ -217,7 +219,7 @@ func TestAnEndBeforeTheStartMintsNothingLater(t *testing.T) {
 func TestReopenOnlyOnResume(t *testing.T) {
 	st := Store{Dir: t.TempDir(), Agent: agentA}
 	root, _ := st.Start(harnessN(1), "")
-	pending, err := st.Close(harnessN(1))
+	pending, err := st.Close(harnessN(1), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +236,7 @@ func TestReopenOnlyOnResume(t *testing.T) {
 	if err != nil || child.Session.Parent != root.Session.ID {
 		t.Errorf("a resumed session's child: %+v %v", child, err)
 	}
-	if pending, err := st.Close(harnessN(1)); err != nil || len(pending) != 2 {
+	if pending, err := st.Close(harnessN(1), ""); err != nil || len(pending) != 2 {
 		t.Errorf("a resumed session's next end: %v %v", ids(pending), err)
 	}
 }
@@ -244,7 +246,7 @@ func TestClaimEndIsHeldByOneProcessForOneClose(t *testing.T) {
 	if _, err := st.Session(harnessN(1)); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := st.Close(harnessN(1))
+	pending, err := st.Close(harnessN(1), "")
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("close: %v %v", ids(pending), err)
 	}
@@ -268,7 +270,7 @@ func TestClaimEndIsHeldByOneProcessForOneClose(t *testing.T) {
 	if s, _ := st.Lookup(harnessN(1)); s.Ended || s.EndSigned {
 		t.Errorf("the resumed session was closed by the old end: %+v", s)
 	}
-	next, err := st.Close(harnessN(1))
+	next, err := st.Close(harnessN(1), "")
 	if err != nil || len(next) != 1 || next[0].Session.Closes != o.Session.Closes+1 {
 		t.Fatalf("the next close: %+v %v", next, err)
 	}
@@ -312,7 +314,7 @@ func TestCloseFailsOnARecordItCannotRead(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(st.Dir, harnessN(2)+".json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.Close(harnessN(1)); err == nil {
+	if got, err := st.Close(harnessN(1), ""); err == nil {
 		t.Errorf("close passed over an unreadable record: %v", ids(got))
 	}
 	if err := os.Remove(filepath.Join(st.Dir, harnessN(2)+".json")); err != nil {
@@ -321,7 +323,7 @@ func TestCloseFailsOnARecordItCannotRead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(st.Dir, harnessN(3)+".json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.Close(harnessN(1)); err != nil || len(got) != 1 {
+	if got, err := st.Close(harnessN(1), ""); err != nil || len(got) != 1 {
 		t.Errorf("a malformed record blocked a close: %v %v", ids(got), err)
 	}
 }
@@ -335,7 +337,7 @@ func TestEveryChangeRefusesAnotherAgentsRecord(t *testing.T) {
 	if _, err := b.Start(harnessN(1), ""); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("start: %v", err)
 	}
-	if _, err := b.Close(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
+	if _, err := b.Close(harnessN(1), ""); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("close: %v", err)
 	}
 	if err := b.Reopen(harnessN(1)); !errors.Is(err, ErrOtherAgent) {
@@ -344,7 +346,7 @@ func TestEveryChangeRefusesAnotherAgentsRecord(t *testing.T) {
 	if err := b.MarkEndSigned(Owned{Harness: harnessN(1)}); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("end signed: %v", err)
 	}
-	pending, err := (Store{Dir: dir, Agent: agentA}).Close(harnessN(1))
+	pending, err := (Store{Dir: dir, Agent: agentA}).Close(harnessN(1), "")
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("close: %v %v", ids(pending), err)
 	}
@@ -365,7 +367,7 @@ func TestACappedHarnessIsRefusedToAnotherAgentAndAnUnreadableCapFails(t *testing
 	if got, err := (Store{Dir: st.Dir, Agent: agentB}).Start(harnessN(99), ""); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("agent B got agent A's parent through a cap: %+v %v", got, err)
 	}
-	if _, err := (Store{Dir: st.Dir, Agent: agentB}).Close(harnessN(99)); !errors.Is(err, ErrOtherAgent) {
+	if _, err := (Store{Dir: st.Dir, Agent: agentB}).Close(harnessN(99), ""); !errors.Is(err, ErrOtherAgent) {
 		t.Errorf("agent B closed agent A's capped harness: %v", err)
 	}
 	if err := os.Chmod(filepath.Join(st.Dir, harnessN(99)+".capped"), 0); err != nil {
@@ -388,5 +390,130 @@ func TestResolveGivesNoAnswerWhenTheStoreCannotBeRead(t *testing.T) {
 	}
 	if s, ok := st.Resolve(other.Session.ID, harnessN(1)); ok {
 		t.Errorf("resolved %s (own %s) from a store it could not read", s.ID, own.Session.ID)
+	}
+}
+
+func TestACheckpointClaimAfterACloseIsRefused(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	// A hook started the session, then the end closed it before the hook
+	// took the signing lock: the claim, not the earlier read, refuses it.
+	if _, err := st.Start(harnessN(1), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Close(harnessN(1), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, release, err := st.ClaimCheckpoint(harnessN(1)); !errors.Is(err, ErrSessionEnded) || release != nil {
+		t.Errorf("a checkpoint was claimed after the close: %v", err)
+	}
+	// While a checkpoint holds the lock, the end waits for it.
+	if err := st.Reopen(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := st.ClaimCheckpoint(harnessN(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.Close(harnessN(1), "")
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("close: %v %v", ids(pending), err)
+	}
+	if _, err := st.ClaimEnd(pending[0]); !errors.Is(err, ErrEndClaimed) {
+		t.Errorf("the end was claimed while a checkpoint held the lock: %v", err)
+	}
+	release()
+	endRelease, err := st.ClaimEnd(pending[0])
+	if err != nil {
+		t.Fatalf("the end after the checkpoint: %v", err)
+	}
+	endRelease()
+}
+
+func TestAnEndForAnEarlierOpeningIsRefused(t *testing.T) {
+	at := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	st := Store{Dir: t.TempDir(), Agent: agentA, Now: func() time.Time { return at }}
+	got, err := st.Start(harnessN(1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := got.Session.OpenedAt
+	if first != got.Session.StartedAt {
+		t.Fatalf("a new session opens when it starts: %+v", got.Session)
+	}
+	if _, err := st.Close(harnessN(1), first); err != nil {
+		t.Fatal(err)
+	}
+	// The agent exits and resumes; the old end, sent async, lands late.
+	at = at.Add(time.Second)
+	if err := st.Reopen(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Close(harnessN(1), first); !errors.Is(err, ErrStaleEnd) {
+		t.Errorf("an end for the earlier opening closed the resumed session: %v", err)
+	}
+	s, err := st.Lookup(harnessN(1))
+	if err != nil || s.Ended || s.OpenedAt == first {
+		t.Fatalf("after the stale end: %+v %v", s, err)
+	}
+	if pending, err := st.Close(harnessN(1), s.OpenedAt); err != nil || len(pending) != 1 {
+		t.Errorf("the end for the current opening: %v %v", ids(pending), err)
+	}
+}
+
+func TestAResumeBeforeTheEndArrivesStillOutdatesIt(t *testing.T) {
+	at := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	st := Store{Dir: t.TempDir(), Agent: agentA, Now: func() time.Time { return at }}
+	got, err := st.Start(harnessN(1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := got.Session.OpenedAt
+	// The end for the first opening is still queued when the resume lands.
+	at = at.Add(time.Second)
+	if err := st.Reopen(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Close(harnessN(1), first); !errors.Is(err, ErrStaleEnd) {
+		t.Errorf("an end queued before the resume closed the resumed session: %v", err)
+	}
+	if s, err := st.Lookup(harnessN(1)); err != nil || s.Ended {
+		t.Errorf("after the late end: %+v %v", s, err)
+	}
+}
+
+func TestStartSignedIsRecorded(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	if _, err := st.Start(harnessN(1), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkStartSigned(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	s, release, err := st.ClaimCheckpoint(harnessN(1))
+	if err != nil || !s.StartSigned {
+		t.Fatalf("claim: %+v %v", s, err)
+	}
+	release()
+}
+
+func TestAUUIDv7RecordStaysReadableThroughItsLifecycle(t *testing.T) {
+	st := Store{Dir: t.TempDir(), Agent: agentA}
+	legacy := Session{ID: "01890a5d-ac96-774b-bcce-b302099a8057", Salt: strings.Repeat("ab", 32)}
+	b, _ := json.Marshal(legacy)
+	if err := os.WriteFile(filepath.Join(st.Dir, harnessN(1)+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.Close(harnessN(1), "")
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("close: %v %v", ids(pending), err)
+	}
+	if err := st.MarkEndSigned(pending[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Reopen(harnessN(1)); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := st.Lookup(harnessN(1)); err != nil || s.ID != legacy.ID || s.Ended {
+		t.Errorf("the record after a close, an end and a resume: %+v %v", s, err)
 	}
 }

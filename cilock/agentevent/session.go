@@ -60,7 +60,7 @@ func SessionID(agent, node, startedAt, nonce string) string {
 // recompute, or whose parent and depth disagree. A session minted before the
 // nonce existed has none and is read as it always was.
 func checkMinted(s Session) error {
-	if s.ID[14] == '7' && s == (Session{ID: s.ID, Salt: s.Salt, Ended: s.Ended, EndSigned: s.EndSigned}) {
+	if s.ID[14] == '7' && s.Agent == "" && s.Node == "" && s.StartedAt == "" && s.Nonce == "" && s.Parent == "" && s.Depth == 0 {
 		return nil // a UUIDv7 session minted before §1.2: no inputs to recompute
 	}
 	if s.Nonce == "" || s.Agent == "" {

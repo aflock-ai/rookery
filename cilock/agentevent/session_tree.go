@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 )
@@ -210,8 +211,18 @@ func (st Store) Lookup(harness string) (Session, error) {
 // Reopen opens harness's closed session again: the harness resumed it, and
 // its next end is signed anew. It signs nothing.
 func (st Store) Reopen(harness string) error {
+	now := time.Now
+	if st.Now != nil {
+		now = st.Now
+	}
 	return st.update(harness, func(s *Session) error {
-		s.Ended, s.EndSigned = false, false
+		// A resume is a new opening whether or not the end before it has
+		// arrived yet: an end still in flight for the earlier opening must
+		// find a token it no longer matches.
+		s.OpenedAt = now().UTC().Format(time.RFC3339Nano)
+		if s.Ended {
+			s.Ended, s.EndSigned = false, false
+		}
 		return nil
 	})
 }
@@ -227,19 +238,24 @@ type Owned struct {
 // in that subtree, deepest first, the session last. A harness that minted no
 // session (a start at the depth cap, or an end that beat its start) closes
 // nothing, and its end is remembered so a late start mints nothing.
-func (st Store) Close(harness string) (pending []Owned, err error) {
+//
+// openedAt is the OpenedAt of the opening the end is for, or "" when the end
+// hook runs in order with the start hooks (registered synchronously). A
+// non-empty openedAt that is not the session's current one is refused with
+// ErrStaleEnd: the session was resumed after that end was sent.
+func (st Store) Close(harness, openedAt string) (pending []Owned, err error) {
 	path, err := st.path(harness)
 	if err != nil {
 		return nil, err
 	}
 	err = st.locked(func() error {
-		pending, err = st.close(path, harness)
+		pending, err = st.close(path, harness, openedAt)
 		return err
 	})
 	return pending, err
 }
 
-func (st Store) close(path, harness string) ([]Owned, error) {
+func (st Store) close(path, harness, openedAt string) ([]Owned, error) {
 	self, err := readSession(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, st.closeUnminted(path)
@@ -248,6 +264,9 @@ func (st Store) close(path, harness string) ([]Owned, error) {
 	}
 	if self, err = st.mine(self); err != nil {
 		return nil, err
+	}
+	if openedAt != "" && openedAt != opened(self) {
+		return nil, ErrStaleEnd
 	}
 	subtree, err := st.subtree(Owned{Harness: harness, Session: self})
 	if err != nil {
@@ -309,6 +328,18 @@ func (st Store) subtree(root Owned) ([]Owned, error) {
 	return out, nil
 }
 
+// ErrStaleEnd is returned by Close for an end meant for an earlier opening
+// of the session than the current one.
+var ErrStaleEnd = errors.New("the end names an earlier opening of the session than the current one")
+
+// opened is s's OpenedAt, or its StartedAt for a record kept before OpenedAt.
+func opened(s Session) string {
+	if s.OpenedAt != "" {
+		return s.OpenedAt
+	}
+	return s.StartedAt
+}
+
 // ErrEndClaimed is returned by ClaimEnd and MarkEndSigned when another
 // process holds that end, it is already signed, or the session was reopened
 // since the close it was for.
@@ -324,21 +355,9 @@ func (st Store) ClaimEnd(o Owned) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(marker(path, "ending"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- <store dir>/<validated UUID>.ending
+	release, err = lockSigning(path)
 	if err != nil {
 		return nil, err
-	}
-	held, err := auth.TryLockFile(f)
-	if err != nil || !held {
-		_ = f.Close()
-		if err != nil {
-			return nil, err
-		}
-		return nil, ErrEndClaimed
-	}
-	release = func() {
-		auth.UnlockFile(f)
-		_ = f.Close()
 	}
 	s, err := readSession(path)
 	if err == nil {
@@ -352,6 +371,68 @@ func (st Store) ClaimEnd(o Owned) (release func(), err error) {
 		return nil, err
 	}
 	return release, nil
+}
+
+// ErrSessionEnded is returned by ClaimCheckpoint for a closed session: no
+// checkpoint is signed for it after its end, until a resume reopens it.
+var ErrSessionEnded = errors.New("the session has ended")
+
+// ClaimCheckpoint takes harness's signing lock, the one ClaimEnd takes, for a
+// checkpoint other than the end, and returns the session as it stands under
+// the lock. A checkpoint signed under it is signed before any end of the
+// session or not at all: a close that lands first makes it ErrSessionEnded,
+// and an end waits for the lock. ErrEndClaimed means another signer holds it.
+func (st Store) ClaimCheckpoint(harness string) (Session, func(), error) {
+	path, err := st.path(harness)
+	if err != nil {
+		return Session{}, nil, err
+	}
+	release, err := lockSigning(path)
+	if err != nil {
+		return Session{}, nil, err
+	}
+	s, err := readSession(path)
+	if err == nil {
+		s, err = st.mine(s)
+	}
+	if err == nil && s.Ended {
+		err = ErrSessionEnded
+	}
+	if err != nil {
+		release()
+		return Session{}, nil, err
+	}
+	return s, release, nil
+}
+
+// lockSigning takes the kernel lock beside path that every signature for the
+// session is made under, or ErrEndClaimed when another process holds it.
+func lockSigning(path string) (func(), error) {
+	f, err := os.OpenFile(marker(path, "ending"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- <store dir>/<validated UUID>.ending
+	if err != nil {
+		return nil, err
+	}
+	held, err := auth.TryLockFile(f)
+	if err != nil || !held {
+		_ = f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrEndClaimed
+	}
+	return func() {
+		auth.UnlockFile(f)
+		_ = f.Close()
+	}, nil
+}
+
+// MarkStartSigned records that harness's start checkpoint was signed. Call it
+// under the ClaimCheckpoint lock the start was signed under.
+func (st Store) MarkStartSigned(harness string) error {
+	return st.update(harness, func(s *Session) error {
+		s.StartSigned = true
+		return nil
+	})
 }
 
 // MarkEndSigned records that o's end checkpoint was signed, for the close it
