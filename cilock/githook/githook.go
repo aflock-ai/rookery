@@ -23,12 +23,14 @@
 package githook
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // HookName is the git hook this package manages.
@@ -51,6 +53,7 @@ type Action string
 
 const (
 	ActionWrote     Action = "wrote"
+	ActionUpdated   Action = "made executable"
 	ActionUnchanged Action = "unchanged"
 	ActionChained   Action = "already called from your own hook"
 	ActionRemoved   Action = "removed"
@@ -58,51 +61,118 @@ const (
 )
 
 // ConflictError is a hook cilock did not write.
-type ConflictError struct{ Path string }
+type ConflictError struct {
+	Path string
+	// NotExecutable is set when the hook calls cilock git stamp but git
+	// would skip it.
+	NotExecutable bool
+}
 
 func (e *ConflictError) Error() string {
-	return fmt.Sprintf("%s already exists and cilock did not write it. To stamp commits, add this line to it:\n\n    %s\n\nthen run this command again", e.Path, ChainLine)
+	if e.NotExecutable {
+		return fmt.Sprintf("%s calls cilock git stamp but is not executable, so git skips it: make it executable (chmod +x)", e.Path)
+	}
+	return fmt.Sprintf("%s already exists and cilock did not write it. To stamp commits, add this line to it near the top, before the line that runs your hook manager, so the manager's exit status still decides the commit:\n\n    %s\n\nthen run this command again", e.Path, ChainLine)
 }
 
 // Install writes the hook into hooksDir (`git rev-parse --git-path hooks`).
+// It reports success only for a hook git will run: executable, and either
+// cilock's own or one with an uncommented stamp line.
 func Install(hooksDir string) (Action, error) {
 	p := filepath.Join(hooksDir, HookName)
+	act, err := install(hooksDir, p)
+	if err != nil {
+		return "", err
+	}
+	// Every success is checked the same way: git must be able to run the
+	// hook as this user. A noexec mount takes a chmod and a link and still
+	// refuses to execute.
+	if !runnable(p) {
+		return "", fmt.Errorf("%s is in place but this user cannot execute it (is the file system mounted noexec?), so git would skip it and commits would go unstamped", p)
+	}
+	return act, nil
+}
+
+func install(hooksDir, p string) (Action, error) {
 	cur, err := readHook(p)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		return ActionWrote, publish(hooksDir, p)
 	case err != nil:
 		return "", err
-	case string(cur) == Script:
+	case string(cur) == Script && runnable(p):
 		return ActionUnchanged, nil
-	case bytes.Contains(cur, []byte(ChainLine)):
+	case string(cur) == Script:
+		// cilock's own bytes without the execute bit: git skips it, so fix it.
+		if err := os.Chmod(p, 0o755); err != nil { // #nosec G302 -- git runs hooks only when they are executable
+			return "", err
+		}
+		return ActionUpdated, nil
+	case callsStamp(cur) && runnable(p):
 		return ActionChained, nil
+	case callsStamp(cur):
+		return "", &ConflictError{Path: p, NotExecutable: true}
 	default:
 		return "", &ConflictError{Path: p}
 	}
+}
+
+// callsStamp reports a line that runs cilock git stamp as a command: the
+// line starts with it (ChainLine and its variants), or is cilock's own
+// "command -v cilock ... && cilock git stamp" line. A mention anywhere else,
+// such as in a trailing comment, does not count, and neither does a line
+// after an exec, which the shell never reaches.
+func callsStamp(script []byte) bool {
+	sc := bufio.NewScanner(bytes.NewReader(script))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "exec" || strings.HasPrefix(line, "exec ") {
+			// The shell never comes back from exec: nothing below it runs.
+			return false
+		}
+		if strings.HasPrefix(line, "cilock git stamp ") {
+			return true
+		}
+		if strings.HasPrefix(line, "command -v cilock ") {
+			if _, rest, ok := strings.Cut(line, "&& "); ok && strings.HasPrefix(rest, "cilock git stamp ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// publish writes Script to a temporary file and links it into place. A link
+// fails when the destination exists, so a hook another tool created after
+// Install looked is never overwritten.
+func publish(hooksDir, p string) error {
 	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
-		return "", err
+		return err
 	}
 	tmp, err := os.CreateTemp(hooksDir, ".cilock-hook-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
 	if _, err := tmp.WriteString(Script); err != nil {
 		_ = tmp.Close()
-		return "", err
+		return err
 	}
 	if err := tmp.Chmod(0o755); err != nil { // #nosec G302 -- git runs hooks only when they are executable
 		_ = tmp.Close()
-		return "", err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return "", err
+		return err
 	}
-	if err := os.Rename(name, p); err != nil {
-		return "", err
+	if err := os.Link(name, p); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return &ConflictError{Path: p}
+		}
+		return err
 	}
-	return ActionWrote, nil
+	return nil
 }
 
 // Uninstall removes the hook only when it is byte for byte the one Install

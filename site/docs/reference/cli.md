@@ -27,6 +27,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock work declare` / `show` / `clear` | Record which issue or task this worktree's commits belong to. |
+| `cilock git hooks install` / `uninstall` | Add or remove the prepare-commit-msg hook that runs `cilock git stamp`. |
 | `cilock git stamp` | Add the declared work to a commit message as a `Work:` trailer; run by the prepare-commit-msg hook. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. Not in 4.6.2 or earlier; first in 4.7.0. |
@@ -542,6 +543,25 @@ always exits 0 and never stops a commit. No flags.
 # What the hook runs: git passes the message file, the source and, for --amend, the commit
 cilock git stamp "$@"
 ```
+
+## `cilock git hooks install`
+
+Write the prepare-commit-msg hook that runs `cilock git stamp` into this
+repository's hooks directory (`core.hooksPath` when set). git runs it even for
+`git commit --no-verify`, and it never stops a commit. If a hook is already
+there and cilock did not write it, install changes nothing and prints the one
+line to add near the top of that hook, before your hook manager's own line.
+Running it again changes nothing. No flags.
+
+```bash
+cilock git hooks install
+cilock work declare ENG-123
+git commit -m "fix: login"   # the commit message ends with "Work: ENG-123"
+```
+
+### `cilock git hooks uninstall`
+
+Remove the hook, only if it is exactly the one cilock wrote. No flags.
 
 ## `cilock pushgate status`
 

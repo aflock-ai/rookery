@@ -34,7 +34,7 @@ func GitCmd() *cobra.Command {
 		Use:   "git",
 		Short: "Configure Git to sign commits and tags with CI/lock",
 	}
-	cmd.AddCommand(gitConfigureCmd(), gitStampCmd())
+	cmd.AddCommand(gitConfigureCmd(), gitStampCmd(), gitHooksCmd())
 	return cmd
 }
 

@@ -64,7 +64,7 @@ func TestInstallRefusesAHookItDidNotWrite(t *testing.T) {
 func TestInstallAcceptsAForeignHookThatAlreadyCallsStamp(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, HookName)
-	theirs := "#!/bin/sh\nnpx husky-run prepare-commit-msg \"$@\"\n" + ChainLine + "\n"
+	theirs := "#!/bin/sh\n" + ChainLine + "\nnpx husky-run prepare-commit-msg \"$@\"\n"
 	require.NoError(t, os.WriteFile(p, []byte(theirs), 0o755))
 	act, err := Install(dir)
 	require.NoError(t, err)
@@ -136,4 +136,79 @@ func TestScriptNeverFailsTheCommit(t *testing.T) {
 	out, err := run(bin + string(os.PathListSeparator) + filepath.Dir(sh))
 	require.NoError(t, err)
 	require.True(t, strings.Contains(out, "args: git stamp MSG message"), out)
+}
+
+func TestInstallFixesItsOwnHookWithoutTheExecuteBit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no execute bit")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, HookName)
+	require.NoError(t, os.WriteFile(p, []byte(Script), 0o644))
+	act, err := Install(dir)
+	require.NoError(t, err)
+	require.Equal(t, ActionUpdated, act)
+	fi, err := os.Stat(p)
+	require.NoError(t, err)
+	require.NotZero(t, fi.Mode()&0o100)
+}
+
+func TestInstallDoesNotCountAHookGitWouldSkipOrACommentedLine(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, HookName)
+	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\n# "+ChainLine+"\n"), 0o755))
+	_, err := Install(dir)
+	var conflict *ConflictError
+	require.True(t, errors.As(err, &conflict), "a commented stamp line does not stamp")
+	require.False(t, conflict.NotExecutable)
+
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\n"+ChainLine+"\n"), 0o644))
+		require.NoError(t, os.Chmod(p, 0o644))
+		_, err = Install(dir)
+		require.True(t, errors.As(err, &conflict))
+		require.True(t, conflict.NotExecutable, "git skips a hook without the execute bit")
+	}
+}
+
+func TestPublishNeverOverwritesAHookThatAppearedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, HookName)
+	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\necho theirs\n"), 0o755))
+	err := publish(dir, p)
+	var conflict *ConflictError
+	require.True(t, errors.As(err, &conflict))
+	b, _ := os.ReadFile(p)
+	require.Equal(t, "#!/bin/sh\necho theirs\n", string(b))
+	entries, _ := os.ReadDir(dir)
+	require.Len(t, entries, 1, "no temporary file left behind")
+}
+
+// A mention of the stamp command in a comment is not a call.
+func TestInstallRefusesAStampMentionedOnlyInAComment(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, HookName)
+	theirs := "#!/bin/sh\nexec ./prepare-message \"$@\" # TODO: add cilock git stamp\n"
+	require.NoError(t, os.WriteFile(p, []byte(theirs), 0o755))
+	_, err := Install(dir)
+	var conflict *ConflictError
+	require.True(t, errors.As(err, &conflict))
+	require.False(t, conflict.NotExecutable)
+}
+
+// cilock's own hook counts as calling the stamp.
+func TestCallsStampRecognisesTheScriptItWrites(t *testing.T) {
+	require.True(t, callsStamp([]byte(Script)))
+	require.True(t, callsStamp([]byte("  "+ChainLine+"\n")))
+}
+
+// A stamp line after an exec of the hook manager never runs.
+func TestInstallRefusesAStampLineAfterExec(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, HookName)
+	theirs := "#!/bin/sh\nexec npx husky-run prepare-commit-msg \"$@\"\n" + ChainLine + "\n"
+	require.NoError(t, os.WriteFile(p, []byte(theirs), 0o755))
+	_, err := Install(dir)
+	var conflict *ConflictError
+	require.True(t, errors.As(err, &conflict))
 }

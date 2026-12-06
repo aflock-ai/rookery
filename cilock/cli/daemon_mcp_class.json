@@ -506,5 +506,13 @@
   "work show": {
     "class": "deferred",
     "reason": "reads the caller's worktree git dir, which the daemon does not share (cli/work.go)"
+  },
+  "git hooks install": {
+    "class": "deferred",
+    "reason": "writes the prepare-commit-msg hook into the caller's repository hooks directory, which the daemon does not share (cli/git_hooks.go)"
+  },
+  "git hooks uninstall": {
+    "class": "deferred",
+    "reason": "removes the prepare-commit-msg hook from the caller's repository hooks directory, which the daemon does not share (cli/git_hooks.go)"
   }
 }

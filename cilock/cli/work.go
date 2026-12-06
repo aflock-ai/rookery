@@ -52,6 +52,8 @@ stays until you change or clear it.
 A key is an issue key (ENG-123), a GitHub issue (#42 or owner/repo#42), an
 agent's own task (task:<id>), or none for work with no ticket.`,
 	}
+	// Local only: no usage telemetry after any work command.
+	cmd.PersistentPostRun = func(*cobra.Command, []string) {}
 	cmd.AddCommand(workDeclareCmd(), workShowCmd(), workClearCmd())
 	return cmd
 }
@@ -172,7 +174,7 @@ var readMessageConfig = func(ctx context.Context) workstamp.Message {
 	if err != nil {
 		return workstamp.Message{}
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	_, value, _ := strings.Cut(lines[len(lines)-1], " ")
 	return workstamp.Message{CommentChar: value}
 }

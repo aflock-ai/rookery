@@ -234,4 +234,6 @@ func TestReadMessageConfigTakesTheLastCommentSetting(t *testing.T) {
 	git("config", "core.commentChar", ";")
 	git("config", "core.commentString", "//")
 	require.Equal(t, "//", readMessageConfig(context.Background()).CommentChar)
+	git("config", "core.commentString", "# ")
+	require.Equal(t, "# ", readMessageConfig(context.Background()).CommentChar, "a trailing space is part of the marker")
 }
