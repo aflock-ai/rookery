@@ -27,9 +27,10 @@ import (
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
-// dedupPass records k distinct opens that did not hash, then times one more
-// open of each (all dedup hits). It returns the time per dedup event.
-func dedupPass(t testing.TB, k int) time.Duration {
+// dedupPass records k distinct opens that did not hash, then makes one more
+// open of each (all dedup hits). It returns the time per dedup event and the
+// UnhashedOpens entries the dedups examined, per event.
+func dedupPass(t testing.TB, k int) (time.Duration, float64) {
 	pctx := newEBPFPctx()
 	ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1}
 	// A process past its first events: /proc enrichment is done, so each open
@@ -45,6 +46,13 @@ func dedupPass(t testing.TB, k int) time.Duration {
 			t.Fatalf("first open of %s: outcome %v, want a new unhashed entry", paths[i], got)
 		}
 	}
+	examined := func() (n int) {
+		for _, x := range pctx.unhashedIdx {
+			n += x.examined
+		}
+		return n
+	}
+	before := examined()
 	start := time.Now()
 	for _, p := range paths {
 		ev.Path = p
@@ -53,35 +61,40 @@ func dedupPass(t testing.TB, k int) time.Duration {
 		}
 	}
 	per := time.Since(start) / time.Duration(k)
+	perExamined := float64(examined()-before) / float64(k)
 	if n := len(pctx.procInfoArray()[0].UnhashedOpens); n != k {
 		t.Fatalf("UnhashedOpens = %d entries, want %d (one per path)", n, k)
 	}
-	return per
+	return per, perExamined
 }
 
 // perffz P3 (2026-11-07): the dedup of an unhashed open scanned every unhashed
 // open of the process, so one process's per-open cost grew with how many
 // distinct paths it had failed to hash (1M opens: 74 s of tracer time at 5k
-// files, 232 s at 80k, 73% of the dispatcher in the scan). The per-event cost
-// must not depend on that count. A scan makes 16x the paths cost ~16x per event;
-// the bound below (8x, best of 7) leaves room for cache effects and a
-// contended host, which pushed it to 4.2x in the merge queue ring.
+// files, 232 s at 80k, 73% of the dispatcher in the scan). The per-event work
+// must not depend on that count.
+//
+// The test counts the UnhashedOpens entries a dedup examines instead of timing
+// it. Wall-clock cannot tell the two apart: a 16k-path record's maps fall out
+// of cache, which alone made 16x the paths cost 8.9x per event on the rocky8
+// kernel-matrix guest (#24624), and a scan at these sizes costs about 14x. The
+// count is exact: one entry per dedup with the index, the record's whole slice
+// with a scan, and every entry again with a per-event rebuild. A dedup that
+// skipped the index entirely would count 0, which fails too.
+// BenchmarkUnhashedOpenDedup keeps the wall-clock number.
 func TestUnhashedOpenDedupCostDoesNotGrowWithDistinctPaths(t *testing.T) {
-	if testing.Short() {
-		t.Skip("timing comparison")
-	}
-	best := func(k int) time.Duration {
-		b := time.Duration(1 << 62)
-		for i := 0; i < 7; i++ {
-			if d := dedupPass(t, k); d < b {
-				b = d
-			}
+	for _, k := range []int{1000, 16000} {
+		_, per := dedupPass(t, k)
+		t.Logf("%d distinct unhashed paths: %.3f entries examined per dedup", k, per)
+		switch {
+		case per < 1:
+			// Every dedup here is a hit, so the index found at least the entry
+			// it returned; none examined means the dedup bypassed the index and
+			// this count measured nothing.
+			t.Errorf("a dedup at %d distinct unhashed paths examined %.3f entries per event, want at least 1: the dedup did not go through the index", k, per)
+		case per > 2:
+			t.Errorf("a dedup at %d distinct unhashed paths examined %.1f entries per event, want at most 2: it scales with the paths, not the events", k, per)
 		}
-		return b
-	}
-	small, large := best(1000), best(16000)
-	if ratio := float64(large) / float64(small); ratio > 8 {
-		t.Fatalf("per-event dedup cost %v at 16k distinct unhashed paths vs %v at 1k (%.1fx): it scales with the paths, not the events", large, small, ratio)
 	}
 }
 
@@ -89,7 +102,8 @@ func BenchmarkUnhashedOpenDedup(b *testing.B) {
 	for _, k := range []int{1000, 16000, 64000} {
 		b.Run(fmt.Sprintf("paths=%d", k), func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				b.ReportMetric(float64(dedupPass(b, k).Nanoseconds()), "ns/dedup")
+				per, _ := dedupPass(b, k)
+				b.ReportMetric(float64(per.Nanoseconds()), "ns/dedup")
 			}
 		})
 	}

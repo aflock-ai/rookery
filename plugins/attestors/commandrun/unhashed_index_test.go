@@ -68,3 +68,31 @@ func TestUnhashedIndexFindMatchesAScan(t *testing.T) {
 		}
 	}
 }
+
+// examined counts the entries find looks at, so a test can hold the dedup's
+// work per event without timing it: the entries it indexes, the path's own
+// entries it compares, and the slice up to the answer when it falls back to a
+// scan.
+func TestUnhashedIndexCountsWhatItExamines(t *testing.T) {
+	s := []UnhashedOpen{{Path: "/a"}, {Path: "/b"}, {Path: "/c"}}
+	var x unhashedIndex
+	if got := x.find(s, "/c", nil); got != 2 {
+		t.Fatalf("find(/c) = %d, want 2", got)
+	}
+	if want := len(s) + 1; x.examined != want {
+		t.Fatalf("building the index and one lookup examined %d entries, want %d", x.examined, want)
+	}
+	if got := x.find(s, "/c", nil); got != 2 {
+		t.Fatalf("find(/c) = %d, want 2", got)
+	}
+	if want := len(s) + 2; x.examined != want {
+		t.Fatalf("a second indexed lookup brought examined to %d, want %d", x.examined, want)
+	}
+	s[2].Path = "/z" // rewritten in place: this lookup of /c falls back to a scan
+	if got := x.find(s, "/c", nil); got != -1 {
+		t.Fatalf("find(/c) after the rewrite = %d, want -1", got)
+	}
+	if want := len(s) + 3 + len(s); x.examined != want {
+		t.Fatalf("the scan fallback brought examined to %d, want %d", x.examined, want)
+	}
+}

@@ -35,28 +35,40 @@ type unhashedIndex struct {
 	at   map[string][]int
 	n    int
 	base *UnhashedOpen
+	// examined counts the entries find has looked at (indexed, compared or
+	// scanned) over the index's life, cache drops included. Tests read it to
+	// hold the dedup's work per event without timing it.
+	examined int
 }
 
 // find returns the index of the first entry of s with Path == path for which
 // match (nil: any) is true, or -1. It is what a forward scan of s returns.
 func (x *unhashedIndex) find(s []UnhashedOpen, path string, match func(*UnhashedOpen) bool) int {
 	if len(s) == 0 {
-		*x = unhashedIndex{}
+		*x = unhashedIndex{examined: x.examined}
 		return -1
 	}
 	if x.at == nil || x.base != &s[0] || x.n > len(s) {
-		*x = unhashedIndex{at: make(map[string][]int, len(s)), base: &s[0]}
+		*x = unhashedIndex{at: make(map[string][]int, len(s)), base: &s[0], examined: x.examined}
 	}
 	for i := x.n; i < len(s); i++ {
 		x.at[s[i].Path] = append(x.at[s[i].Path], i)
 	}
+	x.examined += len(s) - x.n
 	x.n = len(s)
 	for _, i := range x.at[path] {
+		x.examined++
 		if s[i].Path != path {
 			// Rewritten in place, against the invariant above: answer by a
 			// scan this time and rebuild on the next call.
-			*x = unhashedIndex{}
-			return scanUnhashed(s, path, match)
+			*x = unhashedIndex{examined: x.examined}
+			found := scanUnhashed(s, path, match)
+			if found < 0 {
+				x.examined += len(s)
+			} else {
+				x.examined += found + 1
+			}
+			return found
 		}
 		if match == nil || match(&s[i]) {
 			return i
