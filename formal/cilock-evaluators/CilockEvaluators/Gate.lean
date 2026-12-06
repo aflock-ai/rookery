@@ -2,7 +2,7 @@
 -- cite: attestation/policy/policy.go:2023-2190 sha256:a21c7c1c69df7010761c9d6f79855f7944d607ccf63bb8d143fc2dab1821aab0
 -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:701-706 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:784-953 sha256:d888141c58d36a4769a967ba5466b080787dd7cd624a42d97b40c03aa13b15fb
+-- cite: attestation/policy/policy.go:785-962 sha256:97501e18496ff53eddf0a0552c235e8dadeadac163a5306422420683b689b039
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -325,7 +325,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:784-953 sha256:d888141c58d36a4769a967ba5466b080787dd7cd624a42d97b40c03aa13b15fb
+-- cite: attestation/policy/policy.go:785-962 sha256:97501e18496ff53eddf0a0552c235e8dadeadac163a5306422420683b689b039
 /-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
@@ -365,10 +365,11 @@ def extRefused : ExtOutcome → Bool
   | .result false true => true
   | _ => false
 
--- cite: attestation/policy/policy.go:785-831 sha256:1cfdf2d8df89add5f023dff4b657eb3d2092ac1cb5eb0fa1d9dafc94f9acfc90
+-- cite: attestation/policy/policy.go:786-838 sha256:e21f65caef1a1efd456164916e4cd46842f4db40bbcfdec66d568b6d31fb45f4
 /-- `policyOk` covers everything before evaluation: options, expiry,
-`Validate`, `checkStepAbout`, the appliesTo and waiver/additions refusals and
-scoping, trust bundles (policy.go). -/
+`Validate`, `checkStepAbout`, the appliesTo and waiver/additions refusals,
+reading policy inputs and scoping, trust bundles (policy.go). A waived step
+(policy_inputs_verify.go) is outside this model. -/
 def verify (policyOk : Bool) (steps : List StepSummary) (exts : List ExtOutcome) : VerifyOutcome :=
   if !policyOk then .failed false
   -- cite: attestation/policy/policy.go:805-811 sha256:5d8b4f80eedf5aca5d0917f04c714b3e185bd27e0a9705fedddf1d91a3206cfe

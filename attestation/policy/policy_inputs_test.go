@@ -54,4 +54,13 @@ func TestPolicyInputsGoSideFacts(t *testing.T) {
 	require.False(t, stepNeedsPerson(Step{}))
 	require.False(t, stepNeedsPerson(Step{Functionaries: []Functionary{{CertConstraint: CertConstraint{MinAssuranceLevel: "aal1"}}}}))
 	require.True(t, stepNeedsPerson(Step{Functionaries: []Functionary{peFunctionary(peSigner{ID: 1, Person: true})}}))
+
+	// A separate waiver with no known owner of the pushing agent waives
+	// nothing: the unknown owner could be the signer.
+	sep := waiver
+	sep.Separate = true
+	unknownOwner := cc
+	unknownOwner.PusherOwner = ""
+	require.True(t, exceptionValid(cc, sep, exc, peMatch))
+	require.False(t, exceptionValid(unknownOwner, sep, exc, peMatch))
 }

@@ -27,7 +27,6 @@ const statementTypeV1 = "https://in-toto.io/Statement/v1"
 
 var (
 	uuidV5Pattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	familyPattern = regexp.MustCompile(`^https://testifysec\.com/attestations/(declared-work|policy-addition|policy-exception)/`)
 )
 
 // Subject name prefixes (spec/shapes README, "Subjects").
@@ -82,7 +81,13 @@ func IsPolicyInputStatement(raw []byte) bool {
 	if err := json.Unmarshal(raw, &head); err != nil {
 		return false
 	}
-	return familyPattern.MatchString(head.PredicateType)
+	for _, t := range Types() {
+		// Every version of the type: its URI without the trailing version.
+		if strings.HasPrefix(head.PredicateType, t[:strings.LastIndex(t, "/")+1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseStatement decodes an in-toto Statement v1 strictly, parses its

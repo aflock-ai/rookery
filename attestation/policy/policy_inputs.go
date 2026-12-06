@@ -18,6 +18,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
 // The decision rules for policy-addition and policy-exception attestations,
@@ -58,6 +60,10 @@ type InputSigner struct {
 	// Person is true when the leaf states an assurance level of aal2 or
 	// above, which only a person's sign-in carries.
 	Person bool
+
+	// verifier is the verified signature's verifier; Verify matches it
+	// against a functionary's constraints. Nil outside Verify.
+	verifier cryptoutil.Verifier
 }
 
 // VerifiedAddition is a policy-addition statement whose signature verified.
@@ -120,7 +126,7 @@ func exceptionValid(cc ChangeContext, w StepWaiver, e VerifiedException, match s
 		cc.Now.Before(e.Expires) &&
 		cc.Now.Before(e.SignedAt.Add(ttl)) &&
 		!e.SignedAt.After(cc.Now) &&
-		(!w.Separate || e.Signer.ID != cc.PusherOwner)
+		(!w.Separate || (cc.PusherOwner != "" && e.Signer.ID != cc.PusherOwner))
 }
 
 // waivingException is the model's waived: the first exception that waives the

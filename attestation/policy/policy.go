@@ -257,6 +257,7 @@ type verifyOptions struct {
 	aiServerURL         string
 	aiProvider          AiProvider
 	classScope          *ClassScope
+	change              *ChangeContext
 	clockSkewTolerance  time.Duration
 	requireAllArtifacts bool
 	// lazyStepSatisfaction enables within-step stop-at-first-pass on the
@@ -820,12 +821,18 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	if err := p.checkWaiversAndAdditions(); err != nil {
 		return false, nil, nil, err
 	}
-	p, err := p.scoped(vo)
+	trustBundles, err := p.TrustBundles()
 	if err != nil {
 		return false, nil, nil, err
 	}
-
-	trustBundles, err := p.TrustBundles()
+	// Policy exceptions (policy_inputs_verify.go) are applied to the step
+	// results below.
+	inputs, err := p.readPolicyInputs(ctx, vo)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	match := verifierMatcher(trustBundles)
+	p, err = p.scoped(vo)
 	if err != nil {
 		return false, nil, nil, err
 	}
@@ -880,6 +887,7 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
 	}
+	p.applyWaivers(vo, stepResults, inputs, match)
 
 	// A policy must affirmatively verify something to pass. A step imposes a real
 	// obligation; an external attestation only counts if it was actually
@@ -902,7 +910,8 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 		if p.Steps[name].Optional {
 			continue
 		}
-		if !result.Analyze() {
+		// A step a valid policy-exception waived counts as satisfied.
+		if !result.Analyze() && result.Waived == nil {
 			pass = false
 		}
 	}

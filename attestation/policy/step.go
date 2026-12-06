@@ -397,6 +397,13 @@ type StepResult struct {
 	Step     string
 	Passed   []PassedCollection
 	Rejected []RejectedCollection
+	// Waived names the policy-exception that waived this failing step, nil
+	// when none did (policy_inputs_verify.go). A waived step counts as
+	// satisfied for the verdict; Passed stays empty.
+	Waived *StepWaived `json:",omitempty"`
+	// NeedsPerson is true when only a person can satisfy the step: it names
+	// functionaries and every one pins aal2 or above.
+	NeedsPerson bool `json:",omitempty"`
 }
 
 // PassedCollection contains a collection that passed verification along with any AI responses

@@ -7,8 +7,8 @@
   this model does not carry yet: a policy using them is outside the model.
   Step.waiver and Policy.additions (policy v0.4, waiver.go) are not carried
   either. Verify refuses a non-empty additions menu before any evidence is
-  read, and reads a waiver nowhere else, so a policy with a waiver verifies as
-  the same policy without it does.
+  read; formal/policy-exceptions models waivers, and a policy that declares
+  one is outside this model.
   -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
   -- cite: attestation/policy/step.go:39-158 sha256:60e16b861644552284819f0d34a79032eaa5f692a0a8351d0a27f47260c5dc88
 -/
@@ -159,7 +159,7 @@ def Hardening.le (g h : Hardening) : Prop :=
     (g.sigFresh → h.sigFresh)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:211-248 sha256:ecc63b3753d450c2d021f343ca5d19e98186dd25e7b73fcec0a2101971145a8c
+  -- cite: attestation/policy/policy.go:235-273 sha256:c187928b98e7204e1961c5ac6e18e700b57d4f66a2181a6a1cde52acd09e9331
 -/
 structure Options where
   now       : Time
