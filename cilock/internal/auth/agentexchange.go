@@ -44,6 +44,10 @@ type AgentSigningIdentity struct {
 	// PKI): the run then has no upload authority and must say so rather than
 	// sign into the void. Never stored — re-minted on every exchange.
 	UploadToken string
+	// MCPToken is the access token for the hosted MCP the platform returns
+	// when the exchange named the MCP resource (ExchangeAgentCredentialFor).
+	// Empty otherwise, and for a platform that predates it. Never stored.
+	MCPToken string
 	// TrustDomain is the authority segment of SPIFFEID, already parsed and
 	// already validated by the checks below.
 	//
@@ -215,13 +219,22 @@ func IsAgentCredentialRejected(err error) bool {
 // (agentexchange_device.go). The answer is checked exactly as a bearer
 // exchange's is.
 func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
+	return ExchangeAgentCredentialFor(platformURL, cred, "")
+}
+
+// ExchangeAgentCredentialFor is ExchangeAgentCredential naming an RFC 8707
+// resource: a non-empty resource is sent in the request, and the identity then
+// carries the MCP token the platform minted for it. The platform accepts only
+// its own MCP URL; the caller checks the origin before any call is made
+// (cli.checkResourceOrigin).
+func ExchangeAgentCredentialFor(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
 	var id AgentSigningIdentity
 	var err error
 	for attempt, delay := range []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond} {
 		if attempt != 0 {
 			time.Sleep(delay)
 		}
-		id, err = exchangeAgentCredential(platformURL, cred)
+		id, err = exchangeAgentCredential(platformURL, cred, resource)
 		if err == nil {
 			return id, nil
 		}
@@ -261,7 +274,7 @@ func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 	return id, nil
 }
 
-func exchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
+func exchangeAgentCredential(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
 	// Never attach the refresh credential over cleartext to a non-loopback host
 	// (#5997). It is a long-lived bearer that mints signing certificates.
 	if err := config.RequireSecurePlatformURL(platformURL); err != nil {
@@ -282,7 +295,7 @@ func exchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 	if err := cred.CheckSigningEligibility(time.Now()); err != nil {
 		return AgentSigningIdentity{}, err
 	}
-	out, err := postAgentExchange(platformURL, cred)
+	out, err := postAgentExchangeFor(platformURL, cred, resource)
 	if err != nil {
 		return AgentSigningIdentity{}, err
 	}
@@ -356,7 +369,7 @@ func exchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 	}
 	return AgentSigningIdentity{
 		Token: out.Token, TokenType: out.TokenType, SPIFFEID: out.SPIFFEID, TrustDomain: td,
-		UploadToken: out.UploadToken,
+		UploadToken: out.UploadToken, MCPToken: out.MCPToken,
 	}, nil
 }
 
@@ -376,6 +389,7 @@ type agentExchangeAnswer struct {
 	ExpiresAt       string `json:"expires_at"`
 	UploadToken     string `json:"upload_token"`
 	UploadTokenType string `json:"upload_token_type"`
+	MCPToken        string `json:"mcp_token"`
 	// Scope stays raw on purpose: a typed field would turn a malformed REPORT
 	// into a decode error, and a decode error fails the exchange and so the
 	// signing. parseAnsweredScope reads it after the fact, strictly.
@@ -430,6 +444,13 @@ func printable(s string) bool {
 // classify the status, decode. Everything about whether the ANSWER is
 // acceptable stays in exchangeAgentCredential.
 func postAgentExchange(platformURL string, cred AgentCredential) (agentExchangeAnswer, error) {
+	return postAgentExchangeFor(platformURL, cred, "")
+}
+
+// postAgentExchangeFor is postAgentExchange with an optional RFC 8707
+// resource, sent only when non-empty so a request without one is byte for
+// byte what it always was.
+func postAgentExchangeFor(platformURL string, cred AgentCredential, resource string) (agentExchangeAnswer, error) {
 	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + agentExchangePath
 
 	fields := map[string]string{agentFieldTenantID: cred.TenantID, agentFieldAgentID: cred.AgentID}
@@ -451,6 +472,9 @@ func postAgentExchange(platformURL string, cred AgentCredential) (agentExchangeA
 		fields["workload_token"] = token
 	default:
 		fields["refresh_credential"] = cred.RefreshCredential
+	}
+	if resource != "" {
+		fields["resource"] = resource
 	}
 	body, err := json.Marshal(fields)
 	if err != nil {

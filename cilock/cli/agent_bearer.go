@@ -6,10 +6,14 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
@@ -64,12 +68,159 @@ func bearerForAgent(url string, cred *auth.AgentCredential) (string, error) {
 	return id.UploadToken, nil
 }
 
+// mcpBearerForAgent exchanges this agent credential naming resource and
+// returns the MCP access token the platform mints for it. A platform that
+// answers without one predates it, or has no JWT signer: an error, never the
+// upload bearer in its place, which is for another audience.
+func mcpBearerForAgent(platformURL, resource string, cred *auth.AgentCredential) (string, error) {
+	if err := cred.CheckSigningEligibility(time.Now()); err != nil {
+		return "", fmt.Errorf("agent %s (tenant %s) cannot be used: %w", cred.AgentID, cred.TenantID, err)
+	}
+	id, err := auth.ExchangeAgentCredentialFor(platformURL, *cred, resource)
+	if err != nil {
+		return "", fmt.Errorf("agent %s (tenant %s) was not exchanged: %w", cred.AgentID, cred.TenantID, err)
+	}
+	if id.MCPToken == "" {
+		return "", fmt.Errorf("%s minted no MCP access token for agent %s (tenant %s); the platform predates agent MCP tokens or has no JWT signer",
+			auth.NormalizeURL(platformURL), cred.AgentID, cred.TenantID)
+	}
+	return id.MCPToken, nil
+}
+
+// checkResourceOrigin refuses a resource whose origin (scheme, host and port)
+// is not the platform URL's, before any network call, so a misconfigured
+// client never asks the platform for a token meant for another host. It
+// checks the origin only: the platform decides which path it will serve.
+func checkResourceOrigin(platformURL, resource string) error {
+	want, err := url.Parse(auth.NormalizeURL(platformURL))
+	if err != nil || want.Host == "" {
+		return fmt.Errorf("platform URL %q is not a URL", platformURL)
+	}
+	// The value is never echoed: a URL with userinfo carries a credential, and
+	// this error reaches a header helper's logs.
+	got, err := url.Parse(resource)
+	if err != nil || got.Scheme == "" || got.Host == "" {
+		return errors.New("--resource is not an absolute URL")
+	}
+	if got.User != nil {
+		return errors.New("--resource carries credentials in its URL; pass the platform's MCP URL alone")
+	}
+	if !strings.EqualFold(got.Scheme, want.Scheme) || !strings.EqualFold(got.Host, want.Host) {
+		return fmt.Errorf("--resource is not on the platform origin %s://%s; refusing to ask for a token meant for another host",
+			want.Scheme, want.Host)
+	}
+	return nil
+}
+
+// checkBearerArgs refuses, before any network call, every argument shape that
+// could print the wrong token: an unknown format, a --resource that was set
+// but blank, --format headers without a resource (an upload bearer is never
+// printed as an MCP client's Authorization header), and a resource off the
+// platform origin.
+func checkBearerArgs(platform, resource string, resourceSet bool, format string) error {
+	if _, err := formatBearer("", format); err != nil {
+		return err
+	}
+	if resourceSet && strings.TrimSpace(resource) == "" {
+		return errors.New("--resource was given but is empty; pass the platform's MCP URL or leave --resource off")
+	}
+	if format == bearerFormatHeaders && resource == "" {
+		return errors.New("--format headers needs --resource: it prints an MCP client's Authorization header, and the upload bearer is never printed as one")
+	}
+	if resource == "" {
+		return nil
+	}
+	return checkResourceOrigin(platform, resource)
+}
+
+const (
+	bearerFormatToken   = "token"
+	bearerFormatHeaders = "headers"
+)
+
+// formatBearer renders tok for the chosen format: the bare token and a
+// newline, one JSON object {"token":"<token>"} (what --json asks for), or
+// exactly one JSON object a client's header helper reads
+// ({"Authorization":"Bearer <token>"}).
+func formatBearer(tok, format string) (string, error) {
+	switch format {
+	case bearerFormatToken:
+		return tok + "\n", nil
+	case formatJSON:
+		return encodeBearerObject(map[string]string{"token": tok})
+	case bearerFormatHeaders:
+		return encodeBearerObject(map[string]string{"Authorization": "Bearer " + tok})
+	}
+	return "", fmt.Errorf("--format %q is not one of %s, %s, %s", format, bearerFormatToken, formatJSON, bearerFormatHeaders)
+}
+
+// encodeBearerObject is v as one JSON object and a newline, unescaped so a
+// token reads back byte for byte.
+func encodeBearerObject(v map[string]string) (string, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// writeAgentBearer is the agent-only bearer, or with a resource the agent's
+// MCP access token for it, written to out in format and never to a terminal.
+// Every local check (format, terminal, resource origin) runs before the
+// exchange, so a refused request costs the platform nothing.
+//
+// resourceSet is whether --resource was given at all. A header helper that
+// runs `--resource "$MCP_RESOURCE"` with the variable empty gives an empty
+// value, which must be an error and never the upload bearer: --resource that
+// was set but blank is refused, and --format headers, which exists for MCP
+// clients' Authorization headers, needs a non-empty resource, because an
+// upload bearer must never be printed as one.
+func writeAgentBearer(out io.Writer, verb, platformURL, resource string, resourceSet bool, format string) error {
+	platform := platformURL
+	if platform == "" {
+		platform = config.DefaultPlatformURL
+	}
+	// No fallback for an empty format: cobra supplies "token" when the flag is
+	// omitted, so an empty value was set on purpose (an unset variable in a
+	// helper), and checkBearerArgs refuses it before any exchange.
+	if err := checkBearerArgs(platform, resource, resourceSet, format); err != nil {
+		return fmt.Errorf("%s: %w", verb, err)
+	}
+	if agentBearerIsTerminal(out) {
+		return fmt.Errorf("%s: refusing to write a bearer to a terminal; pipe it into the program that needs it", verb)
+	}
+	cred, err := auth.ResolveAgentCredential(platform)
+	if err != nil {
+		return fmt.Errorf("%s: %w", verb, err)
+	}
+	if cred == nil {
+		return fmt.Errorf("%s: %w for %s; run `cilock enroll agent --platform-url %s`", verb, errNoAgent, auth.NormalizeURL(platform), auth.NormalizeURL(platform))
+	}
+	var tok string
+	if resource != "" {
+		tok, err = mcpBearerForAgent(platform, resource, cred)
+	} else {
+		tok, err = bearerForAgent(platform, cred)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", verb, err)
+	}
+	text, err := formatBearer(tok, format)
+	if err != nil {
+		return fmt.Errorf("%s: %w", verb, err)
+	}
+	_, err = io.WriteString(out, text)
+	return err
+}
+
 // AgentBearerCmd is `cilock token --agent-only` under its older name: the enrolled
 // agent's bearer or an error, never the human session. It is for a program
 // that reads the pipe, such as jade, which must never present a person's
 // account. It refuses a terminal.
 func AgentBearerCmd() *cobra.Command {
-	var platformURL string
+	var platformURL, resource, format string
 	cmd := &cobra.Command{
 		Use:   "bearer",
 		Short: "Write the enrolled agent's short-lived platform bearer to a pipe (cilock token --agent-only)",
@@ -77,16 +228,24 @@ func AgentBearerCmd() *cobra.Command {
 			"and write the platform bearer it returns to stdout, for a program reading the pipe. The\n" +
 			"bearer uploads evidence and reads the agent's own tenant's evidence, and expires with the\n" +
 			"exchange (two hours at most). It refuses to write to a terminal. A missing, pending,\n" +
-			"expired or refused agent is an error naming the agent, and nothing is written to stdout.",
-		Example:       "  cilock agent bearer --platform-url https://platform.example.com | program-that-reads-it\n",
+			"expired or refused agent is an error naming the agent, and nothing is written to stdout.\n\n" +
+			"With --resource (the platform's MCP URL) it writes the agent's MCP access token instead: 15\n" +
+			"minutes, for the hosted MCP only. --format headers writes one JSON object,\n" +
+			"{\"Authorization\":\"Bearer <token>\"}, for a client that runs a header helper (Claude Code\n" +
+			"headersHelper). Codex cannot run a helper: it takes a static header or bearer_token_env_var,\n" +
+			"so re-run this command for each 15-minute token.",
+		Example: "  cilock agent bearer --platform-url https://platform.example.com | program-that-reads-it\n" +
+			"  cilock agent bearer --platform-url https://platform.example.com --resource https://platform.example.com/mcp --format headers\n",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeToken(cmd.OutOrStdout(), "cilock agent bearer", platformURL, true)
+			return writeAgentBearer(cmd.OutOrStdout(), "cilock agent bearer", platformURL, resource, cmd.Flags().Changed("resource"), format)
 		},
 	}
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL (default "+config.DefaultPlatformURL+")")
+	cmd.Flags().StringVar(&resource, "resource", "", "write the MCP access token for this resource (the platform's /mcp URL) instead of the upload bearer; its origin must be the platform URL's")
+	cmd.Flags().StringVar(&format, "format", bearerFormatToken, "output: token (the bare token), json (one object, {\"token\":\"<token>\"}) or headers (one object, {\"Authorization\":\"Bearer <token>\"}, needs --resource)")
 	return cmd
 }
 
