@@ -74,3 +74,14 @@ func TestResolveHooksDirHonoursHooksPath(t *testing.T) {
 	require.True(t, filepath.IsAbs(got), got)
 	require.Equal(t, ".githooks", filepath.Base(got))
 }
+
+func TestGitHooksNotesASharedHooksDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hooks")
+	orig, origShared := resolveHooksDir, hooksDirShared
+	t.Cleanup(func() { resolveHooksDir, hooksDirShared = orig, origShared })
+	resolveHooksDir = func(context.Context) (string, error) { return dir, nil }
+	hooksDirShared = func(context.Context, string) (bool, error) { return true, nil }
+	_, stderr, err := runCobra(t, gitHooksCmd(), "install")
+	require.NoError(t, err)
+	require.Contains(t, stderr, "every repository that uses that directory")
+}

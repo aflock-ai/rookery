@@ -212,3 +212,14 @@ func TestInstallRefusesAStampLineAfterExec(t *testing.T) {
 	var conflict *ConflictError
 	require.True(t, errors.As(err, &conflict))
 }
+
+func TestCreateExclusiveWritesOnceAndNeverOverwrites(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, HookName)
+	require.NoError(t, createExclusive(p))
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	require.Equal(t, Script, string(b))
+	var conflict *ConflictError
+	require.True(t, errors.As(createExclusive(p), &conflict))
+}

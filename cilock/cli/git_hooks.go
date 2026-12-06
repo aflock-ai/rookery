@@ -40,12 +40,29 @@ var resolveHooksDir = func(ctx context.Context) (string, error) {
 	return filepath.Clean(strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")), nil
 }
 
+// hooksDirShared reports a hooks directory outside both this repository's
+// working tree and its git dir: a core.hooksPath other repositories can
+// share. Tests replace it.
+var hooksDirShared = func(ctx context.Context, dir string) (bool, error) {
+	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").Output()
+	if err != nil {
+		return false, err
+	}
+	for _, root := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+		if rel, err := filepath.Rel(filepath.Clean(root), dir); err == nil && filepath.IsLocal(rel) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func gitHooksCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hooks",
 		Short: "Install or remove the commit hook that stamps declared work",
 		Long: `hooks manages one git hook, prepare-commit-msg, in this repository's hooks
-directory (core.hooksPath if set). It runs cilock git stamp, which adds the
+directory (core.hooksPath if set). A core.hooksPath outside the repository may
+be shared by other repositories; install and uninstall say so when it is. It runs cilock git stamp, which adds the
 work declared with cilock work declare to each commit message. git runs it
 even for git commit --no-verify, and it never stops a commit.`,
 	}
@@ -66,6 +83,9 @@ func gitHooksActionCmd(name, short string, op func(string) (githook.Action, erro
 			dir, err := resolveHooksDir(cmd.Context())
 			if err != nil {
 				return err
+			}
+			if shared, err := hooksDirShared(cmd.Context(), dir); err == nil && shared {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is outside this repository (core.hooksPath), so this %s applies to every repository that uses that directory\n", dir, name)
 			}
 			act, err := op(dir)
 			if err != nil {

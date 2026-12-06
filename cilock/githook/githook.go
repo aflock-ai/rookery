@@ -144,7 +144,8 @@ func callsStamp(script []byte) bool {
 
 // publish writes Script to a temporary file and links it into place. A link
 // fails when the destination exists, so a hook another tool created after
-// Install looked is never overwritten.
+// Install looked is never overwritten. Where links are not supported it falls
+// back to an exclusive create, which keeps that guarantee.
 func publish(hooksDir, p string) error {
 	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
 		return err
@@ -166,10 +167,35 @@ func publish(hooksDir, p string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Link(name, p); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return &ConflictError{Path: p}
-		}
+	err = os.Link(name, p)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return &ConflictError{Path: p}
+	}
+	// A file system without hard links (exFAT, some network mounts): create
+	// the hook exclusively instead, which fails the same way when a hook
+	// already exists.
+	return createExclusive(p)
+}
+
+// createExclusive writes Script to p only if p does not exist.
+func createExclusive(p string) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755) // #nosec G302 G304 -- git runs hooks only when they are executable; p is the hooks dir git names
+	if errors.Is(err, fs.ErrExist) {
+		return &ConflictError{Path: p}
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(Script); err != nil {
+		_ = f.Close()
+		_ = os.Remove(p)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(p)
 		return err
 	}
 	return nil
