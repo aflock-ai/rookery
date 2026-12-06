@@ -17,10 +17,23 @@
 package workstamp
 
 import (
+	"context"
 	"os"
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 )
 
-func TestMain(m *testing.M) { os.Exit(testhome.Main(m)) }
+// hookEnv makes the test binary act as a prepare-commit-msg hook that stamps
+// "Work: ENG-7", so TestRealCommitThroughTheHook drives a real git commit.
+const hookEnv = "WORKSTAMP_TEST_AS_HOOK"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(hookEnv) == "1" && len(os.Args) > 1 {
+		if err := Stamp(context.Background(), os.Args[1], []Trailer{{Key: KeyWork, Value: "ENG-7"}}, Message{}); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(testhome.Main(m))
+}

@@ -190,7 +190,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	cmd.AddCommand(PlanCmd())
 	cmd.AddCommand(ToolsCmd())
 	cmd.AddCommand(GetCmd())
-	cmd.AddCommand(GitCmd())
+	cmd.AddCommand(GitCmd(), WorkCmd())
 	cmd.AddCommand(PushgateCmd())
 	cmd.AddCommand(BuildCmd())
 	// One `node` group: enroll and status always, plus the ALPS 2 Linux launcher

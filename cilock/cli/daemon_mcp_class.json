@@ -490,5 +490,21 @@
       "json",
       "platform-url"
     ]
+  },
+  "git stamp": {
+    "class": "deferred",
+    "reason": "rewrites the commit message file git passes to the caller's prepare-commit-msg hook (cli/work.go)"
+  },
+  "work clear": {
+    "class": "deferred",
+    "reason": "removes the declaration in the caller's worktree git dir, which the daemon does not share (cli/work.go)"
+  },
+  "work declare": {
+    "class": "deferred",
+    "reason": "writes the declaration in the caller's worktree git dir, which the daemon does not share (cli/work.go)"
+  },
+  "work show": {
+    "class": "deferred",
+    "reason": "reads the caller's worktree git dir, which the daemon does not share (cli/work.go)"
   }
 }
