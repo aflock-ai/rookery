@@ -675,7 +675,7 @@ ENTRIES: list[tuple[str, dict]] = [
     ("cloudtrail", dict(
         desc="AWS CloudTrail — AWS account audit log.",
         categories=["runtime-event"],
-        upstream=dict(name="AWS CloudTrail", source="https://docs.aws.amazon.com/awscloudtrail/",
+        upstream=dict(name="AWS CloudTrail", source="https://docs.aws.amazon.com/cloudtrail/",
                       license="commercial", vendor="Amazon Web Services"),
         match=dict(argv_prefix=["aws", "cloudtrail"]),
         on_match="AWS CloudTrail query observed. Captured audit-log slice."

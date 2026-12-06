@@ -3432,7 +3432,7 @@
       ],
       "upstream": {
         "name": "AWS CloudTrail",
-        "source": "https://docs.aws.amazon.com/awscloudtrail/",
+        "source": "https://docs.aws.amazon.com/cloudtrail/",
         "license": "commercial",
         "vendor": "Amazon Web Services"
       },
