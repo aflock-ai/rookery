@@ -15,12 +15,17 @@
 package steampipe
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +41,15 @@ import (
 var detectorYAML []byte
 
 const (
-	Name    = "steampipe"
+	Name = "steampipe"
+	// The type stays v0.1. results[].queryDigest is an optional member added to
+	// it, present only on a result whose query the attestor ran itself
+	// (--attestor-steampipe-query-file): every member a v0.1 reader knows keeps
+	// its name, type and meaning, and a predicate without the new one is a valid
+	// v0.1 predicate. A new type would make every policy step that pins
+	// steampipe/v0.1 refuse this attestor's output until each evaluator learned
+	// an upgrade pair (as material/v0.4 needed), for no reader that gains from
+	// it (docs/design/planned/store-scan-retirement.md, Decided).
 	Type    = "https://aflock.ai/attestations/steampipe/v0.1"
 	RunType = attestation.PostProductRunType
 
@@ -124,6 +137,21 @@ func init() {
 				return sp, nil
 			},
 		),
+		// --attestor-steampipe-query-file: a query the attestor runs itself, so
+		// the result it signs is bound to the text that produced it.
+		registry.StringConfigOption(
+			"query-file",
+			"A .sql file the attestor runs with `steampipe query` itself, recording the SHA-256 of the text it ran as the result's queryDigest (results read from product files carry none)",
+			"",
+			func(a attestation.Attestor, path string) (attestation.Attestor, error) {
+				sp, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("unexpected attestor type: %T is not a steampipe attestor", a)
+				}
+				WithQueryFile(path)(sp)
+				return sp, nil
+			},
+		),
 		// --attestor-steampipe-id: the recipe/query id used to route the
 		// envelope (Frontmatter.ID). Falls back to the steampipe output's
 		// intrinsic id when unset.
@@ -156,16 +184,26 @@ type QueryFrontmatter struct {
 	Severity string   `json:"severity,omitempty" yaml:"severity,omitempty"`
 }
 
-// QueryResult is one steampipe JSON output captured by the attestor. The
-// attestor reads output a recipe already produced; it does not run the query.
+// QueryResult is one steampipe JSON output captured by the attestor. It is
+// either output a recipe already produced, read from a product file (the
+// attestor did not run that query), or the output of the query file the
+// attestor ran itself; only the second kind has a QueryDigest.
 type QueryResult struct {
 	Frontmatter QueryFrontmatter `json:"frontmatter"`
-	SQL         string           `json:"sql"`
-	// RanAt is when the attestor read the output, not when the query ran.
+	// SQL is the text the attestor ran when QueryDigest is set. Otherwise it
+	// is the sql option's value, a claim by whoever passed it.
+	SQL string `json:"sql"`
+	// QueryDigest is the hex SHA-256 of the query file's bytes, which are the
+	// query the attestor ran for this result (the two fixed comment lines it
+	// puts around them in steampipe's argument are not hashed). Empty for a
+	// result read from a product file: nothing the attestor observed says which
+	// text made it.
+	QueryDigest string `json:"queryDigest,omitempty"`
+	// RanAt is when the attestor started the query (QueryDigest set), or when
+	// it read the product file, which is not when that query ran.
 	RanAt time.Time `json:"ranAt"`
-	// Duration is never measured (the attestor does not run the query) and is
-	// always empty. It stays in the shape so existing v0.1 predicates and
-	// policies that name it are unchanged.
+	// Duration is how long the query the attestor ran took; empty for a
+	// product file's result, whose query the attestor did not time.
 	Duration   string          `json:"duration"`
 	RowCount   int             `json:"rowCount"`
 	ResultHash string          `json:"resultHash"`
@@ -199,6 +237,8 @@ type Attestor struct {
 	// KSIValidation row.
 	frontmatter QueryFrontmatter
 	sql         string
+	// queryFile is the .sql file the attestor runs itself (runQueryFile).
+	queryFile string
 
 	// export controls whether the predicate self-exports into its own sidecar
 	// attestation (true) or embeds in the signed collection (false, default).
@@ -238,18 +278,26 @@ func (a *Attestor) Materials() map[string]cryptoutil.DigestSet { return a.materi
 // commandrun step; this attestor then runs in the PostProduct phase to seal
 // the result.
 //
-// (Running `steampipe` ourselves from inside the attestor would require
-// shipping the binary in every CI image; we instead consume the artifact
-// the recipe's commandrun step produced — same pattern as the asff and
-// sarif attestors.)
+// With a query file (--attestor-steampipe-query-file) the attestor also runs
+// that one query itself, first, and its result is the only one bound to the
+// text that produced it. Products are then optional.
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	products := ctx.Products()
-	if len(products) == 0 {
+	if len(products) == 0 && a.queryFile == "" {
 		return fmt.Errorf("steampipe: no products to attest — recipe must produce a JSON output file")
 	}
 
 	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
 	var results []QueryResult
+	if a.queryFile != "" {
+		// A query the attestor was asked to bind either runs or fails the
+		// attestation; it is never skipped the way an unreadable product is.
+		result, err := a.runQueryFile(ctx, hashes)
+		if err != nil {
+			return err
+		}
+		results = append(results, result)
+	}
 	for _, path := range attestation.SortedProductPaths(products) {
 		result, ok := a.processProduct(ctx, path, products[path], hashes)
 		if !ok {
@@ -267,6 +315,165 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		Results:     results,
 	}
 	return nil
+}
+
+// maxQueryBytes keeps the query under Linux's limit for one argument
+// (MAX_ARG_STRLEN, 128 KiB), with room to spare.
+const maxQueryBytes = 96 << 10
+
+// runQueryFile runs the query file with steampipe and returns its result,
+// bound to the text that ran. The file is read once: those bytes are hashed
+// and the same bytes are passed to steampipe, after literalQueryLine, as one
+// argument following "--", so the digest and the query are one snapshot and
+// the path is never opened a second time. Any failure is an error; nothing is
+// signed for a query that did not run to a row list.
+func (a *Attestor) runQueryFile(ctx *attestation.AttestationContext, hashes []cryptoutil.DigestValue) (QueryResult, error) {
+	text, err := readQueryFile(ctx.ResolvePath(a.queryFile))
+	if err != nil {
+		return QueryResult{}, fmt.Errorf("steampipe: query file %s: %w", a.queryFile, err)
+	}
+	digest := sha256.Sum256(text)
+	material, err := cryptoutil.CalculateDigestSetFromBytes(text, ctx.Hashes())
+	if err != nil {
+		return QueryResult{}, fmt.Errorf("steampipe: hashing query file: %w", err)
+	}
+	bin, err := exec.LookPath("steampipe")
+	if err != nil {
+		return QueryResult{}, fmt.Errorf("steampipe: cannot run query file %s: %w", a.queryFile, err)
+	}
+	// steampipe reads its query argument as a file when it names one (relative
+	// to its working directory, or absolute), and as a query of the workspace's
+	// mod when it names one of those. A query file holding only
+	// "my-pack/check.sql" would then run that second file's text under this
+	// file's digest. Two things together make the argument literal SQL and
+	// nothing else: it starts with literalQueryLine, so it is never an absolute
+	// path or a resource name, and steampipe runs in a new empty directory only
+	// this process can write, so no relative path exists there. The variables
+	// that move steampipe's working directory or name a mod are dropped. It ends
+	// with literalQueryEnd, because steampipe refuses an argument that ends in
+	// ".sql" and names no file, which SQL ending in a comment can do.
+	dir, err := os.MkdirTemp("", "cilock-steampipe-")
+	if err != nil {
+		return QueryResult{}, fmt.Errorf("steampipe: making an empty directory to run in: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	stdout, stderr := &cappedBuffer{max: maxQueryOutputBytes}, &cappedBuffer{max: maxQueryStderrBytes}
+	cmd := exec.CommandContext(ctx.Context(), bin, "query", "--output", "json", "--", literalQueryLine+string(text)+literalQueryEnd) //nolint:gosec // G204: argv, no shell; the text is the operator's query
+	cmd.Dir = dir
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "STEAMPIPE_WORKSPACE_CHDIR=") || strings.HasPrefix(kv, "STEAMPIPE_MOD_LOCATION=")
+	})
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	start := time.Now().UTC()
+	runErr := cmd.Run()
+	took := time.Since(start)
+	if stdout.over {
+		return QueryResult{}, fmt.Errorf("steampipe: query file %s printed more than %d bytes; nothing is signed for a cut result", a.queryFile, maxQueryOutputBytes)
+	}
+	if runErr != nil {
+		msg := strings.Join(strings.Fields(stderr.buf.String()), " ")
+		if len(msg) > 500 {
+			msg = msg[:500]
+		}
+		return QueryResult{}, fmt.Errorf("steampipe: query file %s failed: %w: %s", a.queryFile, runErr, msg)
+	}
+	body := stdout.buf.Bytes()
+	rows, ok := wrappedRows(body)
+	if !ok {
+		return QueryResult{}, fmt.Errorf("steampipe: query file %s: steampipe printed no row list", a.queryFile)
+	}
+
+	a.materials[a.queryFile] = material
+	a.accumulateSubjects(rows, hashes)
+	// resultHash keeps its v0.1 meaning in both modes: the SHA-256 of the bytes
+	// steampipe printed. The signed predicate carries the rows compact (that is
+	// how a raw JSON member is marshalled), so the hash is of the tool's output,
+	// not of the rows member; for a product file the product's digest is the
+	// same value, and here it names an output that was never a file.
+	envDigest := sha256.Sum256(body)
+	return QueryResult{
+		Frontmatter: a.resolveFrontmatter("anonymous"),
+		SQL:         string(text),
+		QueryDigest: hex.EncodeToString(digest[:]),
+		RanAt:       start,
+		Duration:    took.String(),
+		RowCount:    len(rows),
+		ResultHash:  hex.EncodeToString(envDigest[:]),
+		Rows:        body,
+	}, nil
+}
+
+// literalQueryLine is the SQL comment line put before the query text in
+// steampipe's argument. It is not part of the text that is hashed: it is the
+// same for every query and changes no statement.
+const literalQueryLine = "-- cilock query-file: the text below is SQL, never a file name\n"
+
+// literalQueryEnd is the SQL comment line put after the query text, on a line
+// of its own, so the argument never ends in ".sql". Like literalQueryLine it
+// is not hashed and changes no statement.
+const literalQueryEnd = "\n-- cilock query-file: end of the text"
+
+// The most a query the attestor runs may print. The rows are embedded in the
+// signed predicate, so a result past this would not be a usable envelope; a
+// cut result is refused, never signed.
+const (
+	maxQueryOutputBytes = 64 << 20
+	maxQueryStderrBytes = 64 << 10
+)
+
+// readQueryFile reads the query text once, refusing a file that is empty,
+// longer than one argument can carry, or holds a NUL byte. It reads at most
+// one byte past the limit, whatever the file's size.
+func readQueryFile(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the operator's own query file, named by a flag
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	text, err := io.ReadAll(io.LimitReader(f, maxQueryBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case len(bytes.TrimSpace(text)) == 0:
+		return nil, fmt.Errorf("the file is empty")
+	case len(text) > maxQueryBytes:
+		return nil, fmt.Errorf("the file is over %d bytes, the most one argument carries here", maxQueryBytes)
+	case bytes.IndexByte(text, 0) >= 0:
+		return nil, fmt.Errorf("the file holds a NUL byte, which no argument can carry")
+	}
+	return text, nil
+}
+
+// cappedBuffer keeps at most max bytes of what is written to it and records
+// that more came. It never fails a write, so the child is not killed by a
+// closed pipe mid-query; the caller reads over.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); len(p) > room {
+		c.over = true
+		c.buf.Write(p[:max(room, 0)])
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
+// wrappedRows reads steampipe's own output form, an object with a rows array
+// (beside its columns). A rows array is the marker, empty or not.
+func wrappedRows(body []byte) ([]map[string]any, bool) {
+	var wrap struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(body, &wrap); err != nil || wrap.Rows == nil {
+		return nil, false
+	}
+	return wrap.Rows, true
 }
 
 // processProduct handles a single product entry from the attestation context.
@@ -437,6 +644,17 @@ func WithID(id string) func(*Attestor) {
 // matching KSIValidation row(s).
 func WithFrontmatter(fm QueryFrontmatter) func(*Attestor) {
 	return func(a *Attestor) { a.frontmatter = fm }
+}
+
+// WithQueryFile names a .sql file the attestor runs itself, relative to the
+// working directory. Wired to --attestor-steampipe-query-file. Empty is a
+// no-op (see WithPlugin).
+func WithQueryFile(path string) func(*Attestor) {
+	return func(a *Attestor) {
+		if path != "" {
+			a.queryFile = path
+		}
+	}
 }
 
 // WithSQL records the literal SQL the recipe ran. Optional but useful for

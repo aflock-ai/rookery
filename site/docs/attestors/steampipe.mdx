@@ -130,22 +130,23 @@ Against `select arn, name from aws_iam_user limit 5` you should see a single `Qu
 
 ## How a verifier consumes this
 
-The `steampipe` attestor is a `postproduct` lifecycle attestor with predicate type `https://aflock.ai/attestations/steampipe/v0.1`. It consumes the JSON product in the PostProduct phase (same pattern as `asff` and `sarif`); it does not shell out to the `steampipe` binary. The predicate is a `Predicate` object with:
+The `steampipe` attestor is a `postproduct` lifecycle attestor with predicate type `https://aflock.ai/attestations/steampipe/v0.1`. It consumes the JSON product in the PostProduct phase (same pattern as `asff` and `sarif`) and does not run those queries. With `--attestor-steampipe-query-file` it also runs one query itself (see *Binding a result to its query* under Notes). The predicate is a `Predicate` object with:
 
 - `steampipeVersion` — version of the steampipe binary that produced the output (optional).
 - `plugins` — list of Steampipe plugins involved (optional).
 - `collectedAt` — UTC timestamp of when the attestor sealed the results.
-- `results` — array of `QueryResult` entries, one per JSON product consumed.
+- `results` — array of `QueryResult` entries: the query file's result first when one was given, then one per JSON product consumed.
 - `identities` — optional map of identity-axis hints (e.g. account → role) the recipe driver injected.
 
 Each `QueryResult` carries:
 
 - `frontmatter` — `QueryFrontmatter` parsed from the `.sql` file's YAML comment block: `id`, `task`, `ksis` (FedRAMP 20x indicators), `nist` controls, `plugin`, `severity`. Injected via `WithFrontmatter`; ID falls back to `"anonymous"`.
-- `sql` — literal SQL the recipe ran, injected via `WithSQL` (optional).
-- `ranAt` — UTC timestamp of when the attestor read the output. The attestor does not run the query, so this is not the query's run time.
-- `duration` — always the empty string. The attestor never measures a duration; the field stays so the v0.1 shape is unchanged.
+- `sql` — for a query-file result, the text the attestor ran. Otherwise the value of `--attestor-steampipe-sql`, which is a claim by whoever passed it (optional).
+- `queryDigest` — hex SHA-256 of the query file's bytes, which are the query the attestor ran (it adds one fixed comment line before and one after them in steampipe's argument; those lines are not hashed). A verifier reproduces it with `sha256sum` on the file. Present only on a query-file result; a result read from a product file never has it. An optional member added to v0.1: a predicate without it reads as before.
+- `ranAt` — for a query-file result, the UTC time the attestor started the query. For a product file, when the attestor read it, which is not when that query ran.
+- `duration` — how long the query-file query took. Empty for a product file's result.
 - `rowCount` — number of rows in the JSON output.
-- `resultHash` — hex SHA-256 of the raw JSON body.
+- `resultHash` — hex SHA-256 of the raw JSON body steampipe printed: the product file's bytes, or the output of the query the attestor ran. The predicate carries the rows compact, so the hash is of the tool's output, not of the `rows` member; a query-file result has no product file holding those bytes.
 - `rows` — raw JSON bytes of the output, always recorded in full.
 - `error` — never set. An output the attestor cannot read or parse is skipped, not recorded with an error.
 
@@ -167,7 +168,8 @@ The attestor has four command-line flags, each backed by a Go option for library
 |---|---|---|
 | `--attestor-steampipe-plugin` | `WithPlugin(name)` | Set `frontmatter.plugin`, which drives the subject convention. Without it no subjects are emitted. |
 | `--attestor-steampipe-id` | `WithID(id)` | Set `frontmatter.id` for routing. |
-| `--attestor-steampipe-sql` | `WithSQL(sql)` | Record the literal SQL on the result entry. |
+| `--attestor-steampipe-sql` | `WithSQL(sql)` | Record the literal SQL on the result entry of each product file. |
+| `--attestor-steampipe-query-file` | `WithQueryFile(path)` | Run this `.sql` file with `steampipe query` and sign its result with `queryDigest`. |
 | `--attestor-steampipe-export` | `WithExport(bool)` | Export the predicate as its own attestation instead of embedding it in the collection. |
 
 `WithFrontmatter(fm)` injects a whole parsed frontmatter block (`task`, `ksis`, `nist`, `severity` included). It has no flag.
@@ -207,6 +209,8 @@ The attestor has four command-line flags, each backed by a Go option for library
 - **Plugin + credentials prerequisite.** `steampipe plugin install aws` (or `gcp`, `azure`, `kubernetes`, `github`, `slack`, `okta`, …) must run before the query, and the plugin needs cloud credentials configured — `AWS_PROFILE` / `AWS_ACCESS_KEY_ID` in env for AWS, `GOOGLE_APPLICATION_CREDENTIALS` for GCP, `KUBECONFIG` for Kubernetes, `GITHUB_TOKEN` for GitHub. The `environment` attestor will record the env vars present at run time (PII-filtered), but credentials themselves are not leaked into the envelope.
 - **Frontmatter routing.** Real-world recipes drive Steampipe from `.sql` files with a YAML frontmatter block (`id`, `task`, `ksis`, `nist`, `plugin`, `severity`). A library caller that parses the frontmatter can stamp it onto the attestor via `WithFrontmatter` / `WithSQL`; no driver in this repo does that yet. From the cilock CLI only `id`, `plugin` and `sql` can be set (the flags above), so `task`, `ksis`, `nist` and `severity` never appear in a CLI-produced predicate. When the fields are present, a Rego gate can route on `frontmatter.ksis` (e.g. `KSI-IAM-MFA`) to match envelopes to FedRAMP 20x indicators. Ad-hoc `steampipe query` (no `.sql` file) gets `frontmatter.id = "anonymous"`.
 - **In the collection by default (not a sidecar).** The `steampipe/v0.1` attestation rides INSIDE the run's collection, so a witness policy step can require `steampipe/v0.1` and gate its rows directly (e.g. `cilock verify -a attestation.json -s sha256:<product-leaf-digest>` — the product/v0.3 inline leaves bridge the file digest to the `tree:products` root, find the collection, and run the Rego over the in-collection rows). Emitting the attestation as its own standalone sidecar envelope is the **exception**, opt-in with `--attestor-steampipe-export` (or `WithExport(true)`) — use it only when a downstream consumer needs the query result as an independently-addressable attestation. When evaluating rows in Rego, the policyverify `input` is the marshaled attestor, so the rows are at `input.predicate.results[_].rows.rows[_]`.
+
+- **Binding a result to its query.** A result read from a product file does not show which SQL produced it: a step can run one query and pass another as `--attestor-steampipe-sql`. When a verifier must know the text (for example to trust that a query enumerated every resource of a kind), pass `--attestor-steampipe-query-file <path>`. The attestor reads the file once, hashes those bytes, and passes the same bytes to `steampipe query --output json -- <text>` as one argument, so the digest and the query are one snapshot; the path is never given to steampipe. Steampipe itself opens an argument that names a file, so the attestor makes the argument literal SQL: it puts one fixed comment line before the text and one after it, and runs steampipe in a new empty directory, without `STEAMPIPE_WORKSPACE_CHDIR` or `STEAMPIPE_MOD_LOCATION`. A query file whose whole text is the path of another `.sql` file therefore fails; it never runs that second file under the first one's digest. It records the start time and the duration, and the file is a material. A query that exits non-zero or prints no row list fails the attestation; nothing is signed for it. `steampipe` must be on `PATH`, the text is limited to 96 KiB, and a result over 64 MiB is refused, not signed cut. The digest binds text, not the connection: which account, regions and credentials the query ran against is still the runner's configuration.
 
 ## Gotchas
 

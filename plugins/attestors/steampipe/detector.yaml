@@ -32,8 +32,8 @@ contract:
   run_type: postproduct
   stability:
     level: best-effort
-    notes: "Subject keys and captured rows are deterministic for a pinned plugin version + the same account state; the predicate stamps wall-clock collectedAt/ranAt on every run, which are redacted before the recorded-evidence cross-check. Attestor consumes a JSON product produced by a separate steampipe commandrun step — it does not run steampipe itself."
-    volatile_fields: ["predicate.collectedAt", "predicate.results.[].ranAt"]
+    notes: "Subject keys and captured rows are deterministic for a pinned plugin version + the same account state; the predicate stamps wall-clock collectedAt/ranAt on every run, which are redacted before the recorded-evidence cross-check. Attestor consumes a JSON product produced by a separate steampipe commandrun step; it runs steampipe itself only for the one file --attestor-steampipe-query-file names, whose result then carries queryDigest and a real ranAt and duration."
+    volatile_fields: ["predicate.collectedAt", "predicate.results.[].ranAt", "predicate.results.[].duration"]
   validated_invocation:
     tool: steampipe
     argv: ["sh", "-c", "steampipe query \"select account_id, arn, name from aws_iam_user order by name\" --output json > steampipe-output.json"]
