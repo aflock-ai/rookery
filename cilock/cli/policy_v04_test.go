@@ -52,11 +52,12 @@ func TestSign_WaiverSignsAsV04(t *testing.T) {
 	require.ErrorContains(t, err, "waiver-needs-policy-v0.4")
 }
 
-// Additions are parsed but not yet evaluated, so every verifier refuses a
-// policy that declares them; sign refuses it first.
-func TestSign_AdditionsAreRefusedUntilEvaluated(t *testing.T) {
-	_, err := pv7Sign(t, pv4Source("", pv4Additions))
-	require.ErrorContains(t, err, "additions-not-evaluated")
+// The engine reads policy-addition attestations, so a policy with an
+// additions menu is signed as v0.4.
+func TestSign_AdditionsSignAsV04(t *testing.T) {
+	env, err := pv7Sign(t, pv4Source("", pv4Additions))
+	require.NoError(t, err)
+	require.Equal(t, pv4AflockV04, env.PayloadType)
 	_, err = pv7Sign(t, pv4Source("", pv4Additions), "-t", pv4AflockV03)
 	require.ErrorContains(t, err, "waiver-needs-policy-v0.4")
 }

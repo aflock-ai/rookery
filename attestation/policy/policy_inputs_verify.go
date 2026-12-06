@@ -17,6 +17,8 @@ package policy
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -24,11 +26,37 @@ import (
 	"github.com/aflock-ai/rookery/attestation/source"
 )
 
-// WithChange supplies the change a policy's waivers are judged against.
-// Verify then counts a failing step with a waiver as waived by a verified
-// policy-exception for this exact change.
+// ReasonAdditionsNeedChange: the policy declares an additions menu and the
+// caller supplied no change (WithChange), so the engine cannot tell which
+// policy-addition attestations belong to it. Skipping them would skip the
+// steps they turn on.
+const ReasonAdditionsNeedChange = "additions-need-change"
+
+// ReasonChangeNotSubject: the change's head is not among the subjects
+// Verify was asked about (WithSubjectDigests), so an exception or addition
+// for that change says nothing about the evidence verified.
+const ReasonChangeNotSubject = "change-not-subject"
+
+// ReasonLineageIncomplete: a lineage commit has no gitoid in the change, so
+// its policy-addition attestations cannot be searched; reading the rest
+// would skip a step one of them turns on.
+const ReasonLineageIncomplete = "lineage-incomplete"
+
+// WithChange supplies the change a policy's additions and waivers are judged
+// against. Its head must be one of the subject digests. Verify then reads
+// verified policy-addition statements on the change's commits into the
+// class scope, and counts a failing step with a waiver as waived by a
+// verified policy-exception for this exact change. Verify judges an
+// exception's times at its own clock; cc.Now is ignored.
 func WithChange(cc ChangeContext) VerifyOption {
 	return func(vo *verifyOptions) { c := cc; vo.change = &c }
+}
+
+// changeNow is the caller's change judged at this verification's clock.
+func changeNow(vo *verifyOptions) ChangeContext {
+	cc := *vo.change
+	cc.Now = time.Now()
+	return cc
 }
 
 // StepWaived records the policy-exception that waived a failing step.
@@ -36,11 +64,6 @@ type StepWaived struct {
 	Signer   string
 	SignedAt time.Time
 	Expires  time.Time
-}
-
-// policyInputs are the verified policy inputs read for a change.
-type policyInputs struct {
-	exceptions []VerifiedException
 }
 
 func (p Policy) declaresWaiver() bool {
@@ -52,21 +75,43 @@ func (p Policy) declaresWaiver() bool {
 	return false
 }
 
-// readPolicyInputs searches the verified source for the change's
-// policy-exception statements. A search error is returned, never read as
-// "none".
-func (p Policy) readPolicyInputs(ctx context.Context, vo *verifyOptions) (policyInputs, error) {
-	var in policyInputs
-	if vo.change == nil {
-		return in, nil
+// readExceptionsFor searches the verified source for the change's
+// policy-exception statements, when a step of the (scoped) policy declares a
+// waiver. A search error is returned, never read as "none".
+func (p Policy) readExceptionsFor(ctx context.Context, vo *verifyOptions) ([]VerifiedException, error) {
+	if vo.change == nil || !p.declaresWaiver() {
+		return nil, nil
 	}
-	var err error
-	if p.declaresWaiver() {
-		if in.exceptions, err = readExceptions(ctx, vo.verifiedSource, *vo.change); err != nil {
-			return in, err
+	return readExceptions(ctx, vo.verifiedSource, *vo.change)
+}
+
+func readAdditions(ctx context.Context, src source.VerifiedSourcer, cc ChangeContext) ([]VerifiedAddition, error) {
+	for _, c := range cc.Lineage {
+		if cc.LineageGitoids[c] == "" {
+			return nil, ErrPolicyRefused{Reason: ReasonLineageIncomplete,
+				Detail: fmt.Sprintf("lineage commit %s has no gitoid in the change", c)}
 		}
 	}
-	return in, nil
+	digests := make([]string, 0, len(cc.LineageGitoids))
+	for _, d := range cc.LineageGitoids {
+		digests = append(digests, d)
+	}
+	sort.Strings(digests)
+	envs, err := src.SearchByPredicateType(ctx, []string{policyinput.PolicyAdditionType}, digests)
+	if err != nil {
+		return nil, fmt.Errorf("read policy-addition attestations: %w", err)
+	}
+	var out []VerifiedAddition
+	for _, env := range envs {
+		st, ok := parseInput(env)
+		if !ok || st.PolicyAddition == nil || cc.LineageGitoids[st.Commit] != st.CommitDigest {
+			continue
+		}
+		for _, v := range env.Verifiers {
+			out = append(out, VerifiedAddition{Class: st.PolicyAddition.Class, Commit: st.Commit, Signer: inputSignerOf(v)})
+		}
+	}
+	return out, nil
 }
 
 func readExceptions(ctx context.Context, src source.VerifiedSourcer, cc ChangeContext) ([]VerifiedException, error) {
@@ -151,13 +196,44 @@ func verifierMatcher(trustBundles map[string]TrustBundle) signerMatcher {
 	}
 }
 
+// scopeWithAdditions refuses a change that is not the verified subject and
+// a policy whose additions cannot be read, then reads the change's
+// policy-addition statements and adds the classes valid ones request to the
+// caller's class scope. A search error is returned, never read as "none": an
+// absent addition would skip a step.
+func (p Policy) scopeWithAdditions(ctx context.Context, vo *verifyOptions, match signerMatcher) error {
+	if vo.change != nil && !slices.Contains(vo.subjectDigests, vo.change.Head) {
+		return ErrPolicyRefused{Reason: ReasonChangeNotSubject,
+			Detail: fmt.Sprintf("the change head %q is not one of the subject digests", vo.change.Head)}
+	}
+	if len(p.Additions) == 0 {
+		return nil
+	}
+	if vo.change == nil {
+		return ErrPolicyRefused{Reason: ReasonAdditionsNeedChange,
+			Detail: "the policy declares additions; supply the change (policy.WithChange) so its policy-addition attestations are read"}
+	}
+	additions, err := readAdditions(ctx, vo.verifiedSource, *vo.change)
+	if err != nil {
+		return err
+	}
+	requested := requestedClasses(p, *vo.change, additions, match)
+	if len(requested) == 0 || vo.classScope == nil {
+		return nil
+	}
+	scope := *vo.classScope
+	scope.Classes = append(append([]string{}, scope.Classes...), requested...)
+	vo.classScope = &scope
+	return nil
+}
+
 // applyWaivers marks each failing step a valid exception waives, and records
 // on every step whether only a person can satisfy it.
-func (p Policy) applyWaivers(vo *verifyOptions, results map[string]StepResult, in policyInputs, match signerMatcher) {
+func (p Policy) applyWaivers(vo *verifyOptions, results map[string]StepResult, exceptions []VerifiedException, match signerMatcher) {
 	for name, result := range results {
 		result.NeedsPerson = stepNeedsPerson(p.Steps[name])
 		if vo.change != nil && !result.HasPassed() {
-			if e, ok := waivingException(p, name, *vo.change, in.exceptions, match); ok {
+			if e, ok := waivingException(p, name, changeNow(vo), exceptions, match); ok {
 				result.Waived = &StepWaived{Signer: e.Signer.ID, SignedAt: e.SignedAt, Expires: e.Expires}
 			}
 		}

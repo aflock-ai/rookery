@@ -825,14 +825,19 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	if err != nil {
 		return false, nil, nil, err
 	}
-	// Policy exceptions (policy_inputs_verify.go) are applied to the step
-	// results below.
-	inputs, err := p.readPolicyInputs(ctx, vo)
+	// Policy additions and exceptions (policy_inputs_verify.go): verified
+	// additions on the change's commits widen the class scope before it
+	// selects steps; exceptions for the selected steps are applied to the
+	// step results below.
+	match := verifierMatcher(trustBundles)
+	if err := p.scopeWithAdditions(ctx, vo, match); err != nil {
+		return false, nil, nil, err
+	}
+	p, err = p.scoped(vo)
 	if err != nil {
 		return false, nil, nil, err
 	}
-	match := verifierMatcher(trustBundles)
-	p, err = p.scoped(vo)
+	exceptions, err := p.readExceptionsFor(ctx, vo)
 	if err != nil {
 		return false, nil, nil, err
 	}
@@ -887,7 +892,7 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
 	}
-	p.applyWaivers(vo, stepResults, inputs, match)
+	p.applyWaivers(vo, stepResults, exceptions, match)
 
 	// A policy must affirmatively verify something to pass. A step imposes a real
 	// obligation; an external attestation only counts if it was actually

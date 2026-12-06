@@ -48,7 +48,8 @@ type ChangeContext struct {
 	// PusherOwner is the person who owns that agent (an email). A waiver with
 	// separate refuses an exception this person signed.
 	PusherOwner string
-	// Now is the time the evaluation runs at.
+	// Now is the time the evaluation runs at. Verify sets it to its own
+	// clock; a value passed to WithChange is ignored.
 	Now time.Time
 }
 

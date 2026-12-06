@@ -71,11 +71,6 @@ const (
 	// ReasonAdditionInvalid: an additions entry has an empty class, neither a
 	// requester nor a functionary, or a requester other than self.
 	ReasonAdditionInvalid = "addition-invalid"
-	// ReasonAdditionsNotEvaluated: a well-formed additions menu, which this
-	// verifier cannot honour yet because it does not read policy-addition
-	// attestations. Ignoring the menu would require fewer steps than the
-	// signed policy and its additions do, so the policy is refused.
-	ReasonAdditionsNotEvaluated = "additions-not-evaluated"
 )
 
 // CheckWaivers reports, for a policy decoded by DecodePolicyEnvelope, whether
@@ -112,14 +107,7 @@ func (p Policy) checkWaiversAndAdditions() error {
 			return ErrPolicyRefused{Reason: ReasonAdditionInvalid, Detail: err.Error()}
 		}
 	}
-	if len(p.Additions) == 0 {
-		return nil
-	}
-	// A policy-addition turns on steps. A verifier that read the menu but not
-	// the attestations would skip a step an agent asked for, so it refuses.
-	return ErrPolicyRefused{Reason: ReasonAdditionsNotEvaluated,
-		Detail: "the policy declares additions, and this verifier does not yet read policy-addition attestations; " +
-			"it refuses rather than skip a step an addition would require"}
+	return nil
 }
 
 func needsV04(what string) error {

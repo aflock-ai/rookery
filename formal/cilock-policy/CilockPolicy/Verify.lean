@@ -22,10 +22,10 @@
   * Every step is required: an optional step (`Step.optional`, read only by an
     external's attestationsFrom, `external_attestations_from.go`) is outside
     the model, as is that external.
-  * A policy v0.4 additions menu is refused before any evidence is read, and
-    waivers (policy_inputs_verify.go) are modelled in formal/policy-exceptions,
-    not here; a policy declaring either is outside this model.
-  -- cite: attestation/policy/policy.go:785-931 sha256:c4cbdc922342d8b8426660209b1385825fdbe383c352c5f9518ca8cfb100dd73
+  * Policy v0.4 additions and waivers (policy_inputs_verify.go) are modelled in
+    formal/policy-exceptions, not here; a policy declaring them is outside this
+    model.
+  -- cite: attestation/policy/policy.go:785-936 sha256:3fd3fbc30f3044afb947494c0b1b854c58bf8ea0d00898c527d33a940fc82bcd
   -- cite: attestation/policy/policy.go:1169 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1328 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e

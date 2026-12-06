@@ -68,9 +68,7 @@ func both(edits ...func(map[string]any)) func(map[string]any) {
 func TestPolicyV04DecodesWaiverAndAdditions(t *testing.T) {
 	raw := decPolicyJSON(t, "k", both(decWaiver(goodWaiver(), "secrets"), decAdditions(goodAdditions())))
 	p := decode(t, decTypeV04, raw)
-	requireRefused(t, p.CheckWaivers(), ReasonAdditionsNotEvaluated)
-	require.NoError(t, decode(t, decTypeV04, decPolicyJSON(t, "k", decWaiver(goodWaiver(), "secrets"))).CheckWaivers(),
-		"a waiver alone is honoured: an unread waiver only leaves a step unwaived")
+	require.NoError(t, p.CheckWaivers())
 
 	w := p.Steps["secrets"].Waiver
 	require.NotNil(t, w)
@@ -129,11 +127,10 @@ func TestVerifyRefusesAWaiverOutsideV04BeforeReadingEvidence(t *testing.T) {
 	require.Empty(t, src.searched, "refused before any evidence is searched")
 }
 
-// Review finding: a menu the engine parsed but did not apply let a step an
-// agent's addition turns on be skipped. Until the engine reads
-// policy-addition attestations, Verify refuses the policy before any evidence
-// is read, the review evidence absent or not.
-func TestVerifyRefusesAdditionsItCannotEvaluate(t *testing.T) {
+// A menu the engine cannot apply would let a step an agent's addition turns
+// on be skipped. Without the change (WithChange), Verify refuses the policy
+// before any evidence is read.
+func TestVerifyRefusesAdditionsWithoutTheChange(t *testing.T) {
 	key := newHsecKey(t)
 	raw := decPolicyJSON(t, key.keyID, both(
 		decAppliesTo("design-signed", "secrets"),
@@ -141,7 +138,7 @@ func TestVerifyRefusesAdditionsItCannotEvaluate(t *testing.T) {
 	))
 	ok, results, src, err := verifyWith(t, key, decode(t, decTypeV04, raw), []string{"C-build"},
 		WithClassScope(ClassScope{Classes: []string{}}))
-	requireRefused(t, err, ReasonAdditionsNotEvaluated)
+	requireRefused(t, err, ReasonAdditionsNeedChange)
 	require.False(t, ok)
 	require.Empty(t, results)
 	require.Empty(t, src.searched, "refused before any evidence is searched")

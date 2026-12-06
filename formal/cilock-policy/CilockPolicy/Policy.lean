@@ -6,9 +6,8 @@
   ExternalAttestation.attestationsFrom (external_attestations_from.go), which
   this model does not carry yet: a policy using them is outside the model.
   Step.waiver and Policy.additions (policy v0.4, waiver.go) are not carried
-  either. Verify refuses a non-empty additions menu before any evidence is
-  read; formal/policy-exceptions models waivers, and a policy that declares
-  one is outside this model.
+  either: formal/policy-exceptions models them, and a policy that declares
+  them is outside this model.
   -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
   -- cite: attestation/policy/step.go:39-158 sha256:60e16b861644552284819f0d34a79032eaa5f692a0a8351d0a27f47260c5dc88
 -/

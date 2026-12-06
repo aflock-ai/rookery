@@ -162,6 +162,5 @@ func TestValidatePolicy_V04ChecksWaiversAndAdditions(t *testing.T) {
 	withAdditions := []byte(strings.Replace(string(v04Policy("")), `"publickeys":`,
 		`"additions":{"person-review":{"requesters":["self"]}},"publickeys":`, 1))
 	r = ValidatePolicy(context.Background(), v02Envelope(v04, withAdditions), nil)
-	require.False(t, r.Valid)
-	require.Contains(t, joined(r), "additions-not-evaluated")
+	require.True(t, r.Valid, "an additions menu is one the engine reads: %s", joined(r))
 }
