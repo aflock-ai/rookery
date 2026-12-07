@@ -42,6 +42,16 @@ The same file works on gitlab.com and on a self-managed GitLab. Any variable nam
 
 Before this works end to end, a tenant admin trusts the project for upload (`cilock trust gitlab <project-id> --host <your-gitlab-host>` on a self-managed GitLab), and the platform's Fulcio must trust the GitLab issuer: gitlab.com is trusted by default, a self-managed GitLab through the platform's GitLab connection. `--product` names the product to bind the run to.
 
+### Moving a path credential to the project id
+
+A credential registered before `cilock trust gitlab` took an id has a subject like `project_path:<group>/<project>:*`. It stays active and keeps matching by path, so after a rename or a transfer, another project in your tenant that takes the old path matches it. Move it to the id:
+
+1. Register the project by id: `cilock trust gitlab <project-id> --host <your-gitlab-host>`. The id is under **Settings > General** in GitLab, or `$CI_PROJECT_ID` in a job. This adds a `project_id:<project-id>:*` credential, which admits every ref. If the path credential pinned a ref (for example `project_path:<group>/<project>:ref_type:branch:ref:main`), keep the pin: add `--subject project_id:<project-id>:ref_type:branch:ref:main`.
+2. Revoke the `project_path:` credential (`revokeCredential`, or revoke it in the platform's credential settings). Do this before you test: while both are active a job matches either one, so a passing pipeline would not show that the id credential works.
+3. Run one pipeline and confirm its upload reaches the platform. If the job is refused, check the id you registered against `$CI_PROJECT_ID`. A wrong id trusts another project, so revoke that `project_id:` credential before you register the right one. To go back instead, revoke the `project_id:` credential and register the path credential again.
+
+A `project_id:` credential matches only the subject the platform derives from the job token's verified claims: the token must carry the job claims GitLab issues (`project_id`, `namespace_id`, `pipeline_source`, `project_path`) and its `sub` must name the token's own `project_path`. A `sub` that merely reads `project_id:...` cannot satisfy a `project_id:` credential.
+
 Observed on GitLab CE 19.4.1 with a self-managed appliance: `cilock login` bound the session to the tenant and product, and a following `cilock run` uploaded its evidence under that session, platform-bound and timestamped.
 
 ## Step 1: Include the template

@@ -104,6 +104,8 @@ build:
 
 A tenant admin first trusts the project: `cilock trust gitlab <project-id> --host <gitlab-host> --platform-url <platform_url>`. A job that defines its own `before_script` replaces the template's, so call the setup from it with `!reference [.cilock, before_script]`.
 
+A credential registered by path (`project_path:<group>/<project>:*`, the form before `cilock trust gitlab` took an id) keeps matching by path, so a project that later takes that path in your tenant matches it too. Register the project by id (keeping any ref pin the path credential had), revoke the path credential, then confirm one upload; the steps are in [the GitLab CI tutorial](../tutorials/gitlab-ci-pipeline.md#moving-a-path-credential-to-the-project-id). A `project_id:` credential matches only the subject the platform derives from the token's verified job claims, never a `sub` that merely reads `project_id:...`; such a `sub` alone cannot satisfy it.
+
 ## Example pipelines
 
 The template ships worked examples in [`examples/gitlab/`](https://github.com/aflock-ai/cilock-action/tree/main/examples/gitlab):
