@@ -671,6 +671,11 @@ func (a *Attestor) loadApproval(raw []byte) error {
 	if !a.v02 && r.Authors != nil {
 		return errors.New("authors is a v0.2 field; v0.2 is not enabled (--attestor-code-review-v02)")
 	}
+	// The gate that reads resolves (judge-reviewed-push v11) searches v0.5
+	// only, so an approval that resolves a critical is never signed older.
+	if !a.v05 && r.Approval.Resolves != nil {
+		return errors.New("approval.resolves is read only from a v0.5 approval; v0.5 is not enabled (--attestor-code-review-v05)")
+	}
 	if err := r.v02Shape(); err != nil {
 		return err
 	}
@@ -767,6 +772,19 @@ func nullApprovalMember(raw []byte, key string) error {
 	}
 	if v, ok := inner[key]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 		return fmt.Errorf("approval.%s is null: omit it, or name what it resolves", key)
+	}
+	// The same holds inside each resolution: "Criticals" after "criticals"
+	// would replace the list its signer wrote first.
+	var entries []map[string]json.RawMessage
+	_ = json.Unmarshal(inner[key], &entries)
+	for i, e := range entries {
+		for k := range e {
+			for _, member := range []string{"findingsDigest", "criticals"} {
+				if k != member && strings.EqualFold(k, member) {
+					return fmt.Errorf("approval.%s[%d] carries %q beside %q: one spelling only", key, i, k, member)
+				}
+			}
+		}
 	}
 	return nil
 }
