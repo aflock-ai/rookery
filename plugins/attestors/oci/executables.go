@@ -86,6 +86,9 @@ var (
 	}
 )
 
+// kindFatOrClass is the kind CA FE BA BE names: a universal Mach-O or a Java class file.
+const kindFatOrClass = "fat-or-class"
+
 // executableKind is the format a file's first bytes name, or "" for none. Selection is by header, not by mode
 // bit or name: a path is not identity, and an ELF file with no execute bit is still loadable.
 func executableKind(head []byte) string {
@@ -104,7 +107,7 @@ func executableKind(head []byte) string {
 	}
 	for _, m := range magicFat {
 		if bytes.HasPrefix(head, m) {
-			return "fat-or-class"
+			return kindFatOrClass
 		}
 	}
 	return ""

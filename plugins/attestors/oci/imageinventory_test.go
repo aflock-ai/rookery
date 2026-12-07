@@ -18,8 +18,11 @@ package oci
 import (
 	"archive/tar"
 	"crypto"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -34,11 +37,13 @@ const debianStatus = "Package: base-files\nStatus: install ok installed\nVersion
 	"Version: 3.0.11-1~deb12u2\nDescription: x\n continuation: not a field\n\n" +
 	"Package: removed\nStatus: deinstall ok config-files\nVersion: 1\n\n" +
 	"Package: nostatus\nVersion: 1\n\n" +
-	"Package: noversion\nStatus: install ok installed\n"
+	"Package: noversion\nStatus: install ok installed\n\n" +
+	"Package"
 
 const alpineInstalled = "C:Q1x\nP:musl\nV:1.2.4-r2\nA:x86_64\no:musl\nF:lib\nR:ld-musl-x86_64.so.1\n\n" +
 	"P:libcrypto3\nV:3.1.4-r1\no:openssl\n\n" +
-	"P:noversion\n"
+	"P:noversion\n\n" +
+	"P\n"
 
 func inventoryFromLayers(t *testing.T, layers ...[]byte) ImageInventory {
 	t.Helper()
@@ -72,15 +77,20 @@ func TestImageInventoryDebian(t *testing.T) {
 		layerTar(t, true,
 			layerEntry{"usr/lib/os-release", debianRelease},
 			layerEntry{"var/lib/dpkg/status", debianStatus},
-			layerEntry{"var/lib/dpkg/status.d/tzdata", "Package: tzdata\nVersion: 2024a-0\n"}))
+			layerEntry{"var/lib/dpkg/status.d/tzdata", "Package: tzdata\nVersion: 2024a-0\n"},
+			// distroless writes a checksum list beside each stanza; it is not one.
+			layerEntry{"var/lib/dpkg/status.d/tzdata.md5sums", "d41d8cd98f00b204e9800998ecf8427e  usr/share/zoneinfo/UTC\n"},
+			// A package may be named x.md5sums: its stanza is told apart by content.
+			layerEntry{"var/lib/dpkg/status.d/vendor.md5sums", "Package: vendor.md5sums\nVersion: 1\n"}))
 	require.Equal(t, &OSRelease{ID: "debian", VersionID: "12"}, inv.OSRelease)
 	require.Equal(t, []string{
 		"deb:base-files@12.4 src=base-files db=var/lib/dpkg/status",
 		"deb:libssl3@3.0.11-1~deb12u2 src=openssl db=var/lib/dpkg/status",
 		"deb:tzdata@2024a-0 src=tzdata db=var/lib/dpkg/status.d/tzdata",
+		"deb:vendor.md5sums@1 src=vendor.md5sums db=var/lib/dpkg/status.d/vendor.md5sums",
 	}, packageIDs(inv))
 	require.Equal(t, "amd64", inv.Packages[1].Arch)
-	require.Equal(t, []string{"var/lib/dpkg/status: 1 installed stanza(s) without a package name and version"}, inv.BlindSpots)
+	require.Equal(t, []string{"var/lib/dpkg/status: 2 installed or unparsable stanza(s) without a package name and version"}, inv.BlindSpots)
 }
 
 // TestImageInventoryAlpine: apk records with their origin; apk's database on
@@ -97,7 +107,7 @@ func TestImageInventoryAlpine(t *testing.T) {
 		require.Equal(t, &OSRelease{ID: "alpine", VersionID: "3.20.3"}, inv.OSRelease)
 		require.Equal(t, []string{want[0] + db, want[1] + db}, packageIDs(inv), db)
 		require.Equal(t, "x86_64", inv.Packages[0].Arch)
-		require.Equal(t, []string{db + ": 1 record(s) without a package name and version"}, inv.BlindSpots, db)
+		require.Equal(t, []string{db + ": 2 record(s) without a package name and version; the files they list are not owned"}, inv.BlindSpots, db)
 	}
 }
 
@@ -226,4 +236,289 @@ func outerTarBytes(t *testing.T) string {
 	b, err := os.ReadFile(outerTar(t, [][2]string{{"README", "hello"}})) // #nosec G304 -- test output
 	require.NoError(t, err)
 	return string(b)
+}
+
+// TestImageInventoryNamesWhatItDoesNotRead: other package databases,
+// installed Python and npm packages (by metadata or by a linked package
+// directory), and dpkg packages with no distro release are blind spots.
+func TestImageInventoryNamesWhatItDoesNotRead(t *testing.T) {
+	inv := inventoryFromLayers(t,
+		layerTar(t, true,
+			layerEntry{dpkgStatus, debianStatus},
+			layerEntry{"var/lib/rpm/rpmdb.sqlite", "x"},
+			layerEntry{"usr/lib/python3/dist-packages/urllib3-1.26.4.dist-info/METADATA", "Name: urllib3\n"},
+			layerEntry{"app/node_modules/@scope/pkg/package.json", "{}"},
+			layerEntry{"app/node_modules/lodash/package.json", "{}"},
+			layerEntry{"app/node_modules/lodash/lib/package.json", "{}"}),
+		rawLayer(t, symlink("srv/node_modules", "/app/node_modules"), symlink("var/lib/pacman/local", "/x")))
+	require.Len(t, inv.Packages, 2)
+	require.ElementsMatch(t, []string{
+		"var/lib/dpkg/status: 2 installed or unparsable stanza(s) without a package name and version",
+		"var/lib/rpm: package database not read",
+		"var/lib/pacman/local: package database not read",
+		"var/lib/pacman/local links to x, which is not read",
+		"installed npm packages are not read: 3 path(s) show them, first app/node_modules/@scope/pkg/package.json",
+		"installed pypi packages are not read: 1 path(s) show them, first usr/lib/python3/dist-packages/urllib3-1.26.4.dist-info/METADATA",
+		"os-release names no ID and VERSION_ID, so the distro release of its packages is unknown",
+	}, inv.BlindSpots)
+}
+
+// TestImageInventoryNamesLinkedLanguageManifests: a package whose METADATA
+// or package.json is itself a symbolic link is still named.
+func TestImageInventoryNamesLinkedLanguageManifests(t *testing.T) {
+	inv := inventoryFromLayers(t, rawLayer(t,
+		symlink("app/node_modules/pkg/package.json", "/shared/package.json"),
+		symlink("usr/lib/python3/dist-packages/x-1.dist-info/METADATA", "/shared/METADATA")))
+	require.ElementsMatch(t, []string{
+		"installed npm packages are not read: 1 path(s) show them, first app/node_modules/pkg/package.json",
+		"installed pypi packages are not read: 1 path(s) show them, first usr/lib/python3/dist-packages/x-1.dist-info/METADATA",
+	}, inv.BlindSpots)
+}
+
+// TestImageInventoryBoundsThePackageCount: past the bound no package is
+// listed, and the image says why, rather than signing a partial list.
+func TestImageInventoryBoundsThePackageCount(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i <= maxImagePackages; i++ {
+		b.WriteString("P:p\nV:1\n\n")
+	}
+	// The record past the bound owns an executable the scan never reached:
+	// it must not be called unowned.
+	b.WriteString("P:late\nV:1\nF:usr/bin\nR:late\n")
+	inv := inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+		layerEntry{apkInstalled, b.String()}, layerEntry{"usr/bin/late", "\x7fELF not go"}))
+	require.Empty(t, inv.Packages)
+	require.Equal(t, []string{
+		"1 ELF or Mach-O file(s) with no Go build info whose package owner is unknown (the package databases are over the bound): usr/bin/late",
+		"the image lists more than 100000 packages, so none is listed",
+	}, inv.BlindSpots)
+}
+
+// TestImageInventoryBoundsTheApkFileLists: one record with a long F:
+// directory and many R: lines expands past the path bound; the paths past it
+// are not kept, and no executable is called unowned.
+func TestImageInventoryBoundsTheApkFileLists(t *testing.T) {
+	defer func(v int) { maxOwnedPathBytes = v }(maxOwnedPathBytes)
+	maxOwnedPathBytes = 64
+	dir := strings.Repeat("d", 40)
+	inv := inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+		layerEntry{apkInstalled, "P:p\nV:1\nF:" + dir + "\nR:a\nR:b\nR:c\n"},
+		layerEntry{dir + "/c", "\x7fELF not go"}))
+	require.Len(t, inv.Packages, 1)
+	require.Equal(t, []string{"1 ELF or Mach-O file(s) with no Go build info whose package owner is unknown (the apk file lists are over the bound): " + dir + "/c"}, inv.BlindSpots)
+}
+
+// TestImageInventoryNamesAGoExecutableWithNoModules: a GOPATH-mode build
+// records a Go version and no module graph; its dependencies are unknown.
+func TestImageInventoryNamesAGoExecutableWithNoModules(t *testing.T) {
+	r := &inventoryReader{inv: &ImageInventory{}}
+	noModules := r.addGoPackage(&debug.BuildInfo{GoVersion: "go1.22.0"}, "app/legacy", nil)
+	require.Equal(t, []string{"app/legacy"}, noModules)
+	require.Len(t, r.inv.Packages, 1)
+	require.Equal(t, "go1.22.0", r.inv.Packages[0].GoVersion)
+	// A module build, and go build main.go (no main module, modules listed),
+	// have a module graph.
+	noModules = r.addGoPackage(&debug.BuildInfo{Main: debug.Module{Path: "example.com/app"}}, "app/mod", noModules)
+	noModules = r.addGoPackage(&debug.BuildInfo{Deps: []*debug.Module{{Path: "golang.org/x/net", Version: "v0.30.0"}}}, "app/main", noModules)
+	require.Equal(t, []string{"app/legacy"}, noModules)
+	require.Len(t, r.inv.Packages, 3)
+}
+
+// TestImageInventoryGoBuildInfo: a Go executable's build info is read from
+// its bytes, whatever its path and whether or not a package owns it. The
+// test binary is one.
+func TestImageInventoryGoBuildInfo(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	b, err := os.ReadFile(exe) // #nosec G304 -- the running test binary
+	require.NoError(t, err)
+	want, ok := debug.ReadBuildInfo()
+	require.True(t, ok)
+	inv := inventoryFromLayers(t, layerTar(t, true, layerEntry{"app/server", string(b)}))
+	require.Empty(t, inv.BlindSpots)
+	require.Len(t, inv.Packages, 1)
+	p := inv.Packages[0]
+	require.Equal(t, "go", p.Type)
+	require.Equal(t, "app/server", p.Path)
+	require.Equal(t, want.GoVersion, p.GoVersion)
+	require.Equal(t, want.Main.Path, p.Name)
+	require.Len(t, p.Deps, len(want.Deps))
+}
+
+// TestImageInventoryUnownedExecutablesAreNamed: an ELF file that is not Go
+// is owned only by the file list of a package installed in that
+// architecture (dpkg .list, apk R: of a valid record), followed through the
+// image's directory links; any other is named.
+func TestImageInventoryUnownedExecutablesAreNamed(t *testing.T) {
+	elf := "\x7fELF not go"
+	status := "Package: tool\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1\n\n" +
+		"Package: multi\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1\n\n" +
+		"Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n"
+	inv := inventoryFromLayers(t,
+		rawLayer(t, symlink("bin", "usr/bin")),
+		layerTar(t, true,
+			layerEntry{"etc/os-release", debianRelease},
+			layerEntry{dpkgStatus, status},
+			layerEntry{dpkgInfo + "tool.list", "/.\n/bin\n/bin/tool\n"},
+			layerEntry{dpkgInfo + "multi:arm64.list", "/usr/lib/libm.so\n"},
+			layerEntry{dpkgInfo + "multi:amd64.list", "/usr/lib/libx.so\n"},
+			layerEntry{dpkgInfo + "gone.list", "/usr/bin/gone\n"},
+			layerEntry{"usr/bin/tool", elf}, layerEntry{"usr/lib/libm.so", elf},
+			layerEntry{"usr/lib/libx.so", elf}, layerEntry{"usr/bin/gone", elf},
+			layerEntry{"usr/local/bin/copied", elf}))
+	require.Equal(t, []string{"3 ELF or Mach-O file(s) with no Go build info that no dpkg or apk file list owns: usr/bin/gone, usr/lib/libx.so, usr/local/bin/copied"}, inv.BlindSpots)
+
+	apk := "P:musl\nV:1\nF:lib\nR:ld-musl.so\n\nP:broken\nF:usr/bin\nR:hidden\n"
+	inv = inventoryFromLayers(t, layerTar(t, true,
+		layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"}, layerEntry{apkInstalled, apk},
+		layerEntry{"lib/ld-musl.so", elf}, layerEntry{"usr/bin/hidden", elf}))
+	require.Equal(t, []string{
+		apkInstalled + ": 1 record(s) without a package name and version; the files they list are not owned",
+		"1 ELF or Mach-O file(s) with no Go build info that no dpkg or apk file list owns: usr/bin/hidden",
+	}, inv.BlindSpots)
+
+	// Past maxNamed the rest are counted.
+	var many []layerEntry
+	for i := 0; i < maxNamed+5; i++ {
+		many = append(many, layerEntry{fmt.Sprintf("opt/b%02d", i), elf})
+	}
+	inv = inventoryFromLayers(t, layerTar(t, true, many...))
+	require.Len(t, inv.BlindSpots, 1)
+	require.True(t, strings.HasPrefix(inv.BlindSpots[0], fmt.Sprintf("%d ELF or Mach-O", maxNamed+5)))
+	require.True(t, strings.HasSuffix(inv.BlindSpots[0], "opt/b19, ..."))
+
+	// A listed path a later layer turned into a link owns the link, never
+	// the copied file it points at.
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", debianRelease}, layerEntry{dpkgStatus, status},
+			layerEntry{dpkgInfo + "tool.list", "/usr/bin/tool\n"}, layerEntry{"opt/tool", elf}),
+		rawLayer(t, symlink("usr/bin/tool", "/opt/tool")))
+	require.Equal(t, []string{"1 ELF or Mach-O file(s) with no Go build info that no dpkg or apk file list owns: opt/tool"}, inv.BlindSpots)
+
+	// A listed path is taken byte for byte: "tool " owns nothing at tool.
+	inv = inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", debianRelease},
+		layerEntry{dpkgStatus, status}, layerEntry{dpkgInfo + "tool.list", "/usr/bin/tool \n"},
+		layerEntry{"usr/bin/tool", elf}))
+	require.Equal(t, []string{"1 ELF or Mach-O file(s) with no Go build info that no dpkg or apk file list owns: usr/bin/tool"}, inv.BlindSpots)
+
+	// Either path of a dpkg-divert diversion, local or by a package, renamed
+	// or not (--no-rename), may hold either file: both owners are unknown.
+	diverted := func(by string) ImageInventory {
+		return inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", debianRelease},
+			layerEntry{dpkgStatus, status}, layerEntry{dpkgInfo + "tool.list", "/usr/bin/tool\n"},
+			layerEntry{dpkgDiversions, "/usr/bin/tool\n/usr/bin/tool.distrib\n" + by + "\n"},
+			layerEntry{"usr/bin/tool", elf}, layerEntry{"usr/bin/tool.distrib", elf}))
+	}
+	for _, by := range []string{":", "multi"} {
+		require.Equal(t, []string{"2 ELF or Mach-O file(s) with no Go build info whose owner a dpkg diversion leaves unknown: usr/bin/tool, usr/bin/tool.distrib"}, diverted(by).BlindSpots, by)
+	}
+
+	// A Go executable whose build info does not decode is named even when a
+	// package owns it.
+	inv = inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", debianRelease},
+		layerEntry{dpkgStatus, status}, layerEntry{dpkgInfo + "tool.list", "/usr/bin/tool\n"},
+		layerEntry{"usr/bin/tool", elf + "\xff Go buildinf:garbage"}))
+	require.Equal(t, []string{"1 Go executable(s) whose build info could not be read: usr/bin/tool"}, inv.BlindSpots)
+
+	// A .list that is a link is named, and the owner of what it may list is
+	// unknown, never "no package".
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", debianRelease}, layerEntry{dpkgStatus, status},
+			layerEntry{"opt/tool.list", "/usr/bin/tool\n"}, layerEntry{"usr/bin/tool", elf}),
+		rawLayer(t, symlink(dpkgInfo+"tool.list", "/opt/tool.list")))
+	require.Equal(t, []string{
+		dpkgInfo + "tool.list is a symbolic link inside a package database, not followed",
+		"1 ELF or Mach-O file(s) with no Go build info whose package owner is unknown (a package database is linked out of the paths read): usr/bin/tool",
+	}, inv.BlindSpots)
+	require.Len(t, inv.Packages, 2, "the status database is still read")
+
+	// Diversions that cannot be parsed make a listed owner unknown too: the
+	// file at a listed path may be a local replacement.
+	inv = inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", debianRelease},
+		layerEntry{dpkgStatus, status}, layerEntry{dpkgInfo + "tool.list", "/usr/bin/tool\n"},
+		layerEntry{dpkgDiversions, "/usr/bin/tool\n"}, layerEntry{"usr/bin/tool", elf}))
+	require.Equal(t, []string{"1 ELF or Mach-O file(s) with no Go build info whose package owner is unknown (the dpkg diversions could not be parsed): usr/bin/tool"}, inv.BlindSpots)
+
+	// A universal Mach-O is named, never inventoried from its first slice.
+	inv = inventoryFromLayers(t, layerTar(t, true, layerEntry{"app/tool", "\xca\xfe\xba\xbe universal"}))
+	require.Equal(t, []string{"1 universal Mach-O binaries or Java class files not read: app/tool"}, inv.BlindSpots)
+
+	// distroless lists a package's files in status.d/<pkg>.md5sums.
+	inv = inventoryFromLayers(t, layerTar(t, true, layerEntry{"etc/os-release", debianRelease},
+		layerEntry{dpkgStatusD + "tool", "Package: tool\nVersion: 1\n"},
+		layerEntry{dpkgStatusD + "tool.md5sums", "d41d8cd98f00b204e9800998ecf8427e  usr/bin/tool\n"},
+		layerEntry{"usr/bin/tool", elf}, layerEntry{"usr/bin/other", elf}))
+	require.Equal(t, []string{"1 ELF or Mach-O file(s) with no Go build info that no dpkg or apk file list owns: usr/bin/other"}, inv.BlindSpots)
+}
+
+// TestImageInventoryNamesARelocatedDatabaseRoot: a link above a database's
+// root (usr/lib/sysimage -> /data/sysimage) moves the database to a path no
+// name keeps, and is named; a link to another root the same tool reads is not.
+func TestImageInventoryNamesARelocatedDatabaseRoot(t *testing.T) {
+	inv := inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"data/sysimage/rpm/rpmdb.sqlite", "x"}),
+		rawLayer(t, symlink("usr/lib/sysimage", "/data/sysimage")))
+	require.Equal(t, []string{"usr/lib/sysimage/rpm links to data/sysimage/rpm, which is not read"}, inv.BlindSpots)
+
+	// Another tool's root is not an alias: dpkg reads lib/apk/db/status
+	// through this link, and no name keeps it.
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"lib/apk/db/status", debianStatus}),
+		rawLayer(t, symlink(dpkgDir, "/lib/apk/db")))
+	require.Empty(t, inv.Packages)
+	require.Equal(t, []string{"var/lib/dpkg links to lib/apk/db, which is not read"}, inv.BlindSpots)
+
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"usr/lib/sysimage/rpm/rpmdb.sqlite", "x"}),
+		rawLayer(t, symlink("var/lib/rpm", "../../usr/lib/sysimage/rpm")))
+	require.Equal(t, []string{"usr/lib/sysimage/rpm: package database not read", "var/lib/rpm: package database not read"}, inv.BlindSpots)
+}
+
+// TestImageInventoryReadsNoDecoyBehindALink: a relocated apk database is
+// named, never answered by the other database path; an os-release its links
+// reach and the image does not hold is absent, so usr/lib/os-release is read.
+func TestImageInventoryReadsNoDecoyBehindALink(t *testing.T) {
+	inv := inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+			layerEntry{apkInstalledUsrLib, "P:decoy\nV:1\n"}),
+		rawLayer(t, symlink(apkInstalled, "/opt/apk/installed")))
+	require.Empty(t, inv.Packages)
+	require.Contains(t, inv.BlindSpots, "the apk database is not read: lib/apk/db holds a symbolic link")
+
+	// A link from apk's database to another kept file is not apk's database.
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+			layerEntry{"var/lib/rpm/installed", "P:decoy\nV:1\n"}),
+		rawLayer(t, symlink(apkInstalled, "/var/lib/rpm/installed")))
+	require.Empty(t, inv.Packages)
+	require.Contains(t, inv.BlindSpots, "the apk database is not read: lib/apk/db holds a symbolic link")
+
+	// Even a link to apk's other path is a link inside the database: not read.
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+			layerEntry{apkInstalledUsrLib, "P:decoy\nV:1\n"}),
+		rawLayer(t, symlink(apkInstalled, "/"+apkInstalledUsrLib)))
+	require.Empty(t, inv.Packages)
+	require.Contains(t, inv.BlindSpots, "the apk database is not read: lib/apk/db holds a symbolic link")
+
+	// On a merged-/usr image, apk's database linked out of its tree is not
+	// read, and the owner of every executable is unknown, never "none".
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+			layerEntry{"data/installed", "P:tool\nV:1\nF:usr/bin\nR:tool\n"}, layerEntry{"usr/bin/tool", "\x7fELF not go"}),
+		rawLayer(t, symlink("lib", "usr/lib"), symlink(apkInstalledUsrLib, "/data/installed")))
+	require.Empty(t, inv.Packages)
+	require.Contains(t, inv.BlindSpots, "1 ELF or Mach-O file(s) with no Go build info whose package owner is unknown (a package database is linked out of the paths read): usr/bin/tool")
+
+	// A compatibility link in the other apk tree is not the database read.
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"etc/os-release", "ID=alpine\nVERSION_ID=3.20\n"},
+			layerEntry{apkInstalled, "P:musl\nV:1.2.4-r2\n"}),
+		rawLayer(t, symlink(apkInstalledUsrLib, "/"+apkInstalled)))
+	require.Equal(t, []string{"apk:musl@1.2.4-r2 src=musl db=" + apkInstalled}, packageIDs(inv))
+
+	inv = inventoryFromLayers(t,
+		layerTar(t, true, layerEntry{"usr/lib/os-release", debianRelease}, layerEntry{dpkgStatus, debianStatus}),
+		rawLayer(t, symlink("etc", "/srv/etc")))
+	require.Equal(t, &OSRelease{ID: "debian", VersionID: "12"}, inv.OSRelease)
 }
