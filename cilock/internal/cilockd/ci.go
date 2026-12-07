@@ -101,6 +101,7 @@ type CIStep struct {
 	Name        string    `json:"name"`
 	Argv        []string  `json:"argv,omitempty"`
 	Attestors   []string  `json:"attestors,omitempty"`
+	ToolDigest  string    `json:"tool_digest,omitempty"` // the policy pin on argv[0] SHA-256; empty when it has none
 	NotRunnable *CIReason `json:"-"`
 }
 
@@ -109,6 +110,7 @@ type CIStep struct {
 type CIGate struct {
 	Repo    string
 	Commit  string
+	Workdir string // the registered workspace's checkout root, never a request's
 	Clean   bool
 	Release CIRelease
 	Steps   []CIStep
@@ -128,6 +130,7 @@ type CIJob struct {
 	Caller  mcptools.Caller
 	Repo    string
 	Commit  string
+	Workdir string
 	Release CIRelease
 	Step    CIStep
 }
@@ -156,6 +159,7 @@ type CIOutcome struct {
 	Log           []string
 	TotalLines    int
 	Evidence      []CIEvidence
+	Executable    *CIExecutable // the file the step ran, with its digest
 	StartedAt     time.Time
 	EndedAt       time.Time
 }
@@ -530,7 +534,7 @@ func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, g CIGate, s
 		c.mu.Unlock()
 		return "", ciRefusal(CodeCIStartFailed, "cilockd could not start the run", nil)
 	}
-	job := CIJob{RunID: id, Caller: caller, Repo: g.Repo, Commit: g.Commit, Release: g.Release, Step: step}
+	job := CIJob{RunID: id, Caller: caller, Repo: g.Repo, Commit: g.Commit, Workdir: g.Workdir, Release: g.Release, Step: step}
 	c.runs[id] = &ciRun{id: id, owner: caller.Key(), key: key, step: step.Name, state: stateRunning, started: time.Now(), job: job}
 	c.live[key], c.last[key] = id, id
 	c.liveN[caller.Key()]++
@@ -567,6 +571,7 @@ type ciResultView struct {
 	FailingTests  []CIFailingTest `json:"failing_tests,omitempty"`
 	Log           *ciLogView      `json:"log,omitempty"`
 	Evidence      []CIEvidence    `json:"evidence,omitempty"`
+	Executable    *CIExecutable   `json:"executable,omitempty"`
 }
 
 type ciLogView struct {
@@ -591,7 +596,7 @@ func (c *CITools) view(r *ciRun, logLines int) ciResultView {
 	if o == nil {
 		return v
 	}
-	v.CommandStatus, v.TestsStatus, v.ExitCode, v.Evidence = o.CommandStatus, o.TestsStatus, o.ExitCode, o.Evidence
+	v.CommandStatus, v.TestsStatus, v.ExitCode, v.Evidence, v.Executable = o.CommandStatus, o.TestsStatus, o.ExitCode, o.Evidence, o.Executable
 	if !o.EndedAt.IsZero() {
 		e := o.EndedAt
 		v.EndedAt = &e
