@@ -66,7 +66,7 @@ func parseServeArgs(rest []string) (ServeOptions, error) {
 	fs := pflag.NewFlagSet("cilock -d", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opts.Listen, "listen", "", "loopback ip:port to serve on")
-	fs.BoolVar(&opts.User, "user", false, "serve the caller's own uid on a per-user port")
+	fs.BoolVar(&opts.User, "user", false, "serve the owner-only socket instead of loopback TCP; refuses --listen")
 	if err := fs.Parse(rest); err != nil {
 		return ServeOptions{}, fmt.Errorf("%w (%v)", errDaemonUsage, err)
 	}

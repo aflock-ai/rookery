@@ -153,6 +153,13 @@ func daemonServeCmd() *cobra.Command {
 // it is the one part a test replaces, because a test runs as one uid and the
 // daemon refuses its own (daemon_conformance_test.go).
 func runListener(ctx context.Context, ln net.Listener, cfg cilockd.Config, lookup cilockd.PeerLookup, log io.Writer, ready func() error) error {
+	return serveHTTP(ctx, cilockd.IdentifyingListener(ln, cfg.Identity, lookup, log), cfg, ready)
+}
+
+// serveHTTP serves the MCP handler on ln, which has already decided who may
+// connect (the identifying TCP listener or the owner-only socket's), until
+// ctx ends.
+func serveHTTP(ctx context.Context, ln net.Listener, cfg cilockd.Config, ready func() error) error {
 	h, err := cilockd.Handler(cfg)
 	if err != nil {
 		return err
@@ -169,7 +176,7 @@ func runListener(ctx context.Context, ln net.Listener, cfg cilockd.Config, looku
 	if err := ready(); err != nil {
 		return err
 	}
-	if err := srv.Serve(cilockd.IdentifyingListener(ln, cfg.Identity, lookup, log)); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

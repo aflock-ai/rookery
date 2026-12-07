@@ -31,10 +31,12 @@ import (
 
 // ServeOptions are `cilock -d`'s own flags (cilock-d.md §3.1).
 type ServeOptions struct {
-	// Listen is --listen, the loopback ip:port. Empty means CILOCKD_LISTEN,
-	// then cilockd.ListenAddr; cilockd.Listen validates whichever wins.
+	// Listen is --listen, the loopback ip:port. Empty means CILOCKD_LISTEN;
+	// then cilockd.ListenAddr, unless --user; cilockd.Listen validates
+	// whichever wins.
 	Listen string
-	// User is --user: a developer's per-user daemon on the port Listen names.
+	// User is --user: the per-user daemon on the owner-only socket
+	// (docs/design/planned/cilockd-mcp-socket.md). It refuses a loopback address.
 	User bool
 }
 
@@ -47,9 +49,9 @@ const serveListenEnv = "CILOCKD_LISTEN"
 // predates; it is read from the daemon's own environment, never a caller's.
 var serveEnvAllowed = map[string]bool{serveListenEnv: true, installedPlatformEnv: true}
 
-// errUserModeNotBuilt is `cilock -d --user` until the per-user daemon lands:
-// the listener admits exactly cilockd.ListenAddr (listen.go ValidateListen).
-var errUserModeNotBuilt = errors.New("--user (a per-user daemon on its own port) is not in this version of cilock; nothing was started. Run `cilock -d` as a dedicated daemon account instead")
+// errUserWithListen is `cilock -d --user` together with a loopback address:
+// the two are different listeners and a daemon serves one.
+var errUserWithListen = errors.New("--user serves the owner-only socket and --listen (or CILOCKD_LISTEN) serves loopback TCP; use one of them, and nothing was started")
 
 // serveProcess is what the serve role reads from its process, so a test can
 // hand it another environment, euid or listener.
@@ -75,9 +77,6 @@ func ServeRole(ctx context.Context, opts ServeOptions, stderr io.Writer) error {
 // what the skipped Cobra path would have done (keyguard, policy hardening,
 // legacy aliases) and serves.
 func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
-	if opts.User {
-		return errUserModeNotBuilt
-	}
 	if p.euid == 0 {
 		return errors.New("refusing to serve as root (daemon-serve-as-root): cilockd closes uid 0 at accept and would run every tool call as root; run it as a dedicated daemon account (cilockd on Linux, _cilockd on macOS)")
 	}
@@ -94,7 +93,10 @@ func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
 			listen = value
 		}
 	}
-	if listen == "" {
+	if opts.User && listen != "" {
+		return errUserWithListen
+	}
+	if listen == "" && !opts.User {
 		listen = cilockd.ListenAddr
 	}
 	if st := keyguard.Protect(); st.Applied {
@@ -107,9 +109,13 @@ func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
 	return p.serve(ctx, listen, p.stderr)
 }
 
-// serveListener binds listen, runs the boot self-test, and serves the MCP
-// listener until ctx ends. It is the listener `cilock daemon _serve` runs too.
+// serveListener serves MCP until ctx ends: on the owner-only socket when listen
+// is empty, else on the loopback address it names. It is what `cilock daemon
+// _serve` runs too.
 func serveListener(ctx context.Context, listen string, log io.Writer) error {
+	if listen == "" {
+		return serveOwner(ctx, log)
+	}
 	stateDir, err := cilockd.PublicStateDir()
 	if err != nil {
 		return err
@@ -139,4 +145,29 @@ func serveListener(ctx context.Context, listen string, log io.Writer) error {
 	// as this same uid is closed at accept and sees only a connection reset.
 	_, _ = fmt.Fprintf(log, "cilockd: serving MCP on http://%s/mcp as uid %d; clients must run as another user (this uid and root are refused)\n", ln.Addr(), os.Getuid())
 	return runListener(ctx, ln, cfg, lookup, log, cilockd.NotifyReady)
+}
+
+// serveOwner is the per-user daemon: it binds the owner-only socket, runs the
+// self-test that dials it, and serves MCP to the one uid that owns it. It
+// opens no TCP port.
+func serveOwner(ctx context.Context, log io.Writer) error {
+	uid := os.Geteuid()
+	s, err := cilockd.DefaultOwnerSocket(os.Getenv, uid)
+	if err != nil {
+		return err
+	}
+	ln, err := cilockd.ListenOwner(ctx, s, uid)
+	if err != nil {
+		return err
+	}
+	id := cilockd.NewOwnerIdentity(s, uid, log)
+	id.Check(ctx)
+	cfg, err := daemonConfig(id, daemonInstalledPlatform(), Version)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	cfg.Listener = "unix:" + s.Path
+	_, _ = fmt.Fprintf(log, "cilockd: serving MCP on the owner-only socket %s as uid %d; only this uid is served and no TCP port is open\n", s.Path, uid)
+	return serveHTTP(ctx, cilockd.OwnerListener(ln, id, uid, log), cfg, cilockd.NotifyReady)
 }

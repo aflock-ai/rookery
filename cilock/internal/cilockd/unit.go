@@ -76,7 +76,7 @@ WantedBy=multi-user.target
 // writes nothing.
 func Render(platform string) (string, error) {
 	switch platform {
-	case "linux":
+	case goosLinux:
 		return SystemdUnit, nil
 	case goosDarwin:
 		return LaunchdPlist, nil

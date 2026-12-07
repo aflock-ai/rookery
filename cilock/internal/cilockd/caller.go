@@ -37,7 +37,7 @@ type PeerLookup interface {
 // caller renders a Linux kernel answer in the OS-neutral form.
 func (kp kernelPeer) caller(username string) Caller {
 	return Caller{
-		OS:         "linux",
+		OS:         goosLinux,
 		UID:        strconv.FormatUint(uint64(kp.UID), 10),
 		Username:   username,
 		VerifiedBy: mcptools.VerifiedBySockDiag,

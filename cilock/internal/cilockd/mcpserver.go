@@ -182,7 +182,7 @@ func (cfg Config) status(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Call
 	if !cfg.Identity.Check(ctx) {
 		return structured(selfTestRefusal(), "cilockd: the caller-identity self-test failed", true), nil
 	}
-	out := map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "identity_selftest": statusPass, "listener": "http://" + ListenAddr + mcpPath}
+	out := map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "identity_selftest": statusPass, "listener": cfg.listenerURL()}
 	return structured(out, "cilockd is up; caller-identity self-test "+statusPass, false), nil
 }
 

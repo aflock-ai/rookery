@@ -176,16 +176,33 @@ func TestServeRoleRefusesRoot(t *testing.T) {
 	}
 }
 
-// --user (a per-user daemon on its own port) is not built: the listener
-// admits exactly 127.0.0.1:7717 (internal/cilockd/listen.go ValidateListen).
-// It refuses rather than starting a system-mode daemon the user did not ask for.
-func TestServeRoleRefusesUserModeForNow(t *testing.T) {
+// --user serves the owner-only socket: the listener gets no TCP address
+// (docs/design/planned/cilockd-mcp-socket.md D1). No flag still means the
+// loopback address until `cilock mcp` exists to reach the socket.
+func TestServeRoleUserServesTheOwnerSocket(t *testing.T) {
 	seam, err := runServeRole(t, ServeOptions{User: true}, nil, 1000)
-	if err == nil || !strings.Contains(err.Error(), "--user") {
-		t.Fatalf("cilock -d --user: err %v, want a refusal naming --user", err)
+	if err != nil || !seam.called || seam.listen != "" {
+		t.Fatalf("--user: err %v, called %v, listen %q; want the owner socket (empty address)", err, seam.called, seam.listen)
 	}
-	if seam.called {
-		t.Fatal("cilock -d --user started the listener")
+}
+
+// --user with a loopback address, from the flag or from the unit's variable,
+// is a usage error that starts nothing.
+func TestServeRoleUserWithListenIsRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		opts ServeOptions
+		env  []string
+	}{
+		"flag": {ServeOptions{User: true, Listen: cilockd.ListenAddr}, nil},
+		"env":  {ServeOptions{User: true}, []string{"CILOCKD_LISTEN=" + cilockd.ListenAddr}},
+	} {
+		seam, err := runServeRole(t, c.opts, c.env, 1000)
+		if err == nil || !strings.Contains(err.Error(), "--user") {
+			t.Errorf("%s: err %v, want a refusal naming --user", name, err)
+		}
+		if seam.called {
+			t.Errorf("%s: --user with a loopback address started a listener", name)
+		}
 	}
 }
 

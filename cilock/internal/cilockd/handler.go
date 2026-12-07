@@ -44,6 +44,17 @@ type Config struct {
 	// Hosted, when set, serves the hosted platform MCP's tools for the
 	// caller's own agent token under RoutedPrefix (relay.go).
 	Hosted *Relay
+	// Listener is what status reports as the address clients reach the
+	// daemon on: "unix:<path>" for the owner-only socket. Empty means the
+	// loopback address.
+	Listener string
+}
+
+func (cfg Config) listenerURL() string {
+	if cfg.Listener != "" {
+		return cfg.Listener
+	}
+	return "http://" + ListenAddr + mcpPath
 }
 
 // structuralTool is a tools/call a verified caller may make without
