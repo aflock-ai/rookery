@@ -227,6 +227,24 @@ func TestMLDSAPrivateKeyPEMLoadsSigner(t *testing.T) {
 	assert.True(t, sk.PublicKey().Equal(cs.CryptoSigner().Public()))
 }
 
+// IdentifyAlgorithm names each ML-DSA parameter set from a pure signature,
+// refuses a HashML-DSA one, and records no verification.
+func TestMLDSAIdentifyAlgorithm(t *testing.T) {
+	skipWithoutMLDSA(t)
+	msg := []byte("dsse pae bytes")
+	for id, params := range mldsaParamSets {
+		sk, err := mldsa.GenerateKey(params)
+		require.NoError(t, err)
+		sig, err := sk.Sign(nil, msg, nil)
+		require.NoError(t, err)
+		d := algorithmDelta(t, func() { assert.Equal(t, id, IdentifyAlgorithm(sk.PublicKey(), msg, sig)) })
+		assert.Empty(t, d)
+		assert.Equal(t, AlgorithmUnregistered, IdentifyAlgorithm(sk.PublicKey(), []byte("other"), sig))
+		assert.Equal(t, AlgorithmUnregistered, IdentifyAlgorithm(sk.PublicKey(), msg, sig[:len(sig)-1]))
+		assert.Equal(t, AlgorithmUnregistered, IdentifyAlgorithm(sk.PublicKey(), msg, hashMLDSASign(t, sk, msg)), "HashML-DSA is not a registry entry")
+	}
+}
+
 func TestMLDSAAlgorithmMatchKey(t *testing.T) {
 	skipWithoutMLDSA(t)
 	for id, params := range mldsaParamSets {

@@ -30,3 +30,5 @@ func newMLDSASignerFor(interface{}) (Signer, bool, error) { return nil, false, n
 func newMLDSAVerifierFor(interface{}) (Verifier, bool, error) { return nil, false, nil }
 
 func mldsaUnavailableFor([]byte) error { return nil }
+
+func mldsaVerifies(crypto.PublicKey, []byte, []byte) bool { return false }

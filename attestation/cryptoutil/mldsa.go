@@ -124,6 +124,17 @@ func matchMLDSAKey(a Algorithm, pub crypto.PublicKey) bool {
 	return ok && k != nil && a.Family == FamilyMLDSA && k.Parameters().String() == a.mldsa
 }
 
+// mldsaVerifies reports whether sig is a pure ML-DSA signature (empty
+// context) of message by pub, without recording a verification
+// (IdentifyAlgorithm).
+func mldsaVerifies(pub crypto.PublicKey, message, sig []byte) bool {
+	k, ok := pub.(*mldsa.PublicKey)
+	if !ok || k == nil || !mldsaAvailable() || len(sig) != k.Parameters().SignatureSize() {
+		return false
+	}
+	return mldsa.Verify(k, message, sig, nil) == nil
+}
+
 func newMLDSASignerFor(priv interface{}) (Signer, bool, error) {
 	k, ok := priv.(*mldsa.PrivateKey)
 	if !ok {

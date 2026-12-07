@@ -273,6 +273,12 @@ type SignatureTimestamp struct {
 // []byte conversion copy, which on a large evidence corpus contributed
 // gigabytes of transient allocations per verify (#7572 wall-time follow-up).
 // Output is byte-identical to the Sprintf form.
+// PreauthEncode returns the DSSE pre-authentication encoding of bodyType and
+// body: the exact bytes a DSSE signature signs.
+func PreauthEncode(bodyType string, body []byte) []byte {
+	return preauthEncode(bodyType, body)
+}
+
 func preauthEncode(bodyType string, body []byte) []byte {
 	const dsseVersion = "DSSEv1"
 	head := fmt.Sprintf("%s %d %s %d ", dsseVersion, len(bodyType), bodyType, len(body))
