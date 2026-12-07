@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path"
@@ -76,6 +77,9 @@ type imageFS struct {
 	Files          map[string]*imageFile
 	// Unread names every layer, or file, that could not be read.
 	Unread []string
+	// Symlinks is every symbolic link of the final filesystem, by path, to
+	// its target as the layer spells it. Nothing here follows them.
+	Symlinks map[string]string
 }
 
 // errNotImage: the tarball holds neither image layout. Any other error is an
@@ -101,6 +105,9 @@ type imageLayer struct {
 	// wrote, by link name: its target is in a lower layer, resolved when the
 	// image is composed.
 	links *pathTree[string]
+	// symlinks is every symbolic link this layer writes, by name, to its
+	// target as the entry spells it.
+	symlinks *pathTree[string]
 	// diffID is the sha256 (hex) of the layer's uncompressed tar stream, what
 	// an image config's rootfs.diff_ids names.
 	diffID string
@@ -127,17 +134,29 @@ type imageRef struct {
 
 // readImageFS reads every image in the tarball at p, keeping the bytes of each file keep chooses.
 func readImageFS(p string, keep keepFunc) ([]imageFS, error) {
-	return readImageFSMode(p, keep, false)
+	return readImageFSMode(p, keep, false, "")
+}
+
+// readVerifiedImageFS is readImageFS over a product whose sha256 the product
+// attestor recorded. Each read of p hashes the whole file through the stream
+// the tar reader parses and fails with errArchiveChanged unless it is
+// wantSHA256, so a tarball replaced after product collection is never read as
+// the product. A wantSHA256 that is not a sha256 binds nothing and is refused.
+func readVerifiedImageFS(p string, keep keepFunc, wantSHA256 string) ([]imageFS, error) {
+	if !validSHA256Hex(wantSHA256) {
+		return nil, errors.New("no recorded sha256 binds the image tarball")
+	}
+	return readImageFSMode(p, keep, false, wantSHA256)
 }
 
 // readImageFSDigest is readImageFS that streams each chosen file through sha256 and keeps its digest and
 // size, not its bytes. Layers are verified exactly as readImageFS does; only the retained form differs.
 func readImageFSDigest(p string, keep keepFunc) ([]imageFS, error) {
-	return readImageFSMode(p, keep, true)
+	return readImageFSMode(p, keep, true, "")
 }
 
-func readImageFSMode(p string, keep keepFunc, digest bool) ([]imageFS, error) {
-	small, err := readSmallEntries(p)
+func readImageFSMode(p string, keep keepFunc, digest bool, wantSHA256 string) ([]imageFS, error) {
+	small, err := readSmallEntries(p, wantSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +164,7 @@ func readImageFSMode(p string, keep keepFunc, digest bool) ([]imageFS, error) {
 	if err != nil {
 		return nil, err
 	}
-	layers, err := readLayers(p, refs, keep, digest)
+	layers, err := readLayers(p, refs, keep, digest, wantSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -156,18 +175,60 @@ func readImageFSMode(p string, keep keepFunc, digest bool) ([]imageFS, error) {
 	return out, nil
 }
 
-// readSmallEntries is every regular entry small enough to be an index,
-// manifest or config, by cleaned name.
-func readSmallEntries(p string) (map[string][]byte, error) {
+// archiveRead is one pass over an image tarball. With want set, every byte
+// the tar reader consumes also goes through sha256, and verify hashes the rest
+// of the file and compares the whole digest to want.
+type archiveRead struct {
+	f    *os.File
+	r    io.Reader
+	h    hash.Hash
+	want string
+}
+
+func openArchive(p, want string) (*archiveRead, error) {
 	f, err := os.Open(p) // #nosec G304 -- a product path the attestation context resolved
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
+	a := &archiveRead{f: f, r: f, want: want}
+	if want != "" {
+		a.h = sha256.New()
+		a.r = io.TeeReader(f, a.h)
+	}
+	return a, nil
+}
+
+func (a *archiveRead) verify() error {
+	if a.want == "" {
+		return nil
+	}
+	_, err := finishArchiveDigest(a.r, a.h, a.want)
+	return err
+}
+
+// readSmallEntries is every regular entry small enough to be an index,
+// manifest or config, by cleaned name.
+func readSmallEntries(p, wantSHA256 string) (map[string][]byte, error) {
+	a, err := openArchive(p, wantSHA256)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = a.f.Close() }()
+	out, err := smallEntriesOf(tar.NewReader(a.r))
+	if err != nil {
+		return nil, err
+	}
+	if err := a.verify(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// smallEntriesOf is readSmallEntries over one tar stream, read to its end.
+func smallEntriesOf(tr *tar.Reader) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	seen := map[string]byte{}
 	var total int64
-	tr := tar.NewReader(f)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -393,30 +454,32 @@ func validSHA256Hex(h string) bool {
 }
 
 // readLayers reads each named layer once, in tar order.
-func readLayers(p string, refs []imageRef, keep keepFunc, digest bool) (map[string]*imageLayer, error) {
+func readLayers(p string, refs []imageRef, keep keepFunc, digest bool, wantSHA256 string) (map[string]*imageLayer, error) {
 	want := map[string]layerRef{}
 	for _, r := range refs {
 		for _, l := range r.layers {
 			want[l.entry] = l
 		}
 	}
-	f, err := os.Open(p) // #nosec G304 -- a product path the attestation context resolved
+	a, err := openArchive(p, wantSHA256)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = a.f.Close() }()
 	out := map[string]*imageLayer{}
 	budget := &decompressionBudget{limit: maxDecompressedImageSize}
 	kept := &keptBudget{digest: digest}
-	tr := tar.NewReader(f)
+	tr := tar.NewReader(a.r)
 	for {
 		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
 		if err != nil {
-			// The outer tarball ended early: every layer not yet read is unread.
-			return out, nil //nolint:nilerr // composeImage names each missing layer
+			// io.EOF, or the outer tarball ended early: every layer not yet
+			// read is unread, and composeImage names each missing layer.
+			// Either way the bytes read must be the product's.
+			if verr := a.verify(); verr != nil {
+				return nil, verr
+			}
+			return out, nil
 		}
 		ref, ok := want[tarEntryKey(h.Name)]
 		if !ok || h.Typeflag != tar.TypeReg {
@@ -432,7 +495,8 @@ func readLayers(p string, refs []imageRef, keep keepFunc, digest bool) (map[stri
 // readLayer reads one layer blob: verified against its digest when the
 // layout names one, decompressed if gzip, refused if any other compression.
 func readLayer(r io.Reader, ref layerRef, keep keepFunc, budget *decompressionBudget, kept *keptBudget) *imageLayer {
-	l := &imageLayer{files: newPathTree[*imageFile](), replaced: map[string]bool{}, heads: newPathTree[[]byte](), links: newPathTree[string]()}
+	l := &imageLayer{files: newPathTree[*imageFile](), replaced: map[string]bool{}, heads: newPathTree[[]byte](), links: newPathTree[string](),
+		symlinks: newPathTree[string]()}
 	l.gone = removals{opaque: map[string]bool{}, whiteouts: map[string]bool{}, replaced: l.replaced}
 	if strings.Contains(ref.mediaType, "zstd") {
 		l.err = errors.New("zstd-compressed layers are not read")
@@ -507,6 +571,8 @@ func applyLayerEntries(tr *tar.Reader, l *imageLayer, keep keepFunc, kept *keptB
 		switch h.Typeflag {
 		case tar.TypeLink:
 			linkHardlink(l, name, strings.TrimPrefix(path.Clean("/"+h.Linkname), "/"), keep)
+		case tar.TypeSymlink:
+			l.symlinks.put(name, h.Linkname)
 		case tar.TypeReg:
 			if err := l.readRegular(tr, h, name, keep, kept); err != nil {
 				return err
@@ -524,10 +590,12 @@ func (l *imageLayer) replace(name string, notDir bool) {
 		l.files.delTree(name, false)
 		l.links.delTree(name, false)
 		l.heads.delTree(name, false)
+		l.symlinks.delTree(name, false)
 	} else {
 		l.files.del(name)
 		l.links.del(name)
 		l.heads.del(name)
+		l.symlinks.del(name)
 	}
 }
 
@@ -585,6 +653,11 @@ type keptBudget struct {
 // rather than lost. Any other target is in a lower layer, resolved by
 // composeImage.
 func linkHardlink(l *imageLayer, name, target string, keep keepFunc) {
+	if t, ok := l.symlinks.m[target]; ok {
+		// A hardlink to a symbolic link is that symbolic link.
+		l.symlinks.put(name, t)
+		return
+	}
 	head, ok := l.heads.m[target]
 	if !ok {
 		if lt, chained := l.links.m[target]; chained {
@@ -700,6 +773,7 @@ func composeImage(r imageRef, layers map[string]*imageLayer, keep keepFunc) imag
 	// heads is the first bytes of every regular file of the composed
 	// filesystem, kept or not, for a hardlink from a higher layer.
 	heads := newPathTree[[]byte]()
+	symlinks := newPathTree[string]()
 	for i, ref := range r.layers {
 		l, ok := layers[ref.entry]
 		switch {
@@ -710,10 +784,26 @@ func composeImage(r imageRef, layers map[string]*imageLayer, keep keepFunc) imag
 		case ref.diffID != "" && l.diffID != ref.diffID:
 			fs.Unread = append(fs.Unread, fmt.Sprintf("layer %d (%s) does not match the image config's diff_id", i, ref.entry))
 		default:
+			// A hardlink to a symbolic link of a lower layer is that link,
+			// unless this layer's whiteouts remove it.
+			linked := map[string]string{}
+			for n, target := range l.links.m {
+				if t, ok := symlinks.m[target]; ok && !l.gone.hides(target) {
+					linked[n] = t
+				}
+			}
 			applyLayer(files, heads, l, keep)
+			removeLayerPaths(symlinks, l)
+			for n, t := range linked {
+				symlinks.put(n, t)
+			}
+			for n, t := range l.symlinks.m {
+				symlinks.put(n, t)
+			}
 		}
 	}
 	fs.Files = files.m
+	fs.Symlinks = symlinks.m
 	return fs
 }
 

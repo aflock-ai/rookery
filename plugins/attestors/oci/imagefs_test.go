@@ -720,3 +720,89 @@ func TestReadImageFSAHardlinkKeepsTheFileItWasMadeFrom(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "secret", string(images[0].Files["link/c"].data))
 }
+
+// TestReadImageFSRecordsTheFinalSymlinks: a symbolic link is recorded with its
+// target as spelt, never followed, and an upper layer's whiteout, opaque
+// directory or replacement removes it like any other entry.
+func TestReadImageFSRecordsTheFinalSymlinks(t *testing.T) {
+	base := rawLayer(t,
+		tar.Header{Name: "etc/os-release", Typeflag: tar.TypeSymlink, Linkname: "../usr/lib/os-release"},
+		tar.Header{Name: "var/lib/dpkg/status", Typeflag: tar.TypeSymlink, Linkname: "/opt/status"},
+		tar.Header{Name: "opt/x/a", Typeflag: tar.TypeSymlink, Linkname: "b"},
+		tar.Header{Name: "srv/gone", Typeflag: tar.TypeSymlink, Linkname: "/x"},
+		tar.Header{Name: "srv/file", Typeflag: tar.TypeSymlink, Linkname: "/x"})
+	upper := rawLayer(t,
+		tar.Header{Name: "srv/.wh.gone", Typeflag: tar.TypeReg},
+		tar.Header{Name: "opt/x/.wh..wh..opq", Typeflag: tar.TypeReg},
+		tar.Header{Name: "srv/file", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1},
+		tar.Header{Name: "lib", Typeflag: tar.TypeSymlink, Linkname: "usr/lib"})
+	p, _ := ociLayout(t, [][]byte{base, upper}, nil)
+	images, err := readImageFS(p, keepAll)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"etc/os-release":      "../usr/lib/os-release",
+		"var/lib/dpkg/status": "/opt/status",
+		"lib":                 "usr/lib",
+	}, images[0].Symlinks)
+	require.Equal(t, []string{"srv/file"}, names(images[0]), "a link is not a file")
+
+	// A hardlink to a symbolic link is that symbolic link, whether the link
+	// is in its own layer or a lower one, unless the layer removes it.
+	lower := rawLayer(t, tar.Header{Name: "opt/low", Typeflag: tar.TypeSymlink, Linkname: "/srv/a"},
+		tar.Header{Name: "opt/hidden", Typeflag: tar.TypeSymlink, Linkname: "/srv/b"})
+	same := rawLayer(t,
+		tar.Header{Name: "opt/here", Typeflag: tar.TypeSymlink, Linkname: "/srv/c"},
+		tar.Header{Name: "var/lib/dpkg/status", Typeflag: tar.TypeLink, Linkname: "opt/here"},
+		tar.Header{Name: "etc/os-release", Typeflag: tar.TypeLink, Linkname: "opt/low"},
+		tar.Header{Name: "opt/.wh.hidden", Typeflag: tar.TypeReg},
+		tar.Header{Name: "etc/hidden", Typeflag: tar.TypeLink, Linkname: "opt/hidden"})
+	p, _ = ociLayout(t, [][]byte{lower, same}, nil)
+	images, err = readImageFS(p, keepAll)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"opt/low": "/srv/a", "opt/here": "/srv/c",
+		"var/lib/dpkg/status": "/srv/c", "etc/os-release": "/srv/a",
+	}, images[0].Symlinks)
+}
+
+// TestReadVerifiedImageFSIsBoundToTheProductDigest: the tarball is read only
+// as the bytes the product attestor recorded; any other digest, or none, is
+// refused before an inventory could be signed under it.
+func TestReadVerifiedImageFSIsBoundToTheProductDigest(t *testing.T) {
+	p, md := ociLayout(t, [][]byte{layerTar(t, true, layerEntry{"etc/os-release", "ID=debian\n"})}, nil)
+	raw, err := os.ReadFile(p)
+	require.NoError(t, err)
+	images, err := readVerifiedImageFS(p, keepAll, blobDigest(raw))
+	require.NoError(t, err)
+	require.Equal(t, md, images[0].ManifestDigest)
+	require.Equal(t, []string{"etc/os-release"}, names(images[0]))
+
+	_, err = readVerifiedImageFS(p, keepAll, blobDigest([]byte("another tarball")))
+	require.ErrorIs(t, err, errArchiveChanged)
+	for _, want := range []string{"", "sha256:" + blobDigest(raw), strings.ToUpper(blobDigest(raw))} {
+		_, err = readVerifiedImageFS(p, keepAll, want)
+		require.Error(t, err, "want %q", want)
+	}
+	// A tarball cut short is still hashed to its end, and refused when it is
+	// not the product.
+	require.NoError(t, os.WriteFile(p, raw[:len(raw)-1024], 0o600))
+	_, err = readVerifiedImageFS(p, keepAll, blobDigest(raw))
+	require.ErrorIs(t, err, errArchiveChanged)
+
+	// Each pass verifies on its own: the layer pass refuses a tarball that
+	// changed after the metadata pass read it.
+	require.NoError(t, os.WriteFile(p, raw, 0o600))
+	refs, err := imageRefs(mustSmall(t, p))
+	require.NoError(t, err)
+	_, err = readLayers(p, refs, keepAll, false, blobDigest(raw))
+	require.NoError(t, err)
+	_, err = readLayers(p, refs, keepAll, false, blobDigest([]byte("another tarball")))
+	require.ErrorIs(t, err, errArchiveChanged)
+}
+
+func mustSmall(t *testing.T, p string) map[string][]byte {
+	t.Helper()
+	small, err := readSmallEntries(p, "")
+	require.NoError(t, err)
+	return small
+}
