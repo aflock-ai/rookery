@@ -48,6 +48,21 @@ var landingIDRule = config.Rule{
 // prefilter (built once, in NewDetector, from cfg.Keywords) knows them. A
 // rule the config already names under the same id is the operator's and is
 // kept.
+// DefaultDetector is the rule set the attestor scans with when it has no custom
+// config: gitleaks' default rules plus cilock's own token shapes, with
+// gitleaks:allow comments not trusted. It is for readers outside the attestor
+// that mask what the attestor would have found (the platform's change evidence
+// read). A detector keeps every finding it reports, so build one per use.
+func DefaultDetector() (*detect.Detector, error) {
+	builtin, err := detect.NewDetectorDefaultConfig()
+	if err != nil {
+		return nil, err
+	}
+	d := withBuiltinRules(builtin.Config)
+	d.IgnoreGitleaksAllow = true
+	return d, nil
+}
+
 func withBuiltinRules(cfg config.Config) *detect.Detector {
 	for _, rule := range []config.Rule{landingIDRule} {
 		if _, ok := cfg.Rules[rule.RuleID]; ok {
