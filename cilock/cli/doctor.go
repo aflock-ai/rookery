@@ -103,6 +103,8 @@ func DoctorCmd() *cobra.Command {
 	var platformURL string
 	var archivistaServer string
 	var jsonOut bool
+	signerOpts := options.SignerOptions{}
+	kmsOpts := options.KMSSignerProviderOptions{}
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Preflight check: is the environment sane to attest against the platform?",
@@ -115,6 +117,9 @@ environment. Prints a green/red checklist:
   - upload authorization?  (login session origin matches Archivista origin)
   - can sign?             (the platform's sign-token check: AAL, scope, age, email)
   - usage telemetry on or off for this binary and platform, and how to turn it off
+  - trust pool?           (with the run's --signer-* flags: does the tenant's
+                           trust pool verify that signer? asked with a signed
+                           probe the platform stores nothing for)
 
 Use it before a multi-minute 'cilock run' to confirm signing + upload will
 work, instead of discovering a misconfiguration after the build. Pass --json
@@ -123,7 +128,10 @@ for a machine-readable report an agent can gate on (report.ok).`,
   cilock doctor
 
   # Check a self-hosted / standalone platform, machine-readable
-  cilock doctor --platform-url https://judge.example.com --json`,
+  cilock doctor --platform-url https://judge.example.com --json
+
+  # Check that the tenant's trust pool verifies the key the run signs with
+  cilock doctor --signer-file-key-path signing.key`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -135,6 +143,9 @@ for a machine-readable report an agent can gate on (report.ok).`,
 				bindDoctorPlatform(platformURL)
 			}
 			report := runDoctorChecksAs(platformURL, archivistaServer, caller)
+			if caller == nil {
+				checkLocalTrustPool(cmd, report, platformURL, archivistaServer, signerOpts, kmsOpts)
+			}
 			out := cmd.OutOrStdout()
 			if jsonOut {
 				if err := writeDoctorJSON(out, report); err != nil {
@@ -154,6 +165,9 @@ for a machine-readable report an agent can gate on (report.ok).`,
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL to probe (default "+platformconfig.DefaultPlatformURL+")")
 	cmd.Flags().StringVar(&archivistaServer, "archivista-server", "", "Archivista server you intend to upload to (defaults to the platform's own); the upload-auth check compares its origin to your login session")
 	cmd.Flags().BoolVar(&jsonOut, flagJSON, false, "Emit the preflight report as a single JSON object (report.ok is the rollup to gate on)")
+	// The run's signer flags, for the trust-pool row (doctor_trust.go).
+	signerOpts.AddFlags(cmd)
+	kmsOpts.AddFlags(cmd)
 	return cmd
 }
 

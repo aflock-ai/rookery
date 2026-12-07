@@ -144,8 +144,11 @@ func TestRunOptionsCommandsLoadSignersThroughLoadRunSigners(t *testing.T) {
 	allowed := map[string]bool{
 		"keyloader.go:loadRunSigners": true,
 		"sign.go":                     true,
-		"verify.go":                   true,
-		"verify_slsa_level.go":        true,
+		// doctor's trust-pool row signs one probe at once and never loads
+		// keyless Fulcio (doctor_trust.go checkLocalTrustPool).
+		"doctor_trust.go:checkLocalTrustPool": true,
+		"verify.go":                           true,
+		"verify_slsa_level.go":                true,
 	}
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)

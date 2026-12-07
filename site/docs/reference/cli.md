@@ -478,16 +478,20 @@ cilock trust --issuer https://oidc.corp/foo --subject sub:acme:prod
 
 ### `cilock doctor`
 
-Read-only preflight (no build, no upload) of a cilock attestation environment. Prints a green/red checklist: logged in? platform reachable (`.well-known/judge-configuration` discovery)? Fulcio / TSA / Archivista destinations (derived + discovered); upload authorization (login session origin matches Archivista origin); can sign (a human session asks the platform's `/oauth/sign-token/check`, which runs the signing gates, AAL included, and mints nothing; an answer it cannot read is a fail). Run it before a multi-minute `cilock run` to confirm signing + upload will work. `--json` emits a machine-readable report an agent can gate on (`report.ok`).
+Read-only preflight (no build, no upload) of a cilock attestation environment. Prints a green/red checklist: logged in? platform reachable (`.well-known/judge-configuration` discovery)? Fulcio / TSA / Archivista destinations (derived + discovered); upload authorization (login session origin matches Archivista origin); can sign (a human session asks the platform's `/oauth/sign-token/check`, which runs the signing gates, AAL included, and mints nothing; an answer it cannot read is a fail); trust pool (with the `--signer-*` flags `cilock run` signs with, a file key, KMS or X.509 signer signs the platform's probe payload and the platform answers whether the tenant's trust pool verifies it, storing nothing: `VERIFIED` passes, `REJECTED` fails and names the key or CA a tenant admin adds as a trust source, and an answer the platform could not give is a fail, never a pass). Run it before a multi-minute `cilock run` to confirm signing + upload will work. `--json` emits a machine-readable report an agent can gate on (`report.ok`).
 
 | Flag | Default | Description |
 |---|---|---|
 | `--platform-url <url>` | `https://platform.testifysec.com` | Platform to probe. |
 | `--json` | `false` | Emit the preflight report as a single JSON object (`report.ok` is the rollup to gate on). |
+| `--signer-*` | none | The signer flags `cilock run` takes; with them the `trust-pool` row checks that signer against the tenant's trust pool. |
 
 ```bash
 # Check the default hosted platform
 cilock doctor
+
+# Check that the tenant's trust pool verifies the key the run signs with
+cilock doctor --signer-file-key-path signing.key
 
 # Check a self-hosted / standalone platform, machine-readable
 cilock doctor --platform-url https://judge.example.com --json

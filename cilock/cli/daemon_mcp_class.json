@@ -138,7 +138,24 @@
       "json",
       "platform-url",
       "archivista-server"
-    ]
+    ],
+    "refuse": {
+      "signer-debug-enabled": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-file-cert-path": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-file-intermediate-paths": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-file-key-passphrase-path": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-file-key-path": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-key-type": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-oidc-browser-wait": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-oidc-client-id": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-oidc-issuer": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-oidc-login-hint": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-oidc-redirect-url": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-token-env": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-token-path": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-url": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)",
+      "signer-fulcio-use-http": "loads a signing key or identity for the trust-pool row, which reads the caller's own signer and session; under cilockd the row is not run (cli/doctor_trust.go)"
+    }
   },
   "download": {
     "class": "deferred",
