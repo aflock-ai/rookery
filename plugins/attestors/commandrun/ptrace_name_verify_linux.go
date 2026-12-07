@@ -566,11 +566,13 @@ func linkedRegularFile(pid int, abs string) bool {
 	}
 	// The parent walk fails for more than absence (a link loop, an
 	// unreadable link), and a name whose type was not read is never taken
-	// for a regular file: any failure there is refused. Only the last
-	// step's ENOENT or ENOTDIR (step's walkFailed) means a gone name.
-	_, pin, w := walkTraceeName(pid, view, dir, true)
+	// for a regular file: any such failure is refused. Only a lookup's
+	// ENOENT or ENOTDIR (step's walkFailed), in the parent walk or at the
+	// last step, means a gone name: a parent removed since the linkat
+	// (#25315) is a vanished leaf.
+	_, pin, w, gone := walkTraceeNameGone(pid, view, dir, true)
 	if w != walkResolved {
-		return false
+		return w == walkFailed && gone
 	}
 	parent := &traceeWalk{dirs: []int{pin}}
 	defer parent.close()

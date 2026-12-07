@@ -239,6 +239,12 @@ func openatNoXDev(dir int, name string) (int, error) {
 // userspace-served one, on any host, auditing or not.
 var landingHook func(what string)
 
+// fdinfoEntryHook, when set, replaces the descriptor fdLinkServedAt took for
+// descriptor c's fdinfo entry (it owns fd and returns the one to use). A test
+// stands in for a mount a build put over the entry with it: the bind itself
+// needs a mount namespace no ring that gates main can make (#25315).
+var fdinfoEntryHook func(c string, fd int) int
+
 func landing(what string) {
 	if landingHook != nil {
 		landingHook(what)
@@ -536,6 +542,9 @@ func fdLinkServedAt(pid, dir int, c string) bool {
 	info, res := w.step(pid, c)
 	if res != walkResolved {
 		return true
+	}
+	if fdinfoEntryHook != nil {
+		info = fdinfoEntryHook(c, info)
 	}
 	defer func() { _ = unix.Close(info) }()
 	if !sameMount(info) {

@@ -20,9 +20,9 @@ package commandrun
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -153,13 +153,21 @@ func TestAWalkThroughADescriptorOfAFUSEMountLandsNowhere(t *testing.T) {
 }
 
 // A build can bind another descriptor's fdinfo entry over the one beside a
-// link (here 0's, a pipe, over 7's, a FUSE file). Read through the bind,
-// the entry names a kernel-served mount; the link is refused before the walk
+// link (a pipe's entry over 7's, a FUSE file's): read through the bind, the
+// entry names a kernel-served mount. The link must be refused before the walk
 // lands on it, never decided from an entry off the fd directory's own mount.
+//
+// Making that bind needs a mount namespace, and no ring that gates main can
+// make one: every mint worker sets apparmor_restrict_unprivileged_userns=1
+// (jade/internal/fleet/pushbuildtracer.go), so unshare -Urm is refused there
+// and a test that binds for real skips everywhere it would gate (#25315). The
+// test stands in for the bind instead, at the one place the walk meets it:
+// fdinfoEntryHook hands the walk, for descriptor 7's entry, a file on another
+// mount (a temporary directory's) whose text forges a kernel-served mnt_id.
+// That is what a bind gives the walk: an entry off procfs's mount whose
+// content lies. The gap: the real bind, and the kernel's lookup crossing it,
+// is not exercised on any gating ring.
 func TestAWalkThroughADescriptorWithASubstitutedFdinfoLandsNowhere(t *testing.T) {
-	if err := exec.Command("unshare", "-Urm", "true").Run(); err != nil {
-		t.Skipf("no unprivileged user and mount namespaces (unshare -Urm): %v", err)
-	}
 	parent := fuseFixture(t)
 	backing := filepath.Join(parent, "backing")
 	if err := os.WriteFile(backing, []byte("b"), 0o600); err != nil {
@@ -170,11 +178,33 @@ func TestAWalkThroughADescriptorWithASubstitutedFdinfoLandsNowhere(t *testing.T)
 		t.Fatal(err)
 	}
 	m := mountFuseServing(t, mnt, backing)
-	pid, _ := standInTracee(t, parent, `exec 7<"$1" && exec unshare -Urm sh -c 'mount --bind /proc/self/fdinfo/0 /proc/self/fdinfo/7 && `+waitScript+`'`, filepath.Join(mnt, "f"))
+	rootMount, ok := mountIDOfPath("/")
+	if !ok {
+		t.Fatal("no mount id for /")
+	}
+	forged := filepath.Join(realTempDir(t), "fdinfo-7")
+	if err := os.WriteFile(forged, fmt.Appendf(nil, "pos:\t0\nflags:\t0100000\nmnt_id:\t%d\nino:\t1\n", rootMount), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := standInTracee(t, parent, `exec 7<"$1" && `+waitScript, filepath.Join(mnt, "f"))
 	view, ok := traceeView(pid)
 	if !ok {
 		t.Fatalf("no view of the stand-in tracee %d", pid)
 	}
+	var substituted atomic.Int32
+	fdinfoEntryHook = func(c string, fd int) int {
+		if c != "7" {
+			return fd
+		}
+		sub, err := unix.Open(forged, unix.O_PATH|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return fd
+		}
+		_ = unix.Close(fd)
+		substituted.Add(1)
+		return sub
+	}
+	t.Cleanup(func() { fdinfoEntryHook = nil })
 	landed := watchLandings(t)
 	link := fmt.Sprintf("/proc/%d/fd/7", pid)
 	if !m.within(t, "the walk of "+link, func() bool {
@@ -183,10 +213,28 @@ func TestAWalkThroughADescriptorWithASubstitutedFdinfoLandsNowhere(t *testing.T)
 	}) {
 		t.Fatalf("the walk of %s was placed through a substituted fdinfo entry", link)
 	}
-	// The step onto the bind (a kernel-served procfs file) lands once; the
-	// link itself must not.
-	if n := len(slices.DeleteFunc(landed(), func(s string) bool { return s != "7" })); n > 1 {
-		t.Fatalf("the walk landed on descriptor 7's link (%d landings named 7) after reading a substituted fdinfo entry", n)
+	if substituted.Load() == 0 {
+		t.Fatalf("the walk of %s never read descriptor 7's fdinfo entry: the test proves nothing", link)
+	}
+	if got := landed(); slices.Contains(got, "7") {
+		t.Fatalf("the walk landed on %s (landings %q) after reading a substituted fdinfo entry", link, got)
+	}
+}
+
+// A link's new name whose parent is gone (a temporary directory removed
+// between the linkat and the check), or whose parent is no directory, is
+// gone as a vanished leaf is: kept, and the product walk finds nothing there.
+// Any other parent failure (the link loop below) still refuses it.
+func TestLinkedRegularFileUnderAVanishedParentIsKept(t *testing.T) {
+	dir := realTempDir(t)
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("f"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Join(dir, "gone", "x"), filepath.Join(dir, "gone", "deeper", "x"), filepath.Join(file, "x")} {
+		if !linkedRegularFile(os.Getpid(), name) {
+			t.Errorf("linkedRegularFile(%s) = false: a vanished parent is a vanished name, kept", name)
+		}
 	}
 }
 

@@ -4172,8 +4172,17 @@ func resolveForTracee(pid int, view, p string) (string, walkResult) {
 // the walk checked that object's mount, and a name walked again afterwards
 // may cross a mount made since.
 func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult) {
+	dest, pin, w, _ := walkTraceeNameGone(pid, view, p, keep)
+	return dest, pin, w
+}
+
+// walkTraceeNameGone is walkTraceeName, and gone tells a walkFailed that
+// came from a component's lookup (ENOENT or ENOTDIR: the name is not there)
+// from every other one (a relative name, a link loop, a link that cannot be
+// read).
+func walkTraceeNameGone(pid int, view, p string, keep bool) (dest string, pin int, res walkResult, gone bool) {
 	if !filepath.IsAbs(p) {
-		return "", -1, walkFailed
+		return "", -1, walkFailed, false
 	}
 	tid := strconv.Itoa(pid)
 	self := ""
@@ -4190,10 +4199,10 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 	}
 	w, res := openTraceeWalk(pid, view)
 	if res != walkResolved {
-		return "", -1, res
+		return "", -1, res, false
 	}
 	defer w.close()
-	dest := "/"
+	dest = "/"
 	links := 0
 	rest := p
 	for rest != "" {
@@ -4212,7 +4221,7 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 			// mounted at /altproc has a self too.
 			switch kind, root := procfsAt(w.top()); {
 			case kind == procfsOther:
-				return "", -1, walkUnnameable
+				return "", -1, walkUnnameable, false
 			case kind == procfsOurs && root && c == "self":
 				c = selfID()
 			case kind == procfsOurs && root:
@@ -4225,12 +4234,12 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 		// on it, and nothing below it is looked up.
 		fd, res := w.step(pid, c)
 		if res != walkResolved {
-			return "", -1, res
+			return "", -1, res, res == walkFailed
 		}
 		var st unix.Stat_t
 		if unix.Fstat(fd, &st) != nil {
 			_ = unix.Close(fd)
-			return "", -1, walkFailed
+			return "", -1, walkFailed, false
 		}
 		if st.Mode&unix.S_IFMT != unix.S_IFLNK {
 			w.push(fd)
@@ -4239,16 +4248,16 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 		}
 		if links++; links > maxTraceeLinks {
 			_ = unix.Close(fd)
-			return "", -1, walkFailed
+			return "", -1, walkFailed, false
 		}
 		target, err := readlinkFd(fd)
 		_ = unix.Close(fd)
 		if err != nil {
-			return "", -1, walkFailed
+			return "", -1, walkFailed, false
 		}
 		switch kind, atRoot := procfsAt(w.top()); {
 		case kind == procfsOther:
-			return "", -1, walkUnnameable
+			return "", -1, walkUnnameable, false
 		case kind == procfsOurs && filepath.IsAbs(target):
 			// A procfs link with an absolute target is a magic link
 			// (fd/N, cwd, root, exe, map_files/<range>, ...): the kernel
@@ -4264,19 +4273,19 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 			// root links, landed on before they are decided as
 			// readMagicLink's cwd base and traceeView's root are (#24828).
 			if fdLinkServedAt(pid, w.top(), c) {
-				return "", -1, walkUnnameable
+				return "", -1, walkUnnameable, false
 			}
 			landing(c)
 			obj, err := unix.Openat(w.top(), c, unix.O_PATH|unix.O_CLOEXEC, 0)
 			if err != nil {
-				return "", -1, walkUnnameable
+				return "", -1, walkUnnameable, false
 			}
 			// The walk is rebuilt on the object itself, checked by
 			// identity, and carries on from there.
 			ok := magicLinkNamesInto(pid, w, target, obj)
 			_ = unix.Close(obj)
 			if !ok {
-				return "", -1, walkUnnameable
+				return "", -1, walkUnnameable, false
 			}
 			dest = filepath.Clean(target)
 			continue
@@ -4288,7 +4297,7 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 			// /proc/<pid>/fd/N with nothing marking it unplaced (review
 			// round 8 on #13474). Only the links at procfs's root (mounts ->
 			// self/mounts, net -> self/net) are ordinary ones.
-			return "", -1, walkUnnameable
+			return "", -1, walkUnnameable, false
 		}
 		if filepath.IsAbs(target) {
 			dest = "/"
@@ -4297,13 +4306,13 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 		rest = target + "/" + rest
 	}
 	if !keep {
-		return dest, -1, walkResolved
+		return dest, -1, walkResolved, false
 	}
 	pin, err := unix.FcntlInt(uintptr(w.top()), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
-		return "", -1, walkUnnameable
+		return "", -1, walkUnnameable, false
 	}
-	return dest, pin, walkResolved
+	return dest, pin, walkResolved, false
 }
 
 // readlinkFd reads the target of the symlink an O_PATH, no-follow descriptor
