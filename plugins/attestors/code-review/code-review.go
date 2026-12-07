@@ -189,6 +189,52 @@ type Requester struct {
 type Approval struct {
 	Kind   string `json:"kind"`
 	Reason string `json:"reason"`
+	// Resolves is each critical agent review of the head the person answers,
+	// with each of its criticals by id (judge
+	// docs/design/planned/review-approval-resolves-criticals.md). Absent, the
+	// approval answers no critical; present, it answers at least one review.
+	Resolves []Resolution `json:"resolves,omitempty"`
+}
+
+// Resolution names one agent review by its findingsDigest and the ids C<n> of
+// the criticals the person decided, at least one, each once.
+type Resolution struct {
+	FindingsDigest string   `json:"findingsDigest"`
+	Criticals      []string `json:"criticals"`
+}
+
+var criticalIDRe = regexp.MustCompile(`^C[1-9][0-9]*$`)
+
+// resolvesShape refuses a resolves list the policy could not read: empty, a
+// review named twice, or a resolution with a bad digest or id list.
+func resolvesShape(rs []Resolution) error {
+	if len(rs) == 0 {
+		return errors.New("approval.resolves is empty: omit it, or name each review the approval answers")
+	}
+	reviews := map[string]bool{}
+	for i, r := range rs {
+		if !digestRe.MatchString(r.FindingsDigest) {
+			return fmt.Errorf("approval.resolves[%d].findingsDigest is not a lowercase sha256", i)
+		}
+		if reviews[r.FindingsDigest] {
+			return fmt.Errorf("approval.resolves names review %s twice", r.FindingsDigest)
+		}
+		reviews[r.FindingsDigest] = true
+		if len(r.Criticals) == 0 {
+			return fmt.Errorf("approval.resolves[%d].criticals is empty: name each critical the approval answers", i)
+		}
+		seen := map[string]bool{}
+		for _, id := range r.Criticals {
+			if !criticalIDRe.MatchString(id) {
+				return fmt.Errorf("approval.resolves[%d].criticals: %q is not an id C<n>", i, id)
+			}
+			if seen[id] {
+				return fmt.Errorf("approval.resolves[%d].criticals names %s twice", i, id)
+			}
+			seen[id] = true
+		}
+	}
+	return nil
 }
 
 // Author is one identity that authored a head of the change, in the form the
@@ -613,6 +659,9 @@ func (a *Attestor) loadApproval(raw []byte) error {
 	if err := dec.Decode(&r); err != nil {
 		return fmt.Errorf("result is not a code-review approval: %w", err)
 	}
+	if err := nullApprovalMember(raw, "resolves"); err != nil {
+		return err
+	}
 	if err := r.approvalShape(); err != nil {
 		return err
 	}
@@ -690,6 +739,34 @@ func (r *Attestor) approvalShape() error {
 		if c.bad {
 			return errors.New(c.msg)
 		}
+	}
+	if r.Approval.Resolves != nil {
+		return resolvesShape(r.Approval.Resolves)
+	}
+	return nil
+}
+
+// nullApprovalMember refuses approval.<key> given as null: it would decode as
+// absent, an approval that answers nothing, when its signer wrote something.
+func nullApprovalMember(raw []byte, key string) error {
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &outer); err != nil {
+		return fmt.Errorf("result is not an object: %w", err)
+	}
+	// An approval that is not an object leaves inner nil, so no member is
+	// found here; approvalShape refuses it.
+	var inner map[string]json.RawMessage
+	_ = json.Unmarshal(outer[approvalKey], &inner)
+	// Go's decoder matches member names case-insensitively, so a second
+	// spelling ("Resolves": null after "resolves": {...}) would overwrite the
+	// one this check reads.
+	for k := range inner {
+		if k != key && strings.EqualFold(k, key) {
+			return fmt.Errorf("approval carries %q beside %q: one spelling only", k, key)
+		}
+	}
+	if v, ok := inner[key]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		return fmt.Errorf("approval.%s is null: omit it, or name what it resolves", key)
 	}
 	return nil
 }

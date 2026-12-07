@@ -205,7 +205,7 @@ theorem emit_names_externals (hash : String → Digest) (r : Run) (v : Vsa) (h :
 
 /-! ## Consumption -/
 
--- cite: attestation/policy/policy.go:2020 sha256:a66860576a2118541df86481df475f9f83f3a31cc93666bfcc6fd6cba3e4cc33
+-- cite: attestation/policy/external_peers.go:52 sha256:a62b207c893e4ebfa437a3119462372ed1963fa45ab2ec9cdc0600e16c16e6cd
 /-- A candidate VSA envelope in a downstream verify. `sigOk`: its DSSE
 signature verified against the downstream policy's roots/keys, naming
 `signer` (source/verified.go; policy.go). -/
@@ -215,7 +215,7 @@ structure Candidate where
   sigOk : Bool
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/policy.go:2020-2031 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
+-- cite: attestation/policy/external_peers.go:58-65 sha256:73c048fdaa65a3118554356aa87f8effdf016402e34b396804b78d424cd4b7cc
 -- cite: attestation/policy/step.go:201-206 sha256:e5068a82df70415b14e303359949503199d0613bfe205f26dfcbd0ec092fd22c
 -- cite: attestation/policy/policy.go:2114-2118 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
 -- cite: attestation/policy/vsa_verdict.go:27-35 sha256:80099323d9cfd1c48eb64b359fd806844f2e68cf3aff90b36229592b1b0d63e2

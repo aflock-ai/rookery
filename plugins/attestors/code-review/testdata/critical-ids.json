@@ -1,0 +1,57 @@
+[
+  {
+    "name": "two criticals and a suggestion",
+    "findings": "### Findings\n\n- **critical** — `jade/cmd/land_run_land.go:88`: The lock is taken twice, so two lanes deadlock.\n- **suggestion** — `jade/cmd/land.go:3`: Name the constant.\n- **critical** — [jade/cmd/land.go:12](/x/jade/cmd/land.go:12): A failed read is treated as a pass.\n\nDECISION: CHANGES_REQUESTED\nSEVERITY: critical\n",
+    "lines": [
+      "- **critical** — `jade/cmd/land_run_land.go:88`: The lock is taken twice, so two lanes deadlock.",
+      "- **critical** — [jade/cmd/land.go:12](/x/jade/cmd/land.go:12): A failed read is treated as a pass."
+    ]
+  },
+  {
+    "name": "every shape the parser reads, indented and numbered",
+    "findings": "  - **Critical – `a.go:1`:** one\n1. **Critical — Title** (`b.go:2`). two\n* [critical] `c.go:3`: three\n+ critical: four\n**critical** — `d.go:4`: five\n[critical] six\nCritical — seven\nCritical - eight\n",
+    "lines": [
+      "- **Critical – `a.go:1`:** one",
+      "1. **Critical — Title** (`b.go:2`). two",
+      "* [critical] `c.go:3`: three",
+      "+ critical: four",
+      "**critical** — `d.go:4`: five",
+      "[critical] six",
+      "Critical — seven",
+      "Critical - eight"
+    ]
+  },
+  {
+    "name": "a rated item the parser cannot read still gets an id",
+    "findings": "- Critical path code is fine.\n- **nit** — `x.go:1`: spacing\n",
+    "lines": [
+      "- Critical path code is fine."
+    ]
+  },
+  {
+    "name": "the pipeline's own critical lines, at column zero only",
+    "findings": "CODEX_LOCKFILE_GATE_FAILED (go.sum: unpinned)\n CODEX_SEVERITY_FORCED_CRITICAL (indented, so not the pipeline's)\nCODEX_SEVERITY_FORCED_CRITICAL (CHANGES_REQUESTED filed below critical)\n",
+    "lines": [
+      "CODEX_LOCKFILE_GATE_FAILED (go.sum: unpinned)",
+      "CODEX_SEVERITY_FORCED_CRITICAL (CHANGES_REQUESTED filed below critical)"
+    ]
+  },
+  {
+    "name": "prose that opens with the word is not a finding",
+    "findings": "Critical path code is fine.\n**Critical issues found**\nCRITICAL: bare colon outside bold\nNo critical findings.\n",
+    "lines": []
+  },
+  {
+    "name": "a finding repeated verbatim gets two ids",
+    "findings": "- **critical** — `a.go:1`: same\n\n- **critical** — `a.go:1`: same\n",
+    "lines": [
+      "- **critical** — `a.go:1`: same",
+      "- **critical** — `a.go:1`: same"
+    ]
+  },
+  {
+    "name": "empty",
+    "findings": "",
+    "lines": []
+  }
+]

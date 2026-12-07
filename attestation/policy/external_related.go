@@ -141,7 +141,7 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 		return fmt.Errorf("external attestation %q: related: the candidate %w", name, err)
 	}
 	selfDigest := payloadDigest(env.Envelope.Payload)
-	regoCtx[relatedSelfContextKey] = map[string]interface{}{"timeVerified": selfAt.UTC().Format(time.RFC3339Nano), "statementDigest": selfDigest}
+	regoCtx[relatedSelfContextKey] = map[string]interface{}{timeVerifiedKey: selfAt.UTC().Format(time.RFC3339Nano), statementDigestKey: selfDigest}
 	regoCtx[relatedContextKey] = []interface{}{}
 	key, ok := relatedKey(env.Envelope.Payload, ext.Related.Paths)
 	if !ok {
@@ -224,7 +224,7 @@ func relatedFact(payload []byte, d string) (relatedEntry, error) {
 		return relatedEntry{}, fmt.Errorf("has no predicate object")
 	}
 	return relatedEntry{at: at, digest: d, fact: map[string]interface{}{
-		"predicate": signed.Predicate, "timeVerified": at.UTC().Format(time.RFC3339Nano), "statementDigest": d,
+		"predicate": signed.Predicate, timeVerifiedKey: at.UTC().Format(time.RFC3339Nano), statementDigestKey: d,
 	}}, nil
 }
 

@@ -1,5 +1,5 @@
 -- cite: attestation/policy/step.go:1281-1475 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
--- cite: attestation/policy/policy.go:2023-2190 sha256:a21c7c1c69df7010761c9d6f79855f7944d607ccf63bb8d143fc2dab1821aab0
+-- cite: attestation/policy/policy.go:2068-2187 sha256:6e467839639bbf714b139b024ac3823ad14c5f44b3112f5498d9f811e0f1b3ff
 -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:701-706 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
 -- cite: attestation/policy/policy.go:785-967 sha256:bd396e732033057e6b6c1936f76bf463482399c9d5f7c7a6f9d7c25edc9670fa
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1960-2249 sha256:1fa8f7deb956794bee863ced8fd796923852ffdf703ad2c3d29dcc9217fe80cb
+-- cite: attestation/policy/policy.go:2005-2246 sha256:f230cfd7343ec4f41c3bf31bd955d5c9bc02a17f633511bf228a75c0674225f2
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
@@ -191,25 +191,25 @@ timestampConstraint is decided by `Nested.externalLatest` instead
 
 /-- One candidate envelope for an external, as the external gate sees it. -/
 structure Envelope where
-  -- cite: attestation/policy/policy.go:2020 sha256:a66860576a2118541df86481df475f9f83f3a31cc93666bfcc6fd6cba3e4cc33
-  /-- The source reported envelope errors and no verifier (policy.go). -/
+  -- cite: attestation/policy/external_peers.go:52 sha256:a62b207c893e4ebfa437a3119462372ed1963fa45ab2ec9cdc0600e16c16e6cd
+  /-- The source reported envelope errors and no verifier (`admitCandidate`, external_peers.go). -/
   sigErrors : Bool
-  -- cite: attestation/policy/policy.go:2020-2031 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
+  -- cite: attestation/policy/external_peers.go:58-65 sha256:73c048fdaa65a3118554356aa87f8effdf016402e34b396804b78d424cd4b7cc
   /-- Those errors say the signed subjects do not name the requested
-  subject (`ErrExternalSubjectNotRequested`, policy.go). -/
+  subject (`ErrExternalSubjectNotRequested`, `admitCandidate`, external_peers.go). -/
   subjectUnbound : Bool
-  -- cite: attestation/policy/policy.go:2033-2058 sha256:5d0c386d102568a6e4015a47a487a115b455350b07ac33251b0e060a3cbf0526
+  -- cite: attestation/policy/external_peers.go:57-80 sha256:35725beaace49492a5e3b33328fccf63b17b42b317a2644591a8b8da0fedc660
   /-- The envelope is not about this external's commit: some external of its
   predicate type declares a `commitSubject` and the signed payload does not
   match THIS external's declaration (`MatchExternalSubjects`), or a commit
   binding is set and the envelope is not bound to it. Both checks run in
   that order, right after the signature check, and both make the candidate
-  unbound (policy.go). -/
+  unbound (`admitCandidate`, external_peers.go). -/
   commitUnbound : Bool
-  -- cite: attestation/policy/policy.go:2067-2080 sha256:b141480d0ec406cbbe8b018aea97a448f712530b838b3c619c8e3987e951a515
+  -- cite: attestation/policy/external_peers.go:85-95 sha256:8fbdd302e9dab0562389bbb4b3a1ecc432bfdbfac12e1a00ffab9ad9744493f3
   /-- Some verifier matched some functionary, and for a node record type
   (launch-boundary, -privilege, -egress) is an exact node leaf admitted
-  through the functionary's roots (policy.go, boundary_signer.go). -/
+  through the functionary's roots (`admitCandidate`, external_peers.go; boundary_signer.go). -/
   signerAllowed : Bool
   hasAttestor : Bool
   -- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7

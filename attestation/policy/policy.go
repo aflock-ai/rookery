@@ -628,7 +628,7 @@ func (p Policy) Validate() error { //nolint:gocognit,gocyclo
 	if err := p.validateSignersFrom(); err != nil {
 		return err
 	}
-	if err := p.validateRelated(); err != nil {
+	if err := errors.Join(p.validateRelated(), p.validatePeers()); err != nil {
 		return err
 	}
 	for _, name := range sortedNames(p.ExternalAttestations) {
@@ -2065,81 +2065,25 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			searched[searchKey] = envelopes
 		}
 
+		var peers []peerEntry
+		var peersErr error
+		if ext.Peers {
+			peers, peersErr = admittedPeers(vo, name, ext, envelopes, declared, trustBundles, now)
+		}
+
 		for _, env := range envelopes {
-			// If the source reported envelope-level errors (e.g. signature
-			// verification failure), surface them as a rejection. A statement
-			// whose signed subjects do not name the requested subject (the
-			// verified source's substitution guard) is not about this verify
-			// at all: it is unbound, not rejected.
-			if len(env.Errors) > 0 && len(env.Verifiers) == 0 {
-				reason := errors.Join(env.Errors...)
-				if errors.Is(reason, source.ErrExternalSubjectNotRequested) {
-					er.Unbound = append(er.Unbound, RejectedExternal{Envelope: env, Reason: reason})
-					continue
-				}
-				er.Rejected = append(er.Rejected, RejectedExternal{
-					Envelope: env,
-					Reason:   reason,
-				})
+			validFunctionaries, at, unbound, err := admitCandidate(vo, name, ext, env, declared, trustBundles, now)
+			if unbound {
+				er.Unbound = append(er.Unbound, RejectedExternal{Envelope: env, Reason: err})
 				continue
 			}
-
-			// The shared search admitted this candidate under the prefixes of
-			// every external of this type. Hold it to THIS external's own
-			// declaration, from the signed payload; a candidate that only some
-			// other external's commitSubject admits is not about this verify
-			// for this external.
-			if len(declared) > 0 {
-				if err := source.MatchExternalSubjects(env.Envelope.Payload, vo.subjectDigests, ext.PredicateType, ext.CommitSubject); err != nil {
-					er.Unbound = append(er.Unbound, RejectedExternal{Envelope: env, Reason: err})
-					continue
-				}
-			}
-
-			// Commit binding, before the functionary, Rego and AI checks: an
-			// envelope not bound to the commit under evaluation is not evidence
-			// for this verify, so it can neither satisfy the external nor reach
-			// a step's input.external (and is not disclosed to an AI provider).
-			// Nor can it FAIL the external: it is unbound, and an external
-			// whose every candidate is unbound is treated as not found.
-			if vo.commitBinding != "" {
-				bound := ext
-				bound.Name = name
-				if err := checkExternalCommitBinding(bound, env, vo.commitBinding); err != nil {
-					er.Unbound = append(er.Unbound, RejectedExternal{Envelope: env, Reason: err})
-					continue
-				}
-			}
-
-			// Functionary validation — at least one verifier must match at
-			// least one functionary, and a node record's signer must be the
-			// node (boundary_signer.go).
-			var validFunctionaries []cryptoutil.Verifier
-			var functionaryErrs []error
-			for _, verifier := range env.Verifiers {
-				if causes := admitExternalSigner(ext.PredicateType, ext.Functionaries, verifier, trustBundles); len(causes) > 0 {
-					functionaryErrs = append(functionaryErrs, causes...)
-					continue
-				}
-				validFunctionaries = append(validFunctionaries, verifier)
-			}
-
-			if len(validFunctionaries) == 0 {
-				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: ErrNoFunctionaryMatched{External: name, Causes: functionaryErrs}})
+			if err != nil {
+				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				continue
 			}
 
 			mark := func(bool) {}
 			if ext.latestDecides() {
-				at, unbound, err := admitExternal(ext, env, validFunctionaries, now)
-				if unbound {
-					er.Unbound = append(er.Unbound, RejectedExternal{Envelope: env, Reason: err})
-					continue
-				}
-				if err != nil {
-					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
-					continue
-				}
 				key := envelopeKey(env)
 				mark = func(passed bool) { cands = append(cands, latestCandidate{key: key, at: at, passed: passed}) }
 			}
@@ -2178,6 +2122,14 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				mark(false)
 				continue
+			}
+			if ext.Peers {
+				if peersErr != nil {
+					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: peersErr})
+					mark(false)
+					continue
+				}
+				peersInto(env, peers, regoCtx)
 			}
 			if ext.Related != nil {
 				if err := related.into(ctx, vo, name, ext, env, envelopes, trustBundles, regoCtx); err != nil {

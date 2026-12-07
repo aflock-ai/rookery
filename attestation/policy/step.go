@@ -251,6 +251,12 @@ type ExternalAttestation struct {
 	// the answer refuses the policy.
 	MergeBase bool `json:"mergeBase,omitempty" jsonschema:"title=Merge Base,description=When true the external's Rego reads the verifier's merge base of the commit under evaluation and main as input.mergeBase.commit; requires signerInput, and a verify with no answer is refused"`
 
+	// Peers hands this external's Rego every other candidate the engine admits
+	// for the same verify, as input.peers, and the candidate's own place as
+	// input.self (external_peers.go). It needs SignerInput and a nested
+	// external (TimestampConstraint or ChildPolicyDigest).
+	Peers bool `json:"peers,omitempty" jsonschema:"title=Peers,description=When true the external's Rego reads every other admitted candidate of the same verify as input.peers (predicate, signed timeVerified, statementDigest, signers), oldest first; requires signerInput and timestampConstraint or childPolicyDigest"`
+
 	Related *Related `json:"related,omitempty" jsonschema:"title=Related,description=Hand the Rego the other functionary-signed statements of this type whose subject is subjectPrefix plus the key joined from paths of the candidate's predicate; requires signerInput"`
 }
 

@@ -390,6 +390,10 @@ func externalRegoInput(attestorData interface{}, ctx map[string]interface{}, col
 		in["related"] = rel
 		in["self"] = ctx[relatedSelfContextKey]
 	}
+	if peers, ok := ctx[peersContextKey]; ok {
+		in["peers"] = peers
+		in["self"] = ctx[relatedSelfContextKey]
+	}
 	return in
 }
 
@@ -409,7 +413,7 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			}
 			continue
 		}
-		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey || k == mergeBaseContextKey || k == stepSignersContextKey || k == stepAttestationsContextKey || k == relatedContextKey || k == relatedSelfContextKey {
+		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey || k == mergeBaseContextKey || k == stepSignersContextKey || k == stepAttestationsContextKey || k == relatedContextKey || k == relatedSelfContextKey || k == peersContextKey {
 			continue
 		}
 		if k == externalAttestationsContextKey {
