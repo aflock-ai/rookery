@@ -33,7 +33,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
-var codeRE = regexp.MustCompile(`^(daemon|protocol|node-signer|runner)-[a-z0-9]+(-[a-z0-9]+)*$`)
+var codeRE = regexp.MustCompile(`^(daemon|protocol|node-signer|runner|ci)-[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // Every entry is complete, and obeys the cilockd.md §4.5 field rules.
 func TestEntriesAreComplete(t *testing.T) {

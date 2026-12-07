@@ -53,6 +53,9 @@ const (
 	// container refusals (cilockd-slsa-build-l3.md section 5.4).
 	bindingJob       = "job"
 	bindingContainer = "container"
+	// bindingPolicy and bindingRunner are the CI tools' policy and run-backend refusals.
+	bindingPolicy = "policy"
+	bindingRunner = "runner"
 )
 
 // outageWait is the wait the catalog states for a refusal whose emitter names
@@ -170,6 +173,62 @@ var entries = []Entry{
 		Code: "daemon-platform-url-refused", Actor: ActorAgent, Binding: "platform", Evaluated: true,
 		FirstLine: "cilockd reaches only the platform it was installed with; the platform URL the call named is refused",
 		Remedy:    "drop --platform-url, or name the installed platform; the operator sets it with CILOCKD_PLATFORM_URL",
+	},
+	// The CI tools (cilockd-mcp-ci.md section 6), answered on ci_steps, ci_run and ci_result.
+	{
+		Code: "ci-workspace", Actor: ActorOperator, Binding: "workspace", Evaluated: true,
+		FirstLine: "this directory is not in a registered workspace with a repository binding, so cilockd read no gate",
+		Remedy:    "no client action; operator: register the workspace, then retry",
+	},
+	{
+		Code: "ci-gate-unreadable", Actor: ActorOperator, Binding: bindingPolicy, Evaluated: true,
+		FirstLine: "cilockd could not read this repository's assigned gate, so it ran nothing",
+		Remedy:    "no client action; operator: cilock doctor shows whether the daemon reaches the platform",
+	},
+	{
+		Code: "ci-no-gate", Actor: ActorHuman, Binding: bindingPolicy, Evaluated: true,
+		FirstLine: "no policy is assigned to this repository, so there is no step to run",
+		Remedy:    "no client action; human: assign a policy to the repository in Pushgate",
+	},
+	{
+		Code: "ci-policy-unverified", Actor: ActorHuman, Binding: bindingPolicy, Evaluated: true,
+		FirstLine: "the assigned policy did not verify against the platform, so cilockd ran nothing from it",
+		Remedy:    "no client action; human: re-publish the policy signed by a person at AAL2",
+	},
+	{
+		Code: "ci-step-unknown", Actor: ActorAgent, Binding: "step", Evaluated: true,
+		FirstLine: "the assigned gate has no step by that name",
+		Remedy:    "call ci_steps and name one of its steps",
+	},
+	{
+		Code: "ci-step-not-runnable", Actor: ActorHuman, Binding: "step", Evaluated: true,
+		FirstLine: "the policy pins this step in a way cilockd cannot prove exact, so it does not run it",
+		Remedy:    "no client action; human: rewrite the step to the exact-equality command template",
+	},
+	{
+		Code: "ci-tree-dirty", Actor: ActorAgent, Binding: "tree", Evaluated: true,
+		FirstLine: "the working tree is not the committed tree, and a dirty run cannot satisfy the gate",
+		Remedy:    "commit or discard the working tree changes, then ci_run again",
+	},
+	{
+		Code: "ci-no-runner", Actor: ActorOperator, Binding: bindingRunner, Evaluated: true,
+		FirstLine: "this cilockd has no run backend configured",
+		Remedy:    "no client action; operator: upgrade to a cilockd with a run backend",
+	},
+	{
+		Code: "ci-busy", Actor: ActorAgent, Binding: bindingRunner, Evaluated: true,
+		FirstLine: "too many of your runs are live",
+		Remedy:    "ci_result on a live run, then ci_run again",
+	},
+	{
+		Code: "ci-run-unknown", Actor: ActorAgent, Binding: "run", Evaluated: true,
+		FirstLine: "no run by that id belongs to you",
+		Remedy:    "call ci_run and use the run_id it returns",
+	},
+	{
+		Code: "ci-start-failed", Actor: ActorOperator, Binding: bindingRunner, Evaluated: true,
+		FirstLine: "the run backend did not accept the run",
+		Remedy:    "no client action; operator: cilock node status, then retry",
 	},
 	// The ALPS 2 node signer's refusals (alps2-node-signer.md section 8),
 	// answered on /run/cilock-launch/<user>/sign.sock. Codes are spelled in

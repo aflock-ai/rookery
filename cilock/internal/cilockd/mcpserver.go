@@ -59,7 +59,7 @@ type dispatchKey struct{}
 
 type dispatch struct{ method, tool string }
 
-var noArguments = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+var noArguments = map[string]any{jsonType: "object", "properties": map[string]any{}, "additionalProperties": false}
 
 // newMCPServer is the go-sdk server behind /mcp, stateless as cilockd.md
 // §4.1 mandates: no session, no GET stream, each POST its own temporary
@@ -73,12 +73,15 @@ func newMCPServer(cfg Config) (http.Handler, error) {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	srv.AddTool(&mcp.Tool{Name: toolStatus, Description: "Whether cilockd is up and its caller-identity self-test passes. Declared by the daemon.", InputSchema: noArguments, Annotations: ro}, cfg.status)
 	srv.AddTool(&mcp.Tool{Name: toolIdentity, Description: "Who cilockd verified you to be from the kernel's connection table, and whether you are enrolled on this machine.", InputSchema: noArguments, Annotations: ro}, cfg.identity)
+	if cfg.CI != nil {
+		cfg.CI.register(srv)
+	}
 	tools, err := cfg.commandTools()
 	if err != nil {
 		return nil, err
 	}
 	for _, t := range tools {
-		if t.Name != toolStatus && t.Name != toolIdentity {
+		if t.Name != toolStatus && t.Name != toolIdentity && !(cfg.CI != nil && isCITool(t.Name)) {
 			srv.AddTool(t, cfg.command(t.Name))
 		}
 	}

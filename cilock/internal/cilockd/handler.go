@@ -33,10 +33,12 @@ const maxMCPBody = 1 << 20
 // required; LiveTool is mcptools' live class, which joins the structural set.
 // Tools, when set, are served beside status and identity.
 type Config struct {
-	Identity    *Identity
-	Registry    Registry
-	LiveTool    func(name string) bool
-	Tools       ToolSource
+	Identity *Identity
+	Registry Registry
+	LiveTool func(name string) bool
+	Tools    ToolSource
+	// CI serves the ci_* tools (docs/design/planned/cilockd-mcp-ci.md). Nil serves none.
+	CI          *CITools
 	PlatformURL string
 	Version     string
 	// Hosted, when set, serves the hosted platform MCP's tools for the

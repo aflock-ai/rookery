@@ -1,0 +1,170 @@
+// jade:ring local
+
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cilockd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func callRaw(t *testing.T, addr, tool, rawArgs string) map[string]any {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + rawArgs + `}}`
+	_, resp := mcpPost(t, addr, legacy(""), body)
+	return result(t, resp)
+}
+
+// encoding/json matches member names without regard to case and keeps the
+// last of a repeated key; neither may reach a handler.
+func TestCIRequestsAcceptOnlyExactUniqueMembers(t *testing.T) {
+	r := &recRunner{}
+	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
+	for name, raw := range map[string]string{
+		"capital Step": `{"Step":"unit"}`,
+		"upper STEP":   `{"STEP":"unit"}`,
+		"dup step":     `{"step":"lint","step":"unit"}`,
+		"dup wait":     `{"step":"unit","wait_ms":0,"wait_ms":1}`,
+		"capital Wait": `{"step":"unit","Wait_MS":0}`,
+		"null step":    `{"step":null}`,
+		"array":        `["step","unit"]`,
+	} {
+		if got := codeOf(t, callRaw(t, addr, toolCIRun, raw)); got != CodeCIRequestSchema {
+			t.Errorf("%s: code %q, want %q", name, got, CodeCIRequestSchema)
+		}
+	}
+	if got := codeOf(t, callRaw(t, addr, toolCIResult, `{"Run_ID":"x"}`)); got != CodeCIRequestSchema {
+		t.Errorf("ci_result alias: code %q", got)
+	}
+	if r.count() != 0 {
+		t.Fatalf("started %d runs", r.count())
+	}
+}
+
+type flakyRunner struct {
+	recRunner
+	failing bool
+}
+
+func (f *flakyRunner) Poll(ctx context.Context, id string) (CIOutcome, bool, error) {
+	if f.failing {
+		return CIOutcome{}, false, errors.New("transient")
+	}
+	return f.recRunner.Poll(ctx, id)
+}
+
+func stateOf(t *testing.T, res map[string]any) string {
+	t.Helper()
+	s, _ := res["structuredContent"].(map[string]any)["state"].(string)
+	return s
+}
+
+// A failed observation is not a verdict: the run stays live and keeps its slot.
+func TestCIPollErrorKeepsTheRunLive(t *testing.T) {
+	r := &flakyRunner{failing: true}
+	ci := NewCITools(newFakeGate(), r)
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	if st := stateOf(t, callCI(t, addr, toolCIResult, map[string]any{"run_id": id})); st != "running" {
+		t.Fatalf("state %q after a failed poll, want running", st)
+	}
+	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+		t.Fatalf("the slot was freed by a failed poll: %q", got)
+	}
+	r.failing = false
+	r.finish(id, CIOutcome{CommandStatus: "exited-0", TestsStatus: "passed"})
+	if st := stateOf(t, callCI(t, addr, toolCIResult, map[string]any{"run_id": id})); st != "finished" {
+		t.Fatalf("state %q after the poll recovered", st)
+	}
+}
+
+// A job that finished since the last request is seen before the dedup key and
+// the quota decide: the same step starts a fresh run, another step is not busy.
+func TestCIReconcilesFinishedRunsBeforeDedupAndQuota(t *testing.T) {
+	r := &recRunner{}
+	ci := NewCITools(newFakeGate(), r)
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	first := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	r.finish(first, CIOutcome{CommandStatus: "exited-0", TestsStatus: "passed"})
+	second := callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})
+	if second["isError"] == true {
+		t.Fatalf("a finished run still held the only slot: %v", second)
+	}
+	r.finish(second["structuredContent"].(map[string]any)["run_id"].(string), CIOutcome{})
+	if again := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"]; again == first {
+		t.Fatal("the finished run's id was returned for a new request")
+	}
+}
+
+func TestCIRetainsBoundedFinishedRuns(t *testing.T) {
+	r := &recRunner{}
+	g := newFakeGate()
+	ci := NewCITools(g, r)
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	big := make([]string, 5000)
+	for i := range big {
+		big[i] = strings.Repeat("y", 4000)
+	}
+	for i := 0; i < maxCIRetained+20; i++ {
+		g.mu.Lock()
+		g.gate.Commit = "commit" + strconv.Itoa(i)
+		g.mu.Unlock()
+		id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+		r.finish(id, CIOutcome{CommandStatus: "exited-0", Log: big})
+		callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
+	}
+	ci.mu.Lock()
+	defer ci.mu.Unlock()
+	if len(ci.runs) > maxCIRetained {
+		t.Fatalf("retained %d runs, cap %d", len(ci.runs), maxCIRetained)
+	}
+	for _, run := range ci.runs {
+		if run.outcome != nil && (len(run.outcome.Log) > maxCILogLines || len(run.outcome.Log[0]) > maxCILogLine) {
+			t.Fatalf("a retained run kept %d log lines of %d bytes", len(run.outcome.Log), len(run.outcome.Log[0]))
+		}
+	}
+}
+
+func TestCIRunIsNotAdvertisedIdempotent(t *testing.T) {
+	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeGate(), &recRunner{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Annotations struct {
+				IdempotentHint bool `json:"idempotentHint"`
+				ReadOnlyHint   bool `json:"readOnlyHint"`
+			} `json:"annotations"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == toolCIRun && (tool.Annotations.IdempotentHint || tool.Annotations.ReadOnlyHint) {
+			t.Errorf("ci_run annotations %+v: a retry after completion starts a new job", tool.Annotations)
+		}
+	}
+}
