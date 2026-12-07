@@ -67,6 +67,10 @@ const (
 	// attached on every run and carries no gate, so neither planner ever
 	// fires it (see DetectorYAML.AlwaysOn).
 	CauseAlwaysOn = "always-on"
+	// CauseOffline: the plan is offline and the detector is network: true, so
+	// it is not evaluated (its gate may itself be a network probe) and its
+	// attestor is not attached (see DetectorYAML.Network).
+	CauseOffline = "offline"
 )
 
 func (s PredicateState) String() string {
@@ -146,6 +150,13 @@ type PrePlan struct {
 	// Set for an offline run, and by every caller whose plan cannot change
 	// what the run does (#24880). Loopback probes (socket_listening) still run.
 	NoNetworkProbes bool
+
+	// Offline is a run the operator told to stay off the network (cilock run
+	// --offline, or --platform-url ""). It implies NoNetworkProbes, and a
+	// detector marked network: true is skipped under CauseOffline without
+	// being evaluated, so the plan attaches no attestor that would go to the
+	// network on its own (#24880).
+	Offline bool
 }
 
 // PostPlan is the input to RunPostPlan. It always carries the PrePlan

@@ -4,6 +4,10 @@ description: "Captures Python package installation provenance (package name, ver
 
 category: [dependency-resolve]
 
+# The attestor asks pypi.org for each package's PEP 740 attestations (pip_install.go checkPEP740Attestations), so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: pip
   source: "https://github.com/pypa/pip"

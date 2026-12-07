@@ -4,6 +4,10 @@ description: "Snapshots GitLab merge request review state for the current commit
 
 category: [code-review]
 
+# The attestor reads the merge request's approvals from the GitLab API (client.go), so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: GitLab Merge Request Approvals API
   source: "https://docs.gitlab.com/api/merge_request_approvals/"

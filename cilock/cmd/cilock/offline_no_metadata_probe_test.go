@@ -16,13 +16,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,6 +60,7 @@ func TestOfflineRunProbesNoCloudMetadata(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			detection.ResetProbeCache()
 			t.Cleanup(detection.ResetProbeCache)
+			t.Cleanup(detection.SetProbeDialer(failOffBoxDial(t)))
 			root := cli.New()
 			var out bytes.Buffer
 			root.SetOut(&out)
@@ -72,6 +77,20 @@ func TestOfflineRunProbesNoCloudMetadata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// failOffBoxDial is a probe dialer that fails the test on any address that is
+// not loopback: a DNS name or a link-local metadata address leaves the box,
+// socket_listening's 127.0.0.1 does not. Every probe dials through it with the
+// name unresolved, so it sees each DNS query as well as each connect.
+func failOffBoxDial(t *testing.T) func(context.Context, string, string) (net.Conn, error) {
+	return func(_ context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			t.Errorf("an offline run dialled %s %s", network, addr)
+		}
+		return nil, errors.New("offline test: no network")
 	}
 }
 
@@ -110,4 +129,83 @@ func offlineTestKey(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// networkAttestors is every attestor in the catalog that goes to the network
+// on its own once attached (#24880): a cloud metadata read, a CI token or JWKS
+// fetch, a forge API read, a package index query. Each detector.yaml says
+// network: true. aws is built only with -tags aws_attestors.
+var networkAttestors = []string{"aws", "gcp-iit", "github", "gitlab", "github-review", "gitlab-review", "pip-install"}
+
+// Every network attestor's detector says so, and the registry marks no other.
+func TestNetworkAttestorsAreMarked(t *testing.T) {
+	all, errs := detection.Default().LookupAll()
+	for name, err := range errs {
+		t.Errorf("detector %s does not parse: %v", name, err)
+	}
+	for _, name := range networkAttestors {
+		d, ok := all[name]
+		if !ok {
+			if name != "aws" {
+				t.Errorf("network attestor %s has no detector registered", name)
+			}
+			continue
+		}
+		if !d.Network {
+			t.Errorf("detector %s goes to the network but is not network: true", name)
+		}
+	}
+	for name, d := range all {
+		if d.Network && !slices.Contains(networkAttestors, name) {
+			t.Errorf("detector %s is network: true but not in networkAttestors; add it here", name)
+		}
+	}
+}
+
+// An offline run inside a CI job auto-attaches none of them: not the CI
+// context attestor (its token and JWKS fetch), not the review attestors, not
+// pip-install (its PyPI query), and it asks no metadata server.
+func TestOfflineAutoDetectionAttachesNoNetworkAttestor(t *testing.T) {
+	detection.ResetProbeCache()
+	t.Cleanup(detection.ResetProbeCache)
+	wd := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wd, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wd, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envs := map[string]map[string]string{
+		"github": {"CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "acme/app",
+			"ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t"},
+		"gitlab": {"CI": "true", "GITLAB_CI": "true", "CI_SERVER_URL": "https://gitlab.example",
+			"CI_API_V4_URL": "https://gitlab.example/api/v4", "GITLAB_REVIEW_TOKEN": "t"},
+	}
+	argv := []string{"pip", "install", "requests"}
+	restore := detection.SetProbeDialer(failOffBoxDial(t))
+	for ci, env := range envs {
+		for _, a := range cli.DetectCatalogAttestorsOfflineIn(argv, wd, env) {
+			if slices.Contains(networkAttestors, a) {
+				t.Errorf("an offline run in %s auto-attached %s, which goes to the network", ci, a)
+			}
+		}
+	}
+	restore()
+	if ran := detection.ProbesRun(); len(ran) != 0 {
+		t.Errorf("offline detection ran probes: %v", ran)
+	}
+
+	// Online, the same cases attach them, so the offline result above is the
+	// switch at work. The cloud answers are injected: this test dials nothing.
+	for _, probe := range []string{"imds_reachable", "gcp_metadata_reachable", "azure_metadata_reachable"} {
+		detection.InjectProbeResult(probe, false)
+	}
+	for ci, env := range envs {
+		online := cli.DetectCatalogAttestorsIn(argv, wd, env)
+		for _, want := range []string{ci, ci + "-review", "pip-install"} {
+			if !slices.Contains(online, want) {
+				t.Errorf("%s online attaches %v, not %s; the case does not reach the attestor it tests", ci, online, want)
+			}
+		}
+	}
 }

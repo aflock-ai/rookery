@@ -4,6 +4,10 @@ description: "Captures the AWS Instance Identity Document when running on EC2 (o
 
 category: [ci-context]
 
+# The attestor reads the instance identity document from the EC2 IMDS (aws-iid.go), so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: AWS Instance Metadata Service
   source: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html"

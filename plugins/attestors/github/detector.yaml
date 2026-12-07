@@ -4,6 +4,10 @@ description: "Captures GitHub Actions runner context (workflow, job, run ID, rep
 
 category: [ci-context]
 
+# The attestor fetches the Actions OIDC token and the issuer's JWKS (fetchToken, jwt), so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: GitHub Actions
   source: "https://docs.github.com/en/actions"

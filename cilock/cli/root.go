@@ -46,6 +46,10 @@ const binaryName = "cilock"
 // Execute recognizes it and exits 0.
 var errHelpAdvanced = errors.New("help requested via --help-advanced")
 
+// reportTelemetry is telemetry.Report; a test swaps it to count the calls the
+// root's post-run hook makes.
+var reportTelemetry = telemetry.Report
+
 func New() *cobra.Command { return newRoot(false) }
 
 // newRoot builds the command tree. With daemonTools it builds the tree a
@@ -114,7 +118,12 @@ The directory is credential state, not a general filesystem or network sandbox.`
 			// session identity (Email) is the join key linking this CLI run to the
 			// same user's cilock.dev / testifysec.com web activity in the hub.
 			// PersistentPostRun only fires on a successful run, so outcome=success.
-			telemetry.Report(cmd.Name(), Version, "success")
+			// An offline command sends nothing (#24880): telemetry would otherwise
+			// report to the compiled-in platform whenever a credential for it is
+			// stored, from a run told to stay off the network.
+			if !commandIsOffline(cmd) {
+				reportTelemetry(cmd.Name(), Version, "success")
+			}
 		},
 	}
 

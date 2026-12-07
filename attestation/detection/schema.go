@@ -132,6 +132,14 @@ type DetectorYAML struct {
 	// skip an always-on detector under CauseAlwaysOn.
 	AlwaysOn bool `yaml:"always_on,omitempty" json:"always_on,omitempty"`
 
+	// Network marks an attestor that goes to the network on its own once
+	// attached: a token or JWKS fetch, a forge API read, a package index
+	// query, a cloud metadata read. An offline plan (PrePlan.Offline) never
+	// fires it and records CauseOffline instead, so `cilock run --offline`
+	// auto-attaches nothing that would leave the box (#24880). An operator
+	// who names it with -a still gets it.
+	Network bool `yaml:"network,omitempty" json:"network,omitempty"`
+
 	Pre      *GateBlock `yaml:"pre,omitempty"`
 	Post     *GateBlock `yaml:"post,omitempty"`
 	LLMHints LLMHints   `yaml:"llm_hints,omitempty"`

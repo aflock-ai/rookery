@@ -60,10 +60,42 @@ var gcpMetadataURL = "http://metadata.google.internal/computeMetadata/v1/"
 func metadataProbeClient() *http.Client {
 	return &http.Client{
 		Timeout:   DefaultProbeTimeout,
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: probeDial},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
+	}
+}
+
+// probeDialContext is the one dialer every probe connects through: the
+// metadata probes' transport and the socket_listening probe. Name resolution
+// goes through it too, because the transport resolves inside DialContext, so
+// a test that swaps it sees every DNS query and dial a probe makes.
+var (
+	probeDialMu      sync.Mutex
+	probeDialContext = (&net.Dialer{Timeout: DefaultProbeTimeout}).DialContext
+)
+
+func probeDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	probeDialMu.Lock()
+	dial := probeDialContext
+	probeDialMu.Unlock()
+	return dial(ctx, network, addr)
+}
+
+// SetProbeDialer replaces the dialer every probe connects through and returns
+// the function that restores the previous one. Test-only, like
+// InjectProbeResult: an offline test installs a dialer that fails on use, so a
+// probe that dials, cached or not, fails the test (#24880).
+func SetProbeDialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) (restore func()) {
+	probeDialMu.Lock()
+	defer probeDialMu.Unlock()
+	prev := probeDialContext
+	probeDialContext = dial
+	return func() {
+		probeDialMu.Lock()
+		defer probeDialMu.Unlock()
+		probeDialContext = prev
 	}
 }
 
@@ -218,9 +250,8 @@ func probeAzureMetadataReachable(ctx context.Context) (bool, error) {
 // well-known dev server is up (e.g. a Vault dev server on 8200). The
 // probe attempts a non-blocking dial; success means a listener exists.
 func probeSocketListening(ctx context.Context, port int) (bool, error) {
-	d := net.Dialer{Timeout: DefaultProbeTimeout}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := probeDial(ctx, "tcp", addr)
 	if err != nil {
 		return false, err
 	}

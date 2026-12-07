@@ -115,6 +115,18 @@ func runIsOffline(cmd *cobra.Command, o *options.RunOptions) bool {
 	return o.Offline || (cmd.Flags().Changed("platform-url") && o.PlatformURL == "")
 }
 
+// commandIsOffline is runIsOffline for any command, read from its flags: run,
+// sign and verify all take --offline and --platform-url.
+func commandIsOffline(cmd *cobra.Command) bool {
+	if f := cmd.Flags().Lookup("offline"); f != nil {
+		if on, _ := strconv.ParseBool(f.Value.String()); on {
+			return true
+		}
+	}
+	f := cmd.Flags().Lookup("platform-url")
+	return f != nil && f.Changed && f.Value.String() == ""
+}
+
 func detectCatalogAttestors(argv []string, workdir string, traced, offline bool) []string {
 	return detectCatalogAttestorsIn(argv, workdir, envSliceToMap(os.Environ()), traced, offline)
 }
@@ -124,6 +136,13 @@ func detectCatalogAttestors(argv []string, workdir string, traced, offline bool)
 // GitHub job's and a GitLab job's environment side by side.
 func DetectCatalogAttestorsIn(argv []string, workdir string, env map[string]string) []string {
 	return detectCatalogAttestorsIn(argv, workdir, env, false, false)
+}
+
+// DetectCatalogAttestorsOfflineIn is DetectCatalogAttestorsIn for an offline
+// run (--offline or --platform-url ""), so a test can show what an offline
+// run auto-attaches in a CI job's environment.
+func DetectCatalogAttestorsOfflineIn(argv []string, workdir string, env map[string]string) []string {
+	return detectCatalogAttestorsIn(argv, workdir, env, false, true)
 }
 
 func detectCatalogAttestorsIn(argv []string, workdir string, env map[string]string, traced, offline bool) []string {
@@ -140,9 +159,10 @@ func detectCatalogAttestorsIn(argv []string, workdir string, env map[string]stri
 		Env:    env,
 		Cwd:    workdir,
 		Traced: traced,
-		// Offline means no network (#24880): no cloud attestor is detected,
-		// because finding one is a DNS query and a dial to its metadata server.
-		NoNetworkProbes: offline,
+		// Offline means no network (#24880): no metadata server is asked
+		// where the run is, and no attestor whose detector is network: true
+		// (a token, JWKS, forge API or package index fetch) is attached.
+		Offline: offline,
 	})
 	return resolveDetectedAttestors(plan, registeredAttestorNames(), detection.Default())
 }

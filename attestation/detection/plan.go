@@ -76,23 +76,12 @@ func runPlanWith(reg *Registry, p PrePlan, postCtx *EvalContext) PlanResult {
 		if d == nil {
 			continue
 		}
-		if d.AlwaysOn {
-			// No gate by design: cilock attaches the attestor regardless, and
-			// firing it here would re-add one the operator disabled.
-			result.Skip = append(result.Skip, SkipDecision{
-				Attestor: name,
-				Gate:     GatePre,
-				Cause:    CauseAlwaysOn,
-			})
-			continue
-		}
-		if d.Pre == nil {
-			result.Skip = append(result.Skip, SkipDecision{
-				Attestor: name,
-				Gate:     GatePre,
-				Cause:    CausePostGateOnly,
-				LLMHint:  d.LLMHints.OnSkip[CausePostGateOnly],
-			})
+		if cause := preGateSkipCause(d, p.Offline); cause != "" {
+			skip := SkipDecision{Attestor: name, Gate: GatePre, Cause: cause}
+			if cause == CausePostGateOnly {
+				skip.LLMHint = d.LLMHints.OnSkip[CausePostGateOnly]
+			}
+			result.Skip = append(result.Skip, skip)
 			continue
 		}
 
@@ -212,6 +201,23 @@ func candidateNames(reg *Registry, allowed []string) []string {
 	return out
 }
 
+// preGateSkipCause is why a detector is skipped at the pre-gate before any
+// predicate runs, or "" when its gate is evaluated.
+func preGateSkipCause(d *DetectorYAML, offline bool) string {
+	switch {
+	case d.AlwaysOn:
+		// No gate by design: cilock attaches the attestor regardless, and
+		// firing it here would re-add one the operator disabled.
+		return CauseAlwaysOn
+	case offline && d.Network:
+		// Not evaluated either: the gate may itself be a network probe.
+		return CauseOffline
+	case d.Pre == nil:
+		return CausePostGateOnly
+	}
+	return ""
+}
+
 // newPreEvalContext builds the EvalContext for a pre-gate run. The
 // observed-keys / probe caches are fresh; the matcher updates them as
 // it walks.
@@ -222,7 +228,7 @@ func newPreEvalContext(p PrePlan) *EvalContext {
 	ctx.Cwd = p.Cwd
 	ctx.BinaryDigests = p.BinaryDigests
 	ctx.Traced = p.Traced
-	ctx.NoNetworkProbes = p.NoNetworkProbes
+	ctx.NoNetworkProbes = p.NoNetworkProbes || p.Offline
 	// Pre-gate context never has trace data. Setting TraceMode to
 	// "off" rather than "unsupported" because pre-gate doesn't ask
 	// the question — the post-gate context decides which it is.

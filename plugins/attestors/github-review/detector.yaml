@@ -4,6 +4,10 @@ description: "Snapshots GitHub PR review state for the current commit (or an exp
 
 category: [code-review]
 
+# The attestor reads the pull request's reviews from the GitHub API, so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: GitHub Pull Request Reviews API
   source: "https://docs.github.com/en/rest/pulls/reviews"

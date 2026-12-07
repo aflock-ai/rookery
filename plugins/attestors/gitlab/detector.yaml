@@ -4,6 +4,10 @@ description: "Captures GitLab CI runner context (job, pipeline, project, runner,
 
 category: [ci-context]
 
+# The attestor fetches the GitLab JWKS to verify the job token (jwt), so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: GitLab CI/CD
   source: "https://docs.gitlab.com/ee/ci/"

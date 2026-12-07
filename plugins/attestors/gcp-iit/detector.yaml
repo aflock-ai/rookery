@@ -4,6 +4,10 @@ description: "Captures the GCP Instance Identity Token / metadata server context
 
 category: [ci-context]
 
+# The attestor reads the identity token and instance metadata from metadata.google.internal (gcp-iit.go), so an offline run (cilock run --offline) never
+# auto-attaches it (#24880).
+network: true
+
 upstream:
   name: GCP Metadata Server / Instance Identity Token
   source: "https://cloud.google.com/compute/docs/instances/verifying-instance-identity"
