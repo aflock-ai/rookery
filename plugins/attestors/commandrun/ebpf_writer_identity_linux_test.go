@@ -2277,12 +2277,14 @@ func wiUringSubmitWrite(ring int, p *wiUringParams, buildSqes uint64, payload []
 	if sqpoll {
 		flags |= wiUringEnterSQWakeup
 	}
-	if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, uintptr(ring), 1, 1, flags, 0, 0); errno != 0 {
-		return fmt.Errorf("io_uring_enter: %w", errno)
-	}
 	head := atomic.LoadUint32(u32(cq, p.CqOff.Head))
-	if head == atomic.LoadUint32(u32(cq, p.CqOff.Tail)) {
-		return errors.New("io_uring_enter returned with no completion")
+	enter := func(toSubmit uintptr) unix.Errno {
+		_, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, uintptr(ring), toSubmit, 1, flags, 0, 0)
+		return errno
+	}
+	completed := func() bool { return head != atomic.LoadUint32(u32(cq, p.CqOff.Tail)) }
+	if err := wiUringSubmitAndWait(enter, completed, time.Now().Add(10*time.Second)); err != nil {
+		return err
 	}
 	cqe := p.CqOff.Cqes + (head&*u32(cq, p.CqOff.RingMask))*16
 	res := int32(binary.NativeEndian.Uint32(cq[cqe+8:]))
@@ -2291,6 +2293,29 @@ func wiUringSubmitWrite(ring int, p *wiUringParams, buildSqes uint64, payload []
 		return fmt.Errorf("IORING_OP_WRITE (fixed file) completed with res %d, want %d", res, len(payload))
 	}
 	return nil
+}
+
+// wiUringSubmitAndWait submits one SQE and waits for a completion. When the
+// submit succeeds but the wait is cut short (a signal or task work), the kernel
+// returns the submitted count with no error and an empty CQ (#24627), so enter
+// again with nothing to submit. EINTR means nothing was submitted: submit again.
+func wiUringSubmitAndWait(enter func(toSubmit uintptr) unix.Errno, completed func() bool, deadline time.Time) error {
+	toSubmit := uintptr(1)
+	for {
+		switch errno := enter(toSubmit); errno {
+		case 0:
+			toSubmit = 0
+		case unix.EINTR:
+		default:
+			return fmt.Errorf("io_uring_enter: %w", errno)
+		}
+		if completed() {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("io_uring_enter returned with no completion")
+		}
+	}
 }
 
 // --- scenario o: an i_generation change around an outside write ---
