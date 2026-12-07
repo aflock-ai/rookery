@@ -36,6 +36,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -129,13 +130,22 @@ func printThreadCwdReadings(leaderDir, threadDir string) int {
 }
 
 // waitScript keeps a stand-in tracee alive, in its directory, until the test
-// ends.
-const waitScript = `echo ready; read -r x`
+// ends. Joined by && throughout: after "setup && ", a failed setup ends the
+// stand-in instead of leaving it on a read (TestAStandInWhoseSetupFailsExits).
+const waitScript = `echo ready && read -r x`
+
+// standInDeadline bounds each line a stand-in tracee owes the test, and its
+// reap once killed. A stand-in that opens a file on a test FUSE mount waits
+// on the mount's listener, and before this bound a stand-in that never
+// printed held a kernel-matrix cell until go test's 15-minute alarm (run
+// 47781331359).
+const standInDeadline = 30 * time.Second
 
 // standInTracee starts sh -c script in dir as the process whose cwd,
 // descriptors and root a resolution reads. The script prints a line once set
 // up and one after each line it reads; step sends a line and waits for the
-// next. The process is killed when the test ends.
+// next. Each wait fails the test at standInDeadline, naming where the
+// stand-in waits. The process is killed when the test ends.
 func standInTracee(t *testing.T, dir, script string, args ...string) (pid int, step func()) {
 	t.Helper()
 	cmd := exec.Command("sh", append([]string{"-c", script, "sh"}, args...)...) //nolint:gosec // a test fixture
@@ -151,20 +161,96 @@ func standInTracee(t *testing.T, dir, script string, args ...string) (pid int, s
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start a stand-in tracee: %v", err)
 	}
-	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	pid = cmd.Process.Pid
+	// A stand-in stuck in a FUSE request may not die until the mount's
+	// cleanup (registered before this one, so run after it) aborts the
+	// connection: the reap is bounded here and finishes in the background.
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		reaped := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(reaped) }()
+		select {
+		case <-reaped:
+		case <-time.After(standInDeadline):
+			t.Errorf("stand-in tracee %d in %s not reaped %s after SIGKILL (%s)", pid, dir, standInDeadline, standInState(pid))
+		}
+	})
 	r := bufio.NewReader(stdout)
-	next := func() {
-		if _, err := r.ReadString('\n'); err != nil {
-			t.Fatalf("stand-in tracee in %s stopped: %v", dir, err)
+	lines := make(chan error, 1)
+	next := func(after string) {
+		t.Helper()
+		go func() { _, err := r.ReadString('\n'); lines <- err }()
+		select {
+		case err := <-lines:
+			if err != nil {
+				t.Fatalf("stand-in tracee %d in %s stopped %s: %v", pid, dir, after, err)
+			}
+		case <-time.After(standInDeadline):
+			t.Fatalf("stand-in tracee %d in %s printed no line %s within %s (%s)", pid, dir, after, standInDeadline, standInState(pid))
 		}
 	}
-	next()
-	return cmd.Process.Pid, func() {
+	next("after starting")
+	return pid, func() {
+		t.Helper()
 		if _, err := io.WriteString(stdin, "\n"); err != nil {
 			t.Fatalf("stand-in tracee: %v", err)
 		}
-		next()
+		next("after a step")
 	}
+}
+
+// A stand-in whose setup fails ("setup && "+waitScript) must exit at once,
+// so the test reads end of file and fails naming it. When waitScript ran its
+// read after a failed setup, the stand-in waited on stdin for a line the
+// test never sends, while the test waited for "ready": the substituted
+// fdinfo test's bind mount, refused by the kernel, held four kernel-matrix
+// cells until go test's 15-minute alarm (run 47781331359).
+func TestAStandInWhoseSetupFailsExits(t *testing.T) {
+	script := "false && " + waitScript
+	cmd := exec.Command("sh", "-c", script)
+	var out strings.Builder
+	cmd.Stdout = &out
+	stdin, err := cmd.StdinPipe() // held open: a read waits, never sees end of file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		// It exits as its setup did, having printed nothing the test
+		// could take for "ready".
+		if code := cmd.ProcessState.ExitCode(); code != 1 || out.Len() != 0 {
+			t.Fatalf("sh -c %q exited %d (%v) printing %q: want status 1 and nothing printed", script, code, err, out.String())
+		}
+	case <-time.After(standInDeadline):
+		_ = cmd.Process.Kill()
+		<-exited
+		t.Fatalf("sh -c %q was still running %s after its setup failed: it waits on stdin, and the test on its stdout", script, standInDeadline)
+	}
+}
+
+// standInState names where a stand-in tracee waits: its state and kernel
+// wait channel, read from /proc.
+func standInState(pid int) string {
+	state := "state unread"
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil { //nolint:gosec // G304: a /proc status file
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(l, "State:"); ok {
+				state = "state " + strings.TrimSpace(v)
+			}
+		}
+	}
+	wchan := "unread"
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/wchan", pid)); err == nil { //nolint:gosec // G304: a /proc file
+		wchan = string(b)
+	}
+	return state + ", wchan " + wchan
 }
 
 // The harness check: in the child, a t.Chdir must NOT reach the leader, or
