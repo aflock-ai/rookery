@@ -33,7 +33,6 @@
 package scubagoggles
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -145,7 +144,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // so this converges with a steampipe googledirectory attestation's customer_id
 // subject.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 	add := func(key, value string) {
 		if value == "" {

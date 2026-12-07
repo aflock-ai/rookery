@@ -111,7 +111,7 @@ func (s syftIdentity) addSubjects(into map[string]string) {
 
 func (s syftIdentity) backRefs() map[string]cryptoutil.DigestSet {
 	refs := make(map[string]cryptoutil.DigestSet)
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	if s.Source.Type == "image" {
 		if hexDigest, ok := strings.CutPrefix(s.Source.Metadata.ManifestDigest, "sha256:"); ok && validSHA256Hex(hexDigest) {
 			refs["imagedigest:"+hexDigest] = cryptoutil.DigestSet{{Hash: crypto.SHA256}: hexDigest}

@@ -290,11 +290,29 @@ func TestStampLeavesACommentOnlyMessageAlone(t *testing.T) {
 // trailers; the stamp joins that block.
 func TestStampNeverRewritesTheAuthorsLines(t *testing.T) {
 	requireGit(t)
+	// Whether a lone URL line is a trailer ("https" key, ":" separator) is
+	// git's call and differs between git releases: 2.56 says no, the git on
+	// some macOS mint workers says yes (#25266). Either way the author's
+	// bytes stay and the stamp goes where that git will read it, so the
+	// expectation follows the answer of the git that Stamp itself asks.
+	url := "fix: link\n\nhttps://example.org/issues/42\n"
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	have, err := trailerKeys(context.Background(), []byte(url), Message{CommentChar: "#"})
+	require.NoError(t, err)
+	urlWant := url + "\nWork: ENG-1\n"
+	if have["https"] {
+		urlWant = url + "Work: ENG-1\n"
+	}
 	for _, c := range []struct{ msg, want string }{
-		{"fix: link\n\nhttps://example.org/issues/42\n", "fix: link\n\nhttps://example.org/issues/42\n\nWork: ENG-1\n"},
+		{url, urlWant},
 		{"fix: x\n\nsee:   spacing kept\nSigned-off-by: a <a@b>\n", "fix: x\n\nsee:   spacing kept\nSigned-off-by: a <a@b>\nWork: ENG-1\n"},
 	} {
-		require.Equal(t, c.want, stampFile(t, c.msg, Trailer{Key: KeyWork, Value: "ENG-1"}), "%q", c.msg)
+		got := stampFile(t, c.msg, Trailer{Key: KeyWork, Value: "ENG-1"})
+		require.Equal(t, c.want, got, "%q", c.msg)
+		stamped, err := trailerKeys(context.Background(), []byte(got), Message{CommentChar: "#"})
+		require.NoError(t, err)
+		require.True(t, stamped["work"], "git does not read the stamp as a trailer in %q", got)
 	}
 }
 

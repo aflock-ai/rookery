@@ -15,7 +15,6 @@
 package prowler
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -187,7 +186,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // as the aws-codebuild attestor, allowing Archivista to index and cross-link
 // attestations that reference the same cloud resources.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	addSubject := func(key, value string) {

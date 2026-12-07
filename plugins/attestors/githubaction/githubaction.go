@@ -20,7 +20,6 @@ package githubaction
 
 import (
 	"context"
-	"crypto"
 	"fmt"
 	"os"
 
@@ -318,7 +317,7 @@ func (a *Attestor) Attest(actx *attestation.AttestationContext) error {
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	subjects := make(map[string]cryptoutil.DigestSet)
 	if a.ActionRef != "" {
-		hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+		hashes := cryptoutil.PreferredDigests()
 		ds, err := cryptoutil.CalculateDigestSetFromBytes([]byte(a.ActionRef), hashes)
 		if err == nil {
 			subjects["actionref:"+a.ActionRef] = ds

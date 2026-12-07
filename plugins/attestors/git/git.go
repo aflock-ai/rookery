@@ -810,7 +810,7 @@ func anchorRemotes(remotes []*git.Remote) []*git.Remote {
 
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	subjects := make(map[string]cryptoutil.DigestSet)
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 
 	addCommitSubject(subjects, "commithash", a.CommitHash)
 	addHashedSubject(subjects, "authoremail", a.AuthorEmail, hashes)

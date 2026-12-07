@@ -15,7 +15,6 @@
 package awsconfig
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -166,7 +165,7 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 }
 
 func (a *Attestor) buildSummaryAndSubjects(results evaluationResults) {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	// NonCompliantResources is initialized non-nil so an all-compliant scan

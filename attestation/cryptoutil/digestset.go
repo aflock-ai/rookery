@@ -101,6 +101,53 @@ var (
 	}
 )
 
+// DigestStrength is the size and collision strength of a digest name in the
+// wire vocabulary (crypto-agility.md §3.1, #24616). It is observe-only data:
+// nothing refuses on it yet; a Phase 2 digest floor will read it.
+type DigestStrength struct {
+	// Size is the digest length in bytes.
+	Size int
+	// CollisionBits is the collision resistance in bits, NIST SP 800-57
+	// Part 1 Rev. 5 Table 3. Zero means none is claimed: SHA-1 is listed
+	// there as "<80" and not to be used where collision resistance is needed,
+	// so any floor above zero refuses it.
+	CollisionBits int
+}
+
+// digestStrengths is keyed by wire name, so it covers exactly hashesByName;
+// TestDigestStrengthTable fails when a new name lands without an entry. The
+// gitoid and dirHash forms inherit their hash's strength: a gitoid hashes a
+// header and the content, a dirHash hashes a list of SHA-256 file digests.
+var digestStrengths = map[string]DigestStrength{
+	digestNameSHA256:       {Size: 32, CollisionBits: 128},
+	digestNameGitOIDSHA256: {Size: 32, CollisionBits: 128},
+	digestNameDirHash:      {Size: 32, CollisionBits: 128},
+	digestNameSHA1:         {Size: 20, CollisionBits: 0},
+	digestNameGitOIDSHA1:   {Size: 20, CollisionBits: 0},
+}
+
+// Strength returns the size and collision strength of dv. ok is false for a
+// DigestValue outside the wire vocabulary; such a value has no strength, never
+// a guessed one.
+func (dv DigestValue) Strength() (DigestStrength, bool) {
+	name, ok := hashNames[dv]
+	if !ok {
+		return DigestStrength{}, false
+	}
+	s, ok := digestStrengths[name]
+	return s, ok
+}
+
+// PreferredDigests returns the digests a producer records for a new subject
+// or product when nothing chose one: SHA-256 today. Call it instead of
+// spelling []DigestValue{{Hash: crypto.SHA256}}, so moving the platform to a
+// stronger digest is one edit (crypto-agility.md §3.1). Readers still index
+// subjects by SHA-256, so the list keeps SHA-256 until they read by
+// preference. It returns a new slice on every call.
+func PreferredDigests() []DigestValue {
+	return []DigestValue{{Hash: crypto.SHA256}}
+}
+
 type ErrUnsupportedHash string
 
 func (e ErrUnsupportedHash) Error() string {

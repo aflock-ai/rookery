@@ -39,7 +39,6 @@ package falco
 import (
 	"bufio"
 	"bytes"
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -422,7 +421,7 @@ func (a *Attestor) populateSummary() {
 //   - rule:<rule-name>            — one subject per distinct rule that fired
 //   - report_file:<path>          — the captured events file
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := map[string]cryptoutil.DigestSet{}
 
 	add := func(key, digest string) {

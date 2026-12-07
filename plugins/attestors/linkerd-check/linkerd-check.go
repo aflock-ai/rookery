@@ -41,7 +41,6 @@ package linkerdcheck
 
 import (
 	"bytes"
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -411,7 +410,7 @@ func (a *Attestor) populateEdgesSummary() {
 //   - cluster:<cluster-name>     — when LINKERD_CLUSTER_NAME is set
 //   - linkerd-overall:success|fail — top-level pass/fail signal for fast Rego
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := map[string]cryptoutil.DigestSet{}
 
 	add := func(key, digest string) {

@@ -15,7 +15,6 @@
 package structureddata
 
 import (
-	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -252,7 +251,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// Non-scalar matches (maps, slices) are skipped — they can't be
 	// stringified to a stable identity. Recipe authors selecting non-
 	// scalar values get a debug log and the row is dropped from subjects.
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := map[string]cryptoutil.DigestSet{}
 	subjectDigests := map[string]string{}
 	for _, m := range matches {

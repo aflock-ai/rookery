@@ -15,7 +15,6 @@
 package inspec
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -214,7 +213,7 @@ const (
 )
 
 func (a *Attestor) buildSummaryAndSubjects(parsed inspecReport) {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	platformStr := buildPlatformString(parsed.Platform)

@@ -16,7 +16,6 @@ package aws_codebuild
 
 import (
 	"context"
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -243,7 +242,7 @@ func (a *Attestor) getBuildDetails() error {
 }
 
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	// Add build ID as subject

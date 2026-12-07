@@ -15,7 +15,6 @@
 package testkit
 
 import (
-	"crypto"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -203,7 +202,7 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 		target = a
 	}
 
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	var runErr error
 
 	switch fx.Mode {

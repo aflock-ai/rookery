@@ -16,7 +16,6 @@ package github
 
 import (
 	"bytes"
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -239,7 +238,7 @@ func (a *Attestor) Data() *Attestor {
 // Subjects returns a map of subjects and their corresponding digest sets.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	subjects := make(map[string]cryptoutil.DigestSet)
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	if a.PipelineUrl != "" {
 		if pipelineSubj, err := cryptoutil.CalculateDigestSetFromBytes([]byte(a.PipelineUrl), hashes); err == nil {
 			subjects[fmt.Sprintf("pipelineurl:%v", a.PipelineUrl)] = pipelineSubj

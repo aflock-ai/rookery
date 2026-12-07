@@ -16,7 +16,6 @@ package steampipe
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -287,7 +286,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		return fmt.Errorf("steampipe: no products to attest — recipe must produce a JSON output file")
 	}
 
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	var results []QueryResult
 	if a.queryFile != "" {
 		// A query the attestor was asked to bind either runs or fails the

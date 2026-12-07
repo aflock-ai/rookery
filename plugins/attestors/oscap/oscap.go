@@ -17,7 +17,6 @@
 package oscap
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/xml"
 	"fmt"
@@ -227,7 +226,7 @@ func parseXCCDF(data []byte) (benchmarkXML, error) {
 // ------------------- summary & subjects -------------------
 
 func (a *Attestor) buildSummaryAndSubjects(bm benchmarkXML) {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	summary := Summary{BenchmarkID: bm.ID}

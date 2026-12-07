@@ -15,7 +15,6 @@
 package dockerbench
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -395,7 +394,7 @@ func isHex(s string) bool {
 //   - container:<name>                  — each running container docker-bench
 //     audited in its Container Runtime section
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	// Benchmark identity subject — honestly derived from the tool's reported

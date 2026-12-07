@@ -22,7 +22,6 @@
 package producttest
 
 import (
-	"crypto"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,7 +43,7 @@ import (
 func Context(t testing.TB, mime string, files map[string][]byte) *attestation.AttestationContext {
 	t.Helper()
 	dir := t.TempDir()
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	products := make(map[string]attestation.Product, len(files))
 	for name, body := range files {
 		full := filepath.Join(dir, name)

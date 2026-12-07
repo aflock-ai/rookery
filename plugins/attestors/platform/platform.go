@@ -23,7 +23,6 @@
 package platform
 
 import (
-	"crypto"
 	"fmt"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -189,7 +188,7 @@ func (a *Attestor) apply(b Binding) {
 // attestor vocabulary.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	subjects := make(map[string]cryptoutil.DigestSet)
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 
 	if a.ProductID != "" {
 		if ds, err := cryptoutil.CalculateDigestSetFromBytes([]byte(a.ProductID), hashes); err == nil {

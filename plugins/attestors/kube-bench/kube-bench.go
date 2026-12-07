@@ -15,7 +15,6 @@
 package kubebench
 
 import (
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -280,7 +279,7 @@ func (a *Attestor) populateSummary() {
 //   - cluster:<cluster-name>  — identifies the target cluster (when known)
 //   - node:<hostname>         — identifies the specific node that was scanned
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	// Benchmark identity subject — ties this attestation to a specific CIS version.

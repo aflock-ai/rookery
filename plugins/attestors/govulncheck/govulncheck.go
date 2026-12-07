@@ -38,7 +38,6 @@ package govulncheck
 
 import (
 	"bytes"
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -311,7 +310,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // in-toto subjects so Archivista can index this attestation by either the
 // software it scanned or the specific CVE it surfaced.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	addSubject := func(key, value string) {

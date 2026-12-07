@@ -92,7 +92,7 @@ func (a *Attestor) Type() string {
 
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	subjects := make(map[string]cryptoutil.DigestSet)
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	toHash := make(map[string]string)
 	toHash[fmt.Sprintf("event:%v", a.Event)] = a.Event
 	repo, err := RepositoryFromPayload(a.Payload)

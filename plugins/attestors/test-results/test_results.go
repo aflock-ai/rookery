@@ -22,7 +22,6 @@ package testresults
 
 import (
 	"bytes"
-	"crypto"
 	_ "embed"
 	"encoding/json"
 	"encoding/xml"
@@ -171,7 +170,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // Subject values are SHA-256 digests of the identifier string, matching
 // the convention established by the prowler and aws-codebuild attestors.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	hashes := cryptoutil.PreferredDigests()
 	subjects := make(map[string]cryptoutil.DigestSet)
 
 	add := func(key, value string) {
