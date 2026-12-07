@@ -3072,6 +3072,11 @@ func (c *Consumer) Close() error {
 // release has finished; on a consumer that is already closing (or closed) it
 // is called at once, so a caller that counts teardowns stays balanced. A Close
 // that follows returns immediately without waiting for the release.
+//
+// The write watch's counts are read before it returns, on the caller's
+// goroutine: the caller harvests the fanotify digests next, and a harvest that
+// ran before a background snapshot found no count and credited no watched read
+// (#24600). The read is a map walk, not a detach.
 func (c *Consumer) CloseAsync(done func()) {
 	if c == nil || !c.closing.CompareAndSwap(false, true) {
 		if done != nil {
@@ -3079,6 +3084,7 @@ func (c *Consumer) CloseAsync(done func()) {
 		}
 		return
 	}
+	c.snapshotWriteWatch()
 	go func() {
 		c.release()
 		if done != nil {

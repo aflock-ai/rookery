@@ -18,6 +18,7 @@
 package ebpf
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,5 +86,25 @@ func TestWriteWatchArmAndCountAfterClose(t *testing.T) {
 	}
 	if _, ok := c.WriteWatchCount(1, 9); ok {
 		t.Fatal("a file never armed answered a count")
+	}
+}
+
+// CloseAsync hands the probes' detach to the background, but the counts must
+// be read before it returns: the caller harvests the fanotify digests next,
+// and a harvest that ran before the background snapshot found no count and
+// credited no watched read (unverified), at random. With one P the background
+// goroutine does not run before the check below, so a snapshot taken there is
+// missed every time.
+func TestCloseAsyncSnapshotsTheWatchBeforeItReturns(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	c := &Consumer{watchCapable: true}
+	released := make(chan struct{})
+	c.CloseAsync(func() { close(released) })
+	c.watchMu.RLock()
+	done := c.watchDone
+	c.watchMu.RUnlock()
+	<-released
+	if !done {
+		t.Fatal("CloseAsync returned before the write watch was snapshotted; a harvest now finds no count")
 	}
 }
