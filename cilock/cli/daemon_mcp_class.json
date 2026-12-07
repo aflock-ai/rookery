@@ -304,6 +304,10 @@
     "class": "deferred",
     "reason": "deletes the Pushgate push credential from the store and runs git to unset the push URL connect set (cli/pushgate_disconnect.go:74-111,197-251)"
   },
+  "pushgate init": {
+    "class": "deferred",
+    "reason": "plans a setup a person approves with a passkey; the approval it leads to must never be reachable over MCP (cli/pushgate_init.go)"
+  },
   "pushgate status": {
     "class": "deferred",
     "reason": "runs git and `git credential fill`, then sends Basic auth (cli/pushgate.go:57,71,626,648)"

@@ -33,6 +33,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. Not in 4.6.2 or earlier; first in 4.7.0. |
+| `cilock pushgate init` | Print the one-page approval bundle that sets a repository up for Pushgate (`--plan`); approves nothing yet. Not in 4.13.0 or earlier. |
 | `cilock node enroll` / `status` | Register this host's TPM with the platform as an ALPS 2 node, and show what an approver compares. Experimental, internal dogfood. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
 | `cilock attest` | Record attestations without wrapping a command (sugar for `run -- true`; for consultative/at-rest attestors). |
@@ -745,6 +746,37 @@ writing; restore owner-only permissions (`0600`).
 # What git runs; shown for reference
 printf 'protocol=https\nhost=pushgate.dev\npath=gh/acme/api.git\n\n' \
   | cilock pushgate credential get
+```
+
+## `cilock pushgate init`
+
+> Not in CI/lock 4.13.0 or earlier.
+
+Computes what a repository needs to be gated by Pushgate and prints it as one
+approval bundle: the repository connection, the coding agent's signing
+identity, the policy release and its assignment, and, with `--ci`, read-only
+CI trust and the CI admission policy. A person approves the bundle on one page
+with one passkey. The platform does not serve that page yet (judge #25285), so
+init only plans: without `--plan` it refuses and approves nothing. The plan
+shows the SHA-256 of the policy source; the platform hydrates the source, and
+the approval page will show the hydrated digest that is signed.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--repo <owner/name>` | (required) | GitHub repository to gate. |
+| `--policy <file>` | (required) | Policy file to publish and assign. |
+| `--ci github` | none | Trust the repository's GitHub workflow identity, read-only. Needs `--admission`. |
+| `--admission <file>` | none | CI admission policy to sign. Needs `--ci`. |
+| `--release <name>` | the repository name | Release name: letters, digits, `.` `_` `-`, at most 128. |
+| `--tag <tag>` | `v1` | Release tag: letters, digits, `.` `_` `+` `-`, at most 128. |
+| `--mode warn\|block` | `warn` | Assignment mode. |
+| `--ttl <duration>` | `8h` | Agent signing identity lifetime, 15m to 168h. |
+| `--plan` | `false` | Print the bundle and stop. |
+| `--json` | `false` | With `--plan`, emit one JSON object (`version`, `repo`, `ledger_read` (always `false` until the platform answers, so `approval_pages` assumes nothing is granted), `approval_pages`, `grants[]`). |
+
+```bash
+cilock pushgate init --repo acme/api --policy .pushgate/policy.json \
+  --ci github --admission .pushgate/admission.json --plan
 ```
 
 ## `cilock node enroll`

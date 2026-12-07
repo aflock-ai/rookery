@@ -84,7 +84,7 @@ func bindingState(r options.RepositoryBindingRow) string {
 // before modes existed, judged in block.
 func bindingMode(r options.RepositoryBindingRow) string {
 	if r.Mode == "" {
-		return "block"
+		return pushgateModeBlock
 	}
 	return r.Mode
 }

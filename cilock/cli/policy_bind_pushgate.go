@@ -54,6 +54,12 @@ var (
 // remote name `cilock pushgate status` looks for first.
 const pushgateCommandName = "pushgate"
 
+// The two modes a gate judges an assigned release in.
+const (
+	pushgateModeWarn  = "warn"
+	pushgateModeBlock = "block"
+)
+
 // openReviewURL opens the review page; a var so tests never launch a browser.
 var openReviewURL = auth.OpenURL
 
@@ -181,7 +187,7 @@ func validateBindPushgate(o bindPushgateOpts) error {
 	if !bindPushgateRepoRe.MatchString(o.repo) {
 		return errors.New("--repo must be an exact lowercase github.com/<owner>/<name> route")
 	}
-	if o.mode != "warn" && o.mode != "block" {
+	if o.mode != pushgateModeWarn && o.mode != pushgateModeBlock {
 		return errors.New("--mode must be warn or block")
 	}
 	if len(o.reason) > 1000 {
