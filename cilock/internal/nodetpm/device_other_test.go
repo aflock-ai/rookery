@@ -1,6 +1,6 @@
 // jade:ring local
 
-//go:build !linux
+//go:build !linux && !windows
 
 package nodetpm
 

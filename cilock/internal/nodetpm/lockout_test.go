@@ -19,6 +19,7 @@ import (
 // it there for the test.
 func setLockoutParameters(t *testing.T, tpm transport.TPM, maxTries, recoverySeconds uint32) {
 	t.Helper()
+	simulatorOnly(t) // one try and an hour of recovery, left on a real TPM
 	cmd := binary.BigEndian.AppendUint16(nil, uint16(tpm2.TPMSTSessions))
 	cmd = binary.BigEndian.AppendUint32(cmd, 0) // size, set below
 	cmd = binary.BigEndian.AppendUint32(cmd, uint32(tpm2.TPMCCDictionaryAttackParameters))
@@ -48,6 +49,7 @@ func setLockoutParameters(t *testing.T, tpm transport.TPM, maxTries, recoverySec
 // long-lived agent out. Keys cilock makes are noDA, and a key made before that
 // gets a refusal a person can act on.
 func TestLockoutStillSignsWithCilockKeys(t *testing.T) {
+	simulatorOnly(t) // it also spends a failed authorization on purpose
 	tpm := openTestTPM(t)
 	srk := must(CreateSRK(tpm))(t)
 	old := SigningKeyTemplate()

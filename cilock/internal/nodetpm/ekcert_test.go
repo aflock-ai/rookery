@@ -138,6 +138,7 @@ func TestReadEKCertReadsInTheTPMsBufferSize(t *testing.T) {
 // The owner may have set a password the node does not know; the index's own
 // empty authorization still reads the certificate.
 func TestReadEKCertNeedsNoOwnerPassword(t *testing.T) {
+	simulatorOnly(t) // it sets an owner password it never clears
 	tpm := openTestTPM(t)
 	der := selfSignedDER(t)
 	provision(t, tpm, der)
@@ -197,6 +198,7 @@ func provision(t *testing.T, tpm transport.TPM, data []byte) {
 // provisionAt defines index as a manufacturer would and writes data.
 func provisionAt(t *testing.T, tpm transport.TPM, index tpm2.TPMHandle, data []byte) {
 	t.Helper()
+	simulatorOnly(t)
 	owner := tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)}
 	def := tpm2.NVDefineSpace{AuthHandle: owner, PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{
 		NVIndex: index, NameAlg: tpm2.TPMAlgSHA256,

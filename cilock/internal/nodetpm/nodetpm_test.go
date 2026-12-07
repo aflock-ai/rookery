@@ -204,3 +204,16 @@ func TestBlobDoesNotLoadOnAnotherTPM(t *testing.T) {
 		t.Fatal("a key blob from one TPM loaded on another")
 	}
 }
+
+// simulatorOnly skips a test that writes to the TPM's NV storage. These tests
+// define EK certificate indexes as a manufacturer would and never undefine
+// them, which a throwaway swtpm does not mind and a real TPM keeps for good:
+// run with NODETPM_DEVICE on 2026-12-07 they left fake EK certificates in a
+// Windows host's NV that every later SelectEK then read as the TPM's own, and
+// two tests also changed its dictionary-attack parameters and owner password.
+func simulatorOnly(t *testing.T) {
+	t.Helper()
+	if os.Getenv("NODETPM_DEVICE") != "" {
+		t.Skip("changes TPM state that stays behind (NV, lockout, owner password): simulator only, never a real TPM")
+	}
+}
