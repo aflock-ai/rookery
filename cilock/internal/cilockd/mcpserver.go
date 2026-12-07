@@ -67,26 +67,43 @@ var noArguments = map[string]any{"type": "object", "properties": map[string]any{
 func newMCPServer(cfg Config) (http.Handler, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "cilockd", Version: cfg.Version}, nil)
 	srv.AddReceivingMiddleware(sameDispatch)
+	if cfg.Hosted != nil {
+		srv.AddReceivingMiddleware(routeHosted(cfg.Hosted))
+	}
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	srv.AddTool(&mcp.Tool{Name: toolStatus, Description: "Whether cilockd is up and its caller-identity self-test passes. Declared by the daemon.", InputSchema: noArguments, Annotations: ro}, cfg.status)
 	srv.AddTool(&mcp.Tool{Name: toolIdentity, Description: "Who cilockd verified you to be from the kernel's connection table, and whether you are enrolled on this machine.", InputSchema: noArguments, Annotations: ro}, cfg.identity)
-	if cfg.Tools != nil {
-		raw, err := json.Marshal(cfg.Tools.ListTools()["tools"])
-		if err != nil {
-			return nil, err
-		}
-		var tools []*mcp.Tool
-		if err := json.Unmarshal(raw, &tools); err != nil {
-			return nil, fmt.Errorf("cilockd: command tools: %w", err)
-		}
-		for _, t := range tools {
-			if t.Name != toolStatus && t.Name != toolIdentity {
-				srv.AddTool(t, cfg.command(t.Name))
-			}
+	tools, err := cfg.commandTools()
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range tools {
+		if t.Name != toolStatus && t.Name != toolIdentity {
+			srv.AddTool(t, cfg.command(t.Name))
 		}
 	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
 		&mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true, JSONResponse: true}), nil
+}
+
+// commandTools is cfg.Tools' listing as MCP tools, none of them in the
+// routed namespace; nil when cfg serves no command tools.
+func (cfg Config) commandTools() ([]*mcp.Tool, error) {
+	if cfg.Tools == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(cfg.Tools.ListTools()["tools"])
+	if err != nil {
+		return nil, err
+	}
+	var tools []*mcp.Tool
+	if err := json.Unmarshal(raw, &tools); err != nil {
+		return nil, fmt.Errorf("cilockd: command tools: %w", err)
+	}
+	if err := cfg.Hosted.disjoint(tools); err != nil {
+		return nil, err
+	}
+	return tools, nil
 }
 
 // ListToolsAsServed is the tools/list result the daemon's MCP server answers
@@ -119,9 +136,9 @@ func ListToolsAsServedAt(cfg Config, protocolVersion string) (json.RawMessage, e
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	r.Header.Set("MCP-Protocol-Version", protocolVersion)
 	if modern {
-		r.Header.Set("Mcp-Method", "tools/list")
+		r.Header.Set("Mcp-Method", methodToolsList)
 	}
-	r = r.WithContext(context.WithValue(r.Context(), dispatchKey{}, dispatch{method: "tools/list"}))
+	r = r.WithContext(context.WithValue(r.Context(), dispatchKey{}, dispatch{method: methodToolsList}))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	var resp struct {

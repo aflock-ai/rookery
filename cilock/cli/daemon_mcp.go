@@ -98,9 +98,15 @@ func daemonConfig(id *cilockd.Identity, platform, version string) (cilockd.Confi
 	for _, n := range reg.LiveToolNames() {
 		live[n] = true
 	}
+	// The relay reaches the installed platform's MCP and nothing a caller
+	// names; WithInstalledPlatform has already refused a non-origin.
+	canon, err := mcptools.CanonicalPlatformURL(platform)
+	if err != nil {
+		return cilockd.Config{}, err
+	}
 	return cilockd.Config{Identity: id, Registry: cilockd.DirRegistry(cilockd.EntriesDir),
 		LiveTool: func(name string) bool { return live[name] }, Tools: daemonTools{reg: reg, d: d},
-		PlatformURL: platform, Version: version}, nil
+		PlatformURL: platform, Version: version, Hosted: &cilockd.Relay{Endpoint: canon + "/mcp"}}, nil
 }
 
 // installedPlatformEnv names the platform the daemon was installed with. It

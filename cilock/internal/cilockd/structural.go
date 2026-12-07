@@ -31,6 +31,8 @@ const (
 	toolStatus      = "status"
 	toolIdentity    = "identity"
 	methodToolsCall = "tools/call"
+	methodToolsList = "tools/list"
+	jsonrpcVersion  = "2.0"
 )
 
 // handshakeMethods are the JSON-RPC methods a client sends before it can
@@ -40,7 +42,7 @@ var handshakeMethods = map[string]bool{
 	"initialize":                true,
 	"notifications/initialized": true,
 	"server/discover":           true,
-	"tools/list":                true,
+	methodToolsList:             true,
 	"ping":                      true,
 }
 

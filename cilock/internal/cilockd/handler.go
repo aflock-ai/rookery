@@ -39,6 +39,17 @@ type Config struct {
 	Tools       ToolSource
 	PlatformURL string
 	Version     string
+	// Hosted, when set, serves the hosted platform MCP's tools for the
+	// caller's own agent token under RoutedPrefix (relay.go).
+	Hosted *Relay
+}
+
+// structuralTool is a tools/call a verified caller may make without
+// enrolling: a live command tool, or a routed hosted tool, whose authority
+// is the caller's own token, judged by the hosted MCP (cilockd-mcp-routing.md
+// D5).
+func (cfg Config) structuralTool(name string) bool {
+	return (cfg.LiveTool != nil && cfg.LiveTool(name)) || cfg.Hosted.Routes(name)
 }
 
 // Handler is the daemon's whole HTTP surface in this phase: Guard in front of
@@ -149,7 +160,7 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Ha
 			err = errors.New("trailing data after the request")
 		}
 	}
-	if err != nil || req.JSONRPC != "2.0" {
+	if err != nil || req.JSONRPC != jsonrpcVersion {
 		if !cfg.admit(w, r, routeOther) {
 			return
 		}
@@ -159,7 +170,7 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Ha
 		return
 	}
 	resp["id"] = req.ID
-	rt := classifyMCP(req.Method, req.Params.Name, cfg.LiveTool)
+	rt := classifyMCP(req.Method, req.Params.Name, cfg.structuralTool)
 	if req.Method == methodToolsCall {
 		if ref, caller := cfg.verdict(r, rt); ref != nil {
 			writeToolRefusal(w, resp, ref, caller)
