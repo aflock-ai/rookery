@@ -19,6 +19,10 @@
     "class": "deferred",
     "reason": "signs a federation proof with the agent device key and spends a platform nonce (cli/agent_federation_proof.go)"
   },
+  "agent bind-node": {
+    "class": "deferred",
+    "reason": "presents the agent credential, or a device-key proof, with a node's proof to the platform's node binding door (cli/agent_bind_node.go)"
+  },
   "agent list": {
     "class": "deferred",
     "reason": "reads the agent store, a credential store (cli/agent.go:520)"
@@ -202,6 +206,10 @@
   "node enroll": {
     "class": "deferred",
     "reason": "opens the host TPM, creates node keys and writes the node state dir (cli/node.go:40,48)"
+  },
+  "node vouch-agent": {
+    "class": "deferred",
+    "reason": "signs with the node's TPM key, root only, and spends a platform nonce (cli/node_vouch.go)"
   },
   "node status": {
     "class": "deferred",

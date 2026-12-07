@@ -424,6 +424,20 @@ Sign a 60-second, single-use federation proof for one audience with this machine
 cilock agent federation-proof --audience sts.amazonaws.com | program-that-reads-it
 ```
 
+### `cilock agent bind-node`
+
+> Not in CI/lock 4.10.0 or earlier.
+
+Read one JSON line from [`cilock node vouch-agent`](#cilock-node-vouch-agent) on stdin, add **this agent's own credential**, and present both to the platform's node binding door. The platform checks the node's TPM-key proof and the agent's credential, in one tenant, and only then shows the agent under that approved node, for 72 hours. It is display only: it changes who may push or land in no way. It refuses a proof that names another agent or tenant before any request is made, and it never reports a binding the platform did not answer for this agent.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform the agent is enrolled with. |
+
+```bash
+sudo cilock node vouch-agent --agent <agent-id> | cilock agent bind-node
+```
+
 ### `cilock trust`
 
 Register an OIDC **federated** identity the platform will trust for keyless attestation upload — the CI complement to [`cilock run`](#cilock-run-cmd). It creates an OIDC credential only; cilock never mints a long-lived API-token secret. Run it as a tenant admin after `cilock login --allow-trust` (the `oidc:write` scope is opt-in). The audience defaults to the same `${platform}/archivista` that `cilock run` uploads to, and the subject is templated from the provider's claim convention, so trust and run can't drift. Providers: `github`, `gitlab` (or `--issuer` + `--subject` for any other); on-prem GHES / self-hosted GitLab add `--host`.
@@ -767,6 +781,21 @@ flag and choose the same way.
 
 ```bash
 sudo -u cilockd cilock node enroll --tenant <tenant-id>
+```
+
+## `cilock node vouch-agent`
+
+Sign, with this node's TPM-held key, a one-minute proof that names one agent, and write `{"tenant_id","registration_id","agent_id","node_nonce","node_proof"}` as one JSON line to stdout. Run it as root on an enrolled node. The line holds no secret, works once, and places nothing alone: the platform shows the agent under the node only when the agent also presents its own credential ([`cilock agent bind-node`](#cilock-agent-bind-node)).
+
+| Flag | Default | Description |
+|---|---|---|
+| `--agent <id>` | (required) | ID of the enrolled agent that runs on this node. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform this node registered with. |
+| `--state-dir <dir>` | `/var/lib/cilockd/node` | The node's private enrollment directory. |
+| `--tpm-device <path>` | `/dev/tpmrm0` | TPM device (the kernel resource manager). |
+
+```bash
+sudo cilock node vouch-agent --agent <agent-id> | cilock agent bind-node
 ```
 
 ## `cilock node status`

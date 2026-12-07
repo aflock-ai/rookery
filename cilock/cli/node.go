@@ -17,7 +17,7 @@ const cmdEnroll = "enroll"
 // NodeCmd groups the ALPS 2 node commands (plan alps2-linux-v5.md §4).
 func NodeCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "node", Short: "ALPS 2 node: TPM registration of this host"}
-	cmd.AddCommand(nodeEnrollCmd(), nodeStatusCmd())
+	cmd.AddCommand(nodeEnrollCmd(), nodeStatusCmd(), nodeVouchAgentCmd())
 	return cmd
 }
 
