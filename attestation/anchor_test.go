@@ -1025,7 +1025,7 @@ var subjectKeyClasses = map[string]struct {
 	// The k8smanifest directory's only Subjects() keys are its image-resolution
 	// package's (plugins/attestors/k8smanifest/imageresolution).
 	"k8smanifest":    {"image-resolution", map[string]string{"imagemanifest:": "lookup"}},
-	"oci":            {"oci", map[string]string{"manifestdigest:": "vouches", "tardigest:": "vouches", "imageid:": "vouches", "registrydigest:": "vouches", "imagetag:": "vouches", "layerdiffid": "input", "imagemanifest:": "lookup"}},
+	"oci":            {"oci", map[string]string{"imagedigest:": "vouches", "manifestdigest:": "vouches", "tardigest:": "vouches", "imageid:": "vouches", "registrydigest:": "vouches", "imagetag:": "vouches", "layerdiffid": "input", "imagemanifest:": "lookup"}},
 	"pip-install":    {"pip-install", map[string]string{"pip:": "input", "pip-install": "vouches"}},
 	"platform":       {"platform", map[string]string{"testifysec-product:": "vouches", "testifysec-tenant:": "vouches"}},
 	"policyverify":   {"policyverify", map[string]string{"artifact:": "vouches", "policy:": "vouches"}},

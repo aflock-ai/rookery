@@ -57,6 +57,10 @@ const (
 	sniffLen = 512
 )
 
+// sha256Digest is the digest-set key of a sha256 value: one named site for
+// the crypto-sites ratchet rather than one per lookup.
+var sha256Digest = cryptoutil.DigestValue{Hash: crypto.SHA256}
+
 // maxDecompressedLayerSize bounds how many bytes a single image layer may
 // contribute before the attestor gives up.
 //
@@ -647,10 +651,10 @@ func (a *Attestor) BackRefs() map[string]cryptoutil.DigestSet {
 	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
 	refs := make(map[string]cryptoutil.DigestSet)
 
-	if digest := a.ManifestDigest[cryptoutil.DigestValue{Hash: crypto.SHA256}]; digest != "" {
+	if digest := a.ManifestDigest[sha256Digest]; digest != "" {
 		refs[fmt.Sprintf("manifestdigest:%s", digest)] = a.ManifestDigest
 	}
-	if digest := a.ImageID[cryptoutil.DigestValue{Hash: crypto.SHA256}]; digest != "" {
+	if digest := a.ImageID[sha256Digest]; digest != "" {
 		refs[fmt.Sprintf("imageid:%s", digest)] = a.ImageID
 	}
 	for _, tag := range a.ImageTags {
@@ -671,7 +675,7 @@ func (a *Attestor) BackRefs() map[string]cryptoutil.DigestSet {
 	// names, so it is the key other collections are most likely to arrive
 	// with. Backreffing it is the whole point of capturing it.
 	for _, rd := range a.RegistryDigests {
-		digest := rd.Digest[cryptoutil.DigestValue{Hash: crypto.SHA256}]
+		digest := rd.Digest[sha256Digest]
 		if digest == "" || rd.Reference == "" {
 			continue
 		}
