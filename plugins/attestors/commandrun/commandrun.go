@@ -2625,6 +2625,12 @@ type CommandRun struct {
 	// host is the traced run's kernel and process context, read before the
 	// build starts (host_context.go), carried as _meta.host.
 	host *V02Host
+	// resources is what the command cost (resources.go), carried as
+	// _meta.resources. resProbe reads it around the command's start and reap;
+	// waitState is the command's wait status when c.Wait reaped it.
+	resources *V02Resources
+	resProbe  *resourceProbe
+	waitState *os.ProcessState
 	// tracee is what the traced build was started with (dropTracedPrivileges),
 	// carried as _meta.host.tracee.
 	tracee *V02HostTracee
@@ -3100,7 +3106,9 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 	// The host record is written on every exit: a build that exits non-zero is
 	// still a signed command-run (exitOutcome), and a verifier proving who the
 	// build ran as needs _meta.host.tracee there as much as on a passing run.
+	rc.resProbe = newResourceProbe()
 	runErr := rc.runCmd(ctx)
+	rc.resources = rc.resProbe.result(rc.waitState)
 	if rc.host != nil {
 		rc.host.Tracer = &V02HostTracer{Backend: rc.resolvedTraceBackend, Requested: traceModeRequested(), Reason: rc.traceBackendReason,
 			Privilege: fileCapPrivilege()}
@@ -3201,6 +3209,7 @@ func (rc *CommandRun) UnmarshalJSON(data []byte) error {
 	rc.childEnv = decoded.childEnv
 	rc.argvKept = decoded.argvKept
 	rc.host = decoded.host
+	rc.resources = decoded.resources
 	return nil
 }
 
@@ -5266,6 +5275,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// fires; WaitDelay remains the sole anti-hang guarantee on that path.
 	c := exec.CommandContext(ctx.Context(), r.Cmd[0], r.Cmd[1:]...) //nolint:gosec // G204: command is user-specified by design
 	c.Dir = resolvedWorkdir(ctx.WorkingDir())
+	defer func() { r.waitState = c.ProcessState }()
 	// Explicit Env, never inherited: withhold the CI OIDC credential variables
 	// so the step cannot mint the signer's workflow identity (#9822). cilock's
 	// own environment is untouched, so the signer still reads its token.
@@ -5509,6 +5519,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 
 	// Held from the fork until the trace is over (see pinTracerThread).
 	defer pinTracerThread(c)()
+	r.resProbe.arm()
 	recording := false
 	var recStart time.Time
 	var startErr error
@@ -5544,6 +5555,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			_ = c.Wait()
 			startErr = err
 		}
+	}
+	if startErr == nil {
+		r.resProbe.begin()
 	}
 	if startErr == nil && r.enableTracing {
 		r.recordTraceeExec(c.Process.Pid)
@@ -5598,6 +5612,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// expiry Wait returns exec.ErrWaitDelay, which we ignore here because
 		// the trace already captured the authoritative exit status.
 		_ = c.Wait() // exit status already captured by trace
+		r.resProbe.stop()
 
 		// Drain + merge fanotify digests (if enabled). Done BEFORE
 		// summary build so Diagnostics see the merged count.
@@ -5836,6 +5851,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		} else {
 			err = c.Wait()
 		}
+		r.resProbe.stop()
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			err = r.exitOutcome(exitErr.ExitCode(), exitErr)
 		} else if errors.Is(err, exec.ErrWaitDelay) {

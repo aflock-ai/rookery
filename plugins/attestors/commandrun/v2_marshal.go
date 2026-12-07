@@ -146,6 +146,9 @@ type V02Meta struct {
 	ArgvKept *V02ArgvKept `json:"argvKept,omitempty"`
 	// Host is the traced run's host context (host_context.go); additive like argvKept.
 	Host *V02Host `json:"host,omitempty"`
+	// Resources is what the command cost and the machine it ran on
+	// (resources.go); additive like host, and written on every run.
+	Resources *V02Resources `json:"resources,omitempty"`
 	// Trace is set only on a command-run/v0.3 skeleton: the signed pointer to
 	// the companion that holds the interned tables and the processes
 	// (trace_sidecar.go).
@@ -781,7 +784,7 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 	}
 
 	v02 := &V02Predicate{
-		Meta:     V02Meta{Version: "v0.2", KeyGuard: rc.keyGuard, ChildEnv: rc.childEnv, ArgvKept: rc.argvKept, Host: rc.host},
+		Meta:     V02Meta{Version: "v0.2", KeyGuard: rc.keyGuard, ChildEnv: rc.childEnv, ArgvKept: rc.argvKept, Host: rc.host, Resources: rc.resources},
 		Cmd:      rc.Cmd,
 		ExitCode: rc.ExitCode,
 		Stdout:   rc.Stdout,
@@ -975,6 +978,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 	rc.childEnv = p.Meta.ChildEnv
 	rc.argvKept = p.Meta.ArgvKept
 	rc.host = p.Meta.Host
+	rc.resources = p.Meta.Resources
 	rc.writeSpansComplete = p.Meta.WriteSpanColumns != nil
 
 	de := v02Deinterner{p: p}

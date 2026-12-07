@@ -46,6 +46,12 @@ contract:
       (docs/design/planned/tracer-probes-listings.md). Observations only, kept
       out of coverage.gaps and coverage.complete. Additive on v0.2; pushpolicy
       reads them at schema 10 or later.
+      _meta.resources (additive on v0.2, written on every run that started)
+      is what the command cost and the machine it ran on: wall, the
+      command's rusage (wait4, or the RUSAGE_CHILDREN delta when the ptrace
+      tracer reaped it), cilock's own CPU and the machine's size; a figure
+      not measured is absent and named in unavailable. Display only: no
+      policy reads it (docs/design/planned/compute-per-change.md).
       An openedFiles entry may carry dev and ino (additive on v0.2): the
       device and inode its digest was hashed from, as a pair or not at all,
       left off when either is 0 or above 2^53-1. pushpolicy's openedFiles
