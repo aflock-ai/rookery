@@ -47,6 +47,7 @@ const (
 	fuseRead     = 15
 	fuseRelease  = 18
 	fuseGetxattr = 22
+	fuseAccess   = 34
 	fuseFlush    = 25
 	fuseInit     = 26
 	fuseDestroy  = 38

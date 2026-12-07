@@ -135,7 +135,8 @@ type testMount struct {
 	// asked carries each request this process sent, described.
 	asked chan string
 	// setup, while set, has the listener answer this process's GETXATTR with
-	// ENODATA, for a test's own landing on the mount (see landOn).
+	// ENODATA and its ACCESS with ENOSYS, for a test's own landing on the
+	// mount (see landOn) and chdir into it (fsThreadOn).
 	setup atomic.Bool
 	// backing, when set, is the file the listener serves other processes as
 	// f (fuseAnswer); without it their requests wait for the abort.
@@ -173,7 +174,7 @@ func mountFuseServing(t *testing.T, dir, backing string) *testMount {
 // fuseOpNames names the requests a lookup, stat or open can send.
 var fuseOpNames = map[uint32]string{
 	fuseLookup: "LOOKUP", fuseGetattr: "GETATTR", fuseOpen: "OPEN", fuseRead: "READ",
-	fuseGetxattr: "GETXATTR", 17: "STATFS", 27: "OPENDIR", 34: "ACCESS", 28: "READDIR",
+	fuseGetxattr: "GETXATTR", 17: "STATFS", 27: "OPENDIR", fuseAccess: "ACCESS", 28: "READDIR",
 }
 
 // listen reads requests until release: answers INIT, reports each request
@@ -218,6 +219,9 @@ func (m *testMount) listen() {
 			}
 		case op == fuseGetxattr && m.setup.Load():
 			fuseReply(m.fd, unique, -int32(unix.ENODATA), nil)
+		case op == fuseAccess && m.setup.Load():
+			// ENOSYS: the kernel stops asking and admits a chdir (fsThreadOn).
+			fuseReply(m.fd, unique, -int32(unix.ENOSYS), nil)
 		default:
 			what := fuseOpNames[op]
 			if what == "" {

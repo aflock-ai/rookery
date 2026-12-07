@@ -50,8 +50,9 @@ import (
 // mount is decided before the landing: a descriptor's from the tracee's own
 // fdinfo, an image's from its mapping's device (imageDevServed, #24684), a
 // name's by stopping at the mount (RESOLVE_NO_XDEV) and asking the mount
-// table what is mounted there (mountAt). The root and cwd links are still
-// landed on before they are decided (#24828).
+// table what is mounted there (mountAt). A root or cwd link, and an image
+// its mappings do not decide, has no such source: it is landed on off the
+// stop thread under a deadline (landOffThread, #24828).
 // Every use of a userspace-served file is recorded as an unhashed open with
 // reasonUserspaceFS (the opens-unhashed gap), never silently dropped.
 
@@ -366,6 +367,9 @@ func mountsOf(pid int, fresh bool) (userspaceMounts, bool) {
 			if !mountsChanged(e.fd) {
 				return e.t, true
 			}
+			// A mount or unmount may have taken a userspace filesystem
+			// away from a stalled landing's link.
+			forgetStalledLandings()
 			if t, err := readMountinfo(e.fd); err == nil {
 				e.t = t
 				return t, true
@@ -596,6 +600,7 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 	// fdinfo below re-checks what the open reached; a sibling's dup2 onto
 	// the number between the two is the one-syscall window mountsOf names.
 	cleared := -1 // the mount id the tracee's fdinfo showed kernel-served
+	decided := false
 	if info, isFD := fdinfoPathOf(magicLink); isFD {
 		id, ino, err := fdinfoAt(info)
 		switch {
@@ -606,18 +611,31 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 		case servedByMountID(pid, id):
 			return -1, true, true
 		}
-		cleared = id
+		cleared, decided = id, true
 	} else if owner, isExe := procExeLink(magicLink); isExe {
 		// An image is decided from its mapping's device; undecided, it is
-		// opened and re-checked below as before.
+		// landed on off the stop thread and re-checked below.
 		if target, err := os.Readlink(magicLink); err == nil {
-			if served, decided := imageDevServed(owner, target); decided && served {
+			var served bool
+			if served, decided = imageDevServed(owner, target); decided && served {
 				return -1, true, true
 			}
 		}
 	}
-	landing(magicLink)
-	fd, err := unix.Open(magicLink, unix.O_PATH|unix.O_CLOEXEC, 0)
+	var fd int
+	var err error
+	if decided {
+		landing(magicLink)
+		fd, err = unix.Open(magicLink, unix.O_PATH|unix.O_CLOEXEC, 0)
+	} else {
+		// A root or cwd link (or an undecided image) has no mount to read
+		// before the landing (#24828): it lands on another thread, and one
+		// that does not return in time is served.
+		fd, err = landLinkOffThread(pid, magicLink)
+		if errors.Is(err, errLandingStalled) {
+			return -1, true, true
+		}
+	}
 	if err != nil {
 		return -1, false, servedOnOpenError(err)
 	}

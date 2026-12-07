@@ -3777,6 +3777,8 @@ func traceeView(pid int) (string, bool) {
 	// A root a userspace filesystem serves (a container rootfs on
 	// fuse-overlayfs) is not stat'ed on the stop thread: the stat would ask
 	// its server, which may be a tracee waiting for this thread (#15610).
+	// Nor is it landed on there: pinKernelServed lands off the stop thread
+	// (#24828).
 	rootPin, ok, served := pinKernelServed(pid, proc+"/root")
 	if !ok || served {
 		return "", false
@@ -3826,7 +3828,8 @@ func readMagicLink(pid int, view, link string) (string, bool) {
 		return "", false
 	}
 	// Pinned once decided kernel-served: opening the link lands on the
-	// object, which for a dirfd on a FUSE mount asks its server (#24814).
+	// object, which for a dirfd on a FUSE mount asks its server (#24814);
+	// a cwd is landed on off the stop thread (#24828).
 	obj, ok, served := pinKernelServed(pid, link)
 	if !ok || served {
 		return "", false
@@ -3904,8 +3907,23 @@ type traceeWalk struct {
 }
 
 // openTraceeWalk starts a walk at the root of view (cilock's root for "").
+// A tracee's root link is pinned by pinKernelServed, which lands on it off
+// the stop thread: the root may be a FUSE mount's (#24828).
 func openTraceeWalk(pid int, view string) (*traceeWalk, walkResult) {
-	fd, err := unix.Open(view+"/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if view != "" {
+		// served first: an open that failed for want of a descriptor or a
+		// landing slot (EMFILE, the thread bound) is no answer about the
+		// root, and is never read as a name that does not exist.
+		fd, ok, served := pinKernelServed(pid, view)
+		switch {
+		case served:
+			return nil, walkUnnameable
+		case !ok:
+			return nil, walkFailed
+		}
+		return &traceeWalk{dirs: []int{fd}}, walkResolved
+	}
+	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, walkFailed
 	}
@@ -4266,17 +4284,17 @@ func walkTraceeNameGone(pid int, view, p string, keep bool) (dest string, pin in
 			// the op cannot be placed. Opening the link lands on the
 			// object, so a descriptor's link is decided first, from the
 			// fdinfo entry beside it in this very directory (#24814).
-			// Residuals, as pinKernelServedIno names them: a sibling's
-			// dup2 onto the number between the entry's read and the open
-			// below (one syscall wide; the object is still decided by
-			// magicLinkNamesInto before it is stat'ed), and the cwd and
-			// root links, landed on before they are decided as
-			// readMagicLink's cwd base and traceeView's root are (#24828).
+			// A cwd, root, exe or map_files link has no mount to read
+			// before the landing, so every link here lands off the stop
+			// thread (landOffThread, #24828). Residual, as
+			// pinKernelServedIno names it: a sibling's dup2 onto the
+			// number between the entry's read and the landing (one
+			// syscall wide; the object is still decided by
+			// magicLinkNamesInto before it is stat'ed).
 			if fdLinkServedAt(pid, w.top(), c) {
 				return "", -1, walkUnnameable, false
 			}
-			landing(c)
-			obj, err := unix.Openat(w.top(), c, unix.O_PATH|unix.O_CLOEXEC, 0)
+			obj, err := landOffThread(pid, w.top(), c, landingKey(w.top(), c, target))
 			if err != nil {
 				return "", -1, walkUnnameable, false
 			}
