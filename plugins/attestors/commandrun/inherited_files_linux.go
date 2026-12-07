@@ -102,17 +102,18 @@ func seedInheritedReads(pid int, digest func(*os.File) (cryptoutil.DigestSet, fi
 		}
 		link := dir + "/" + e.Name()
 		acc, ok := fdAccessMode(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))
-		if !ok || acc == unix.O_WRONLY || !isRegularFile(link) {
-			// Not opened at all when it is a device or FIFO: an open of one
-			// can have effects of its own.
+		if !ok || acc == unix.O_WRONLY {
 			continue
 		}
-		f, err := openForHashing(link)
-		if err != nil {
+		// Stat'ed, opened and named only once its mount is decided
+		// kernel-served, and through the pin of what was decided: a file a
+		// tracee serves is not asked anything from the stop thread (#24814).
+		pin, ok, served := pinKernelServed(pid, link)
+		if !ok || served {
 			continue
 		}
-		r, ok := seedOne(f, link, digest)
-		_ = f.Close()
+		r, ok := seedPinned(pin, link, digest)
+		_ = unix.Close(pin)
 		if !ok {
 			continue
 		}
@@ -122,15 +123,34 @@ func seedInheritedReads(pid int, digest func(*os.File) (cryptoutil.DigestSet, fi
 	return out
 }
 
+// seedPinned is seedOne for pin, an O_PATH descriptor of link's file
+// decided kernel-served.
+func seedPinned(pin int, link string, digest func(*os.File) (cryptoutil.DigestSet, fileIdentity, bool, error)) (inheritedRead, bool) {
+	obj := pinnedLink(pin)
+	if !isRegularFile(obj) {
+		// Not opened at all when it is a device or FIFO: an open of one
+		// can have effects of its own.
+		return inheritedRead{}, false
+	}
+	f, err := openForHashing(obj)
+	if err != nil {
+		return inheritedRead{}, false
+	}
+	defer func() { _ = f.Close() }()
+	return seedOne(f, link, digest)
+}
+
 // seedOne hashes f, a fresh open of link, and names it by link's target when
-// that path names the same file.
+// that path names the same file. The path is walked one decided component
+// at a time (walkTraceeName, in cilock's own view), so a name that crosses
+// a userspace-served mount is not looked up there, and is not seeded.
 func seedOne(f *os.File, link string, digest func(*os.File) (cryptoutil.DigestSet, fileIdentity, bool, error)) (inheritedRead, bool) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return inheritedRead{}, false
 	}
 	name, err := procReadlink(link)
-	if err != nil || !filepath.IsAbs(name) || !namesSameFile(info, name) {
+	if err != nil || !filepath.IsAbs(name) || !walkNamesSameFile(info, name) {
 		return inheritedRead{}, false
 	}
 	d, id, idOK, err := digest(f)
@@ -139,6 +159,18 @@ func seedOne(f *os.File, link string, digest func(*os.File) (cryptoutil.DigestSe
 	}
 	// Recorded in the tracers' form, so it joins the paths their events carry.
 	return inheritedRead{path: recordedPath(name), d: d, id: id, idOK: idOK}, true
+}
+
+// walkNamesSameFile is namesSameFile by the checked walk: path, every link
+// followed, reaches the file info describes, and no step of the walk landed
+// on a mount before the mount table called it kernel-served.
+func walkNamesSameFile(info os.FileInfo, path string) bool {
+	_, pin, w := walkTraceeName(os.Getpid(), "", path, true)
+	if w != walkResolved {
+		return false
+	}
+	defer func() { _ = unix.Close(pin) }()
+	return namesSameFile(info, pinnedLink(pin))
 }
 
 // fdAccessMode is the access mode of an open file from its fdinfo "flags:"

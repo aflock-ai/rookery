@@ -3825,8 +3825,10 @@ func readMagicLink(pid int, view, link string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	obj, err := unix.Open(link, unix.O_PATH|unix.O_CLOEXEC, 0)
-	if err != nil {
+	// Pinned once decided kernel-served: opening the link lands on the
+	// object, which for a dirfd on a FUSE mount asks its server (#24814).
+	obj, ok, served := pinKernelServed(pid, link)
+	if !ok || served {
 		return "", false
 	}
 	defer func() { _ = unix.Close(obj) }()
@@ -4252,7 +4254,19 @@ func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult
 			// (fd/N, cwd, root, exe, map_files/<range>, ...): the kernel
 			// jumps to the object itself and the text is only a display
 			// name. Believe it only when it still names that object, or
-			// the op cannot be placed.
+			// the op cannot be placed. Opening the link lands on the
+			// object, so a descriptor's link is decided first, from the
+			// fdinfo entry beside it in this very directory (#24814).
+			// Residuals, as pinKernelServedIno names them: a sibling's
+			// dup2 onto the number between the entry's read and the open
+			// below (one syscall wide; the object is still decided by
+			// magicLinkNamesInto before it is stat'ed), and the cwd and
+			// root links, landed on before they are decided as
+			// readMagicLink's cwd base and traceeView's root are (#24828).
+			if fdLinkServedAt(pid, w.top(), c) {
+				return "", -1, walkUnnameable
+			}
+			landing(c)
 			obj, err := unix.Openat(w.top(), c, unix.O_PATH|unix.O_CLOEXEC, 0)
 			if err != nil {
 				return "", -1, walkUnnameable

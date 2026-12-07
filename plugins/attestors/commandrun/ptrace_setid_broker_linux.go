@@ -661,17 +661,16 @@ func (p *ptraceContext) planSetIDBroker(pid int, program string, argvAddr uintpt
 func (p *ptraceContext) fillSetIDBrokerPlan(plan *setIDBrokerPlan, pid int, program string, argvAddr uintptr, hst unix.Stat_t) string {
 	// The task's path only selects the helper. It must reach the verified
 	// file; a rewrite after this read only loses the task its exec, since
-	// that exec never runs.
-	target := program
-	if !filepath.IsAbs(target) {
-		cwd, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
-		if err != nil {
-			return "cwd unreadable"
-		}
-		target = filepath.Join(cwd, target)
+	// that exec never runs. The path is walked as the tracee's, with every
+	// mount on it decided before it is landed on (programServed, #24814).
+	pin, served := programServed(pid, program)
+	if served {
+		return "exec name not walked to a kernel-served file (missing, unplaceable, or on a userspace-served mount)"
 	}
 	var tst unix.Stat_t
-	if err := unix.Stat(target, &tst); err != nil || tst.Dev != hst.Dev || tst.Ino != hst.Ino {
+	err := unix.Fstat(pin, &tst)
+	_ = unix.Close(pin)
+	if err != nil || tst.Dev != hst.Dev || tst.Ino != hst.Ino {
 		return "not " + plan.path
 	}
 	argv, ok := readExecArgv(pid, argvAddr)

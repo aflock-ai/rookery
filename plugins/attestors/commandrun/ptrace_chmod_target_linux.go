@@ -19,6 +19,7 @@ package commandrun
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -50,16 +51,21 @@ func chmodTarget(pid int, dirfd int32, path string, emptyPath, follow bool) (str
 	if path == "" && !emptyPath {
 		return path, false
 	}
+	// The base and the root are pinned once the mount table calls them
+	// kernel-served, and every step after them is decided before it lands
+	// (stepCheck): a lookup on a mount a tracee serves waits for that tracee,
+	// and the tracee waits for this thread (#15610, #24814).
 	base := -1 // the kernel ignores dirfd for an absolute path
 	if !filepath.IsAbs(path) {
-		var err error
-		if base, err = unix.Open(traceeBase(pid, dirfd), unix.O_PATH|unix.O_CLOEXEC, 0); err != nil {
+		pin, ok, served := pinKernelServed(pid, traceeBase(pid, dirfd))
+		if !ok || served {
 			return path, false
 		}
+		base = pin
 		defer func() { _ = unix.Close(base) }()
 	}
-	root, err := unix.Open(fmt.Sprintf("/proc/%d/root", pid), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
+	root, ok, served := pinKernelServed(pid, fmt.Sprintf("/proc/%d/root", pid))
+	if !ok || served {
 		return path, false
 	}
 	defer func() { _ = unix.Close(root) }()
@@ -74,12 +80,19 @@ func chmodTarget(pid int, dirfd int32, path string, emptyPath, follow bool) (str
 	if !ok || !ok2 || theirs.dev != ours.dev || theirs.ino != ours.ino {
 		return path, false // chroot or pivot_root: "/tmp/x" there is <root>/tmp/x here
 	}
-	walk := func() (string, bool) { return kernelWalkName(root, base, fds, path, follow) }
 	var name string
 	if theirs == ours {
-		name, ok = walk()
+		name, ok = kernelWalkName(stepCheck{pid: pid}, root, base, fds, path, follow)
 	} else {
-		name, ok = inRoot(root, walk)
+		// The mount decisions read procfs by path, which the chrooted
+		// thread may not have: it hands them back to this one.
+		asks := make(chan func())
+		chk := stepCheck{pid: pid, host: func(f func()) {
+			ran := make(chan struct{})
+			asks <- func() { defer close(ran); f() }
+			<-ran
+		}}
+		name, ok = inRootAnswering(root, func() (string, bool) { return kernelWalkName(chk, root, base, fds, path, follow) }, asks)
 	}
 	if !ok {
 		return path, false
@@ -87,15 +100,108 @@ func chmodTarget(pid int, dirfd int32, path string, emptyPath, follow bool) (str
 	return name, true
 }
 
+// stepCheck decides, for tracee pid, each mount a chmod walk would land on,
+// from pid's mount table, before it lands there. Its answers read procfs by
+// absolute path, so a walk on a thread chrooted to the tracee's root runs
+// them through host, on a thread that is not chrooted; host is nil on an
+// ordinary thread.
+type stepCheck struct {
+	pid  int
+	host func(func())
+}
+
+func (c stepCheck) run(f func()) {
+	if c.host == nil {
+		f()
+		return
+	}
+	c.host(f)
+}
+
+// crossingServed reports whether the lookup of name in dir, which
+// RESOLVE_NO_XDEV stopped at a mount, would land on a userspace-served mount
+// or one that cannot be told. ".." leaves dir's mount for one of its
+// ancestors, so every ancestor must be kernel-served.
+func (c stepCheck) crossingServed(dir int, name string) (served bool) {
+	c.run(func() {
+		if name == ".." {
+			served = ancestorServed(c.pid, dir)
+			return
+		}
+		s, known := mountAt(c.pid, dir, name, true)
+		served = s || !known
+	})
+	return served
+}
+
+// fdServed is fdServed for c's tracee, run where procfs can be read.
+func (c stepCheck) fdServed(fd int) (served bool) {
+	c.run(func() { served = fdServed(c.pid, fd) })
+	return served
+}
+
+// ancestorServed reports whether any mount above the one dir is on, in pid's
+// table, is userspace-served or unknown: ".." from the root of dir's mount
+// lands in one of them.
+func ancestorServed(pid, dir int) bool {
+	id, ok := mountIDOf(os.Getpid(), dir)
+	if !ok {
+		return true
+	}
+	t, ok := mountsOf(pid, false)
+	if !ok {
+		return true
+	}
+	for range len(t.at) {
+		place, known := t.at[id]
+		if !known {
+			return true
+		}
+		user, listed := t.ids[place.parent]
+		if !listed || place.parent == id {
+			return false // id is the namespace's root mount: nothing above it
+		}
+		if user {
+			return true
+		}
+		id = place.parent
+	}
+	return true
+}
+
+// inRootAnswering is inRoot while this goroutine runs every function the
+// walk sends on asks, until the walk returns.
+func inRootAnswering(root int, f func() (string, bool), asks <-chan func()) (string, bool) {
+	type result struct {
+		name string
+		ok   bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		name, ok := inRoot(root, f)
+		done <- result{name, ok}
+	}()
+	for {
+		select {
+		case ask := <-asks:
+			ask()
+		case r := <-done:
+			return r.name, r.ok
+		}
+	}
+}
+
 // kernelWalkName opens path as walkNoProcfs does, or takes base itself for an
 // empty path (fchmod, AT_EMPTY_PATH), and returns the object's name in the
-// calling thread's root. fds is a descriptor of /proc/self/fd.
-func kernelWalkName(root, base, fds int, path string, follow bool) (string, bool) {
+// calling thread's root. fds is a descriptor of /proc/self/fd. The name read
+// back is walked again the same checked way, from root, to show it still
+// reaches that object on that mount.
+func kernelWalkName(chk stepCheck, root, base, fds int, path string, follow bool) (string, bool) {
 	fd := base
 	if path != "" {
 		links := 0
 		var err error
-		if fd, err = walkNoProcfs(root, base, path, follow, &links); err != nil {
+		if fd, err = walkNoProcfs(chk, root, base, path, follow, &links); err != nil {
 			return "", false
 		}
 		defer func() { _ = unix.Close(fd) }()
@@ -109,13 +215,23 @@ func kernelWalkName(root, base, fds int, path string, follow bool) (string, bool
 		return "", false
 	}
 	name := string(buf[:n])
-	if named, ok := statxMount(unix.AT_FDCWD, name, unix.AT_SYMLINK_NOFOLLOW); !ok || named != obj {
+	links := 0
+	again, err := walkNoProcfs(chk, root, root, name, false, &links)
+	if err != nil {
+		return "", false
+	}
+	named, ok := statxMount(again, "", unix.AT_EMPTY_PATH)
+	_ = unix.Close(again)
+	if !ok || named != obj {
 		return "", false
 	}
 	return name, true
 }
 
-var errProcfs = errors.New("chmod target: the walk reached procfs")
+var (
+	errProcfs    = errors.New("chmod target: the walk reached procfs")
+	errUserspace = errors.New("chmod target: the walk reached a userspace-served mount, or one it could not decide")
+)
 
 // walkNoProcfs opens path from dir, or from root when it is absolute, one name
 // at a time: each step is openat2 of a single name with RESOLVE_NO_SYMLINKS,
@@ -128,20 +244,22 @@ var errProcfs = errors.New("chmod target: the walk reached procfs")
 // is the reader, so what follows it is the tracer's, even off procfs, as a
 // directory mounted over each reader's /proc/<pid>/fdinfo shows (review round
 // 1 on #14120). One openat2 of the whole path follows it without a trace.
-func walkNoProcfs(root, dir int, path string, follow bool, links *int) (int, error) {
+// A step onto a userspace-served mount ends it too, before it lands
+// (openStep).
+func walkNoProcfs(chk stepCheck, root, dir int, path string, follow bool, links *int) (int, error) {
 	if strings.HasPrefix(path, "/") {
 		dir = root
 	}
-	cur, _, err := openStep(dir, ".")
+	cur, _, err := openStep(chk, dir, ".")
 	if err != nil {
 		return -1, err
 	}
 	names := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
 	trailing := strings.HasSuffix(path, "/")
 	for i, name := range names {
-		next, mode, err := openStep(cur, name)
+		next, mode, err := openStep(chk, cur, name)
 		if err == nil && mode == unix.S_IFLNK && (i < len(names)-1 || follow || trailing) {
-			next, err = followLink(root, cur, next, links)
+			next, err = followLink(chk, root, cur, next, links)
 		}
 		_ = unix.Close(cur)
 		if err != nil {
@@ -159,7 +277,7 @@ func walkNoProcfs(root, dir int, path string, follow bool, links *int) (int, err
 }
 
 // followLink reads link, closes it, and walks its target from dir.
-func followLink(root, dir, link int, links *int) (int, error) {
+func followLink(chk stepCheck, root, dir, link int, links *int) (int, error) {
 	buf := make([]byte, unix.PathMax)
 	n, err := unix.Readlinkat(link, "", buf)
 	_ = unix.Close(link)
@@ -172,16 +290,38 @@ func followLink(root, dir, link int, links *int) (int, error) {
 	case *links > maxTraceeLinks:
 		return -1, unix.ELOOP
 	}
-	return walkNoProcfs(root, dir, string(buf[:n]), true, links)
+	return walkNoProcfs(chk, root, dir, string(buf[:n]), true, links)
 }
 
 // openStep opens one name in dir, a link as itself, refuses procfs, and
-// returns the file type.
-func openStep(dir int, name string) (int, uint32, error) {
-	fd, err := unix.Openat2(dir, name, &unix.OpenHow{
+// returns the file type. dir was decided kernel-served, so the lookup asks
+// no server; a mount at name is decided from the tracee's table before the
+// step lands on it (with syscall auditing on, landing asks the mounted
+// filesystem for the inode's security.capability, #24676), and the object
+// reached is decided before it is stat'ed. A userspace-served mount, or one
+// that cannot be told, ends the walk (#24814).
+func openStep(chk stepCheck, dir int, name string) (int, uint32, error) {
+	how := &unix.OpenHow{
 		Flags:   unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
-	})
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV,
+	}
+	fd, err := unix.Openat2(dir, name, how)
+	if errors.Is(err, unix.EXDEV) {
+		// The crossing is decided from the table, then taken by name: a
+		// mount made at name in between is landed on, the one-syscall
+		// window traceeWalk.step and mountsOf name. What it reached is
+		// still decided below before anything stats it.
+		if chk.crossingServed(dir, name) {
+			return -1, 0, errUserspace
+		}
+		landing(name)
+		how.Resolve &^= unix.RESOLVE_NO_XDEV
+		if fd, err = unix.Openat2(dir, name, how); err == nil && chk.fdServed(fd) {
+			_ = unix.Close(fd)
+			return -1, 0, errUserspace
+		}
+	}
+	// Without a crossing fd is on dir's mount, decided already.
 	if err != nil {
 		return -1, 0, err
 	}

@@ -18,7 +18,6 @@ package commandrun
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -153,14 +152,16 @@ func (p *ptraceContext) openNameRaw(pid int, po pendingOpen, fd int64, fdLink st
 		p.namesUnproven++ // unlinked since the open: its path cannot be compared
 		return named
 	}
-	if fi, err := os.Stat(fdLink); err == nil {
-		if ni, err := os.Stat(named); err == nil && os.SameFile(fi, ni) {
-			return named
-		}
+	// Every name below is walked, and the descriptor stat'ed, only once its
+	// mounts are known kernel-served (#24814): a name that cannot be shown
+	// to be the file falls through to the descriptor's own.
+	if namesOpened(pid, fdLink, named) {
+		return named
 	}
 	// A directory symlink in the parent (merged /usr, a symlinked workspace)
-	// makes the strings differ while the file is the same.
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(named)); err == nil && filepath.Join(dir, filepath.Base(named)) == target {
+	// makes the strings differ while the file is the same. Resolved in
+	// cilock's view, as namesOpened reads named.
+	if dir, w := resolveForTracee(os.Getpid(), "", filepath.Dir(named)); w == walkResolved && filepath.Join(dir, filepath.Base(named)) == target {
 		return named
 	}
 	// Walked as the kernel walks it for the tracee: /proc/self and
@@ -180,10 +181,8 @@ func (p *ptraceContext) openNameRaw(pid int, po pendingOpen, fd int64, fdLink st
 		if walked == target {
 			return walked
 		}
-		if fi, err := os.Stat(fdLink); err == nil {
-			if wi, err := os.Stat(walked); err == nil && os.SameFile(fi, wi) {
-				return walked
-			}
+		if namesOpened(pid, fdLink, walked) {
+			return walked
 		}
 	}
 	p.nameRaces++
@@ -543,14 +542,74 @@ func (p *ptraceContext) recordDirCreate(procInfo *ProcessInfo, abs string) {
 // directory is not content the build produced, and neither is one whose type
 // could not be read (EACCES, EIO): the link's name is already counted
 // unproven, so refusing it leaves a gap rather than a write.
+//
+// The name is walked as the stop thread walks every name (walkTraceeName),
+// so nothing on a userspace-served mount is looked up or stat'ed (#24814).
+// One on such a mount, or under a root that cannot be decided, is refused
+// the same way: a gap, never a write. A tracee whose view cannot be
+// reproduced (its own root) is walked through its root, as before, once that
+// root is decided kernel-served.
 func linkedRegularFile(pid int, abs string) bool {
 	view, ok := traceeView(pid)
 	if !ok {
-		view = fmt.Sprintf("/proc/%d/root", pid)
+		root := fmt.Sprintf("/proc/%d/root", pid)
+		pin, ok, served := pinKernelServed(pid, root)
+		if !ok || served {
+			return false
+		}
+		_ = unix.Close(pin)
+		view = root
 	}
-	fi, err := os.Lstat(view + abs)
-	if err != nil {
-		return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR)
+	dir, base := filepath.Split(abs)
+	if base == "" || base == "." || base == ".." {
+		return false // a directory
 	}
-	return fi.Mode().IsRegular()
+	// The parent walk fails for more than absence (a link loop, an
+	// unreadable link), and a name whose type was not read is never taken
+	// for a regular file: any failure there is refused. Only the last
+	// step's ENOENT or ENOTDIR (step's walkFailed) means a gone name.
+	_, pin, w := walkTraceeName(pid, view, dir, true)
+	if w != walkResolved {
+		return false
+	}
+	parent := &traceeWalk{dirs: []int{pin}}
+	defer parent.close()
+	fd, w := parent.step(pid, base)
+	switch w {
+	case walkFailed:
+		return true
+	case walkUnnameable:
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	mode, err := fdMode(fd)
+	return err == nil && mode == unix.S_IFREG
+}
+
+// namesOpened reports whether name, as the record is read (cilock's view:
+// its mounts, its root, its own procfs self), reaches the file the
+// descriptor link fdLink of tracee pid names. That is the reading the plain
+// stat of name made; a name that reaches the file only through the tracee's
+// namespace or its self names another file for the record's reader. The
+// descriptor is pinned once its mount is decided kernel-served and the name
+// is walked one decided component at a time, so neither asks a userspace
+// server anything (#24814); a name or a descriptor on such a mount, or one
+// that cannot be decided, is not shown to name the file.
+func namesOpened(pid int, fdLink, name string) bool {
+	pin, ok, served := pinKernelServed(pid, fdLink)
+	if !ok || served {
+		return false
+	}
+	defer func() { _ = unix.Close(pin) }()
+	have, ok := fdObject(pin)
+	if !ok {
+		return false
+	}
+	_, walked, w := walkTraceeName(os.Getpid(), "", name, true)
+	if w != walkResolved {
+		return false
+	}
+	defer func() { _ = unix.Close(walked) }()
+	got, ok := fdObject(walked)
+	return ok && got.dev == have.dev && got.ino == have.ino
 }

@@ -484,6 +484,67 @@ func fdinfoAt(path string) (mntID int, ino uint64, err error) {
 	return mntID, ino, nil
 }
 
+// fdLinkServedAt decides the procfs link c in dir, a held directory of
+// cilock's procfs, when c is a descriptor link (dir a <pid>/fd or a task's
+// fd directory): from the fdinfo entry beside it, reached from dir itself
+// so a procfs mounted elsewhere is read where it is, and before anything
+// opens the link. Each step to the entry is the checked walk's (traceeWalk
+// step), so a mount the build put over fdinfo or over the entry is decided
+// before it is landed on. served when the descriptor's mount is
+// userspace-served, or the entry cannot be reached, decided or read (a
+// descriptor gone since included: its open fails too); false for every
+// other link (cwd, root, exe, map_files: no fdinfo directory beside them, or
+// a name that is no number), which the caller opens and checks after.
+func fdLinkServedAt(pid, dir int, c string) bool {
+	if _, err := strconv.Atoi(c); err != nil {
+		return false
+	}
+	// The entry must be the one beside the link: every step stays on dir's
+	// own procfs mount. A mount over fdinfo or over the entry (a bind of
+	// another descriptor's entry would name another file's mount) is no
+	// answer, and the link is refused.
+	home, ok := mountIDOf(os.Getpid(), dir)
+	if !ok {
+		return true
+	}
+	d, err := unix.FcntlInt(uintptr(dir), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return true
+	}
+	w := &traceeWalk{dirs: []int{d}}
+	defer w.close()
+	sameMount := func(fd int) bool {
+		id, ok := mountIDOf(os.Getpid(), fd)
+		return ok && id == home
+	}
+	for _, name := range []string{"..", "fdinfo"} {
+		fd, res := w.step(pid, name)
+		if res == walkFailed && name == "fdinfo" {
+			return false // no fdinfo beside dir: not a descriptor directory
+		}
+		if res != walkResolved {
+			return true
+		}
+		w.push(fd)
+		if !sameMount(fd) {
+			return true
+		}
+	}
+	if kind, _ := procfsAt(w.top()); kind != procfsOurs {
+		return true
+	}
+	info, res := w.step(pid, c)
+	if res != walkResolved {
+		return true
+	}
+	defer func() { _ = unix.Close(info) }()
+	if !sameMount(info) {
+		return true
+	}
+	id, _, err := fdinfoAt(fmt.Sprintf("/proc/self/fd/%d", info))
+	return err != nil || servedByMountID(pid, id)
+}
+
 // servedByUserspace reports whether the file a /proc magic link of tracee pid
 // names (/proc/<pid>/fd/<n>, /proc/<pid>/exe) is on a userspace-served
 // filesystem: for a descriptor's link from the tracee's fdinfo, for any
