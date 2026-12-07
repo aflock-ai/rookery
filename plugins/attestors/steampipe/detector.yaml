@@ -72,7 +72,7 @@ contract:
       provided: ambient
       scopes: ["iam:ListUsers", "iam:GetUser"]
       required: true
-      description: "The steampipe aws plugin reads ~/.aws via the connection profile; the canonical fixture uses a read-only IAM identity in the demo account (898769392027)."
+      description: "The steampipe aws plugin reads ~/.aws via the connection profile; the canonical fixture uses a read-only IAM identity in a demo account."
   fixtures:
     - name: aws-iam-users
       role: canonical
