@@ -69,6 +69,8 @@
 #      runs it after the Sigstore check. A refused archive is never extracted;
 #   8. the Windows PowerShell recipe in installation.md: its shape on every
 #      run, and the recipe itself when INSTALL_TEST_PWSH names a pwsh.
+#  15. install.ps1, through its own harness install_test.ps1, when
+#      INSTALL_TEST_PWSH names a pwsh.
 #
 # No cilock binary, no network, no secrets: curl, tar, openssl, sha256sum or
 # shasum (a digest tool the host lacks gets a stand-in), dash and shellcheck
@@ -1092,6 +1094,19 @@ else
       pass "8p/$mode" "stopped with '$want' before running anything"
     fi
   done
+fi
+
+# 15. install.ps1, the Windows installer, has its own harness, install_test.ps1
+# (stand-in Sigstore, loopback distribution; see its header). It runs when
+# INSTALL_TEST_PWSH names a pwsh, as 8p does. The Windows legs of
+# cilockd-matrix.yml run it on Windows under PowerShell 5.1 and pwsh 7, where
+# the PE architecture check also runs.
+if [ -z "${INSTALL_TEST_PWSH:-}" ]; then
+  echo "NOT RUN[15]: set INSTALL_TEST_PWSH to a pwsh to run install_test.ps1"
+elif "$INSTALL_TEST_PWSH" -NoProfile -NonInteractive -File "$HERE/install_test.ps1" -Shells "$INSTALL_TEST_PWSH" > "$work/err" 2>&1; then
+  pass 15 "install_test.ps1: $(grep -c '^PASS' "$work/err") cases passed"
+else
+  fail 15 "install_test.ps1 failed"
 fi
 
 if [ "$failed" -ne 0 ]; then
