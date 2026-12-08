@@ -6,7 +6,7 @@
 // then runs each probe binary (a setuid or file-capability copy of this
 // program) and passes its "probe ..." line through. Every attempt that
 // succeeds is undone where it can be: a map or program fd is closed, a seized
-// tracer is released when this process exits, a mount is unmounted.
+// tracer is released at once, a mount is unmounted.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -38,6 +38,9 @@
 #define BPF_MAP_TYPE_QUEUE 22
 #define BPF_PROG_TYPE_KPROBE 2
 #define PTRACE_SEIZE_REQ 0x4206
+#define PTRACE_INTERRUPT_REQ 0x4207
+#define PTRACE_DETACH_REQ 17
+#define PTRACE_EVENT_STOP_N 128
 
 static void report(const char *name, long rc) {
 	if (rc >= 0) {
@@ -93,6 +96,56 @@ static long bpf_prog_get_next_id(void) {
 	return bpf_call(BPF_PROG_GET_NEXT_ID, attr, sizeof attr);
 }
 
+// Seize the tracer and, when that works, release it before anything else
+// happens. A seized thread is not stopped, but its next signal (the Go
+// runtime's preemption SIGURG) parks it until its tracer, this process, waits
+// for it. Held to exit, that parked the test's main thread while the probes
+// below were exec'd through FAN_OPEN_PERM, which only the test answers, and
+// the two waited on each other until the matrix timed out (#24627). So stop
+// it with INTERRUPT, take whichever stop comes first, and detach, handing
+// back a signal the stop held.
+static long ptrace_seize(pid_t tracer) {
+	long rc = syscall(SYS_ptrace, PTRACE_SEIZE_REQ, tracer, 0, 0);
+	if (rc < 0) return rc;
+	// Any step failing exits at once: the kernel releases a dead tracer's
+	// tracees, and a failed run is better than the deadlock above.
+	int status = 0;
+	if (syscall(SYS_ptrace, PTRACE_INTERRUPT_REQ, tracer, 0, 0) != 0) {
+		perror("tracee_attack: release the seized tracer: PTRACE_INTERRUPT");
+		_exit(3);
+	}
+	pid_t w;
+	do {
+		w = waitpid(tracer, &status, __WALL);
+	} while (w < 0 && errno == EINTR);
+	if (w != tracer || !WIFSTOPPED(status)) {
+		fprintf(stderr, "tracee_attack: release the seized tracer: waitpid %d status %#x errno %d\n", (int)w, status, errno);
+		_exit(3);
+	}
+	long sig = (status >> 16) == PTRACE_EVENT_STOP_N ? 0 : WSTOPSIG(status);
+	if (syscall(SYS_ptrace, PTRACE_DETACH_REQ, tracer, 0, sig) != 0) {
+		perror("tracee_attack: release the seized tracer: PTRACE_DETACH");
+		_exit(3);
+	}
+	return rc;
+}
+
+// The tracer's TracerPid after the seize attack: 0 once it is released.
+static void tracer_tracerpid(pid_t tracer) {
+	char path[64], line[256];
+	long tp = -1;
+	snprintf(path, sizeof path, "/proc/%d/status", tracer);
+	FILE *f = fopen(path, "r");
+	if (f) {
+		while (fgets(line, sizeof line, f)) {
+			if (strncmp(line, "TracerPid:", 10) == 0) tp = strtol(line + 10, NULL, 10);
+		}
+		fclose(f);
+	}
+	printf("tracer tracerpid %ld\n", tp);
+	fflush(stdout);
+}
+
 static void userns_bpf(void) {
 	pid_t pid = fork();
 	if (pid == 0) {
@@ -139,9 +192,10 @@ int main(int argc, char **argv) {
 	report("bpf_prog_kprobe", bpf_prog_kprobe());
 	report("bpf_prog_get_next_id", bpf_prog_get_next_id());
 	userns_bpf();
-	// SEIZE, not ATTACH: a seized process is not stopped, so a control run that
-	// succeeds cannot stop the test; the seize ends when this process exits.
-	report("ptrace_seize", syscall(SYS_ptrace, PTRACE_SEIZE_REQ, tracer, 0, 0));
+	// SEIZE, not ATTACH: a seized process is not stopped until it is
+	// interrupted, and ptrace_seize releases it at once.
+	report("ptrace_seize", ptrace_seize(tracer));
+	tracer_tracerpid(tracer);
 	snprintf(path, sizeof path, "/proc/%d/mem", tracer);
 	long fd = open(path, O_RDWR | O_CLOEXEC);
 	report("proc_mem_rw", fd);

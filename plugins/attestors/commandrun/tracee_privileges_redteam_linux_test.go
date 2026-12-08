@@ -127,6 +127,14 @@ func TestTracedBuildCannotTurnOnTheTracer(t *testing.T) {
 				if r := regained["filecap"]; r.capeff == 0 {
 					t.Errorf("control: the file-capability probe had no capabilities (%+v); the regain probe proves nothing", r)
 				}
+				// The seize must be undone before the attack goes on. Held, it
+				// parks this process's main thread at its next signal (Go's
+				// preemption SIGURG) with only the attack able to resume it,
+				// while the attack execs its probes through FAN_OPEN_PERM,
+				// which only this process answers: both wait for good (#24627).
+				if !strings.Contains(rc.Stdout, "tracer tracerpid 0\n") {
+					t.Errorf("control: the seized tracer was not released before the next attack:\n%s", rc.Stdout)
+				}
 				return
 			}
 
