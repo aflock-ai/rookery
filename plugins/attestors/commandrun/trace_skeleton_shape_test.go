@@ -52,6 +52,18 @@ func newestFieldsRun(t *testing.T, next bool) *CommandRun {
 		FilesReceived: 1, ReceiptsObserved: true, MemoryCrossProcess: 1, MemoryAccessObserved: true,
 		RaceEventsObserved: true, RaceBuild: 1, RaceEvents: []WriterRaceEvent{{Dev: 1, Ino: 2, Gen: 3, Racers: "build"}},
 	}}
+	// Release rehearsal 48017106698 (#25439): the pinned 4.10.0 refused every
+	// split build because _meta.resources reached the default skeleton.
+	rc.resources = &V02Resources{V: 1, WallMs: 7, Machine: &V02Machine{OS: "linux", Arch: "amd64", CPUs: 4}}
+	fork := true
+	rc.host = &V02Host{Tracer: &V02HostTracer{Backend: "ptrace", Privilege: &V02HostTracerPrivilege{
+		Source: "file-capabilities", Retained: &[]string{"CAP_SYS_PTRACE"}, ForkThreadDropped: &fork}}}
+	rc.Summary.Diagnostics.PtraceSeccomp = "filter"
+	rc.Summary.Diagnostics.LookupsObserved = []string{LookupKindProbe}
+	rc.Summary.Diagnostics.LookupsLost = 1
+	rc.Summary.Diagnostics.PtraceOpenat2Refused = 1
+	rc.Summary.Diagnostics.EBPFDescendantsKilled = 1
+	rc.Summary.Diagnostics.ProductsAllExcludedAsCache = true
 	rc.closeWrites = []closeWriteRecord{{path: "/tmp/build/out", dev: 1, ino: 2, gen: 3, startNs: 4, endNs: 5, hasDigest: true}}
 	rc.traceSplitThreshold = 1024
 	rc.traceSkeletonNext = next
@@ -66,7 +78,9 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	for _, absent := range []string{`"closeWrites"`, `"writeSpanColumns"`, `"productsDeletedBeforeEnd"`, `"productsDeletedObserved"`, `"productsDeletedPaths"`, `"fanotifyOnly":`,
 		`"ptraceFilesReceived"`, `"ptraceMemoryCrossProcess"`, `"ptraceSetIdBrokered"`, `"endpointSecurity"`,
 		`"filesReceived"`, `"receiptsObserved"`, `"memoryCrossProcess"`, `"memoryAccessObserved"`,
-		`"raceEvents"`, `"raceEventsObserved"`, `"raceBuild"`} {
+		`"raceEvents"`, `"raceEventsObserved"`, `"raceBuild"`,
+		`"resources"`, `"forkThreadDropped"`, `"retained"`, `"ptraceSeccomp"`, `"lookupsObserved"`, `"lookupsLost"`,
+		`"ptraceOpenat2Refused"`, `"ebpfDescendantsKilled"`, `"productsAllExcludedAsCache"`} {
 		require.NotContains(t, sk, absent, "the default skeleton is the shape the released verifier reads")
 	}
 	require.Contains(t, sk, `"fanotifyOnlyDigests"`, "the map stays in the skeleton, where the released verifier looks for it")
@@ -76,6 +90,9 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	require.Contains(t, body, `"productsDeletedBeforeEnd"`)
 	require.Contains(t, body, `"fanotifyOnlyDigests"`)
 	require.Contains(t, body, `"raceEvents"`, "the race events stay in the companion a policy reads")
+	require.Contains(t, body, `"resources"`, "the resources stay in the companion a policy reads")
+	require.Contains(t, body, `"forkThreadDropped":true`)
+	require.Contains(t, sk, `"privilege":{`, "the privilege record 4.10.0 knows stays in the skeleton")
 
 	hydrated, err := decodeSkeleton(t, rc.traceOut.skeleton).HydrateTrace(rc.traceOut.body)
 	require.NoError(t, err)
@@ -87,6 +104,10 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	require.True(t, got.Summary.Diagnostics.Capture.Writers.ReceiptsObserved)
 	require.Equal(t, rc.Summary.Diagnostics.Capture.Writers.RaceEvents, got.Summary.Diagnostics.Capture.Writers.RaceEvents, "the companion's race events reach the policy")
 	require.True(t, rc.Summary.Diagnostics.Capture.Writers.ReceiptsObserved, "building the skeleton must not edit the run's own summary")
+	require.Equal(t, rc.resources, got.resources, "the companion's resources reach the policy")
+	require.Equal(t, "filter", got.Summary.Diagnostics.PtraceSeccomp)
+	require.NotNil(t, rc.host.Tracer.Privilege.ForkThreadDropped, "building the skeleton must not edit the run's own host record")
+	require.Equal(t, "filter", rc.Summary.Diagnostics.PtraceSeccomp, "building the skeleton must not edit the run's own summary")
 }
 
 func TestOptedInSkeletonCarriesTheNewestFieldsAndStillHydrates(t *testing.T) {

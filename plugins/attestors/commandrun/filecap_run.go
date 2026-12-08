@@ -69,13 +69,14 @@ func fileCapPrivilege() *V02HostTracerPrivilege {
 	if r == nil {
 		return nil
 	}
+	forkThreadDropped := r.ForkThreadDropped
 	return &V02HostTracerPrivilege{
 		Source:            r.Source,
 		Permitted:         capNameList(r.Permitted),
 		KeptPastSetup:     capNameList(r.KeptPastSetup),
 		Threads:           r.Threads,
 		Retained:          capNameList(r.Retained),
-		ForkThreadDropped: r.ForkThreadDropped,
+		ForkThreadDropped: &forkThreadDropped,
 		Dropped:           r.Dropped,
 	}
 }

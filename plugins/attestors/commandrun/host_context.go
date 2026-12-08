@@ -112,13 +112,17 @@ type V02HostTracer struct {
 // every set empty (bounding included) and no_new_privs on every thread, so a
 // traced run whose other threads retain their permitted set records it
 // false. Absent when cilock ran as root, under sudo, or with no capabilities.
+//
+// ForkThreadDropped is a pointer only so the compat skeleton can leave it out
+// (cilock 4.10.0 does not know it, #25439): a producer always sets it, so the
+// wire carries true or false exactly as it did when the field was a bool.
 type V02HostTracerPrivilege struct {
 	Source            string    `json:"source"`
 	Permitted         *[]string `json:"permitted,omitempty"`
 	KeptPastSetup     *[]string `json:"keptPastSetup,omitempty"`
 	Threads           int       `json:"threads,omitempty"`
 	Retained          *[]string `json:"retained,omitempty"`
-	ForkThreadDropped bool      `json:"forkThreadDropped"`
+	ForkThreadDropped *bool     `json:"forkThreadDropped,omitempty"`
 	Dropped           bool      `json:"dropped"`
 }
 

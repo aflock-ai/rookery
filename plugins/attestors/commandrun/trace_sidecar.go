@@ -222,7 +222,8 @@ const (
 	// capture.writers' filesReceived, receiptsObserved, memoryCrossProcess and
 	// memoryAccessObserved (release-fanout 44173941360 refused v4.11.0-rc.1 on
 	// these; the full list is every json key path V02Predicate gained after
-	// v4.10.0). The default.
+	// v4.10.0), and since #25439 also _meta.resources and the rest
+	// stripKeysAfterReleasedVerifier names. The default.
 	skeletonCompat skeletonShape = iota
 	// skeletonNext moves the fanotify-only map to the companion and keeps every
 	// field in the skeleton (#19465, #19570, #19561, #19711). Opt in with
@@ -241,6 +242,14 @@ const (
 	// storage, and a skeleton is only ever compared with the rebuild, never
 	// trusted.
 	skeletonCompatBefore20959
+	// skeletonCompatBefore25439 is skeletonCompat as it was signed until #25439:
+	// it kept _meta.resources, the tracer privilege's forkThreadDropped and
+	// retained, summary.coverage.lookups and the diagnostics' lookup, eBPF
+	// descendant, openat2, ptraceSeccomp and productsAllExcludedAsCache fields,
+	// none of which cilock 4.10.0 knows (release rehearsal 48017106698). A
+	// producer never signs it now; a verifier tries it for what cilock signed
+	// before the fix.
+	skeletonCompatBefore25439
 )
 
 // skeletonOf is the v0.3 skeleton of a v0.2 document whose companion predicate
@@ -270,7 +279,7 @@ func skeletonShapesFor(detached bool) []skeletonShape {
 	if detached {
 		return []skeletonShape{skeletonNext}
 	}
-	return []skeletonShape{skeletonCompat, skeletonNextAttached, skeletonCompatBefore20959}
+	return []skeletonShape{skeletonCompat, skeletonNextAttached, skeletonCompatBefore20959, skeletonCompatBefore25439}
 }
 
 // skeletonBuildCounted is skeletonBuild for a caller that counted the
@@ -291,7 +300,7 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 	if v02.Meta.Version == traceBodyVersionV02 {
 		skel.Meta.Trace.Type = attestation.TraceCompanionTypeV02
 	}
-	if shape == skeletonCompat || shape == skeletonCompatBefore20959 {
+	if shape == skeletonCompat || shape == skeletonCompatBefore20959 || shape == skeletonCompatBefore25439 {
 		skel.Meta.WriteSpanColumns = nil
 		skel.CloseWrites = nil
 		if skel.Summary != nil {
@@ -310,7 +319,7 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 			skel.Summary = &summary
 		}
 	}
-	if shape == skeletonCompat {
+	if shape == skeletonCompat || shape == skeletonCompatBefore25439 {
 		if skel.Summary != nil {
 			summary := *skel.Summary
 			summary.Diagnostics.PtraceFilesReceived = 0
@@ -333,6 +342,9 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 			skel.Summary = &summary
 		}
 	}
+	if shape == skeletonCompat {
+		stripKeysAfterReleasedVerifier(&skel)
+	}
 	if shape == skeletonNext && v02.Summary != nil && len(v02.Summary.FanotifyOnlyDigests) > 0 {
 		// Copy, never edit: v02.Summary is the run's own summary.
 		summary := *v02.Summary
@@ -346,6 +358,43 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 	skel.Cmdlines = nil
 	skel.Processes = []V02Process{}
 	return &skel
+}
+
+// stripKeysAfterReleasedVerifier leaves out of a compat skeleton the keys
+// skeletonCompatBefore25439 still signed that cilock 4.10.0 does not know
+// (#25439). It copies every pointer it edits: skel shares them with the run.
+// TestCompatSkeletonCarriesOnlyKeysTheReleasedVerifierKnows holds the compat
+// shape to 4.10.0's key names, so a field added later fails there first.
+func stripKeysAfterReleasedVerifier(skel *V02Predicate) {
+	skel.Meta.Resources = nil
+	if h := skel.Meta.Host; h != nil && h.Tracer != nil && h.Tracer.Privilege != nil {
+		host, tracer, privilege := *h, *h.Tracer, *h.Tracer.Privilege
+		privilege.ForkThreadDropped = nil
+		privilege.Retained = nil
+		tracer.Privilege = &privilege
+		host.Tracer = &tracer
+		skel.Meta.Host = &host
+	}
+	if skel.Summary == nil {
+		return
+	}
+	summary := *skel.Summary
+	if summary.Coverage != nil {
+		coverage := *summary.Coverage
+		coverage.Lookups = nil
+		summary.Coverage = &coverage
+	}
+	d := &summary.Diagnostics
+	d.PtraceSeccomp = ""
+	d.LookupsObserved = nil
+	d.LookupsLost = 0
+	d.LookupsInheritedSeccomp = false
+	d.PtraceOpenat2Refused = 0
+	d.PtraceOpenat2Unproven = 0
+	d.EBPFDescendantsKilled = 0
+	d.EBPFDescendantsUnconfirmed = 0
+	d.ProductsAllExcludedAsCache = false
+	skel.Summary = &summary
 }
 
 // Companions implements attestation.CompanionExporter: the full v0.2 trace,

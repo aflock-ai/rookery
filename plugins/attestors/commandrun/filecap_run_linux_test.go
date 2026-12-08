@@ -147,7 +147,7 @@ func TestFileCapTracedRunDropsBeforeTheBuild(t *testing.T) {
 		t.Fatalf("no _meta.host.tracer.privilege: %+v", rc.host)
 	}
 	p := rc.host.Tracer.Privilege
-	if p.Source != filecap.SourceFileCap || !p.ForkThreadDropped || p.Dropped || p.Threads != 3 || len(*p.Permitted) != 6 ||
+	if p.Source != filecap.SourceFileCap || p.ForkThreadDropped == nil || !*p.ForkThreadDropped || p.Dropped || p.Threads != 3 || len(*p.Permitted) != 6 ||
 		p.Retained == nil || len(*p.Retained) != 6 {
 		t.Errorf("privilege %+v", p)
 	}
