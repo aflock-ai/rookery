@@ -238,40 +238,189 @@ func outerTarBytes(t *testing.T) string {
 	return string(b)
 }
 
-// TestImageInventoryNamesWhatItDoesNotRead: other package databases,
-// installed Python and npm packages (by metadata or by a linked package
-// directory), and dpkg packages with no distro release are blind spots.
+// TestImageInventoryNamesWhatItDoesNotRead: other package databases and dpkg
+// packages with no distro release are blind spots.
 func TestImageInventoryNamesWhatItDoesNotRead(t *testing.T) {
 	inv := inventoryFromLayers(t,
 		layerTar(t, true,
 			layerEntry{dpkgStatus, debianStatus},
-			layerEntry{"var/lib/rpm/rpmdb.sqlite", "x"},
-			layerEntry{"usr/lib/python3/dist-packages/urllib3-1.26.4.dist-info/METADATA", "Name: urllib3\n"},
-			layerEntry{"app/node_modules/@scope/pkg/package.json", "{}"},
-			layerEntry{"app/node_modules/lodash/package.json", "{}"},
-			layerEntry{"app/node_modules/lodash/lib/package.json", "{}"}),
-		rawLayer(t, symlink("srv/node_modules", "/app/node_modules"), symlink("var/lib/pacman/local", "/x")))
+			layerEntry{"var/lib/rpm/rpmdb.sqlite", "x"}),
+		rawLayer(t, symlink("var/lib/pacman/local", "/x")))
 	require.Len(t, inv.Packages, 2)
 	require.ElementsMatch(t, []string{
 		"var/lib/dpkg/status: 2 installed or unparsable stanza(s) without a package name and version",
 		"var/lib/rpm: package database not read",
 		"var/lib/pacman/local: package database not read",
 		"var/lib/pacman/local links to x, which is not read",
-		"installed npm packages are not read: 3 path(s) show them, first app/node_modules/@scope/pkg/package.json",
-		"installed pypi packages are not read: 1 path(s) show them, first usr/lib/python3/dist-packages/urllib3-1.26.4.dist-info/METADATA",
 		"os-release names no ID and VERSION_ID, so the distro release of its packages is unknown",
 	}, inv.BlindSpots)
 }
 
-// TestImageInventoryNamesLinkedLanguageManifests: a package whose METADATA
-// or package.json is itself a symbolic link is still named.
-func TestImageInventoryNamesLinkedLanguageManifests(t *testing.T) {
-	inv := inventoryFromLayers(t, rawLayer(t,
-		symlink("app/node_modules/pkg/package.json", "/shared/package.json"),
-		symlink("usr/lib/python3/dist-packages/x-1.dist-info/METADATA", "/shared/METADATA")))
-	require.ElementsMatch(t, []string{
-		"installed npm packages are not read: 1 path(s) show them, first app/node_modules/pkg/package.json",
-		"installed pypi packages are not read: 1 path(s) show them, first usr/lib/python3/dist-packages/x-1.dist-info/METADATA",
+// TestImageInventoryReadsLanguagePackages: an installed Python package's
+// *.dist-info/METADATA and an installed npm package's package.json (plain,
+// scoped, and pnpm's store) are read for name and version. Retention and
+// parsing use one full-path test: a package.json below a package's root or in
+// an rpm database is no package. Any directory of node_modules holding a
+// package.json is one, whatever its name: require() loads .helper or @x too.
+func TestImageInventoryReadsLanguagePackages(t *testing.T) {
+	inv := inventoryFromLayers(t,
+		layerTar(t, true,
+			layerEntry{"usr/lib/python3/dist-packages/urllib3-1.26.4.dist-info/METADATA",
+				"Metadata-Version: 2.1\nName: urllib3\nVersion: 1.26.4\nSummary: x\n continued\n\nName: decoy\nVersion: 9\n"},
+			// A header may be folded onto a continuation line.
+			layerEntry{"usr/lib/python3/dist-packages/folded-2.0.dist-info/METADATA", "Name:\n folded\nVersion:\r\n\t2.0\r\n\r\n"},
+			layerEntry{"app/node_modules/@scope/pkg/package.json", `{"name":"@scope/pkg","version":"2.0.0"}`},
+			layerEntry{"app/node_modules/lodash/package.json", `{"name":"lodash","version":"4.17.20","dependencies":{"x":"1"}}`},
+			layerEntry{"app/node_modules/lodash/lib/package.json", `{"name":"inner","version":"1"}`},
+			// npm reads keys by exact name, the last of a repeated one winning:
+			// another spelling is not the version npm installed.
+			// npm reads a manifest that opens with a UTF-8 byte order mark.
+			layerEntry{"app/node_modules/bom/package.json", "\xef\xbb\xbf" + `{"name":"bom","version":"3.0.0"}`},
+			layerEntry{"app/node_modules/dup/package.json", `{"name":"dup","version":"0.9.0","version":"1.0.0","Version":"2.0.0","NAME":"other"}`},
+			layerEntry{"app/node_modules/.pnpm/foo@1.0.0/node_modules/foo/package.json", `{"name":"foo","version":"1.0.0"}`},
+			layerEntry{"app/node_modules/.cache/package.json", `{"name":"cache","version":"1"}`},
+			layerEntry{"app/node_modules/@scope/package.json", `{"name":"scope","version":"1"}`},
+			layerEntry{"app/node_modules/@scope/.helper/package.json", `{"name":"@scope/.helper","version":"0.1.0"}`},
+			layerEntry{"var/lib/rpm/package.json", `{"name":"rpm","version":"1"}`}),
+		// pnpm links each package into its store, which is read by its own path.
+		rawLayer(t, symlink("app/node_modules/foo", ".pnpm/foo@1.0.0/node_modules/foo")))
+	require.Equal(t, []string{
+		"npm:cache@1 src= db=app/node_modules/.cache/package.json",
+		"npm:foo@1.0.0 src= db=app/node_modules/.pnpm/foo@1.0.0/node_modules/foo/package.json",
+		"npm:@scope/.helper@0.1.0 src= db=app/node_modules/@scope/.helper/package.json",
+		"npm:scope@1 src= db=app/node_modules/@scope/package.json",
+		"npm:@scope/pkg@2.0.0 src= db=app/node_modules/@scope/pkg/package.json",
+		"npm:bom@3.0.0 src= db=app/node_modules/bom/package.json",
+		"npm:dup@1.0.0 src= db=app/node_modules/dup/package.json",
+		"npm:lodash@4.17.20 src= db=app/node_modules/lodash/package.json",
+		"pypi:folded@2.0 src= db=usr/lib/python3/dist-packages/folded-2.0.dist-info/METADATA",
+		"pypi:urllib3@1.26.4 src= db=usr/lib/python3/dist-packages/urllib3-1.26.4.dist-info/METADATA",
+	}, packageIDs(inv))
+	require.Equal(t, []string{"var/lib/rpm: package database not read"}, inv.BlindSpots)
+}
+
+// TestImageInventoryNamesIncompleteLanguageMetadata: metadata with a name and
+// no version, or no name, or that does not parse, is named, never dropped.
+func TestImageInventoryNamesIncompleteLanguageMetadata(t *testing.T) {
+	inv := inventoryFromLayers(t, layerTar(t, true,
+		layerEntry{"py/a-1.dist-info/METADATA", "Name: a\n"},
+		layerEntry{"py/b-1.dist-info/METADATA", "Version: 1\n"},
+		// A Name only in the body, after the headers end, is not the package's.
+		layerEntry{"py/c-1.dist-info/METADATA", "Summary: x\n\nName: c\nVersion: 1\n"},
+		// A line that is no header ends the headers, as Python's parser reads it.
+		layerEntry{"py/d-1.dist-info/METADATA", "Name: d\nbroken line\nVersion: 2\n"},
+		layerEntry{"node_modules/a/package.json", `{"name":"a"}`},
+		layerEntry{"node_modules/b/package.json", `{"version":"1.0.0"}`},
+		layerEntry{"node_modules/c/package.json", `{"name":"c",`},
+		layerEntry{"node_modules/d/package.json", `{"name":"d","version":1}`},
+		layerEntry{"node_modules/e/package.json", `["e"]`},
+		// npm reads its keys by exact name: "Name" and "Version" are not them.
+		layerEntry{"node_modules/f/package.json", `{"Name":"f","Version":"1.0.0"}`}))
+	require.Empty(t, inv.Packages)
+	require.Equal(t, []string{
+		"6 npm package manifest(s) without a package name and version: node_modules/a/package.json, node_modules/b/package.json, node_modules/c/package.json, node_modules/d/package.json, node_modules/e/package.json, node_modules/f/package.json",
+		"4 pypi package manifest(s) without a package name and version: py/a-1.dist-info/METADATA, py/b-1.dist-info/METADATA, py/c-1.dist-info/METADATA, py/d-1.dist-info/METADATA",
+	}, inv.BlindSpots)
+}
+
+// TestImageInventoryLinkedLanguagePackages: a link standing for installed
+// packages (a node_modules tree, an @scope directory, a package directory, a
+// *.dist-info directory, or a manifest itself) is read through only when its
+// target is kept by its own path; any other target is named, with the link.
+func TestImageInventoryLinkedLanguagePackages(t *testing.T) {
+	inv := inventoryFromLayers(t,
+		layerTar(t, true,
+			// npm installs a workspace package as a link out of node_modules.
+			layerEntry{"app/packages/ws/package.json", `{"name":"ws","version":"0.1.0"}`},
+			layerEntry{"opt/deps/left-pad/package.json", `{"name":"left-pad","version":"1.3.0"}`},
+			layerEntry{"opt/other/node_modules/@b/x/package.json", `{"name":"@b/x","version":"1.0.0"}`},
+			layerEntry{"opt/scope/y/package.json", `{"name":"@a/y","version":"1.0.0"}`},
+			layerEntry{"opt/py/real-2.dist-info/METADATA", "Name: real\nVersion: 2\n"},
+			layerEntry{"opt/py/meta/METADATA", "Name: hidden\nVersion: 1\n"},
+			layerEntry{"shared/package.json", `{"name":"shared","version":"1"}`},
+			// A workspace package whose name ends in .dist-info is still npm's.
+			layerEntry{"app/packages/tool.dist-info/package.json", `{"name":"tool.dist-info","version":"1.0.0"}`},
+			layerEntry{"opt/other/node_modules/both.dist-info/package.json", `{"name":"both.dist-info","version":"1.0.0"}`},
+			layerEntry{"store/node_modules/sfoo/package.json", `{"name":"sfoo","version":"1.0.0"}`},
+			layerEntry{"opt/pyonly/node_modules/x.dist-info/METADATA", "Name: pyonly\nVersion: 1\n"}),
+		rawLayer(t,
+			symlink("app/node_modules/ws", "../packages/ws"),
+			symlink("app/node_modules/tool.dist-info", "../packages/tool.dist-info"),
+			symlink("srv/node_modules", "/opt/deps"),
+			symlink("web/node_modules", "/opt/other/node_modules"),
+			symlink("app/node_modules/@a", "/opt/scope"),
+			symlink("app/node_modules/@b", "../../opt/other/node_modules/@b"),
+			symlink("site/real-2.dist-info", "/opt/py/real-2.dist-info"),
+			symlink("site/hidden-1.dist-info", "/opt/py/meta"),
+			symlink("app/node_modules/m/package.json", "/shared/package.json"),
+			symlink("site/x-1.dist-info/METADATA", "/opt/py/meta/METADATA"),
+			// A link to a path of the same role that holds no metadata (a
+			// multi-stage COPY that kept the link and not its target) reads
+			// nothing: it is named.
+			symlink("app/node_modules/gone/package.json", "../../../other/node_modules/gone/package.json"),
+			symlink("app/node_modules/gone2", "../../other/node_modules/gone2"),
+			symlink("site/gone-1.dist-info", "/opt/py/gone-1.dist-info"),
+			symlink("dangling/node_modules", "/deps/node_modules"),
+			symlink("app/node_modules/@gone", "/deps/node_modules/@gone"),
+			// A package directory whose package.json is itself a link to a
+			// manifest read at its own path is read.
+			symlink("app/node_modules/viaman", "/opt/n/node_modules/viaman"),
+			symlink("opt/n/node_modules/viaman/package.json", "/opt/other/node_modules/@b/x/package.json"),
+			// node_modules/<x>.dist-info is both: it must hold both.
+			symlink("app/node_modules/both.dist-info", "/opt/other/node_modules/both.dist-info"),
+			// A pnpm workspace: a node_modules tree linked to one whose packages
+			// are themselves links into a shared store is read through.
+			symlink("runtime/node_modules", "/app2/node_modules"),
+			symlink("app2/node_modules/sfoo", "/store/node_modules/sfoo"),
+			// A node_modules tree holding only Python metadata holds no npm
+			// package; a package.json that is Python metadata is not npm's.
+			symlink("py/node_modules", "/opt/pyonly/node_modules"),
+			// A tree whose only link is npm's .bin, a module there with no
+			// package.json, holds no package this attestor reads: it is named.
+			symlink("bin/node_modules", "/deps2/node_modules"),
+			symlink("deps2/node_modules/.bin/tool", "../tool/index.js"),
+			// A tree whose only package link points back at the tree holds no
+			// manifest: the cycle is no evidence and both links are named.
+			symlink("cyc/node_modules", "/cyc2/node_modules"),
+			symlink("cyc2/node_modules/pkg/node_modules", "/cyc2/node_modules"),
+			symlink("cyc2/node_modules/self", "/cyc2/node_modules"),
+			symlink("app/node_modules/pyman", "/opt/n/node_modules/pyman"),
+			symlink("opt/n/node_modules/pyman/package.json", "/opt/py/real-2.dist-info/METADATA"),
+			// Python metadata linked to an npm manifest is not read as Python's.
+			symlink("site/z-1.dist-info/METADATA", "/opt/other/node_modules/@b/x/package.json"),
+			symlink("app/node_modules/esc", "../../../../x")))
+	require.Equal(t, []string{
+		"npm:@b/x@1.0.0 src= db=opt/other/node_modules/@b/x/package.json",
+		"npm:both.dist-info@1.0.0 src= db=opt/other/node_modules/both.dist-info/package.json",
+		"pypi:real@2 src= db=opt/py/real-2.dist-info/METADATA",
+		"pypi:pyonly@1 src= db=opt/pyonly/node_modules/x.dist-info/METADATA",
+		"npm:sfoo@1.0.0 src= db=store/node_modules/sfoo/package.json",
+	}, packageIDs(inv))
+	require.Equal(t, []string{
+		"22 symbolic link(s) standing for installed packages whose target is not read: " +
+			"app/node_modules/@a -> opt/scope, " +
+			"app/node_modules/@gone -> deps/node_modules/@gone, " +
+			"app/node_modules/both.dist-info -> opt/other/node_modules/both.dist-info, " +
+			"app/node_modules/esc (a symbolic link escapes the image root), " +
+			"app/node_modules/gone/package.json -> other/node_modules/gone/package.json, " +
+			"app/node_modules/gone2 -> other/node_modules/gone2, " +
+			"app/node_modules/m/package.json -> shared/package.json, " +
+			"app/node_modules/pyman -> opt/n/node_modules/pyman, " +
+			"app/node_modules/tool.dist-info -> app/packages/tool.dist-info, " +
+			"app/node_modules/ws -> app/packages/ws, " +
+			"bin/node_modules -> deps2/node_modules, " +
+			"cyc/node_modules -> cyc2/node_modules, " +
+			"cyc2/node_modules/pkg/node_modules -> cyc2/node_modules, " +
+			"cyc2/node_modules/self -> cyc2/node_modules, " +
+			"dangling/node_modules -> deps/node_modules, " +
+			"opt/n/node_modules/pyman/package.json -> opt/py/real-2.dist-info/METADATA, " +
+			"py/node_modules -> opt/pyonly/node_modules, " +
+			"site/gone-1.dist-info -> opt/py/gone-1.dist-info, " +
+			"site/hidden-1.dist-info -> opt/py/meta, " +
+			"site/x-1.dist-info/METADATA -> opt/py/meta/METADATA, " +
+			// Named up to maxNamed, the rest counted: site/z-1.dist-info and
+			// srv/node_modules.
+			"...",
 	}, inv.BlindSpots)
 }
 

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"debug/buildinfo"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -52,7 +53,8 @@ const (
 	// maxNamed bounds the paths one blind spot names; the rest are counted.
 	maxNamed = 20
 
-	// The language ecosystems named, not read (#24653), and npm's install tree.
+	// The language ecosystems read from installed package metadata, and
+	// npm's install tree.
 	ecoPyPI     = "pypi"
 	ecoNPM      = "npm"
 	nodeModules = "node_modules"
@@ -82,8 +84,8 @@ type OSRelease struct {
 	VersionID string `json:"version_id,omitempty"`
 }
 
-// ImagePackage is one installed package (deb, apk), or one Go executable's
-// build info (go).
+// ImagePackage is one installed package (deb, apk, pypi, npm), or one Go
+// executable's build info (go).
 type ImagePackage struct {
 	Type    string `json:"type"`
 	Name    string `json:"name,omitempty"`
@@ -209,9 +211,11 @@ func unreadDatabase(name string) string {
 	return ""
 }
 
-// languagePackage is the ecosystem whose installed package name shows, or
-// "": Python (*.dist-info/METADATA) and npm (node_modules/[@scope/]<pkg>/
-// package.json). Their packages are named as blind spots, not read (#24653).
+// languagePackage is the ecosystem of the installed package whose metadata
+// is at name, or "": Python (*.dist-info/METADATA) and npm (node_modules/
+// [@scope/]<pkg>/package.json). The same test keeps the file and reads it.
+// Any directory of node_modules or of a scope in it that holds a package.json
+// is a package, whatever its name: require() loads .helper or @x as well.
 func languagePackage(name string) string {
 	dir := path.Dir(name)
 	switch path.Base(name) {
@@ -244,9 +248,10 @@ func inventoryOf(fs imageFS) ImageInventory {
 		inv.BlindSpots = append(inv.BlindSpots, "a layer of the image could not be read, so no package is listed")
 		return inv
 	}
-	r := &inventoryReader{fs: fs, inv: &inv, owned: map[string]bool{}, diverted: map[string]bool{}, linkedDB: map[string]bool{}, language: map[string][]string{}}
+	r := &inventoryReader{fs: fs, inv: &inv, owned: map[string]bool{}, diverted: map[string]bool{}, linkedDB: map[string]bool{}}
 	r.readOSRelease()
 	r.readDatabases()
+	r.readLanguagePackages()
 	r.ownDpkgFiles()
 	r.applyDiversions()
 	r.readExecutables()
@@ -265,11 +270,13 @@ func inventoryOf(fs imageFS) ImageInventory {
 type inventoryReader struct {
 	fs       imageFS
 	inv      *ImageInventory
-	distroDB bool                // a dpkg or apk database was read
-	owned    map[string]bool     // files a package database lists, links resolved
-	diverted map[string]bool     // paths a package's dpkg diversion moves
-	linkedDB map[string]bool     // tools ("dpkg", "apk") whose tree holds a link
-	language map[string][]string // ecosystem -> paths that show its packages
+	distroDB bool            // a dpkg or apk database was read
+	owned    map[string]bool // files a package database lists, links resolved
+	diverted map[string]bool // paths a package's dpkg diversion moves
+	linkedDB map[string]bool // tools ("dpkg", "apk") whose tree holds a link
+	// npmFiles is every kept npm package.json path, npmLinks every npm
+	// package or package.json link read at its target, each sorted.
+	npmFiles, npmLinks []string
 	// ownershipGap is why owned may be incomplete, "" when every database and
 	// file list was read whole: then no executable is called unowned.
 	ownershipGap string
@@ -709,34 +716,16 @@ func (r *inventoryReader) nameUnreadFiles() {
 	r.nameList("file(s) not read", unread)
 }
 
-// nameUnread names every database this attestor does not read and every
-// language ecosystem whose installed packages the image shows.
+// nameUnread names every database this attestor does not read.
 func (r *inventoryReader) nameUnread() {
 	seen := map[string]bool{}
 	for _, n := range sortedKeys(r.fs.Files) {
 		r.nameDatabase(seen, unreadDatabase(n))
-		if eco := languagePackage(n); eco != "" {
-			r.language[eco] = append(r.language[eco], n)
-		}
 	}
-	// A linked database, or a link standing for packages, shows them too:
-	// what it holds lies at a path kept by no name.
+	// A linked database shows one too: what it holds lies at a path kept by
+	// no name.
 	for _, l := range sortedKeys(r.fs.Symlinks) {
 		r.nameDatabase(seen, unreadDatabase(l+"/"))
-		eco := linkedLanguagePackages(l)
-		if eco == "" {
-			// A linked METADATA or package.json is a package's manifest too.
-			eco = languagePackage(l)
-		}
-		if eco != "" {
-			r.language[eco] = append(r.language[eco], l)
-		}
-	}
-	for _, eco := range []string{ecoNPM, ecoPyPI} {
-		if found := r.language[eco]; len(found) > 0 {
-			slices.Sort(found)
-			r.blind("installed %s packages are not read: %d path(s) show them, first %s", eco, len(found), found[0])
-		}
 	}
 }
 
@@ -747,19 +736,226 @@ func (r *inventoryReader) nameDatabase(seen map[string]bool, db string) {
 	}
 }
 
-// linkedLanguagePackages is the ecosystem a symbolic link at l stands for
-// packages of: a *.dist-info directory ("pypi"), or a node_modules tree, an
-// npm @scope directory or a package directory in node_modules ("npm").
-func linkedLanguagePackages(l string) string {
-	base := path.Base(l)
+// readLanguagePackages reads every installed Python and npm package from its
+// metadata, kept and read by its own path (languagePackage). Metadata without
+// a name and a version is named, never dropped. Then it names every link that
+// stands for packages whose target is not kept by its own path.
+func (r *inventoryReader) readLanguagePackages() {
+	incomplete := map[string][]string{}
+	for _, n := range sortedKeys(r.fs.Files) {
+		eco, f := languagePackage(n), r.fs.Files[n]
+		if eco == ecoNPM {
+			r.npmFiles = append(r.npmFiles, n) // sorted, as the keys are
+		}
+		if eco == "" || f.unread != "" { // an unread one is named by nameUnreadFiles
+			continue
+		}
+		var name, version string
+		if eco == ecoNPM {
+			name, version = parsePackageJSON(f.data)
+		} else {
+			name, version = parsePyPIMetadata(f.data)
+		}
+		if name == "" || version == "" {
+			incomplete[eco] = append(incomplete[eco], n)
+			continue
+		}
+		if len(r.inv.Packages) <= maxImagePackages {
+			r.inv.Packages = append(r.inv.Packages, ImagePackage{Type: eco, Name: name, Version: version, DB: n})
+		}
+	}
+	for _, eco := range []string{ecoNPM, ecoPyPI} {
+		r.nameList(eco+" package manifest(s) without a package name and version", incomplete[eco])
+	}
+	r.nameLinkedLanguagePackages()
+}
+
+// nameLinkedLanguagePackages names every symbolic link standing for installed
+// packages (languageRoles) whose target, every link on its way followed, does
+// not play every one of its roles at its own path. Metadata is kept by its own path,
+// so behind such a link it lies at a path no name keeps: a workspace package
+// npm links to ../packages/<name>, a node_modules tree linked to /opt/deps.
+// A target of the same role, as pnpm's node_modules/<name> ->
+// .pnpm/<name>@<v>/node_modules/<name>, is read at that path already.
+func (r *inventoryReader) nameLinkedLanguagePackages() {
+	links := sortedKeys(r.fs.Symlinks)
+	// An npm package or package.json link is judged by a file alone, so one
+	// that is read is evidence for the tree it sits in; a tree link never is,
+	// so no cycle of links can vouch for itself.
+	for _, l := range links {
+		if roles := languageRoles(l); roles&(roleNPMPackage|roleNPMMetadata) != 0 && roles&treeRoles == 0 && r.judgeLink(l, roles) == "" {
+			r.npmLinks = append(r.npmLinks, l)
+		}
+	}
+	var unread []string
+	for _, l := range links {
+		if why := r.judgeLink(l, languageRoles(l)); why != "" {
+			unread = append(unread, why)
+		}
+	}
+	r.nameList("symbolic link(s) standing for installed packages whose target is not read", unread)
+}
+
+// judgeLink is "" when the link l, of roles, hides no package (no role, or
+// a target read at its own path), else the link and why it is named.
+func (r *inventoryReader) judgeLink(l string, roles languageRole) string {
+	if roles == 0 {
+		return ""
+	}
+	t, err := resolveInImage(r.fs.Symlinks, l)
 	switch {
-	case strings.HasSuffix(base, ".dist-info"):
-		return ecoPyPI
-	case base == nodeModules, languagePackage(l+"/package.json") == ecoNPM,
-		strings.HasPrefix(base, "@") && path.Base(path.Dir(l)) == nodeModules:
-		return ecoNPM
+	case err != nil:
+		return fmt.Sprintf("%s (%v)", l, err)
+	case languageRoles(t)&roles != roles, !r.holdsMetadata(t, roles):
+		return l + " -> " + t
 	}
 	return ""
+}
+
+// holdsMetadata: the target t of a link with roles holds the metadata those
+// roles are read from, so the package behind the link is read at t. A link
+// to a metadata file needs that file; one to a package or dist-info
+// directory needs its package.json or METADATA (a node_modules/<x>.dist-info
+// target, both, needs both), each of its own ecosystem; one to a
+// node_modules tree or @scope directory needs an npm package below it: a
+// package.json read by its own path, or a read npm package link (pnpm's
+// packages are links into its store). A tree link below it, or a link of no
+// such role (npm's .bin), shows no package. A dangling link of the right
+// role (a multi-stage COPY that kept the link and not its target) reads
+// nothing and is named.
+func (r *inventoryReader) holdsMetadata(t string, roles languageRole) bool {
+	// has: the metadata file at p, its links followed, is one of eco read by
+	// its own path.
+	has := func(p, eco string) bool {
+		rp, err := resolveInImage(r.fs.Symlinks, p)
+		if err != nil || languagePackage(rp) != eco {
+			return false
+		}
+		_, ok := r.fs.Files[rp]
+		return ok
+	}
+	switch {
+	case roles&rolePyPIMetadata != 0 && !has(t, ecoPyPI),
+		roles&roleNPMMetadata != 0 && !has(t, ecoNPM),
+		roles&roleNPMPackage != 0 && !has(t+"/package.json", ecoNPM),
+		roles&roleDistInfo != 0 && !has(t+"/METADATA", ecoPyPI):
+		return false
+	case roles&treeRoles != 0:
+		return hasUnder(r.npmFiles, t) || hasUnder(r.npmLinks, t)
+	}
+	return true
+}
+
+// hasUnder: the sorted paths hold one below the directory dir.
+func hasUnder(sorted []string, dir string) bool {
+	i, _ := slices.BinarySearch(sorted, dir+"/")
+	return i < len(sorted) && strings.HasPrefix(sorted[i], dir+"/")
+}
+
+// languageRole is one thing a path can be among installed language packages.
+type languageRole uint8
+
+const (
+	rolePyPIMetadata languageRole = 1 << iota // a Python package's METADATA
+	roleNPMMetadata                           // an npm package's package.json
+	roleDistInfo                              // a *.dist-info directory
+	roleNodeModules                           // a node_modules tree
+	roleScope                                 // an npm @scope directory in one
+	roleNPMPackage                            // an npm package directory in one
+
+	treeRoles = roleNodeModules | roleScope
+)
+
+// languageRoles is every role the path p plays, each tested on its own: a
+// node_modules/<x>.dist-info directory is both a dist-info directory and an
+// npm package directory, and a link to it must keep both.
+func languageRoles(p string) languageRole {
+	base := path.Base(p)
+	var roles languageRole
+	switch languagePackage(p) {
+	case ecoPyPI:
+		roles |= rolePyPIMetadata
+	case ecoNPM:
+		roles |= roleNPMMetadata
+	}
+	if strings.HasSuffix(base, ".dist-info") {
+		roles |= roleDistInfo
+	}
+	if base == nodeModules {
+		roles |= roleNodeModules
+	}
+	if strings.HasPrefix(base, "@") && path.Base(path.Dir(p)) == nodeModules {
+		// A scope is judged as a tree: its packages are judged on their own.
+		roles |= roleScope
+	} else if languagePackage(p+"/package.json") == ecoNPM {
+		roles |= roleNPMPackage
+	}
+	return roles
+}
+
+// parsePyPIMetadata is the Name and Version of a Python core metadata file:
+// RFC 822 style headers, which end at the first blank line or the first line
+// that is no header (the description body after it is not read). Field names are case-insensitive; a
+// continuation line (leading space or tab) folds onto the field above it.
+func parsePyPIMetadata(b []byte) (name, version string) {
+	// field collects the parts of the header being read, its continuation
+	// lines unfolded onto it (RFC 822 3.1.1), joined once at the end; the
+	// first Name and the first Version are kept.
+	var nameParts, versionParts []string
+	var field *[]string
+	gotName, gotVersion := false, false
+	for rest := string(b); rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		if line = strings.TrimSuffix(line, "\r"); line == "" {
+			break
+		}
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			if field != nil {
+				*field = append(*field, line)
+			}
+			continue
+		}
+		field = nil
+		k, v, ok := strings.Cut(line, ":")
+		switch {
+		case !ok:
+			// A line that is no header starts the body, as Python's email
+			// parser reads it: no header after it is the package's.
+			return unfold(nameParts), unfold(versionParts)
+		case strings.EqualFold(k, "Name") && !gotName:
+			nameParts, field, gotName = []string{v}, &nameParts, true
+		case strings.EqualFold(k, "Version") && !gotVersion:
+			versionParts, field, gotVersion = []string{v}, &versionParts, true
+		}
+	}
+	return unfold(nameParts), unfold(versionParts)
+}
+
+// unfold is a folded header's parts as one value: each part trimmed, the
+// non-empty ones joined by a space.
+func unfold(parts []string) string {
+	var out []string
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// parsePackageJSON is the name and version of an installed package.json, read
+// as npm reads them: past one leading UTF-8 byte order mark, by exact key,
+// the last of a repeated key winning. (A Go struct field would also take
+// "Version" or "NAME", which npm ignores.) A file that is not a JSON object
+// with string name and version gives "".
+func parsePackageJSON(b []byte) (name, version string) {
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil || json.Unmarshal(m["name"], &name) != nil || json.Unmarshal(m["version"], &version) != nil {
+		return "", ""
+	}
+	return name, version
 }
 
 // resolveInImage is p with every symbolic link of the image followed, the
