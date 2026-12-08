@@ -212,6 +212,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	}
 	cmd.AddCommand(node)
 	cmd.AddCommand(SkillCmd())
+	cmd.AddCommand(MCPCmd())
 	if withDaemon {
 		cmd.AddCommand(DaemonCmd())
 	}

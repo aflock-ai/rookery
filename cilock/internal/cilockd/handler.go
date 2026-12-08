@@ -194,7 +194,7 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Ha
 	}
 	// Only initialize may omit MCP-Protocol-Version: cilockd serves no
 	// client older than 2025-06-18, which defined the header (§4.1).
-	if req.Method != "initialize" && r.Header.Get("MCP-Protocol-Version") == "" {
+	if req.Method != methodInitialize && r.Header.Get("MCP-Protocol-Version") == "" {
 		http.Error(w, "cilockd: MCP-Protocol-Version is required after initialize", http.StatusBadRequest)
 		return
 	}

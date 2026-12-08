@@ -24,6 +24,9 @@ import (
 
 const ownerPeerSource = mcptools.VerifiedBySoPeer
 
+// lockDir has no lock on this OS, where the owner socket does not run anyway.
+func lockDir(string) (func(), error) { return func() {}, nil }
+
 // peerCredOf has no reading on this OS: every connection is closed.
 func peerCredOf(*net.UnixConn) (ownerPeer, error) {
 	return ownerPeer{}, errOwnerSocketUnsupported

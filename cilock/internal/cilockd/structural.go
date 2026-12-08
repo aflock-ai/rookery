@@ -39,7 +39,7 @@ const (
 // know whether it is enrolled. A notification name is listed because a
 // client sends it right after initialize.
 var handshakeMethods = map[string]bool{
-	"initialize":                true,
+	methodInitialize:            true,
 	"notifications/initialized": true,
 	"server/discover":           true,
 	methodToolsList:             true,

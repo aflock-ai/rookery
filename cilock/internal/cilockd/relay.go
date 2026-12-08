@@ -53,6 +53,10 @@ const (
 type Relay struct {
 	// Endpoint is the installed platform's /mcp, never a caller's choice.
 	Endpoint string
+	// Platform is the canonical platform Endpoint belongs to, which a request
+	// that names the platform its token is for must match
+	// (ExpectPlatformHeader). Empty means Endpoint without its /mcp.
+	Platform string
 	// Client is the HTTP client; nil means a client that follows no
 	// redirect, so the token never reaches another URL.
 	Client *http.Client
@@ -82,6 +86,41 @@ func (r *Relay) disjoint(tools []*mcp.Tool) error {
 	return nil
 }
 
+// ExpectPlatformHeader names, on a request that carries an agent token, the
+// canonical platform that token was minted for. A daemon that relays to a
+// different platform serves no routed call for it and forwards nothing: a
+// token is for one platform's MCP, and `cilock mcp` sends this on every
+// request, so a daemon replaced mid-session by one for another platform
+// cannot be handed the first one's token.
+const ExpectPlatformHeader = "Cilockd-Expect-Platform"
+
+// platform is the platform Endpoint belongs to.
+func (r *Relay) platform() string {
+	if r.Platform != "" {
+		return r.Platform
+	}
+	return strings.TrimSuffix(r.Endpoint, "/mcp")
+}
+
+// platformMismatch is why this daemon must not use the token on a request
+// that names the platform it is for; nil when the header is absent on a token
+// in Authorization (a client that connects directly) or names this daemon's
+// platform. A token in AgentTokenHeader is `cilock mcp`'s, and it always names
+// its platform.
+func (r *Relay) platformMismatch(h http.Header) error {
+	vals := h.Values(ExpectPlatformHeader)
+	if len(vals) == 0 {
+		if len(h.Values(AgentTokenHeader)) > 0 {
+			return errors.New("a token sent in " + AgentTokenHeader + " must name the platform it is for in " + ExpectPlatformHeader + "; use `cilock mcp`")
+		}
+		return nil
+	}
+	if len(vals) != 1 || vals[0] != r.platform() {
+		return fmt.Errorf("this cilockd relays to %s, but the token is for %q; start cilockd for that platform, or run `cilock mcp --platform-url %s`", r.platform(), strings.Join(vals, ","), r.platform())
+	}
+	return nil
+}
+
 // agentBearer is the caller's agent MCP token from the request headers: one
 // Authorization header, scheme Bearer, a JWT whose claims say
 // principal_kind "agent" and agent_purpose "mcp" (mcp-agent-tokens.md §1).
@@ -90,13 +129,9 @@ func (r *Relay) disjoint(tools []*mcp.Tool) error {
 // bearer, which would make it a relay for a credential wider than the
 // agent's own (D1).
 func agentBearer(h http.Header) (string, error) {
-	vals := h.Values("Authorization")
-	if len(vals) != 1 {
-		return "", errors.New("send exactly one Authorization: Bearer header carrying your enrolled agent's MCP token (`cilock agent bearer --resource <platform>/mcp`)")
-	}
-	scheme, tok, ok := strings.Cut(vals[0], " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" || strings.ContainsAny(tok, " \t") {
-		return "", errors.New("the Authorization header is not a Bearer token")
+	tok, err := presentedToken(h)
+	if err != nil {
+		return "", err
 	}
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
@@ -112,6 +147,37 @@ func agentBearer(h http.Header) (string, error) {
 	}
 	if json.Unmarshal(raw, &c) != nil || c.Kind != "agent" || c.Purpose != "mcp" {
 		return "", errors.New("the bearer is not an enrolled agent's MCP token; cilockd relays only `cilock agent bearer --resource <platform>/mcp`, never a person's connection token or an upload bearer")
+	}
+	return tok, nil
+}
+
+// AgentTokenHeader carries the agent's token on a request from `cilock mcp`,
+// in place of Authorization. A cilockd built before this header existed reads
+// only Authorization, so it finds no token on such a request and forwards
+// nothing: a newer `cilock mcp` cannot hand a token to an older daemon that
+// does not check ExpectPlatformHeader.
+const AgentTokenHeader = "Cilockd-Agent-Token" //nolint:gosec // a header name, not a credential
+
+// presentedToken is the token the caller presented, from Authorization: Bearer
+// (a client that connects directly) or AgentTokenHeader (`cilock mcp`), and
+// never from both: a request that names two is ambiguous about which was meant.
+func presentedToken(h http.Header) (string, error) {
+	direct, via := h.Values("Authorization"), h.Values(AgentTokenHeader)
+	switch {
+	case len(via) == 1 && len(direct) == 0:
+		if via[0] == "" || strings.ContainsAny(via[0], " \t") {
+			return "", errors.New("the " + AgentTokenHeader + " header is not a token")
+		}
+		return via[0], nil
+	case len(via) > 0:
+		return "", errors.New("send the agent token one way: one Authorization: Bearer header, or one " + AgentTokenHeader + " header")
+	}
+	if len(direct) != 1 {
+		return "", errors.New("send exactly one Authorization: Bearer header carrying your enrolled agent's MCP token (`cilock agent bearer --resource <platform>/mcp`)")
+	}
+	scheme, tok, ok := strings.Cut(direct[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" || strings.ContainsAny(tok, " \t") {
+		return "", errors.New("the Authorization header is not a Bearer token")
 	}
 	return tok, nil
 }
@@ -269,15 +335,16 @@ func hostedRefusal(rep *hostedReply) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: sc}
 }
 
-func relayFailure(err error) *mcp.CallToolResult {
+// toolError is a routed call's refusal as the tool's own result, with a code
+// the caller can read and the reason as text.
+func toolError(code string, err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
-		StructuredContent: map[string]any{"error": "hosted_unreachable", "detail": err.Error()}}
+		StructuredContent: map[string]any{"error": code, "detail": err.Error()}}
 }
 
-func relayRefusal(err error) *mcp.CallToolResult {
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
-		StructuredContent: map[string]any{"error": "no_agent_token", "detail": err.Error()}}
-}
+func relayFailure(err error) *mcp.CallToolResult { return toolError("hosted_unreachable", err) }
+
+func relayRefusal(err error) *mcp.CallToolResult { return toolError("no_agent_token", err) }
 
 // routeHosted is the receiving middleware that serves the routed namespace:
 // tools/list gains the hosted catalog for the caller's agent token, and a
@@ -316,6 +383,9 @@ func requestHeader(req mcp.Request) http.Header {
 // hosted server did not answer in full, it adds nothing: listing fewer tools
 // grants nothing, and every call is checked again on its own.
 func (r *Relay) appendHosted(ctx context.Context, hdr http.Header, lr *mcp.ListToolsResult) {
+	if r.platformMismatch(hdr) != nil {
+		return
+	}
 	bearer, err := agentBearer(hdr)
 	if err != nil {
 		return
@@ -332,6 +402,9 @@ func (r *Relay) appendHosted(ctx context.Context, hdr http.Header, lr *mcp.ListT
 }
 
 func (r *Relay) callRouted(ctx context.Context, hdr http.Header, p *mcp.CallToolParamsRaw) (mcp.Result, error) {
+	if err := r.platformMismatch(hdr); err != nil {
+		return toolError("platform_mismatch", err), nil
+	}
 	bearer, err := agentBearer(hdr)
 	if err != nil {
 		return relayRefusal(err), nil

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -80,8 +81,16 @@ func daemonRenderCmd() *cobra.Command {
 // (cilock-d-ux.md F15). Anywhere else it probes the port.
 func daemonListenerState(cmd *cobra.Command) cilockd.ListenerState {
 	if _, ok := daemonCaller(cmd); ok {
-		return cilockd.ListenerState{Status: doctorPass, State: "listening", URL: "http://" + cilockd.ListenAddr,
+		return cilockd.ListenerState{Status: doctorPass, State: "listening", URL: servedListenerURL(),
 			Detail: "answered by cilockd itself"}
+	}
+	// The owner-only socket is where cilockd serves unless asked for TCP, so
+	// it is asked first; loopback is the answer when there is no socket.
+	uid := os.Geteuid()
+	if s, err := cilockd.DefaultOwnerSocket(os.Getenv, uid); err == nil {
+		if st, ok := cilockd.ProbeOwnerSocket(cmd.Context(), s, uid); ok {
+			return st
+		}
 	}
 	return cilockd.ProbeListener(cmd.Context(), cilockd.ListenAddr)
 }
@@ -90,7 +99,7 @@ func daemonStatusCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   statusUse,
-		Short: "Report whether cilockd answers on its loopback listener",
+		Short: "Report whether cilockd answers on its owner-only socket or its loopback listener",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			st := daemonListenerState(cmd)
@@ -186,4 +195,27 @@ func serveHTTP(ctx context.Context, ln net.Listener, cfg cilockd.Config, ready f
 		return err
 	}
 	return nil
+}
+
+// servedListener is the address this daemon process serves MCP on, set when it
+// starts, so the live daemon_status tool reports the listener that took the
+// call and not a port it never opened.
+var (
+	servedMu       sync.RWMutex
+	servedListener string
+)
+
+func setServedListener(url string) {
+	servedMu.Lock()
+	defer servedMu.Unlock()
+	servedListener = url
+}
+
+func servedListenerURL() string {
+	servedMu.RLock()
+	defer servedMu.RUnlock()
+	if servedListener != "" {
+		return servedListener
+	}
+	return "http://" + cilockd.ListenAddr
 }

@@ -114,7 +114,7 @@ func (s *startedOwner) post(t *testing.T, body string) map[string]any {
 // An empty listen address (cilock -d --user) serves MCP over the owner's socket, answers status with
 // the socket as its listener and the self-test passed, and removes the
 // socket on the way out.
-func TestServeListenerWithNoAddressServesTheOwnerSocket(t *testing.T) {
+func TestServeListenerDefaultsToTheOwnerSocket(t *testing.T) {
 	s := startOwner(t)
 	resp := s.post(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}`)
 	res, _ := resp["result"].(map[string]any)

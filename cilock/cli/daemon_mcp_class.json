@@ -337,6 +337,10 @@
     "class": "deferred",
     "reason": "loads a signer and signs (cli/sign.go:93)"
   },
+  "mcp": {
+    "class": "deferred",
+    "reason": "the stdio relay a coding agent launches (it dials the owner-only socket and presents the agent's own MCP token) and, with config, prints a registration line and (cli/mcp_cmd.go)"
+  },
   "skill install": {
     "class": "deferred",
     "reason": "writes into a home or project directory"

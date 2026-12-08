@@ -18,8 +18,10 @@ import (
 // paths that are not built from http.DefaultTransport and do not take
 // credguard.Guard, each with why no credential rides on it.
 var unguardedTransports = map[string]string{
-	"cilock/internal/cilockd/status.go": "dials the local cilockd unix socket; sends no credential",
-	"cilock/cli/doctor_daemon.go":       "dials the local cilockd unix socket; sends no credential",
+	"cilock/internal/cilockd/status.go":       "dials the local cilockd unix socket; sends no credential",
+	"cilock/cli/doctor_daemon.go":             "dials the local cilockd unix socket; sends no credential",
+	"cilock/internal/cilockd/status_owner.go": "dials the owner-only cilockd unix socket after Verify; sends no credential",
+	"cilock/internal/cilockd/stdiorelay.go":   "dials only the owner-only cilockd unix socket, re-verified (owner, 0700 dir, 0600 socket, no symlink) before every dial, so the agent's MCP token never leaves the host or reaches a path another user can bind",
 }
 
 // TestEveryTransportIsGuarded holds #24994's structure: the cleartext refusal

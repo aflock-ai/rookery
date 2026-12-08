@@ -162,6 +162,13 @@ func ListenOwner(ctx context.Context, s OwnerSocket, uid int) (*net.UnixListener
 	if err := checkDir(s.Dir, uid, false); err != nil {
 		return nil, err
 	}
+	// Clearing a stale socket and binding is one step: two daemons that both
+	// saw ECONNREFUSED must not let the second remove the first's live socket.
+	unlock, err := lockDir(s.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("owner socket: %w", err)
+	}
+	defer unlock()
 	if err := removeStale(s.Path, uid); err != nil {
 		return nil, err
 	}
@@ -275,12 +282,9 @@ func (l *ownerListener) admit(c net.Conn) (*Caller, string) {
 	if !ok {
 		return nil, reasonLookupError
 	}
-	if !l.id.Passed() {
-		return admitOwner(false, ownerPeer{}, nil, l.owner, ownerPeerSource)
-	}
 	peer, perr := peerCredOf(uc)
 	if perr == nil && peer.Cookie == 0 {
 		peer.Cookie = l.seq.Add(1) // no kernel cookie on this OS: unique per connection, per daemon
 	}
-	return admitOwner(true, peer, perr, l.owner, ownerPeerSource)
+	return admitOwner(l.id.Passed(), peer, perr, l.owner, ownerPeerSource)
 }

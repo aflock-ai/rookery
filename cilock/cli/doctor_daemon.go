@@ -18,6 +18,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strconv"
 	"time"
@@ -66,7 +67,7 @@ const daemonProbeTimeout = 5 * time.Second
 // every other row is skip with the reason, and none of them can fail a
 // machine whose signing does not go through a daemon.
 func daemonChecks(ctx context.Context, addr string) []DoctorCheck {
-	reach, port := probeDaemon(ctx, addr)
+	reach, port := probeDaemonOwnerFirst(ctx, addr)
 	var behind string
 	switch port {
 	case portAnswered:
@@ -118,6 +119,45 @@ func portHolderCommand(goos, addr string) string {
 	default:
 		return "ss -ltnp 'sport = :" + port + "'"
 	}
+}
+
+// probeDaemonOwnerFirst is probeDaemon with the owner-only socket asked first,
+// where addr is cilockd's own address: cilockd serves that socket unless it was
+// asked for loopback TCP, so a user's daemon is reachable there and nowhere on
+// the port. A socket that is not there, or that nothing accepts on, falls back
+// to the port.
+func probeDaemonOwnerFirst(ctx context.Context, addr string) (DoctorCheck, portState) {
+	if addr != cilockd.ListenAddr {
+		return probeDaemon(ctx, addr)
+	}
+	if c, port, ok := probeOwnerSocketCheck(ctx); ok {
+		return c, port
+	}
+	return probeDaemon(ctx, addr)
+}
+
+// probeOwnerSocketCheck is the owner-only socket's answer as a doctor row; ok
+// is false when there is no socket to ask.
+func probeOwnerSocketCheck(ctx context.Context) (DoctorCheck, portState, bool) {
+	uid := os.Geteuid()
+	s, err := cilockd.DefaultOwnerSocket(os.Getenv, uid)
+	if err != nil {
+		return DoctorCheck{}, portUnknown, false
+	}
+	st, ok := cilockd.ProbeOwnerSocket(ctx, s, uid)
+	if !ok {
+		return DoctorCheck{}, portUnknown, false
+	}
+	c := DoctorCheck{Name: checkNameDaemonReachable}
+	if st.Status == doctorPass {
+		c.Status = doctorPass
+		c.Detail = "cilockd answers on its owner-only socket " + st.URL + " (checked: owner, a 0700 directory, a 0600 socket, no symlink)"
+		return c, portAnswered, true
+	}
+	c.Status = doctorWarn
+	c.Detail = "the owner-only socket " + st.URL + " is not usable: " + st.Detail
+	c.Hint = "stop cilockd, remove what is at that path only if it is yours, and start `cilock -d` again"
+	return c, portUnknown, true
 }
 
 // probeDaemon reports what holds addr. Refused is the only answer read as

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"strings"
 	"testing"
 
@@ -158,8 +159,8 @@ func TestServeRoleAdmitsTheUnitVariables(t *testing.T) {
 		t.Fatalf("--listen did not win over CILOCKD_LISTEN: listener got %q", seam.listen)
 	}
 	seam, _ = runServeRole(t, ServeOptions{}, []string{"PATH=/usr/bin"}, 1000)
-	if seam.listen != cilockd.ListenAddr {
-		t.Fatalf("no --listen and no CILOCKD_LISTEN: listener got %q, want %s", seam.listen, cilockd.ListenAddr)
+	if !seam.called || seam.listen != cilockd.ListenAddr {
+		t.Fatalf("no --listen and no CILOCKD_LISTEN: listener got %q (called %v), want %s", seam.listen, seam.called, cilockd.ListenAddr)
 	}
 }
 
@@ -289,5 +290,26 @@ func toString(v any) string {
 		return s.Error()
 	default:
 		return ""
+	}
+}
+
+// A flagless start says so when something holds the port cilockd used to serve,
+// because an agent registered against it is sending its token there.
+func TestWarnLoopbackHeld(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer func() { _ = ln.Close() }()
+	var log strings.Builder
+	warnLoopbackHeld(&log, ln.Addr().String())
+	if !strings.Contains(log.String(), "no longer serves") || !strings.Contains(log.String(), "`cilock mcp config <client>`") {
+		t.Fatalf("log %q", log.String())
+	}
+	_ = ln.Close()
+	log.Reset()
+	warnLoopbackHeld(&log, ln.Addr().String())
+	if log.Len() != 0 {
+		t.Fatalf("a free port was reported: %q", log.String())
 	}
 }

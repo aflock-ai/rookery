@@ -68,7 +68,7 @@ func TestResolveOwnerSocket(t *testing.T) {
 		{"darwin without tmpdir refused, never /tmp", "darwin", nil, 501, "", "TMPDIR"},
 		{"relative tmpdir refused", "darwin", map[string]string{"TMPDIR": "T"}, 501, "", "absolute"},
 		{"too long for sun_path refused", "linux", map[string]string{"XDG_RUNTIME_DIR": "/" + strings.Repeat("a", 95)}, 1000, "", "sun_path"},
-		{"windows is not built", "windows", nil, 0, "", "not supported"},
+		{"windows is not built", "windows", nil, 0, "", "not built"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -309,7 +309,9 @@ func TestAdmitOwner(t *testing.T) {
 		{"root is closed", true, ownerPeer{UID: 0, Cookie: 77}, nil, false, reasonNotOwner},
 		{"the overflow uid is closed", true, ownerPeer{UID: 65534, Cookie: 77}, nil, false, reasonNotOwner},
 		{"an unreadable credential is closed", true, ownerPeer{}, errors.New("EINVAL"), false, reasonLookupError},
-		{"a failed self-test admits no caller and reads no uid", false, ownerPeer{UID: 1001}, nil, false, ""},
+		{"a failed self-test admits the owner with no caller", false, ownerPeer{UID: owner}, nil, false, ""},
+		{"a failed self-test still closes another uid", false, ownerPeer{UID: 1001}, nil, false, reasonNotOwner},
+		{"a failed self-test serves status when the credential is unreadable", false, ownerPeer{}, errors.New("EINVAL"), false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

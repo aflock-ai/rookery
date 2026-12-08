@@ -40,7 +40,7 @@ const (
 	goosLinux = "linux"
 )
 
-var errOwnerSocketUnsupported = errors.New("the owner-only MCP socket is not supported on this OS; serve loopback TCP with --listen")
+var errOwnerSocketUnsupported = errors.New("the owner-only MCP socket is not built for this OS yet (Windows: #25388); cilock -d --listen serves loopback TCP where one user shares the host")
 
 // OwnerSocket is where one owner's MCP socket lives: Base is the per-user
 // runtime directory the OS made, Dir is cilockd's own 0700 directory in it,
@@ -94,11 +94,16 @@ type ownerPeer struct {
 
 // admitOwner is the accept decision of the owner-only socket: only the
 // daemon's own uid is admitted, so the socket's mode and the uid check say
-// the same thing twice. A failed self-test admits no caller and reads no uid
-// (the TCP listener's ACC-2), and the handler then serves only the failed
-// status reply. An unreadable credential closes.
+// the same thing twice. A failed self-test admits no caller (the TCP
+// listener's ACC-2), and the handler then serves only the failed status reply.
+// An unreadable credential closes, except under a failed self-test.
 func admitOwner(selfTestPassed bool, peer ownerPeer, perr error, owner uint32, source string) (*mcptools.Caller, string) {
 	if !selfTestPassed {
+		// The credential may be what failed, so an unreadable one is served
+		// the status reply; one that reads and is not the owner's is closed.
+		if perr == nil && peer.UID != owner {
+			return nil, reasonNotOwner
+		}
 		return nil, ""
 	}
 	if perr != nil {

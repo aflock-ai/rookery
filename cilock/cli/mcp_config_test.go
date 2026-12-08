@@ -1,0 +1,154 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// jade:ring local
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runMCPConfig(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := MCPCmd()
+	var out, errb bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errb)
+	cmd.SetArgs(append([]string{"config"}, args...))
+	err := cmd.Execute()
+	return out.String(), errb.String(), err
+}
+
+// The exact line for each client the /mcp page lists as checked. Each add
+// command was run with the vendor's CLI in an empty home and the entry read
+// back (mcp_config.go mcpClient.Ran); a change to a line is a change to what
+// was run, so it is a change here.
+func TestMCPConfigPrintsTheLinePerClient(t *testing.T) {
+	want := map[string]string{
+		"claude":  "claude mcp add --scope project cilockd -- cilock mcp",
+		"codex":   "codex mcp add cilockd -- cilock mcp",
+		"gemini":  "gemini mcp add -s project cilockd cilock mcp",
+		"copilot": "copilot mcp add cilockd -- cilock mcp",
+		"amp":     "amp mcp add cilockd --workspace -- cilock mcp",
+		"qwen":    "qwen mcp add -s project cilockd cilock mcp",
+	}
+	for id, line := range want {
+		out, _, err := runMCPConfig(t, id)
+		if err != nil || strings.TrimSpace(out) != line {
+			t.Errorf("%s: %q, %v; want %q", id, out, err, line)
+		}
+	}
+	out, errOut, err := runMCPConfig(t, "opencode")
+	var cfg struct {
+		MCP map[string]struct {
+			Type    string   `json:"type"`
+			Command []string `json:"command"`
+			Enabled bool     `json:"enabled"`
+		} `json:"mcp"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &cfg) != nil || cfg.MCP["cilockd"].Type != "local" ||
+		strings.Join(cfg.MCP["cilockd"].Command, " ") != "cilock mcp" || !cfg.MCP["cilockd"].Enabled {
+		t.Fatalf("opencode: %q, %v", out, err)
+	}
+	if !strings.Contains(errOut, "opencode.json") || !strings.Contains(errOut, "NOT RUN") {
+		t.Errorf("opencode's note on stderr: %q", errOut)
+	}
+}
+
+func TestMCPConfigNamesThePlatformWhenItIsNotTheDefault(t *testing.T) {
+	out, _, err := runMCPConfig(t, "claude", "--platform-url", "https://p.example")
+	if err != nil || strings.TrimSpace(out) != "claude mcp add --scope project cilockd -- cilock mcp --platform-url https://p.example" {
+		t.Fatalf("%q, %v", out, err)
+	}
+	out, _, _ = runMCPConfig(t, "gemini", "--platform-url", "https://p.example")
+	if strings.TrimSpace(out) != "gemini mcp add -s project cilockd cilock mcp --platform-url https://p.example" {
+		t.Fatalf("%q", out)
+	}
+	// A value the shell would split or expand is quoted, never pasted raw.
+	out, _, _ = runMCPConfig(t, "codex", "--platform-url", "https://p.example/a b;$(x)")
+	if !strings.Contains(out, `'https://p.example/a b;$(x)'`) {
+		t.Fatalf("unquoted: %q", out)
+	}
+	out, _, _ = runMCPConfig(t, "opencode", "--platform-url", "https://p.example")
+	if !strings.Contains(out, `"--platform-url"`) {
+		t.Fatalf("opencode lost the platform: %q", out)
+	}
+}
+
+func TestMCPConfigListsAndRefuses(t *testing.T) {
+	out, _, err := runMCPConfig(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range mcpClients {
+		if !strings.Contains(out, c.ID) {
+			t.Errorf("list lacks %s: %q", c.ID, out)
+		}
+	}
+	if !strings.Contains(out, "(not run as an add command)") {
+		t.Errorf("the list hides what was not run: %q", out)
+	}
+	if _, _, err := runMCPConfig(t, "emacs"); err == nil || !strings.Contains(err.Error(), "claude") {
+		t.Errorf("unknown client: %v, want a refusal listing the known ones", err)
+	}
+	var rows []mcpConfigRow
+	jsonOut, _, err := runMCPConfig(t, "--json")
+	if err != nil || json.Unmarshal([]byte(jsonOut), &rows) != nil || len(rows) != len(mcpClients) {
+		t.Fatalf("--json: %v %q", err, jsonOut)
+	}
+	for _, r := range rows {
+		if r.Ran == "" || r.Line == "" || r.RanReal == strings.HasPrefix(r.Ran, "NOT RUN") {
+			t.Errorf("row %+v does not say what was run", r)
+		}
+	}
+}
+
+// With nobody enrolled the token source says so, in the words of the other
+// agent commands, and mints nothing.
+func TestAgentMCPTokenSourceWithNoEnrolledAgent(t *testing.T) {
+	state, err := filepath.EvalSymlinks(t.TempDir()) // macOS's /var is itself a link
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CILOCK_STATE_DIR", state)
+	t.Setenv("HOME", t.TempDir())
+	_, err = agentMCPTokenSource("https://platform.example")(t.Context())
+	if err == nil || !errors.Is(err, errNoAgent) {
+		t.Fatalf("err %v, want errNoAgent", err)
+	}
+}
+
+// Windows has no owner-only channel yet: cilock mcp refuses, and says why and
+// where to go, rather than dial loopback.
+func TestMCPRelayRefusesOnWindows(t *testing.T) {
+	err := mcpRelayUnsupported("windows")
+	if err == nil || !strings.Contains(err.Error(), "#25388") || !strings.Contains(err.Error(), "WSL2") || !strings.Contains(err.Error(), "will not fall back to loopback TCP") {
+		t.Fatalf("err %v", err)
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		if err := mcpRelayUnsupported(goos); err != nil {
+			t.Errorf("%s: %v", goos, err)
+		}
+	}
+}

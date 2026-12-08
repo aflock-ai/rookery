@@ -61,6 +61,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock attestors schema <name>` | Print the JSON schema of a specific attestor's predicate. |
 | `cilock tools list` / `show` / `test-plan` | List supported detectors, show one, or emit per-tool test plans. |
 | `cilock skill install` / `path` / `show` | Install, locate or print the Pushgate skill embedded in this binary for a coding agent. |
+| `cilock mcp [config [client]]` | Run the stdio MCP server an agent launches, relayed to cilockd's owner-only socket; or print the line that registers it with a coding agent. |
 | `cilock get <tool>` | Install a trusted tool only if its release artifact matches the SHA-256 pin embedded in this binary. |
 | `cilock completion <shell>` | Emit shell completion script (bash, zsh, fish, powershell). |
 | `cilock version` | Print the `cilock` version (`--json` for `version`, `commit`, `built`, `embedded_trust`). |
@@ -1631,6 +1632,23 @@ Prints the directory `cilock skill install` would write for the same flags on it
 ### `cilock skill show [file]`
 
 Prints the skill embedded in this cilock to stdout: `SKILL.md` by default, or a named file such as `references/refusals.md`.
+
+### `cilock mcp`
+
+The stdio MCP server a coding agent launches as a command. Each message on stdin goes to the cilockd you started with `cilock -d`, over a Unix socket only you can open (`$XDG_RUNTIME_DIR/cilockd/mcp.sock` on Linux, `$TMPDIR/cilockd/mcp.sock` on macOS), and each answer comes back on stdout. The socket is verified (owner, a 0700 directory, a 0600 socket, no symbolic link) before anything is sent. Your enrolled agent's MCP token for the platform is added to the calls cilockd relays to the platform's hosted MCP; nothing else is read or sent. Without a reachable cilockd it still completes the handshake: its `instructions` say how to start cilockd, and its one read-only tool, `cilockd_status`, says what was tried. It never falls back to loopback TCP. Not built for Windows yet (it refuses and says so).
+
+| Flag | Default | Description |
+|---|---|---|
+| `--platform-url <url>` | the compiled-in platform | The platform whose MCP token is minted for the calls cilockd relays (and, with `config`, the one written into the line). |
+| `--json` | `false` | With `config`: print JSON, with what was run for real. |
+
+Run as `cilock mcp config [client]` it prints the command that registers `cilock mcp` as a server named `cilockd` with one coding agent, and writes nothing. With no client it lists them: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `amp`, `qwen`. `--json` adds what was run for real and what was not (OpenCode has no non-interactive add command, so its entry is a file snippet).
+
+```bash
+cilock mcp config claude
+# claude mcp add --scope project cilockd -- cilock mcp
+cilock mcp config
+```
 
 ## `cilock policy template`
 

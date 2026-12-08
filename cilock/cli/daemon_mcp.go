@@ -106,7 +106,7 @@ func daemonConfig(id *cilockd.Identity, platform, version string) (cilockd.Confi
 	}
 	return cilockd.Config{Identity: id, Registry: cilockd.DirRegistry(cilockd.EntriesDir),
 		LiveTool: func(name string) bool { return live[name] }, Tools: daemonTools{reg: reg, d: d},
-		PlatformURL: platform, Version: version, Hosted: &cilockd.Relay{Endpoint: canon + "/mcp"}}, nil
+		PlatformURL: platform, Version: version, Hosted: &cilockd.Relay{Endpoint: canon + "/mcp", Platform: canon}}, nil
 }
 
 // installedPlatformEnv names the platform the daemon was installed with. It

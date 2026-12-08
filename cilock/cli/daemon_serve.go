@@ -19,10 +19,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
@@ -31,12 +33,12 @@ import (
 
 // ServeOptions are `cilock -d`'s own flags (cilock-d.md §3.1).
 type ServeOptions struct {
-	// Listen is --listen, the loopback ip:port. Empty means CILOCKD_LISTEN;
-	// then cilockd.ListenAddr, unless --user; cilockd.Listen validates
-	// whichever wins.
+	// Listen is --listen, the loopback ip:port. Empty means CILOCKD_LISTEN,
+	// then cilockd.ListenAddr unless --user; cilockd.Listen validates whichever
+	// wins.
 	Listen string
-	// User is --user: the per-user daemon on the owner-only socket
-	// (docs/design/planned/cilockd-mcp-socket.md). It refuses a loopback address.
+	// User is --user: the owner-only socket (docs/design/planned/
+	// cilockd-mcp-socket.md D1). It refuses a loopback address.
 	User bool
 }
 
@@ -143,6 +145,7 @@ func serveListener(ctx context.Context, listen string, log io.Writer) error {
 	}
 	// Said at start, where the person who launched it reads it: a client run
 	// as this same uid is closed at accept and sees only a connection reset.
+	setServedListener("http://" + ln.Addr().String())
 	_, _ = fmt.Fprintf(log, "cilockd: serving MCP on http://%s/mcp as uid %d; clients must run as another user (this uid and root are refused)\n", ln.Addr(), os.Getuid())
 	return runListener(ctx, ln, cfg, lookup, log, cilockd.NotifyReady)
 }
@@ -168,6 +171,21 @@ func serveOwner(ctx context.Context, log io.Writer) error {
 		return err
 	}
 	cfg.Listener = "unix:" + s.Path
-	_, _ = fmt.Fprintf(log, "cilockd: serving MCP on the owner-only socket %s as uid %d; only this uid is served and no TCP port is open\n", s.Path, uid)
+	setServedListener(cfg.Listener)
+	warnLoopbackHeld(log, cilockd.ListenAddr)
+	_, _ = fmt.Fprintf(log, "cilockd: serving MCP on the owner-only socket %s as uid %d; only this uid is served, and no MCP is served on TCP\n", s.Path, uid)
 	return serveHTTP(ctx, cilockd.OwnerListener(ln, id, uid, log), cfg, cilockd.NotifyReady)
+}
+
+// warnLoopbackHeld says, to the person who started a flagless cilockd, when
+// something is listening on the loopback port cilockd used to serve. The daemon
+// does not serve it now, so any agent still registered against that address is
+// sending its token to whatever holds it: it must be registered again.
+func warnLoopbackHeld(log io.Writer, addr string) {
+	c, err := net.DialTimeout("tcp4", addr, 300*time.Millisecond)
+	if err != nil {
+		return
+	}
+	_ = c.Close()
+	_, _ = fmt.Fprintf(log, "cilockd: warning: something is listening on %s, which cilockd no longer serves. An agent still registered against http://%s/mcp sends its token to that process, not to cilockd (and whoever binds that port while cilockd is down receives it): register it again with the line `cilock mcp config <client>` prints, and remove the old entry\n", addr, addr)
 }

@@ -1,0 +1,452 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cilockd
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// StdioRelay is the core of `cilock mcp`, the stdio MCP server an agent's
+// client launches as a command (docs/design/planned/cilockd-mcp-socket.md D7).
+// It copies each JSON-RPC message from stdin to the daemon's owner-only socket
+// and the answer back to stdout, and adds the one thing a command-style server
+// can add that the client cannot: the agent's own hosted-MCP token, on the
+// calls the daemon relays. It parses only what routing needs (method, id,
+// protocol version); it reads no tool result and holds no credential beyond
+// the token's lifetime in memory.
+
+const (
+	// maxRelayLine bounds one client message; the daemon refuses more than
+	// 1 MiB anyway (maxMCPBody).
+	maxRelayLine = 2 << 20
+	// maxRelayAnswer bounds one daemon answer (its own hosted bound is 4 MiB).
+	maxRelayAnswer = 8 << 20
+	// maxRelayInFlight bounds the requests a session has outstanding.
+	maxRelayInFlight = 16
+	relayHTTPLimit   = 120 * time.Second
+	// relayDefaultProtocol is what a request before initialize carries; the
+	// daemon serves nothing older.
+	relayDefaultProtocol = "2025-06-18"
+	// relayModernMeta is where a 2026-07-28 client puts its protocol version.
+	relayModernMeta = "io.modelcontextprotocol/protocolVersion"
+	// jsonrpcServerError is the JSON-RPC code of an error the relay itself raises.
+	jsonrpcServerError = -32603
+	methodInitialize   = "initialize"
+)
+
+// StdioRelay is one stdio session. Every field is set by the caller; the zero
+// value of Bearer means no token is ever sent.
+type StdioRelay struct {
+	Socket OwnerSocket
+	UID    int
+	// Bearer returns the agent's MCP token for the platform, or an error
+	// when none can be had (no enrolled agent).
+	Bearer func(context.Context) (string, error)
+	Log    io.Writer
+	// Version is the cilock version the degraded server reports.
+	Version string
+	// Platform is the canonical platform the Bearer's token is minted for. It
+	// is sent with the token on every request (ExpectPlatformHeader), and
+	// with no Platform no token is sent.
+	Platform string
+	// Unreachable, when set, is why there is no socket to try (no per-user
+	// runtime directory): the relay serves the degraded server without probing.
+	Unreachable error
+
+	// down is why cilockd could not be reached when the session started; when
+	// set, the relay serves only the degraded server (stdiorelay_down.go).
+	down error
+
+	client *http.Client
+	// dials, when set, is told the network and address of each connection the
+	// client opens (a test's way to see that every one is the owner's socket).
+	dials    func(network, addr string)
+	protocol atomic.Value // the negotiated protocol version, a string
+	warnOnce sync.Once
+	out      sync.Mutex
+}
+
+func (r *StdioRelay) httpClient() *http.Client {
+	if r.client == nil {
+		r.client = &http.Client{Timeout: relayHTTPLimit, Transport: &http.Transport{
+			DisableKeepAlives: true,
+			// Every connection re-verifies the path first, so a socket that was
+			// replaced after the last request never receives a token.
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if r.dials != nil {
+					r.dials(network, addr)
+				}
+				if err := r.Socket.Verify(r.UID); err != nil {
+					return nil, err
+				}
+				return (&net.Dialer{}).DialContext(ctx, "unix", r.Socket.Path)
+			}}}
+	}
+	return r.client
+}
+
+// relayRequest is the part of one client message the relay reads.
+type relayRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		Name string                     `json:"name"`
+		Meta map[string]json.RawMessage `json:"_meta"`
+	} `json:"params"`
+}
+
+func (q relayRequest) hasID() bool { return len(q.ID) > 0 && string(q.ID) != "null" }
+
+// needsToken is the methods the daemon relays to the hosted MCP with the
+// caller's agent token (relay.go routeHosted); the rest never carry it.
+func (q relayRequest) needsToken() bool {
+	return q.Method == methodToolsList || (q.Method == methodToolsCall && strings.HasPrefix(q.Params.Name, RoutedPrefix))
+}
+
+// Run reads newline-delimited messages from in until EOF and answers each on
+// out. Requests are served concurrently; answers are written whole.
+func (r *StdioRelay) Run(ctx context.Context, in io.Reader, out io.Writer) error {
+	if r.Unreachable != nil {
+		r.down = r.Unreachable
+	} else {
+		r.down = r.probe()
+	}
+	_ = r.httpClient() // built once, before any handler reads it
+	br := bufio.NewReaderSize(in, 64<<10)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	// At most maxRelayInFlight requests at once: a burst of slow calls makes
+	// stdin wait rather than pile up bodies and open sockets.
+	slots := make(chan struct{}, maxRelayInFlight)
+	for {
+		line, err := readLimitedLine(br, maxRelayLine)
+		if errors.Is(err, errRelayLineTooLong) {
+			return fmt.Errorf("a client message is over %d bytes", maxRelayLine)
+		}
+		if msg := bytes.TrimSpace(line); len(msg) > 0 {
+			slots <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-slots }()
+				r.handle(ctx, msg, out)
+			}()
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (r *StdioRelay) write(out io.Writer, b []byte) {
+	r.out.Lock()
+	defer r.out.Unlock()
+	_, _ = out.Write(append(bytes.TrimRight(b, "\r\n"), '\n'))
+}
+
+// jsonrpcFailure is an error answer the relay writes for a message it could
+// not carry.
+type jsonrpcFailure struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Error   struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// fail answers a request the relay could not carry. A notification has no one
+// to answer to, so its failure goes to the log.
+func (r *StdioRelay) fail(out io.Writer, q relayRequest, why string) {
+	if !q.hasID() {
+		_, _ = fmt.Fprintln(r.Log, "cilock mcp:", why)
+		return
+	}
+	r.answerError(out, q.ID, why)
+}
+
+func (r *StdioRelay) answerError(out io.Writer, id json.RawMessage, why string) {
+	f := jsonrpcFailure{JSONRPC: jsonrpcVersion, ID: id}
+	f.Error.Code, f.Error.Message = jsonrpcServerError, why
+	b, _ := json.Marshal(f)
+	r.write(out, b)
+}
+
+func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
+	var q relayRequest
+	if msg[0] != '{' || json.Unmarshal(msg, &q) != nil {
+		// A JSON-RPC parse error answers with a null id, since none can be read.
+		r.answerError(out, json.RawMessage("null"), "a client message is not a JSON-RPC object; batches are not supported")
+		return
+	}
+	if r.down != nil {
+		r.serveDown(out, q, msg)
+		return
+	}
+	// Before the token is fetched, let alone sent: a path that is not the
+	// owner's own socket gets nothing.
+	if err := r.Socket.Verify(r.UID); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			r.fail(out, q, "cilockd is not running (no socket at "+r.Socket.Path+"); start it with `"+StartCommand+"`")
+		} else {
+			r.fail(out, q, "refusing the socket at "+r.Socket.Path+" and sending nothing to it: "+err.Error())
+		}
+		return
+	}
+	req, err := r.newRequest(ctx, q, msg)
+	if err != nil {
+		r.fail(out, q, err.Error())
+		return
+	}
+	resp, err := r.httpClient().Do(req)
+	if err != nil {
+		r.fail(out, q, "cilockd did not answer on its owner-only socket ("+socketReason(err)+"); if it is not running, start it with `"+StartCommand+"`")
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	r.deliver(out, q, resp)
+}
+
+// newRequest is the POST for one message: the daemon's Host and protocol
+// headers, and the agent's token where the daemon relays it.
+func (r *StdioRelay) newRequest(ctx context.Context, q relayRequest, msg []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+ListenAddr+mcpPath, bytes.NewReader(msg))
+	if err != nil {
+		return nil, err
+	}
+	// The daemon's Host guard admits only its loopback names (guard.go); the
+	// name carries no meaning on a Unix socket.
+	req.Host = ListenAddr
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	r.setProtocol(req, q)
+	if q.needsToken() && r.Bearer != nil && r.Platform != "" {
+		if tok, err := r.Bearer(ctx); err != nil {
+			r.warnOnce.Do(func() {
+				_, _ = fmt.Fprintf(r.Log, "cilock mcp: no agent token (%v); the platform's tools are unavailable until an agent is enrolled\n", err)
+			})
+		} else {
+			req.Header.Set(AgentTokenHeader, tok)
+			req.Header.Set(ExpectPlatformHeader, r.Platform)
+		}
+	}
+	return req, nil
+}
+
+// setProtocol sets the MCP protocol headers: a 2026-07-28 client's own, from
+// _meta; otherwise the version initialize negotiated, or the oldest the
+// daemon serves before there is one.
+func (r *StdioRelay) setProtocol(req *http.Request, q relayRequest) {
+	var ver string
+	if v, ok := q.Params.Meta[relayModernMeta]; ok && json.Unmarshal(v, &ver) == nil && ver != "" {
+		req.Header.Set("MCP-Protocol-Version", ver)
+		req.Header.Set("Mcp-Method", q.Method)
+		if q.Method == methodToolsCall && q.Params.Name != "" {
+			req.Header.Set("Mcp-Name", q.Params.Name)
+		}
+		return
+	}
+	if q.Method == methodInitialize {
+		return
+	}
+	ver, _ = r.protocol.Load().(string)
+	if ver == "" {
+		ver = relayDefaultProtocol
+	}
+	req.Header.Set("MCP-Protocol-Version", ver)
+}
+
+// deliver writes the daemon's answer to out: a JSON body whole, an event
+// stream as one line per event, a notification's empty 2xx not at all, and any
+// other status as an error for the request.
+func (r *StdioRelay) deliver(out io.Writer, q relayRequest, resp *http.Response) {
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		r.deliverEvents(out, q, resp.Body)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRelayAnswer+1))
+	if err != nil || len(raw) > maxRelayAnswer {
+		r.fail(out, q, "cilockd's answer could not be read in full")
+		return
+	}
+	switch {
+	case len(bytes.TrimSpace(raw)) == 0 && resp.StatusCode < 300:
+		if q.hasID() {
+			r.fail(out, q, "cilockd answered this request with nothing")
+		}
+		return // a notification's 202: nothing to say
+	case resp.StatusCode != http.StatusOK:
+		r.fail(out, q, fmt.Sprintf("cilockd refused the request (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw))))
+		return
+	}
+	var one bytes.Buffer
+	if json.Compact(&one, raw) != nil {
+		r.fail(out, q, "cilockd's answer is not JSON")
+		return
+	}
+	r.noteInitialize(q, one.Bytes())
+	r.write(out, one.Bytes())
+}
+
+// socketReason is the part of a dial failure worth showing: it never carries
+// a token, because none has been sent when a dial fails.
+func socketReason(err error) string {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Err != nil {
+		return op.Err.Error()
+	}
+	return err.Error()
+}
+
+var errRelayLineTooLong = errors.New("line too long")
+
+// readLimitedLine reads one line, refusing as soon as it passes limit rather
+// than after the whole of it is in memory.
+func readLimitedLine(br *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > limit {
+			return nil, errRelayLineTooLong
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
+		}
+	}
+}
+
+// noteInitialize remembers the protocol version an initialize answer chose,
+// whatever format it came in.
+func (r *StdioRelay) noteInitialize(q relayRequest, raw []byte) {
+	if q.Method != methodInitialize {
+		return
+	}
+	var ir struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &ir) == nil && ir.Result.ProtocolVersion != "" {
+		r.protocol.Store(ir.Result.ProtocolVersion)
+	}
+}
+
+// deliverEvents forwards a server-sent event stream one complete event at a
+// time, as it arrives, so a client sees progress while a call still runs and
+// keeps what arrived if the stream is cut. An event is its data lines, joined
+// by newlines and compacted onto one line for stdio; the stream is bounded.
+func (r *StdioRelay) deliverEvents(out io.Writer, q relayRequest, body io.Reader) {
+	sc := bufio.NewScanner(&boundedReader{r: body, left: maxRelayAnswer})
+	sc.Buffer(make([]byte, 0, 64<<10), maxRelayAnswer)
+	var data []string
+	answered := false
+	flush := func() {
+		if len(data) == 0 {
+			return
+		}
+		ev := strings.Join(data, "\n")
+		data = nil
+		var buf bytes.Buffer
+		if json.Compact(&buf, []byte(ev)) != nil {
+			return // not a JSON-RPC message: nothing a client could read
+		}
+		r.noteInitialize(q, buf.Bytes())
+		r.write(out, buf.Bytes())
+		answered = answered || answersRequest(q, buf.Bytes())
+	}
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		if line == "" {
+			flush()
+			continue
+		}
+		if d, ok := strings.CutPrefix(line, "data:"); ok {
+			data = append(data, strings.TrimPrefix(d, " "))
+		}
+	}
+	// Data still buffered here ended without its blank line: a truncated event
+	// is not an answer, whatever it parses as.
+	if err := sc.Err(); err != nil {
+		if !answered {
+			r.fail(out, q, "cilockd's event stream ended early: "+err.Error())
+		}
+		return
+	}
+	if !answered {
+		r.fail(out, q, "cilockd's event stream ended before it answered this request")
+	}
+}
+
+var errStreamTooLong = errors.New("the event stream is over the size limit")
+
+// boundedReader reads at most left bytes, then fails, so a stream cut at the
+// limit is reported and not mistaken for a stream that ended.
+type boundedReader struct {
+	r    io.Reader
+	left int
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		return 0, errStreamTooLong
+	}
+	if len(p) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.r.Read(p)
+	b.left -= n
+	return n, err
+}
+
+// answersRequest is whether msg is the result or error for q's id.
+func answersRequest(q relayRequest, msg []byte) bool {
+	if !q.hasID() {
+		return true
+	}
+	var m struct {
+		ID     json.RawMessage `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(msg, &m) == nil && sameJSONValue(m.ID, q.ID) && (len(m.Result) > 0 || len(m.Error) > 0)
+}
+
+// sameJSONValue is whether a and b are the same JSON value, however each is
+// spelled ("/" and "\/" are one string).
+func sameJSONValue(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}

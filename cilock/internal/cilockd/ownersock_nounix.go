@@ -45,3 +45,8 @@ func (refusingListener) Accept() (net.Conn, error) { return nil, errOwnerSocketU
 func OwnerListener(ln net.Listener, _ *Identity, _ int, _ io.Writer) net.Listener {
 	return refusingListener{ln}
 }
+
+// ProbeOwnerSocket finds no socket where there is none to find.
+func ProbeOwnerSocket(context.Context, OwnerSocket, int) (ListenerState, bool) {
+	return ListenerState{}, false
+}

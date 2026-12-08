@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,4 +119,47 @@ func TestLongestAcceptedPathBindsAndSelfTests(t *testing.T) {
 	if !NewOwnerIdentity(s, os.Getuid(), io.Discard).Check(context.Background()) {
 		t.Fatal("the self-test failed at the longest accepted path")
 	}
+}
+
+// Several daemons restarting at once after a crash leave one winner. The
+// losers are told one is already serving, and none of them unlinks the
+// winner's socket.
+func TestConcurrentStartsLeaveOneLiveSocket(t *testing.T) {
+	uid := os.Getuid()
+	s := sockAt(shortBase(t))
+	old, err := ListenOwner(context.Background(), s, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.SetUnlinkOnClose(false) // the crashed daemon's socket
+	_ = old.Close()
+	const n = 12
+	var wg sync.WaitGroup
+	lns := make([]*net.UnixListener, n)
+	errs := make([]error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lns[i], errs[i] = ListenOwner(context.Background(), s, uid)
+		}()
+	}
+	wg.Wait()
+	won := 0
+	for i := range n {
+		if errs[i] == nil {
+			won++
+			defer func() { _ = lns[i].Close() }()
+		} else if !strings.Contains(errs[i].Error(), "already serving") {
+			t.Errorf("loser %d: %v, want an already-serving refusal", i, errs[i])
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d daemons bound the socket, want exactly 1", won)
+	}
+	c, err := net.Dial("unix", s.Path)
+	if err != nil {
+		t.Fatalf("the winner's socket was unlinked: %v", err)
+	}
+	_ = c.Close()
 }
