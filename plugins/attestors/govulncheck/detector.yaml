@@ -20,7 +20,11 @@ post:
   #   govulncheck -json ./... > report.json
   # So exec_observed is the only reliable post-gate signal. The
   # product_glob branch covers the cases where the user redirected to
-  # a govulncheck-prefixed filename.
+  # a govulncheck-prefixed filename. When govulncheck itself is the
+  # wrapped program in a JSON mode, the attestor reads the stream from the
+  # command-run's stdout instead, and never a file (reportFile is empty and
+  # reportDigestSet is the digest of those stdout bytes), only when the
+  # program's sha256 is a build named by --attestor-govulncheck-scanner-sha256.
   match:
     any_of:
       - exec_observed:

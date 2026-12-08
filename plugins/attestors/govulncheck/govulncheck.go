@@ -46,12 +46,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/invopop/jsonschema"
 	"golang.org/x/mod/semver"
@@ -95,7 +97,26 @@ var (
 func init() {
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
-	})
+	},
+		registry.StringSliceConfigOption(
+			"scanner-sha256",
+			"Lowercase hex sha256 of a trusted govulncheck binary. When govulncheck itself is the wrapped program, "+
+				"its stdout is read as the stream only if the command-run's program digest is one of these.",
+			nil,
+			func(a attestation.Attestor, vals []string) (attestation.Attestor, error) {
+				attestor, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				for _, v := range vals {
+					if !validSHA256Hex(v) {
+						return a, fmt.Errorf("scanner-sha256 %q is not a lowercase hex sha256", v)
+					}
+				}
+				WithTrustedScannerSHA256(vals...)(attestor)
+				return attestor, nil
+			},
+		))
 	detection.Register(Name, detectorYAML)
 }
 
@@ -276,10 +297,54 @@ type Attestor struct {
 	Report          []json.RawMessage    `json:"report"`
 	ReportFile      string               `json:"reportFile"`
 	ReportDigestSet cryptoutil.DigestSet `json:"reportDigestSet"`
+
+	// trustedScanners is the set of govulncheck binaries (lowercase hex
+	// sha256) whose stdout may be read as the stream. Empty: stdout is never
+	// read, because a binary named govulncheck from the tree under test can
+	// print any report it likes.
+	trustedScanners map[string]bool
 }
 
-func New() *Attestor {
-	return &Attestor{}
+// Option configures an Attestor.
+type Option func(*Attestor)
+
+// WithTrustedScannerSHA256 names the govulncheck builds, by the lowercase hex
+// sha256 of the binary, whose stdout the attestor reads as the stream.
+func WithTrustedScannerSHA256(digests ...string) Option {
+	return func(a *Attestor) {
+		if a.trustedScanners == nil {
+			a.trustedScanners = map[string]bool{}
+		}
+		for _, d := range digests {
+			a.trustedScanners[d] = true
+		}
+	}
+}
+
+func New(opts ...Option) *Attestor {
+	a := &Attestor{}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
+}
+
+// scannerDigestName is the registry name of the program digest the
+// scanner-sha256 option is compared with.
+const scannerDigestName = "sha256"
+
+// validSHA256Hex is a lowercase hex sha256: what the command-run's program
+// record carries, so a digest spelled any other way could never match.
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Attestor) Name() string {
@@ -339,17 +404,24 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 }
 
 func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
+	// When govulncheck in a JSON mode is the wrapped program, its stdout is the
+	// only place its stream can be: it has no output-file flag, so a report
+	// file beside it was written by something else and is never read.
+	if handled, err := a.fromScannerStdout(ctx); handled {
+		return err
+	}
 	products := ctx.Products()
+	completed, rejected := classifyCandidates(ctx, products)
 	if len(products) == 0 {
 		// Soft: no products at all is "nothing to do", not a contract
 		// violation (mirrors sbom). See the SoftError at the end of this
 		// function for the products-present-but-no-govulncheck-JSON case.
-		return attestation.NewSoftError("no products to attest: the wrapped command wrote no files, so there is no " +
-			"govulncheck stream to record; next: wrap `sh -c 'govulncheck -json ./... > govulncheck.json'` " +
-			"(cilock policy guide --goal vulns)")
+		return attestation.NewSoftError("no products to attest: the wrapped command wrote no files and is not govulncheck " +
+			"in a JSON mode, so there is no govulncheck stream to record; next: wrap govulncheck itself " +
+			"(`cilock run --attestor-govulncheck-scanner-sha256 <sha256 of the build> -- govulncheck -json ./...`, " +
+			"its stdout is the stream), or " +
+			"`sh -c 'govulncheck -json ./... > govulncheck.json'` (cilock policy guide --goal vulns)")
 	}
-
-	completed, rejected := classifyCandidates(ctx, products)
 
 	// Products are a map: keeping whichever completed stream came first would
 	// let iteration order choose which findings are signed, and drop the rest.
@@ -403,6 +475,155 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 	// not a contract violation. Mirrors sbom/go-build so `--workload auto`
 	// stays usable without every Go build hard-failing. (closes #240)
 	return attestation.NewSoftError("no govulncheck JSON output file found in products — run `govulncheck -json` in the wrapped command to capture results")
+}
+
+// fromScannerStdout reads the stream from the command-run's stdout when
+// govulncheck itself is the wrapped program in a JSON mode
+// (docs/design/planned/verified-scanner-run-closing.md §3). govulncheck has no
+// output-file flag (x/vuln v1.9.0 internal/scan/flags.go), so a product file is
+// always written by a redirect in another process; stdout is the bytes cilock
+// read from the child's own pipe. handled is false when the wrapped program is
+// not govulncheck in a JSON mode: then stdout is whatever a script printed and
+// is never read as a scan, and products are read as before. When it is
+// handled, products are not read at all: a file beside a direct govulncheck
+// run cannot be govulncheck's output.
+//
+// A name is not an identity: a binary called govulncheck in the tree under
+// test can print a clean report of other code. So stdout is read only when the
+// command-run's program record (the sha256 of the file argv[0] resolved to)
+// is one of the configured trusted builds (scanner-sha256).
+func (a *Attestor) fromScannerStdout(ctx *attestation.AttestationContext) (handled bool, err error) {
+	data := scannerCommandRun(ctx)
+	if data == nil {
+		return false, nil
+	}
+	// The exit status first: a failed run with diagnostics on stderr only
+	// must read as a failed scan, not as "stdout is not a stream".
+	if reason := scannerExitRefusal(ctx); reason != "" {
+		return true, fmt.Errorf("govulncheck scan did not complete: stdout: %s; refusing to attest a scan whose completion "+
+			"cannot be established", reason)
+	}
+	if len(a.trustedScanners) == 0 {
+		return true, attestation.NewSoftError("govulncheck is the wrapped program, but no trusted scanner digest is " +
+			"configured, so its stdout is not read as a scan; next: set --attestor-govulncheck-scanner-sha256 to the " +
+			"sha256 of the govulncheck build you trust")
+	}
+	var got string
+	if data.Program != nil {
+		// By the registry's name, the spelling the program record is written
+		// in: a gitoid or dirhash entry never reads as the file's sha256.
+		if names, nerr := data.Program.Digest.ToNameMap(); nerr == nil {
+			got = names[scannerDigestName]
+		}
+	}
+	if got == "" {
+		return true, errors.New("govulncheck is the wrapped program, but the command-run recorded no sha256 of its binary, " +
+			"so it cannot be checked against the trusted scanner digests; refusing to read its stdout as a scan")
+	}
+	if !a.trustedScanners[got] {
+		return true, fmt.Errorf("the wrapped govulncheck binary (sha256 %s) is not one of the trusted scanner digests; "+
+			"refusing to read its stdout as a scan", got)
+	}
+	raw := []byte(data.Stdout)
+	messages, raws, perr := parseStreamWithRaw(raw)
+	if perr != nil {
+		if len(messages) > 0 && validateStream(messages) == nil {
+			return true, fmt.Errorf("govulncheck scan did not complete: its stdout is cut off after %d complete records (%v); "+
+				"refusing to attest a failed scan as zero findings", len(messages), perr)
+		}
+		return true, attestation.NewSoftError(fmt.Sprintf("the wrapped govulncheck's stdout is not a govulncheck stream (%v)", perr))
+	}
+	if verr := validateStream(messages); verr != nil {
+		return true, attestation.NewSoftError(fmt.Sprintf("the wrapped govulncheck's stdout is not a govulncheck stream (%v)", verr))
+	}
+	if reason := incompleteScan(messages); reason != "" {
+		return true, fmt.Errorf("govulncheck scan did not complete: stdout: %s; refusing to attest a failed scan as zero findings", reason)
+	}
+	digest, derr := cryptoutil.CalculateDigestSetFromBytes(raw, ctx.Hashes())
+	if derr != nil {
+		return true, fmt.Errorf("hash the govulncheck stream on stdout: %w", derr)
+	}
+	a.Summary = buildSummary(messages)
+	a.Report = raws
+	a.ReportDigestSet = digest
+	return true, nil
+}
+
+// scannerCommandRun is the collection's command-run when its argv starts
+// govulncheck in a JSON mode, else nil. A command-run that failed is still
+// returned: the run was govulncheck, so a report file beside it is still not
+// its output, and scannerExitRefusal turns the failure into a refusal.
+func scannerCommandRun(ctx *attestation.AttestationContext) *commandrun.CommandRun {
+	for _, c := range ctx.CompletedAttestors() {
+		if c.Attestor.Name() != commandrun.Name {
+			continue
+		}
+		cr, ok := c.Attestor.(commandrun.CommandRunAttestor)
+		if !ok {
+			continue
+		}
+		data := cr.Data()
+		if data == nil || len(data.Cmd) == 0 || filepath.Base(data.Cmd[0]) != scannerBinary || !jsonMode(data.Cmd[1:]) {
+			continue
+		}
+		return data
+	}
+	return nil
+}
+
+// govulncheckValueFlags are the govulncheck flags that take a value
+// (x/vuln v1.9.0 internal/scan/flags.go:37-48); the rest are booleans.
+var govulncheckValueFlags = map[string]bool{"C": true, "db": true, "mode": true, "tags": true, "show": true, "format": true, "scan": true}
+
+// jsonMode says whether govulncheck's flags select JSON output of a scan:
+// -json (or -json=<true>) or -format json, in source or binary mode.
+func jsonMode(args []string) bool {
+	flags, ok := govulncheckFlags(args)
+	if !ok {
+		return false
+	}
+	// convert replays a JSON report read from stdin and extract writes a
+	// binary's blob: neither scans, so neither stdout is a scan.
+	if mode, set := flags["mode"]; set && mode != "source" && mode != "binary" {
+		return false
+	}
+	if format, set := flags["format"]; set {
+		return format == "json"
+	}
+	value, set := flags["json"]
+	if !set {
+		return false
+	}
+	b, err := strconv.ParseBool(value)
+	return err == nil && b
+}
+
+// govulncheckFlags reads govulncheck's flags the way the flag package does,
+// up to the first argument that is not a flag; the last occurrence wins. A
+// boolean flag given with no value reads "true". ok is false when a flag that
+// takes a value has none.
+func govulncheckFlags(args []string) (flags map[string]string, ok bool) {
+	flags = map[string]string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		switch {
+		case hasValue:
+		case govulncheckValueFlags[name]:
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			i++
+			value = args[i]
+		default:
+			value = "true"
+		}
+		flags[name] = value
+	}
+	return flags, true
 }
 
 // completedScan is a candidate product that is a govulncheck stream of a
