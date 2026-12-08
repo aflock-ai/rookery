@@ -265,7 +265,7 @@ The identity is **time-bound**: it stops signing at the lifetime the human confi
 | `--name <label>` | (none) | Pre-fill the principal's display label on the approve page. |
 | `--repo <owner/name>` | (none) | Pre-select a repository scope on the approve page. |
 | `--ttl <duration>` | platform default (8h) | Pre-select the principal's lifetime on the approve page; 15m–168h. |
-| `--tenant <uuid>` | (none) | Refuse an approval into any organization but this tenant. |
+| `--tenant <uuid>` | the tenant of your `cilock login` session, if any | Refuse an approval into any organization but this tenant. With neither, the ceremony accepts any organization and says so. |
 | `--device` | auto | Approve from another device: print a code instead of opening a local browser. On by default over SSH, with `BROWSER=none`, or with no display. |
 | `--device-key <tpm\|secure_enclave>` | (none) | Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM, or on macOS in the Secure Enclave (needs the `cilock-enclave` helper beside `cilock`). `--ttl` may then be up to 8760h. The agent store moves to version 3, which older cilock and jade cannot read, so upgrade every copy on the machine first. |
 | `--workload-token-file <path>` | (none) | Enroll a workload principal whose credential is the projected ServiceAccount token at this absolute path, re-read at every exchange. Device flow; `--tenant` is required; `--ttl` may be up to 8760h. The agent store moves to version 4. |

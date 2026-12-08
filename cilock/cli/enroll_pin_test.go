@@ -143,7 +143,7 @@ func TestEnrollAgentRefusesAndDiscardsWhenTheBundleDisagreesWithAStoredPin(t *te
 	isolateAgentConfig(t)
 	p := newGitVerifyPlatform(t)
 	// A human session on this machine already pinned a different bundle.
-	require.NoError(t, auth.Save(auth.Credential{PlatformURL: p.url, Token: "test-only", AuthMode: auth.AuthModeBrowser, ExpiresAt: time.Now().Add(time.Hour), TrustBundleSPKI: "00ff"}))
+	require.NoError(t, auth.Save(auth.Credential{PlatformURL: p.url, Token: "test-only", AuthMode: auth.AuthModeBrowser, TenantID: "11111111-1111-1111-1111-11111111aaaa", ExpiresAt: time.Now().Add(time.Hour), TrustBundleSPKI: "00ff"}))
 	stubRealEnrollment(t, auth.AgentCredential{PlatformURL: p.url, TenantID: "t-1", AgentID: "a-1", RefreshCredential: "s"}, p.bundlePEM)
 
 	err := enrollOnce(t, p.url)

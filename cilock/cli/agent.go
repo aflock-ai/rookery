@@ -137,7 +137,9 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 	"cilock prints a short code and a URL, a person approves on any device, and cilock\n" +
 	"polls the platform for the sealed credential; nothing listens on a local port. It is\n" +
 	"chosen automatically over SSH, with BROWSER=none, or on Linux with no display.\n" +
-	"--tenant refuses an approval into any other organization, on either flow."
+	"--tenant refuses an approval into any other organization, on either flow. Without it\n" +
+	"the tenant of this machine's `cilock login` session is used; with neither, any\n" +
+	"organization is accepted and the command says so."
 
 // EnrollAgentCmd runs the whole enrollment ceremony in one command: a browser
 // opens, a human signs in and approves at AAL2, the minted credential lands in
@@ -187,7 +189,11 @@ func EnrollAgentCmd() *cobra.Command {
 			// redeemed.
 			// A workload enrollment is always the device flow: a pod has no browser.
 			device := withWorkload || useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
-			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: strings.ToLower(tenant), WorkloadTokenFile: workloadTokenFile}
+			bound, err := bindEnrollTenant(cmd.ErrOrStderr(), url, tenant)
+			if err != nil {
+				return err
+			}
+			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: bound, WorkloadTokenFile: workloadTokenFile}
 			custody := ""
 			if withKey {
 				custody = deviceKey
@@ -227,10 +233,50 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().StringVar(&repo, "repo", "", "Pre-select a repository scope on the approve page (owner/name)")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Pre-select the principal's lifetime on the approve page (15m to 168h; the platform defaults to 8h)")
 	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID (default: the tenant of this machine's cilock login session for the platform)")
 	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\") or, on macOS with the cilock-enclave helper installed beside cilock, its Secure Enclave (\"secure_enclave\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
 	cmd.Flags().StringVar(&workloadTokenFile, "workload-token-file", "", "Enroll a workload principal whose credential is the projected ServiceAccount token at this absolute path, re-read at every exchange (device flow; --tenant required; --ttl may be up to 8760h). The agent store moves to version 4, which older callers cannot read")
 	return cmd
+}
+
+// lookupEnrollSession reads this machine's `cilock login` session for a
+// platform, expired or not: an expired session still names the organization
+// its human works in, and no bearer is taken from it.
+var lookupEnrollSession = auth.LookupAnyIncludingExpired
+
+// bindEnrollTenant returns the tenant an enrollment is bound to (#8980):
+// --tenant when given, else the tenant this machine's `cilock login` session
+// works in, else "" (unbound). A bound ceremony refuses a credential minted in
+// any other organization on every flow (refuseCallbackIdentity, the device
+// delivery, and the exchange's SPIFFE check behind both), which is what stops
+// a process that read the ceremony URL from delivering a principal it minted in
+// its own tenant. A session that cannot be read, or names no tenant or one that is not
+// a UUID, refuses rather than enrolling unbound. With neither source the
+// enrollment runs unbound, as before, and says so: refusing it would break the
+// callers that enroll without a login (mint workers); see
+// docs/design/planned/agent-enroll-callback-binding.md, Decided 3.
+func bindEnrollTenant(w io.Writer, platformURL, flag string) (string, error) {
+	if flag != "" {
+		return strings.ToLower(flag), nil
+	}
+	sess, err := lookupEnrollSession(platformURL)
+	if err != nil {
+		return "", fmt.Errorf("read this machine's cilock login session to bind the enrollment to its organization (or pass --tenant): %w", err)
+	}
+	if sess == nil {
+		_, _ = fmt.Fprintf(w, "No --tenant, and no cilock login session for %s: this ceremony accepts an approval into any organization. Pass --tenant <tenant-uuid> to bind it.\n\n", auth.NormalizeURL(platformURL))
+		return "", nil
+	}
+	bound := strings.ToLower(sess.TenantID)
+	if !uuidPattern.MatchString(bound) {
+		return "", fmt.Errorf("the cilock login session for %s names tenant %q, which is not a tenant UUID; pass --tenant, or bind the session with `cilock use`", auth.NormalizeURL(platformURL), sess.TenantID)
+	}
+	name := ""
+	if sess.TenantName != "" {
+		name = fmt.Sprintf(" (%q)", sess.TenantName)
+	}
+	_, _ = fmt.Fprintf(w, "Bound to tenant %s%s, the organization of your cilock login session: an approval into any other is refused. Pass --tenant to choose another.\n\n", bound, name)
+	return bound, nil
 }
 
 // checkEnrollTTLAndKey admits --device-key and bounds --ttl by the tier it
