@@ -78,6 +78,13 @@ type Node struct {
 	Results       ResultsFunc
 	Now           func() time.Time // test clock; default time.Now
 
+	// IdleTimeout bounds every read and write on a link that has deadlines;
+	// zero means StandardIdleTimeout. GrantLog is the file that remembers used
+	// grant IDs across a restart; empty keeps them in memory only, which the
+	// network transport refuses.
+	IdleTimeout time.Duration
+	GrantLog    string
+
 	mu   sync.Mutex // held for a whole session
 	used usedGrants
 }
@@ -100,7 +107,8 @@ func (n *Node) limits() Limits {
 // Offer, then any number of PushObjects, then Run, then Fetch. A refusal ends it.
 type session struct {
 	n     *Node
-	rw    io.ReadWriter
+	rw    io.ReadWriter // the guard
+	g     *guard
 	lim   Limits
 	grant Grant
 	ran   bool
@@ -110,11 +118,23 @@ type session struct {
 // refusal is sent to the agent as a TypeRefusal frame and returned. A clean
 // close between frames returns nil.
 func (n *Node) Serve(ctx context.Context, rw io.ReadWriter) error {
+	g := &guard{rw: rw, idle: n.IdleTimeout}
+	if g.idle <= 0 {
+		g.idle = StandardIdleTimeout
+	}
+	if d, ok := rw.(deadliner); ok {
+		g.d = d
+		g.until = time.Now().Add(g.idle) // a peer gets one idle period to present its grant
+		defer context.AfterFunc(ctx, g.abort)()
+	}
+	if g.d != nil && n.GrantLog == "" {
+		return n.refuse(g, CodeGrant, grantErr("a network link needs a GrantLog, or a restart forgets used grants"))
+	}
 	if !n.mu.TryLock() {
-		return n.refuse(rw, CodeBusy, errors.New("another job holds this workspace"))
+		return n.refuse(g, CodeBusy, errors.New("another job holds this workspace"))
 	}
 	defer n.mu.Unlock()
-	s := &session{n: n, rw: rw, lim: n.limits()}
+	s := &session{n: n, rw: g, g: g, lim: n.limits()}
 	return s.loop(ctx)
 }
 
@@ -187,7 +207,11 @@ func (s *session) offer(ctx context.Context, h Header) error {
 	if err := s.n.checkGrant(g); err != nil {
 		return s.refuse(CodeGrant, err)
 	}
-	if !s.n.used.claim(g.ID, g.ExpiresAt, s.n.now()) {
+	fresh, err := s.n.used.claim(s.n.GrantLog, g.ID, g.ExpiresAt, s.n.now())
+	if err != nil {
+		return s.refuse(CodeGrant, grantErr("could not remember grant %s, so not accepting it: %v", g.ID, err))
+	}
+	if !fresh {
 		return s.refuse(CodeGrant, grantErr("grant %s was already used", g.ID))
 	}
 	head, err := repo{s.n.RepoDir}.head(ctx)
@@ -195,6 +219,7 @@ func (s *session) offer(ctx context.Context, h Header) error {
 		return s.refuse(CodeObjects, objErr("reading the checked-out commit: %v", err))
 	}
 	s.grant = g
+	s.g.until = time.Time{}
 	return s.ack(Ack{WorkspaceSha: head})
 }
 
@@ -239,7 +264,10 @@ func (s *session) push(ctx context.Context, h Header) error {
 	if err != nil {
 		return s.refuse(CodeObjects, objErr("spooling the bundle: %v", err))
 	}
+	// The bundle may take only as long as the grant has left.
+	s.g.until = time.Now().Add(s.grant.ExpiresAt.Sub(s.n.now()))
 	_, err = io.CopyN(f, s.rw, int64(h.Len))
+	s.g.until = time.Time{}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

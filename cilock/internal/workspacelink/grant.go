@@ -18,7 +18,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -92,17 +96,33 @@ func (n *Node) checkGrant(g Grant) error {
 
 // usedGrants remembers accepted grant IDs until they expire, so a captured
 // grant cannot start a second job. It is bounded by the 5 minute lifetime.
+// With a log path it also appends each ID to that file, and syncs it, before
+// the grant is acked, so a restart does not forget them; a grant that cannot be
+// written down is not accepted. Each record is "\nID EXPIRY\n". The file is
+// read once per process, and rewritten then and every compactEvery appends
+// without the entries that have expired. What follows the last newline is a
+// record a crash cut short; it was never acked and is ignored.
 type usedGrants struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
+	mu      sync.Mutex
+	loaded  bool
+	appends int
+	seen    map[string]time.Time
 }
 
+const compactEvery = 256
+
 // claim records id and reports false if it was already claimed.
-func (u *usedGrants) claim(id string, expires, now time.Time) bool {
+func (u *usedGrants) claim(path, id string, expires, now time.Time) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.seen == nil {
 		u.seen = map[string]time.Time{}
+	}
+	if path != "" && !u.loaded {
+		if err := u.load(path, now); err != nil {
+			return false, err
+		}
+		u.loaded = true
 	}
 	for k, exp := range u.seen {
 		if !now.Before(exp) {
@@ -110,8 +130,107 @@ func (u *usedGrants) claim(id string, expires, now time.Time) bool {
 		}
 	}
 	if _, dup := u.seen[id]; dup {
-		return false
+		return false, nil
+	}
+	if path != "" {
+		if err := u.persist(path, id, expires); err != nil {
+			return false, err
+		}
 	}
 	u.seen[id] = expires
-	return true
+	return true, nil
+}
+
+// persist writes the record down before the grant is acked, and compacts the
+// file once enough have piled up.
+func (u *usedGrants) persist(path, id string, expires time.Time) error {
+	if err := appendLine(path, fmt.Sprintf("\n%s %d\n", id, expiresCeil(expires))); err != nil {
+		return err
+	}
+	if u.appends++; u.appends < compactEvery {
+		return nil
+	}
+	u.appends = 0
+	u.seen[id] = expires // rewrite writes what is in seen, and this grant belongs there
+	return u.rewrite(path)
+}
+
+func (u *usedGrants) load(path string, now time.Time) error {
+	b, err := os.ReadFile(path) //nolint:gosec // the node's own state file
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	lines := strings.Split(string(b), "\n")
+	for _, line := range lines[:len(lines)-1] { // the last element follows the final newline
+		id, ts, ok := strings.Cut(line, " ")
+		sec, perr := strconv.ParseInt(ts, 10, 64)
+		if !ok || perr != nil || !idRE.MatchString(id) || !now.Before(time.Unix(sec, 0)) {
+			continue
+		}
+		u.seen[id] = time.Unix(sec, 0)
+	}
+	if len(b) == 0 {
+		return nil
+	}
+	return u.rewrite(path)
+}
+
+// rewrite replaces the file with the entries still held.
+func (u *usedGrants) rewrite(path string) error {
+	var keep strings.Builder
+	for id, exp := range u.seen {
+		fmt.Fprintf(&keep, "\n%s %d\n", id, expiresCeil(exp))
+	}
+	tmp := path + ".tmp"
+	if err := writeSynced(tmp, os.O_TRUNC, keep.String()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func appendLine(path, s string) error {
+	if err := writeSynced(path, os.O_APPEND, s); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path)) // the entry for a file this call may have just created
+}
+
+// writeSynced writes s to path and returns only once it is on disk.
+func writeSynced(path string, mode int, s string) error {
+	f, err := os.OpenFile(path, mode|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // the node's own state file
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(s)
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir) //nolint:gosec // the directory of the node's own state file
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// expiresCeil is the expiry in whole seconds, rounded up: a used ID must not
+// leave the log while its grant could still be presented.
+func expiresCeil(t time.Time) int64 {
+	if t.Nanosecond() > 0 {
+		return t.Unix() + 1
+	}
+	return t.Unix()
 }
