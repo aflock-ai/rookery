@@ -159,3 +159,37 @@ for the service's private data formats.
 side channels, what an attestation reveals about your build to the service
 that reads it, and whether the tracer's assumptions hold: those are inputs to
 the model, not results of it.
+
+## Agent sessions are append-only, and removing text keeps the proof
+
+A coding agent's session is kept as a log. Every line the agent's tool writes
+is a **record**, and every record keeps a **fingerprint**, a salted hash, even
+after its text is removed. A **tree head** is a short value that pins every
+fingerprint so far. When the agent runs tests, asks for a review or pushes, it
+signs the current tree head into that action's evidence.
+
+The model proves that the log only grows (a later tree head always agrees with
+an earlier one), that the context of an action is exactly the records written
+since the previous action, and that **redaction**, removing a record's text,
+changes no fingerprint and no tree head, so every signature over the session
+still checks while the removed text can no longer be read or found by search.
+It also proves that a deleted session cannot be read at all, that nobody reads
+another customer's sessions, and that the check run on a push decides only from
+tree heads: what a session says about itself never makes an agent look more
+trusted, and a person's push is never held up by it.
+
+**A worked example.** A session has two records and the push gate has seen its
+tree head. The agent writes two more records and pushes, signing the new tree
+head. The gate lets the push through: the new head starts with the old one. If
+the agent had rewritten its second record before pushing, the new head would
+not start with the old one, and the gate refuses the push in Block mode (and
+warns in Warn mode).
+
+**How it reaches the code.** Not yet: the model was written before the code it
+describes. The capture code will come with tests the model generates.
+
+**What is not covered.** Whether the hash function is collision-resistant,
+whether the agent's tool wrote its transcript honestly, the times between two
+signed actions (they come from the tool), and the secret scanner's coverage,
+which is an assumption the model shows is necessary: a scanner that misses a
+secret lets it through.
