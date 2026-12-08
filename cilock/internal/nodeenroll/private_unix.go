@@ -21,3 +21,7 @@ func checkPrivatePath(p string) error {
 
 // mkdirPrivate makes dir and its parents; dir itself is 0700.
 func mkdirPrivate(dir string) error { return os.MkdirAll(dir, 0o700) }
+
+// checkStateAncestors judges nothing on Unix, where mkdirPrivate judges no
+// ancestor either: the node's state lives under root-owned /var/lib.
+func checkStateAncestors(string) error { return nil }

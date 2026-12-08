@@ -73,3 +73,30 @@ func TestMkdirPrivateRefusesAJunctionParent(t *testing.T) {
 		t.Fatal("state was created in the junction's target")
 	}
 }
+
+// A direct read (cilock node status, vouch-agent, the device key) through a
+// junction higher up the path is refused, as mkdirPrivate refuses to create
+// through one: otherwise the link points the read at another private
+// directory, where the state dir and node.json checks both pass.
+func TestLoadStateRefusesAJunctionAncestor(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real")
+	dir := filepath.Join(target, "cilockd", "node")
+	if err := mkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveState(dir, &State{RegistrationGitoid: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := LoadState(dir); err != nil || st == nil {
+		t.Fatalf("the state read by its own path = %v, %v; want it", st, err)
+	}
+	// The junction is the grandparent, so a check of the parent alone misses it.
+	link := filepath.Join(root, "vendor")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot make a junction here: %v %s", err, out)
+	}
+	if st, err := LoadState(filepath.Join(link, "cilockd", "node")); err == nil {
+		t.Fatalf("LoadState read node state through a junction ancestor: %+v", st)
+	}
+}

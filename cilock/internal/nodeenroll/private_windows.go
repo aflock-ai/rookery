@@ -112,14 +112,11 @@ func securityOf(p string, sd *windows.SECURITY_DESCRIPTOR) (pathSecurity, error)
 // creation (cli/private_storage_windows.go openRunHandle); here the created
 // directory is verified in place afterwards and a mismatch is an error.
 func mkdirPrivate(dir string) error {
-	dir, err := filepath.Abs(dir) // also cleans: a trailing separator would make Dir(dir) == dir
+	dir, chain, err := ancestorsOf(dir)
 	if err != nil {
 		return err
 	}
-	parent := filepath.Dir(dir)
-	if parent == dir {
-		return fmt.Errorf("%s is a root, not a state directory", dir)
-	}
+	parent := chain[0]
 	me, err := currentSID()
 	if err != nil {
 		return err
@@ -128,13 +125,6 @@ func mkdirPrivate(dir string) error {
 	// moment the walk reaches it and before it descends. A component another
 	// account creates while the walk is at its parent is met as an existing one
 	// (ERROR_ALREADY_EXISTS) and judged, never trusted for having been absent.
-	var chain []string
-	for c := parent; ; c = filepath.Dir(c) {
-		chain = append(chain, c)
-		if filepath.Dir(c) == c {
-			break
-		}
-	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		c := chain[i]
 		isRoot := i == len(chain)-1
@@ -157,6 +147,50 @@ func mkdirPrivate(dir string) error {
 	}
 	// What was just made is private and is not a link, by its own attributes.
 	return checkPrivatePath(dir)
+}
+
+// ancestorsOf resolves dir (stateDirPath: an empty one is refused) and lists
+// its ancestors, parent first and the volume root last.
+func ancestorsOf(dir string) (abs string, chain []string, err error) {
+	abs, err = stateDirPath(dir) // also cleans: a trailing separator would make Dir(dir) == dir
+	if err != nil {
+		return "", nil, err
+	}
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		return "", nil, fmt.Errorf("%s is a root, not a state directory", abs)
+	}
+	for c := parent; ; c = filepath.Dir(c) {
+		chain = append(chain, c)
+		if filepath.Dir(c) == c {
+			return abs, chain, nil
+		}
+	}
+}
+
+// checkStateAncestors is mkdirPrivate's check of an existing path, read-only:
+// every ancestor of dir, the volume root included, is no reparse point and
+// passes checkAncestor (judgeAncestor), and the parent passes checkParentPath.
+// LoadState runs it, so a read that never went through mkdirPrivate (cilock
+// node status, vouch-agent, serve, the device key) cannot be pointed by a
+// junction higher up the path at another directory that is private too. Not
+// defended, as in mkdirPrivate: an account that can already rewrite an
+// ancestor swapping it for a link between this check and the read.
+func checkStateAncestors(dir string) error {
+	_, chain, err := ancestorsOf(dir)
+	if err != nil {
+		return err
+	}
+	me, err := currentSID()
+	if err != nil {
+		return err
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		if err = judgeAncestor(chain[i], me); err != nil {
+			return err
+		}
+	}
+	return checkParentPath(chain[0], me)
 }
 
 // ensureAncestor makes sure c exists and may hold the node's state: an existing
@@ -197,7 +231,7 @@ func judgeAncestor(c string, me *windows.SID) error {
 		return err
 	}
 	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("%s is a reparse point (junction or symlink): refusing to create node state through it", c)
+		return fmt.Errorf("%s is a reparse point (junction or symlink): refusing to create or read node state through it", c)
 	}
 	sd, err := windows.GetNamedSecurityInfo(c, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {

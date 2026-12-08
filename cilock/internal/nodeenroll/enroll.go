@@ -83,14 +83,49 @@ func EKTypeFor(flag string, st *State) (string, error) {
 
 const stateFile = "node.json"
 
+// errEmptyStateDir: an empty state directory (--state-dir=) would resolve to
+// the working directory, so it is refused before anything resolves it.
+var errEmptyStateDir = errors.New("nodeenroll: the state directory is empty; name one with --state-dir")
+
+// stateDirPath is dir made absolute and clean, the one path every later
+// check, read and write uses. An empty dir is refused, not resolved.
+func stateDirPath(dir string) (string, error) {
+	if dir == "" {
+		return "", errEmptyStateDir
+	}
+	return filepath.Abs(dir)
+}
+
+// makeStateDir resolves dir once (stateDirPath) and makes it private
+// (mkdirPrivate): the path it returns is the one Enroll loads and saves under.
+func makeStateDir(dir string) (string, error) {
+	dir, err := stateDirPath(dir)
+	if err != nil {
+		return "", err
+	}
+	return dir, mkdirPrivate(dir)
+}
+
 // LoadState reads dir/node.json: (nil, nil) only when it does not exist, an
-// error when dir or the file is a symlink or reachable by group or other.
+// error when dir or the file is a symlink or reachable by group or other, or,
+// on Windows, when an ancestor of dir fails the check mkdirPrivate applies
+// before it creates state (checkStateAncestors): every read of node state
+// (enroll, status, vouch-agent, serve, the device key) comes through here.
 func LoadState(dir string) (*State, error) {
-	if err := checkPrivate(dir); err != nil {
+	dir, err := stateDirPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	// The ancestors first, so nothing is looked up through a redirected one.
+	// A missing ancestor is os.ErrNotExist, the same "no state" a missing dir is.
+	if err = checkStateAncestors(dir); err != nil {
+		return nil, err
+	}
+	if err = checkPrivate(dir); err != nil {
 		return nil, err
 	}
 	p := filepath.Join(dir, stateFile)
-	if err := checkPrivate(p); errors.Is(err, os.ErrNotExist) {
+	if err = checkPrivate(p); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
@@ -299,7 +334,8 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID, ek
 	if tenantID == "" {
 		return nil, errors.New("nodeenroll: tenant id is required (the tenant the EK was approved in)")
 	}
-	if err := mkdirPrivate(dir); err != nil {
+	dir, err := makeStateDir(dir)
+	if err != nil {
 		return nil, err
 	}
 	st, ak, key, err := loadKeys(tpm, dir)

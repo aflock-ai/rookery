@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -230,6 +231,23 @@ func TestEnrollFailuresSaveNoRegistration(t *testing.T) {
 	}
 	if st, _ := LoadState(dir); st.RegistrationGitoid != "" || st.RegistrationID != "" {
 		t.Fatalf("a failed activate saved registration %q (%q)", st.RegistrationGitoid, st.RegistrationID)
+	}
+}
+
+// An empty state directory is refused before anything resolves it:
+// filepath.Abs("") is the working directory, so validation and key loading
+// would otherwise judge one path and read or write another.
+func TestEmptyStateDirIsRefused(t *testing.T) {
+	if _, err := LoadState(""); !errors.Is(err, errEmptyStateDir) {
+		t.Fatalf("LoadState(\"\") = %v; want errEmptyStateDir", err)
+	}
+	wd := t.TempDir()
+	t.Chdir(wd)
+	if _, err := Enroll(context.Background(), nil, &Client{}, "", "tenant", ""); !errors.Is(err, errEmptyStateDir) {
+		t.Fatalf("Enroll with an empty state dir = %v; want errEmptyStateDir", err)
+	}
+	if _, err := os.Stat(filepath.Join(wd, stateFile)); !os.IsNotExist(err) {
+		t.Fatalf("an empty state dir wrote node state into the working directory: %v", err)
 	}
 }
 
