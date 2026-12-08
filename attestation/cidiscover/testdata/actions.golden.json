@@ -1,4 +1,5 @@
 {
+  "language": "go",
   "steps": [
     {
       "name": "ci.unit.m0.go-test",
@@ -170,18 +171,22 @@
   "goals": [
     {
       "id": "tests",
+      "standard": "NIST SP 800-218 (SSDF v1.1) PW.8.2: scope, design and perform tests of executable code and document the results",
       "covered_by": "ci.unit.m0.go-test"
     },
     {
       "id": "secrets",
+      "standard": "OWASP Top 10 CI/CD Security Risks, CICD-SEC-6 Insufficient Credential Hygiene: keep credentials out of code and pipelines",
       "covered_by": "no-secrets"
     },
     {
       "id": "quality",
+      "standard": "NIST SP 800-218 (SSDF v1.1) PW.7.2: perform code analysis against secure coding standards and triage what it finds",
       "covered_by": "ci.api.go-vet"
     },
     {
       "id": "sbom",
+      "standard": "NIST SP 800-218 (SSDF v1.1) PS.3.2: collect and maintain provenance data for each release, e.g. in an SBOM (EO 14028 4(e)(vii))",
       "question": "Nothing discovery read checks sbom, but 1 delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?",
       "recommended": "syft",
       "coverage_unknown": true

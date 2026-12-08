@@ -15,7 +15,10 @@
 package cidiscover
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -41,18 +44,28 @@ func (d *discovery) gitlab() error {
 	if err != nil || b == nil {
 		return err
 	}
-	top := topMapping(b)
+	top, header, why := gitlabConfig(b)
 	if top == nil {
-		d.notPlaced(gitlabFile+":1", "", "does not parse as a YAML mapping")
+		d.notPlaced(gitlabFile+":1", "", why)
 		return nil
 	}
 	g := d.gitlabTopLevel(top)
+	jobs := 0
 	for i := 0; i+1 < len(top.Content); i += 2 {
 		k, job := top.Content[i], top.Content[i+1]
-		if gitlabGlobal[k.Value] || strings.HasPrefix(k.Value, ".") || job.Kind != yaml.MappingNode {
+		// A lone "spec" key is a component header with no pipeline. After a
+		// header document it is an ordinary job name.
+		if gitlabGlobal[k.Value] || (k.Value == "spec" && !header) || strings.HasPrefix(k.Value, ".") || job.Kind != yaml.MappingNode {
 			continue
 		}
+		jobs++
 		d.gitlabJob(k.Value, job, g)
+	}
+	if jobs == 0 {
+		// A pipeline that defines no job is either empty or built from
+		// something this reader did not follow; say so rather than report a
+		// repository with nothing to check.
+		d.notPlaced(gitlabFile+":1", "", "no job is defined in this file")
 	}
 	return nil
 }
@@ -164,6 +177,36 @@ func (d *discovery) gitlabIncludes(inc *yaml.Node) {
 
 // topMapping parses b (YAML, or JSON, which is YAML) to its top-level
 // mapping, keeping line numbers; nil when it is not one.
+// gitlabConfig is the mapping that holds the pipeline. A file that opens with
+// a spec header (a component's inputs) is two YAML documents separated by ---
+// and the pipeline is the second; any other file with several documents is
+// not read.
+func gitlabConfig(b []byte) (top *yaml.Node, header bool, why string) {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	var docs []*yaml.Node
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			return nil, false, "does not parse as a YAML mapping"
+		}
+		docs = append(docs, doc.Content[0])
+		if len(docs) > 2 {
+			break
+		}
+	}
+	switch {
+	case len(docs) == 1:
+		return docs[0], false, ""
+	case len(docs) == 2 && len(docs[0].Content) == 2 && docs[0].Content[0].Value == "spec":
+		return docs[1], true, ""
+	}
+	return nil, false, "holds several YAML documents and is not a spec header followed by a pipeline"
+}
+
 func topMapping(b []byte) *yaml.Node {
 	var doc yaml.Node
 	if yaml.Unmarshal(b, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {

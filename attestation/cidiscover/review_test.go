@@ -302,3 +302,23 @@ jobs:
 		t.Errorf("steps %+v, not placed %+v", rep.Steps, rep.NotPlaced)
 	}
 }
+
+// A job named spec in a pipeline body is a job: only a lone spec key, a
+// component header with no pipeline, is skipped.
+func TestGitLabJobNamedSpecAfterAHeaderIsRead(t *testing.T) {
+	read := func(body string) *Report {
+		rep, err := Discover(writeFixture(t, map[string]string{".gitlab-ci.yml": body}), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	rep := read("spec:\n  inputs: {}\n---\nspec:\n  script:\n    - go test ./...\n")
+	if len(rep.Steps) != 1 || rep.Steps[0].Argv[0] != "go" || rep.Steps[0].Source != ".gitlab-ci.yml:6" {
+		t.Fatalf("a job named spec after the header was not read at its line: %+v", rep.Steps)
+	}
+	lone := read("spec:\n  inputs: {}\n")
+	if len(lone.Steps) != 0 || len(lone.NotPlaced) == 0 {
+		t.Errorf("a lone spec header is no pipeline and must be reported: %+v", lone)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/attestation/policy/seededrules"
 	"github.com/stretchr/testify/require"
 )
 
@@ -121,6 +122,20 @@ func TestCilockTemplatesMatchRookery(t *testing.T) {
 			v, ok := consts[x.Name]
 			require.True(t, ok, "const %s", x.Name)
 			return eval(v)
+		case *ast.SelectorExpr:
+			// cilock aliases the modules it shares with discovery to the
+			// seededrules package; follow the alias to the real text, and
+			// refuse any other qualified name.
+			pkg, ok := x.X.(*ast.Ident)
+			require.True(t, ok && pkg.Name == "seededrules", "unexpected qualifier %v", x.X)
+			shared := map[string]string{
+				"PredRead":         seededrules.PredRead,
+				"CommandSucceeded": seededrules.CommandSucceeded,
+				"CommandPinModule": seededrules.CommandPinModule,
+			}
+			v, ok := shared[x.Sel.Name]
+			require.True(t, ok, "seededrules.%s is not a module this test holds equal", x.Sel.Name)
+			return v
 		}
 		t.Fatalf("unexpected expression %T", e)
 		return ""

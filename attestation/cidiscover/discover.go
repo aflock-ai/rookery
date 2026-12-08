@@ -61,6 +61,9 @@ const (
 
 // Report is everything discovery found and what each became.
 type Report struct {
+	// Language is the repository's main language from its root manifests,
+	// "" when none is known: the recommendations follow it.
+	Language    string        `json:"language,omitempty"`
 	Steps       []Step        `json:"steps"`
 	Baseline    []Baseline    `json:"baseline"`
 	Goals       []Goal        `json:"goals"`
@@ -105,6 +108,7 @@ type Baseline struct {
 // question that would.
 type Goal struct {
 	ID          string `json:"id"`
+	Standard    string `json:"standard"`             // why the goal is asked, from a published standard
 	CoveredBy   string `json:"covered_by,omitempty"` // a step name or baseline preset
 	Declined    bool   `json:"declined,omitempty"`
 	Question    string `json:"question,omitempty"`
@@ -185,6 +189,7 @@ func Discover(root string, o Options) (*Report, error) {
 	}
 	d.unsupported()
 	d.rep.Baseline = baseline()
+	d.rep.Language = d.language()
 	d.goals(o.Declined)
 	d.normalize()
 	return d.rep, nil
@@ -476,6 +481,15 @@ func baseline() []Baseline {
 	}
 }
 
+// standards is what each onboarding goal answers to. Every goal is one the
+// team can decline; the citation is why it is asked at all (design, Decided 10).
+var standards = map[string]string{ //nolint:gosec // G101: published-standard citations; goalSecrets is a goal id, not a credential
+	goalTests:   "NIST SP 800-218 (SSDF v1.1) PW.8.2: scope, design and perform tests of executable code and document the results",
+	goalQuality: "NIST SP 800-218 (SSDF v1.1) PW.7.2: perform code analysis against secure coding standards and triage what it finds",
+	goalSBOM:    "NIST SP 800-218 (SSDF v1.1) PS.3.2: collect and maintain provenance data for each release, e.g. in an SBOM (EO 14028 4(e)(vii))",
+	goalSecrets: "OWASP Top 10 CI/CD Security Risks, CICD-SEC-6 Insufficient Credential Hygiene: keep credentials out of code and pipelines",
+}
+
 // goalIDs are the four onboarding goals (design, Decided 3).
 var goalIDs = []string{goalTests, goalSecrets, goalQuality, goalSBOM}
 
@@ -491,9 +505,8 @@ func (d *discovery) goals(declined []string) {
 	for _, g := range declined {
 		no[g] = true
 	}
-	lang := d.language()
 	for _, id := range goalIDs {
-		g := Goal{ID: id}
+		g := Goal{ID: id, Standard: standards[id]}
 		covered, conditional := d.coverage(id)
 		switch {
 		case covered != "":
@@ -503,7 +516,7 @@ func (d *discovery) goals(declined []string) {
 		case no[id]:
 			g.Declined = true
 		default:
-			d.ask(&g, conditional, lang)
+			d.ask(&g, conditional)
 		}
 		d.rep.Goals = append(d.rep.Goals, g)
 	}
@@ -526,7 +539,7 @@ func (d *discovery) coverage(id string) (covered, conditional string) {
 
 // ask writes the one question for an uncovered goal, recommending a
 // standalone target first, then the catalog tool for the language.
-func (d *discovery) ask(g *Goal, conditional, lang string) {
+func (d *discovery) ask(g *Goal, conditional string) {
 	g.Question = "Nothing in this repository's CI checks " + g.ID + ". Add a Warn step for it?"
 	switch n := len(d.rep.Delegated) + len(d.rep.Unsupported); {
 	case conditional != "":
@@ -536,13 +549,19 @@ func (d *discovery) ask(g *Goal, conditional, lang string) {
 		g.CoverageUnknown = true
 		g.Question = fmt.Sprintf("Nothing discovery read checks %s, but %d delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?", g.ID, n)
 	}
-	for _, t := range d.rep.Standalone {
-		if t.Goal == g.ID {
-			g.Recommended, g.Source = t.Command, t.Source
-			return
+	g.Recommended, g.Source = d.rep.recommend(g.ID)
+}
+
+// recommend is the one check discovery would offer for a goal: a standalone
+// target of the repository first (with its source), then the catalog tool for
+// its language.
+func (r *Report) recommend(goal string) (command, source string) {
+	for _, t := range r.Standalone {
+		if t.Goal == goal {
+			return t.Command, t.Source
 		}
 	}
-	g.Recommended = recommended[g.ID][lang]
+	return recommended[goal][r.Language], ""
 }
 
 // language names the repository's main language from its root manifests.

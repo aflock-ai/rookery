@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation/policy/seededrules"
 	internalpolicy "github.com/aflock-ai/rookery/cilock/internal/policy"
 )
 
@@ -418,46 +419,11 @@ func mustMarshal(v any) json.RawMessage {
 // the total accessor every module reads nested evidence through: a field of
 // something that is not an object is the default, never an error or
 // undefined, so a message built from it cannot drop the deny it belongs to.
-const predRead = `pred := object.get(input, "attestation", input)
+const predRead = seededrules.PredRead
 
-field(x, k, d) = v { is_object(x); v := object.get(x, k, d) } else = d
-`
+const commandSucceededModule = seededrules.CommandSucceeded
 
-const commandSucceededModule = `package commandrun_succeeded
-
-` + predRead + `
-readable_exit { is_number(field(pred, "exitcode", null)) }
-
-deny[msg] {
-	not readable_exit
-	msg := "unreadable evidence: command-run has no numeric exitcode"
-}
-
-deny[msg] {
-	readable_exit
-	pred.exitcode != 0
-	msg := sprintf("wrapped command exited %v, not 0", [pred.exitcode])
-}
-`
-
-const commandPinModule = `package commandrun_pinned
-
-` + predRead + `
-expected := __ARGV__
-
-readable_cmd { is_array(field(pred, "cmd", null)) }
-
-deny[msg] {
-	not readable_cmd
-	msg := "unreadable evidence: command-run has no cmd argv"
-}
-
-deny[msg] {
-	readable_cmd
-	pred.cmd != expected
-	msg := sprintf("command must be %v; got %v", [expected, pred.cmd])
-}
-`
+const commandPinModule = seededrules.CommandPinModule
 
 const productRecordedModule = `package product_recorded
 
