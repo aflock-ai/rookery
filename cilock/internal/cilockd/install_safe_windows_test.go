@@ -29,6 +29,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -71,11 +72,68 @@ func mustJunction(t *testing.T, link, target string) {
 	}
 }
 
+// writeFileOwnedBy plants a file, in any directory, the service-only ones
+// included. An elevated token gets into a directory whose DACL names only the
+// service and SYSTEM through SeRestorePrivilege, and that privilege applies
+// only to an open with backup intent: CreateDirectory passes it, a plain
+// CreateFile does not and is refused there (#25429).
 func writeFileOwnedBy(t *testing.T, p, owner, body string) {
 	t.Helper()
 	sddl := "O:" + owner + "G:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + owner + ")"
-	if err := createFile(p, sddl, func(w io.Writer) error { _, err := io.WriteString(w, body); return err }); err != nil {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
 		t.Fatal(err)
+	}
+	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	h := createBackupIntent(t, p, windows.CREATE_NEW, &sa)
+	f := os.NewFile(uintptr(h), p)
+	if _, err := io.WriteString(f, body); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// createBackupIntent opens p for writing with backup semantics, never
+// following a link, so SeRestorePrivilege admits it whatever the DACLs say.
+func createBackupIntent(t *testing.T, p string, disposition uint32, sa *windows.SecurityAttributes) windows.Handle {
+	t.Helper()
+	pp, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(pp, windows.GENERIC_WRITE, 0, sa, disposition,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatalf("creating %s with backup intent: %v", p, err)
+	}
+	return h
+}
+
+// plantSymlink makes link a symbolic link to target. CreateSymbolicLink opens
+// without backup intent, so even elevated it is refused in a service-only
+// directory; this creates the object with backup intent and sets the
+// symlink's reparse data on that handle instead.
+func plantSymlink(t *testing.T, link, target string, dir bool) {
+	t.Helper()
+	if err := enableTokenPrivilege("SeCreateSymbolicLinkPrivilege"); err != nil {
+		t.Fatal(err)
+	}
+	disposition := uint32(windows.CREATE_NEW)
+	if dir {
+		if err := os.Mkdir(link, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		disposition = windows.OPEN_EXISTING
+	}
+	h := createBackupIntent(t, link, disposition, nil)
+	defer func() { _ = windows.CloseHandle(h) }()
+	buf := winio.EncodeReparsePoint(&winio.ReparsePoint{Target: target})
+	var n uint32
+	if err := windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], uint32(len(buf)), nil, 0, &n, nil); err != nil {
+		t.Fatalf("making %s a symlink to %s: %v", link, target, err)
 	}
 }
 
@@ -231,7 +289,9 @@ func TestInstallLogRefusesALinkedOrUserOwnedDirectory(t *testing.T) {
 		base := tmpDir(t)
 		elsewhere := filepath.Join(base, "elsewhere")
 		_ = os.Mkdir(elsewhere, 0o700)
-		_ = os.Mkdir(filepath.Join(base, "cilockd"), 0o700)
+		// ensureDirStrict makes the state root with the install's descriptor. A
+		// state root made first with os.Mkdir inherits the temp directory's
+		// grant to this account, and ensureDirStrict rightly refuses it (#25429).
 		if _, err := ensureDirStrict(filepath.Join(base, "cilockd"), stateRootSDDL(mustServiceSID(t)), mustServiceSID(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -655,13 +715,9 @@ func TestUninstallNeverFollowsALinkInsideARecordedTree(t *testing.T) {
 			case "junction":
 				mustJunction(t, link, outside)
 			case "file symlink":
-				if err := os.Symlink(precious, link); err != nil {
-					t.Fatal(err)
-				}
+				plantSymlink(t, link, precious, false)
 			case "dir symlink":
-				if err := os.Symlink(outside, link); err != nil {
-					t.Fatal(err)
-				}
+				plantSymlink(t, link, outside, true)
 			}
 			in, err := r.uninstall("")
 			if err == nil {

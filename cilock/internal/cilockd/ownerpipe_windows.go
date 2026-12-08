@@ -105,17 +105,31 @@ func listenPipeSDDL(name, sddl string) (net.Listener, error) {
 // descriptor asked for. The read opens one connection, which the listener's
 // accept loop drops when the client has gone.
 func verifyLivePipe(name, service, owner string) error {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
 	// ERROR_PIPE_BUSY means no instance is connectable yet: the listener's
 	// accept goroutine has not made one. Retry for a bounded time.
-	var sd *windows.SECURITY_DESCRIPTOR
-	var err error
+	// The DACL is read from an open handle, never by name: GetNamedSecurityInfo
+	// fails with ERROR_INVALID_PARAMETER on a pipe whose DACL is not protected,
+	// so the refusal would name a read error instead of the missing protection
+	// (#25429). The open allows identification only, so whatever holds the name
+	// cannot act as this process.
+	var h windows.Handle
 	for deadline := time.Now().Add(3 * time.Second); ; {
-		sd, err = windows.GetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		h, err = windows.CreateFile(p, windows.READ_CONTROL, 0, nil, windows.OPEN_EXISTING,
+			windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 		if !errors.Is(err, windows.ERROR_PIPE_BUSY) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if err != nil {
+		return fmt.Errorf("owner pipe: opening %s to read its DACL: %w", name, err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("owner pipe: reading the DACL of %s: %w", name, err)
 	}
