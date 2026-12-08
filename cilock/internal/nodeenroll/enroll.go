@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
@@ -109,31 +108,20 @@ func makeStateDir(dir string) (string, error) {
 // LoadState reads dir/node.json: (nil, nil) only when it does not exist, an
 // error when dir or the file is a symlink or reachable by group or other, or,
 // on Windows, when an ancestor of dir fails the check mkdirPrivate applies
-// before it creates state (checkStateAncestors): every read of node state
-// (enroll, status, vouch-agent, serve, the device key) comes through here.
+// before it creates state, judged on the walk that reads the file
+// (readStateFile): every read of node state (enroll, status, vouch-agent,
+// serve, the device key) comes through here. A missing dir or ancestor is
+// os.ErrNotExist.
 func LoadState(dir string) (*State, error) {
 	dir, err := stateDirPath(dir)
 	if err != nil {
 		return nil, err
 	}
-	// The ancestors first, so nothing is looked up through a redirected one.
-	// A missing ancestor is os.ErrNotExist, the same "no state" a missing dir is.
-	if err = checkStateAncestors(dir); err != nil {
-		return nil, err
-	}
-	if err = checkPrivate(dir); err != nil {
+	b, found, err := readStateFile(dir)
+	if err != nil || !found {
 		return nil, err
 	}
 	p := filepath.Join(dir, stateFile)
-	if err = checkPrivate(p); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	b, err := os.ReadFile(p) // #nosec G304 -- operator-chosen state dir, mode checked above
-	if err != nil {
-		return nil, err
-	}
 	var st State
 	if err := json.Unmarshal(b, &st); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", p, err)
@@ -147,27 +135,14 @@ func LoadState(dir string) (*State, error) {
 	return &st, nil
 }
 
-// checkPrivate: p is private to the account running the node: no group or
-// other bit on Unix (private_unix.go), the owner's own DACL on Windows
-// (private_windows.go, judged by checkPrivateSecurity).
-func checkPrivate(p string) error { return checkPrivatePath(p) }
-
-// saveState writes a temp file (CreateTemp makes it 0600) and renames it in.
+// saveState writes node.json through writeStateFile: a private temp file
+// renamed in, so a reader sees the old state or the new one.
 func saveState(dir string, st *State) error {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".node-*.json")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, err = tmp.Write(b)
-	if err = errors.Join(err, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, stateFile))
+	return writeStateFile(dir, b)
 }
 
 // Client names the platform. attestclient.Client does the talking:

@@ -21,6 +21,13 @@ import (
 // handle does not stop a rename of the object; a child opened relative to it
 // is still a child of that object, wherever it has moved.
 func OpenAt(parent windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR, directory, create bool) (windows.Handle, error) {
+	return OpenAtAccess(parent, name, sd, directory, create, 0)
+}
+
+// OpenAtAccess is OpenAt asking for access too (FILE_READ_DATA to read a
+// file, DELETE to rename or remove it by handle). Asking for data or delete
+// access makes the open share-checked, unlike OpenAt's metadata-only one.
+func OpenAtAccess(parent windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR, directory, create bool, access uint32) (windows.Handle, error) {
 	if parent == 0 {
 		abs, err := filepath.Abs(name)
 		if err != nil {
@@ -30,8 +37,8 @@ func OpenAt(parent windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR,
 			abs = `UNC\` + strings.TrimPrefix(abs, `\\`)
 		}
 		name = `\??\` + abs
-	} else if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
-		return 0, fmt.Errorf("invalid path component %q", name)
+	} else if err := checkComponent(name); err != nil {
+		return 0, err
 	}
 	ntName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
@@ -40,7 +47,7 @@ func OpenAt(parent windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR,
 	oa := windows.OBJECT_ATTRIBUTES{RootDirectory: parent, ObjectName: ntName, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd}
 	oa.Length = uint32(unsafe.Sizeof(oa))
 	options := uint32(windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_REPARSE_POINT)
-	access := uint32(windows.READ_CONTROL | windows.SYNCHRONIZE | windows.FILE_READ_ATTRIBUTES)
+	access |= windows.READ_CONTROL | windows.SYNCHRONIZE | windows.FILE_READ_ATTRIBUTES
 	if directory {
 		options |= windows.FILE_DIRECTORY_FILE
 	} else {
@@ -67,4 +74,58 @@ func OpenAt(parent windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR,
 		return 0, fmt.Errorf("%s is a reparse point (junction or symlink)", name)
 	}
 	return h, nil
+}
+
+// checkComponent refuses a name that is not one plain path component.
+func checkComponent(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
+		return fmt.Errorf("invalid path component %q", name)
+	}
+	return nil
+}
+
+// fileRenameInformation is FILE_RENAME_INFORMATION: ReplaceIfExists is a
+// BOOLEAN in a union with a ULONG, and FileName runs past the struct.
+type fileRenameInformation struct {
+	ReplaceIfExists uint32
+	RootDirectory   windows.Handle
+	FileNameLength  uint32
+	FileName        [1]uint16
+}
+
+// RenameAt renames the object h holds (opened with DELETE) to name inside the
+// directory dir holds, replacing what is there when replace is set. The
+// target is named relative to dir's handle, never by path, so it lands in the
+// directory that was judged wherever that directory has moved.
+func RenameAt(h, dir windows.Handle, name string, replace bool) error {
+	if err := checkComponent(name); err != nil {
+		return err
+	}
+	u, err := windows.UTF16FromString(name)
+	if err != nil {
+		return err
+	}
+	u = u[:len(u)-1] // no terminating NUL: the length says where it ends
+	var probe fileRenameInformation
+	size := int(unsafe.Offsetof(probe.FileName)) + 2*len(u)
+	if s := int(unsafe.Sizeof(probe)); size < s {
+		size = s
+	}
+	buf := make([]uint64, (size+7)/8)                         // 8-aligned, as the handle field needs
+	info := (*fileRenameInformation)(unsafe.Pointer(&buf[0])) // #nosec G103 -- native FILE_RENAME_INFORMATION layout
+	if replace {
+		info.ReplaceIfExists = 1
+	}
+	info.RootDirectory = dir
+	info.FileNameLength = uint32(2 * len(u))
+	copy(unsafe.Slice(&info.FileName[0], len(u)), u) // #nosec G103 -- FileName runs into buf, sized above
+	var iosb windows.IO_STATUS_BLOCK
+	return windows.NtSetInformationFile(h, &iosb, (*byte)(unsafe.Pointer(info)), uint32(size), windows.FileRenameInformation) // #nosec G103 -- the buffer above
+}
+
+// DeleteByHandle marks the object h holds (opened with DELETE) for removal
+// when its last handle closes.
+func DeleteByHandle(h windows.Handle) error {
+	d := struct{ DeleteFile uint8 }{1} // FILE_DISPOSITION_INFO
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &d.DeleteFile, uint32(unsafe.Sizeof(d)))
 }

@@ -154,3 +154,138 @@ func TestMkdirPrivateDoesNotFollowAnAncestorSwappedAfterItsCheck(t *testing.T) {
 		t.Fatalf("the state directory under the judged ancestor (%s): %v", held, err)
 	}
 }
+
+// swapAfterJudged arms testHookJudged to move a aside and plant a junction to
+// target where it was, once, the first time the walk judges a. The walk holds
+// a for metadata only, which Windows does not share-check, so the rename and
+// the junction must both succeed: a swap that did not happen proves nothing.
+// The returned func reports whether the swap was made.
+func swapAfterJudged(t *testing.T, a, target string) func() bool {
+	t.Helper()
+	swapped := false
+	testHookJudged = func(p string) {
+		if p != a || swapped {
+			return
+		}
+		if err := os.Rename(a, a+".old"); err != nil {
+			t.Fatalf("rename %s while the walk holds it: %v", a, err)
+		}
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", a, target).CombinedOutput(); err != nil {
+			t.Fatalf("cannot make a junction here: %v %s", err, out)
+		}
+		swapped = true
+	}
+	t.Cleanup(func() { testHookJudged = nil })
+	return func() bool { return swapped }
+}
+
+// twoStates makes root\real\cilockd\node holding registration "real" and
+// root\forged\cilockd\node holding "forged", both private.
+func twoStates(t *testing.T) (root, real, forged string) {
+	t.Helper()
+	root = t.TempDir()
+	for _, name := range []string{"real", "forged"} {
+		dir := filepath.Join(root, name, "cilockd", "node")
+		if err := mkdirPrivate(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveState(dir, &State{RegistrationGitoid: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, filepath.Join(root, "real", "cilockd", "node"), filepath.Join(root, "forged", "cilockd", "node")
+}
+
+// LoadState reads node.json from the directory its walk judged (#25445): an
+// ancestor swapped for a junction after its check does not point the read at
+// another private state directory. A read by path returns "forged".
+func TestLoadStateDoesNotFollowAnAncestorSwappedAfterItsCheck(t *testing.T) {
+	root, real, _ := twoStates(t)
+	result := swapAfterJudged(t, filepath.Join(root, "real"), filepath.Join(root, "forged"))
+	st, err := LoadState(real)
+	if !result() {
+		t.Fatal("the swap was never injected: the hook did not see the ancestor judged")
+	}
+	if err != nil {
+		t.Fatalf("LoadState: %v; the judged ancestor is held, so the read should finish in it", err)
+	}
+	if st == nil || st.RegistrationGitoid != "real" {
+		t.Fatalf("LoadState read %+v; want the state under the judged ancestor (real)", st)
+	}
+}
+
+// saveState writes node.json into the directory its walk judged (#25445): an
+// ancestor swapped for a junction after its check does not redirect the write
+// into another state directory. A write by path overwrites "forged".
+func TestSaveStateDoesNotFollowAnAncestorSwappedAfterItsCheck(t *testing.T) {
+	root, real, forged := twoStates(t)
+	a := filepath.Join(root, "real")
+	result := swapAfterJudged(t, a, filepath.Join(root, "forged"))
+	err := saveState(real, &State{RegistrationGitoid: "new"})
+	if !result() {
+		t.Fatal("the swap was never injected: the hook did not see the ancestor judged")
+	}
+	testHookJudged = nil
+	if err != nil {
+		t.Fatalf("saveState: %v; the judged ancestor is held, so the write should finish in it", err)
+	}
+	if st, err := LoadState(forged); err != nil || st == nil || st.RegistrationGitoid != "forged" {
+		t.Fatalf("the other state directory now reads %+v, %v; want it untouched (forged)", st, err)
+	}
+	held := filepath.Join(a+".old", "cilockd", "node") // the judged ancestor, moved aside
+	if st, err := LoadState(held); err != nil || st == nil || st.RegistrationGitoid != "new" {
+		t.Fatalf("the judged state directory (%s) reads %+v, %v; want the new state", held, st, err)
+	}
+}
+
+// Through the handle walk, a missing state directory is still os.ErrNotExist,
+// a directory with no node.json is still "no state" (nil, nil), and saveState
+// leaves no temp file beside node.json.
+func TestLoadStateMissingDirAndFileOnWindows(t *testing.T) {
+	root := t.TempDir()
+	if _, err := LoadState(filepath.Join(root, "absent", "node")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LoadState of a missing state dir = %v; want os.ErrNotExist", err)
+	}
+	dir := filepath.Join(root, "cilockd", "node")
+	if err := mkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := LoadState(dir); st != nil || err != nil {
+		t.Fatalf("LoadState of an empty state dir = %+v, %v; want nil, nil", st, err)
+	}
+	if err := saveState(dir, &State{RegistrationGitoid: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivatePath(filepath.Join(dir, stateFile)); err != nil {
+		t.Fatalf("node.json is not private: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != stateFile {
+		t.Fatalf("state dir holds %v; want only %s", entries, stateFile)
+	}
+}
+
+// A write whose rename cannot land (node.json is a directory, which a rename
+// never replaces) fails and removes its temp file by handle.
+func TestSaveStateRemovesItsTempFileWhenTheRenameFails(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cilockd", "node")
+	if err := mkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, stateFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveState(dir, &State{RegistrationGitoid: "g"}); err == nil {
+		t.Fatal("saveState renamed a file over a directory named node.json")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != stateFile {
+		t.Fatalf("state dir holds %v after a failed save; want only the %s directory (the temp file removed)", entries, stateFile)
+	}
+}
