@@ -154,13 +154,48 @@ func TestServeRoleAdmitsTheUnitVariables(t *testing.T) {
 	if !seam.called || seam.listen != "127.0.0.1:7717" {
 		t.Fatalf("listener got %q (called %v), want 127.0.0.1:7717 from CILOCKD_LISTEN", seam.listen, seam.called)
 	}
-	seam, _ = runServeRole(t, ServeOptions{Listen: "127.0.0.1:9"}, env, 1000)
-	if seam.listen != "127.0.0.1:9" {
-		t.Fatalf("--listen did not win over CILOCKD_LISTEN: listener got %q", seam.listen)
+	// cilockd serves only 127.0.0.1:7717, so precedence shows as --listen's
+	// valid address winning over a variable that would be refused.
+	seam, err = runServeRole(t, ServeOptions{Listen: cilockd.ListenAddr}, []string{"CILOCKD_LISTEN=127.0.0.1:9"}, 1000)
+	if err != nil || seam.listen != cilockd.ListenAddr {
+		t.Fatalf("--listen did not win over CILOCKD_LISTEN: err %v, listener got %q", err, seam.listen)
 	}
-	seam, _ = runServeRole(t, ServeOptions{}, []string{"PATH=/usr/bin"}, 1000)
-	if !seam.called || seam.listen != cilockd.ListenAddr {
-		t.Fatalf("no --listen and no CILOCKD_LISTEN: listener got %q (called %v), want %s", seam.listen, seam.called, cilockd.ListenAddr)
+}
+
+// The flip (docs/design/planned/cilockd-mcp-socket.md D6): with no --listen
+// and no CILOCKD_LISTEN, `cilock -d` serves the owner-only socket exactly as
+// --user does, and loopback TCP is only what someone asked for. The start
+// line names the open door and, for TCP, what opened it.
+func TestFlaglessServeRoleIsTheOwnerSocket(t *testing.T) {
+	for name, opts := range map[string]ServeOptions{"flagless": {}, "--user": {User: true}} {
+		var log strings.Builder
+		seam := &serveSeam{}
+		err := serveRole(context.Background(), opts, serveProcess{env: []string{"PATH=/usr/bin"}, euid: 1000, stderr: &log, serve: seam.start})
+		if err != nil || !seam.called || seam.listen != "" {
+			t.Fatalf("%s: err %v, called %v, listen %q; want the owner socket (empty address)", name, err, seam.called, seam.listen)
+		}
+		if strings.Contains(log.String(), "loopback TCP") {
+			t.Errorf("%s: start log %q announces loopback TCP", name, log.String())
+		}
+	}
+	for name, c := range map[string]struct {
+		opts ServeOptions
+		env  []string
+		why  string
+	}{
+		"flag": {ServeOptions{Listen: cilockd.ListenAddr}, []string{"CILOCKD_LISTEN=" + cilockd.ListenAddr}, "--listen"},
+		"env":  {ServeOptions{}, []string{"CILOCKD_LISTEN=" + cilockd.ListenAddr}, "CILOCKD_LISTEN"},
+	} {
+		var log strings.Builder
+		seam := &serveSeam{}
+		err := serveRole(context.Background(), c.opts, serveProcess{env: c.env, euid: 1000, stderr: &log, serve: seam.start})
+		if err != nil || seam.listen != cilockd.ListenAddr {
+			t.Fatalf("%s: err %v, listen %q; want the opt-in loopback address", name, err, seam.listen)
+		}
+		line := log.String()
+		if strings.Count(line, "loopback TCP") != 1 || !strings.Contains(line, "loopback TCP "+cilockd.ListenAddr+" requested by "+c.why) {
+			t.Errorf("%s: start notice %q, want one line naming loopback TCP %s and %s", name, line, cilockd.ListenAddr, c.why)
+		}
 	}
 }
 
@@ -178,8 +213,7 @@ func TestServeRoleRefusesRoot(t *testing.T) {
 }
 
 // --user serves the owner-only socket: the listener gets no TCP address
-// (docs/design/planned/cilockd-mcp-socket.md D1). No flag still means the
-// loopback address until `cilock mcp` exists to reach the socket.
+// (docs/design/planned/cilockd-mcp-socket.md D1).
 func TestServeRoleUserServesTheOwnerSocket(t *testing.T) {
 	seam, err := runServeRole(t, ServeOptions{User: true}, nil, 1000)
 	if err != nil || !seam.called || seam.listen != "" {

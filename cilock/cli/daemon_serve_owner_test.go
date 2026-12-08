@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,7 +112,7 @@ func (s *startedOwner) post(t *testing.T, body string) map[string]any {
 	return out
 }
 
-// An empty listen address (cilock -d --user) serves MCP over the owner's socket, answers status with
+// An empty listen address (cilock -d, or --user) serves MCP over the owner's socket, answers status with
 // the socket as its listener and the self-test passed, and removes the
 // socket on the way out.
 func TestServeListenerDefaultsToTheOwnerSocket(t *testing.T) {
@@ -137,6 +138,120 @@ func TestServeListenerDefaultsToTheOwnerSocket(t *testing.T) {
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+// loopbackAnswers reports whether anything accepts on cilockd's loopback port.
+func loopbackAnswers() bool {
+	c, err := net.DialTimeout("tcp4", cilockd.ListenAddr, 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// lockedLog is a log the daemon goroutine writes while the test reads it.
+type lockedLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// ownerStatusAnswers is true once the daemon answers the status tool over its
+// socket: it has finished starting and serves HTTP.
+func ownerStatusAnswers(sock string) bool {
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}`
+	req, _ := http.NewRequest(http.MethodPost, "http://"+cilockd.ListenAddr+"/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	c := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}}
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// startServeRole runs the real `cilock -d` serve role with opts and env, and
+// returns once the listener it chose answers (ready) or it stopped.
+func startServeRole(t *testing.T, opts ServeOptions, env []string, ready func() bool) (*lockedLog, chan error, context.CancelFunc) {
+	t.Helper()
+	log, done := &lockedLog{}, make(chan error, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	go func() {
+		done <- serveRole(ctx, opts, serveProcess{env: env, euid: os.Geteuid(), stderr: log, serve: serveListener})
+	}()
+	for i := 0; !ready(); i++ {
+		select {
+		case err := <-done:
+			if err != nil && strings.Contains(err.Error(), "daemon-serve-as-root") {
+				t.Skip("the serve role refuses this uid: ", err)
+			}
+			t.Fatalf("cilock -d stopped before it served: %v (log %q)", err, log.String())
+		case <-time.After(25 * time.Millisecond):
+		}
+		if i > 400 {
+			t.Fatalf("cilock -d did not serve in 10s (log %q)", log.String())
+		}
+	}
+	return log, done, stop
+}
+
+// The flip (cilockd-mcp-socket.md D6), end to end: `cilock -d` with no flag
+// and no CILOCKD_LISTEN binds the owner-only socket and leaves 127.0.0.1:7717
+// closed.
+func TestFlaglessDaemonBindsTheSocketAndNotLoopback(t *testing.T) {
+	heldBefore := loopbackAnswers()
+	sock := filepath.Join(ownerRuntimeDir(t), "cilockd", "mcp.sock")
+	log, done, stop := startServeRole(t, ServeOptions{}, []string{"PATH=/usr/bin"}, func() bool {
+		return ownerStatusAnswers(sock)
+	})
+	openWhileServing := loopbackAnswers()
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if heldBefore {
+		t.Logf("another process already holds %s on this host; the closed-port check is not meaningful here", cilockd.ListenAddr)
+	} else if openWhileServing {
+		t.Fatalf("a flagless cilock -d left %s listening", cilockd.ListenAddr)
+	}
+	if !strings.Contains(log.String(), "owner-only socket "+sock) || strings.Contains(log.String(), "loopback TCP") {
+		t.Errorf("start log %q, want the owner-only socket and no loopback TCP", log.String())
+	}
+}
+
+// The opt-in keeps working: CILOCKD_LISTEN (the rendered unit's variable)
+// still binds the loopback port, and the start line says it was asked for.
+func TestListenOptInStillBindsLoopback(t *testing.T) {
+	if loopbackAnswers() {
+		t.Skipf("another process holds %s on this host", cilockd.ListenAddr)
+	}
+	log, done, stop := startServeRole(t, ServeOptions{}, []string{"CILOCKD_LISTEN=" + cilockd.ListenAddr}, loopbackAnswers)
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if got := log.String(); !strings.Contains(got, "loopback TCP "+cilockd.ListenAddr+" requested by CILOCKD_LISTEN") || !strings.Contains(got, "serving MCP on http://"+cilockd.ListenAddr+"/mcp") {
+		t.Errorf("start log %q does not say CILOCKD_LISTEN asked for loopback TCP and that it is served", got)
+	}
+}
 
 // With no per-user runtime directory the default start refuses rather than
 // fall back to a shared one.

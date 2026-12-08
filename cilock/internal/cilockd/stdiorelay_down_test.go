@@ -50,7 +50,7 @@ func TestDownServerCompletesTheHandshakeWithInstructions(t *testing.T) {
 	if res["instructions"] != DownInstructions {
 		t.Fatalf("instructions %q", res["instructions"])
 	}
-	for _, must := range []string{"cilockd is not running", "`cilock -d --user`", "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon status", DownTool,
+	for _, must := range []string{"cilockd is not running", "`cilock -d`", "serves loopback TCP instead", "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon status", DownTool,
 		"on this machine with this user's own toolchain", "signs what they find as that ships", "Pushgate can trust the result", "not root"} {
 		if !strings.Contains(DownInstructions, must) {
 			t.Errorf("the instructions lack %q", must)
@@ -60,8 +60,8 @@ func TestDownServerCompletesTheHandshakeWithInstructions(t *testing.T) {
 
 // The start spelling in the instructions is the one the serve role takes.
 func TestDownInstructionsNameTheRealStartAndCheckCommands(t *testing.T) {
-	if StartCommand != "cilock -d --user" {
-		t.Fatalf("StartCommand %q: cli/daemon_flag.go's serve role with --user is the owner-only socket", StartCommand)
+	if StartCommand != "cilock -d" {
+		t.Fatalf("StartCommand %q: cli/daemon_flag.go's flagless serve role is the owner-only socket (cilockd-mcp-socket.md D6)", StartCommand)
 	}
 	if !strings.HasPrefix(CheckCommand, "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon status") {
 		t.Fatalf("CheckCommand %q: cli/daemon.go hides the daemon group behind CILOCK_EXPERIMENTAL_DAEMON", CheckCommand)

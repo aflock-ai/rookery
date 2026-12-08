@@ -34,11 +34,11 @@ import (
 // ServeOptions are `cilock -d`'s own flags (cilock-d.md §3.1).
 type ServeOptions struct {
 	// Listen is --listen, the loopback ip:port. Empty means CILOCKD_LISTEN,
-	// then cilockd.ListenAddr unless --user; cilockd.Listen validates whichever
-	// wins.
+	// then the owner-only socket; cilockd.Listen validates an address.
 	Listen string
 	// User is --user: the owner-only socket (docs/design/planned/
-	// cilockd-mcp-socket.md D1). It refuses a loopback address.
+	// cilockd-mcp-socket.md D1), which a flagless start serves too (D6). It
+	// refuses a loopback address.
 	User bool
 }
 
@@ -64,7 +64,8 @@ type serveProcess struct {
 	serve  func(ctx context.Context, listen string, log io.Writer) error
 }
 
-// ServeRole is the `cilock -d` serve role: the loopback MCP listener (D1). It
+// ServeRole is the `cilock -d` serve role: the owner-only MCP socket, or the
+// loopback listener (D1) when an address is given. It
 // runs in the foreground until ctx ends or SIGINT/SIGTERM arrives and never
 // forks (§3.1: Type=notify and launchd KeepAlive expect the process they
 // started to be the server). RunDaemon has already refused every argument
@@ -82,7 +83,7 @@ func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
 	if p.euid == 0 {
 		return errors.New("refusing to serve as root (daemon-serve-as-root): cilockd closes uid 0 at accept and would run every tool call as root; run it as a dedicated daemon account (cilockd on Linux, _cilockd on macOS)")
 	}
-	listen := opts.Listen
+	listen, why := opts.Listen, "--listen"
 	for _, kv := range p.env {
 		name, value, _ := strings.Cut(kv, "=")
 		if !strings.HasPrefix(name, "CILOCK") {
@@ -92,14 +93,20 @@ func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
 			return fmt.Errorf("refusing to start with %s in the environment: the signing service reads only %s and %s, which its init unit sets; unset %s and start it again", name, serveListenEnv, installedPlatformEnv, name)
 		}
 		if name == serveListenEnv && listen == "" {
-			listen = value
+			listen, why = value, serveListenEnv
 		}
 	}
 	if opts.User && listen != "" {
 		return errUserWithListen
 	}
-	if listen == "" && !opts.User {
-		listen = cilockd.ListenAddr
+	// No address means the owner-only socket, with or without --user
+	// (docs/design/planned/cilockd-mcp-socket.md D6). Loopback TCP is served
+	// only when someone asked for it, and the start log says who.
+	if listen != "" {
+		if err := cilockd.ValidateListen(listen); err != nil {
+			return err
+		}
+		logLoopbackTCP(p.stderr, listen, why)
 	}
 	if st := keyguard.Protect(); st.Applied {
 		_, _ = fmt.Fprintf(p.stderr, "cilockd: keyguard: process hardened (dumpable=%v yama=%d)\n", st.Dumpable, st.YamaPtraceScope)
@@ -109,6 +116,13 @@ func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
 	}
 	attestation.RegisterLegacyAliases()
 	return p.serve(ctx, listen, p.stderr)
+}
+
+// logLoopbackTCP is the one start line that says loopback TCP, not the
+// owner-only socket, is the door asked for and what asked. It runs before the
+// bind, so it says "requested"; the listener's own line says when it serves.
+func logLoopbackTCP(log io.Writer, listen, why string) {
+	_, _ = fmt.Fprintf(log, "cilockd: loopback TCP %s requested by %s; without it cilock -d serves the owner-only socket and no TCP port\n", listen, why)
 }
 
 // serveListener serves MCP until ctx ends: on the owner-only socket when listen
@@ -173,6 +187,8 @@ func serveOwner(ctx context.Context, log io.Writer) error {
 	cfg.Listener = "unix:" + s.Path
 	setServedListener(cfg.Listener)
 	warnLoopbackHeld(log, cilockd.ListenAddr)
+	cwd, home := staleRoots()
+	warnStaleRegistrations(log, "cilockd", cwd, home)
 	_, _ = fmt.Fprintf(log, "cilockd: serving MCP on the owner-only socket %s as uid %d; only this uid is served, and no MCP is served on TCP\n", s.Path, uid)
 	return serveHTTP(ctx, cilockd.OwnerListener(ln, id, uid, log), cfg, cilockd.NotifyReady)
 }

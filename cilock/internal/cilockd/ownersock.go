@@ -40,7 +40,7 @@ const (
 	goosLinux = "linux"
 )
 
-var errOwnerSocketUnsupported = errors.New("the owner-only MCP socket is not built for this OS yet (Windows: #25388); cilock -d --listen serves loopback TCP where one user shares the host")
+var errOwnerSocketUnsupported = errors.New("the owner-only MCP socket is not built for this OS yet (Windows: #25388); run cilock inside WSL2, and it never falls back to loopback TCP")
 
 // OwnerSocket is where one owner's MCP socket lives: Base is the per-user
 // runtime directory the OS made, Dir is cilockd's own 0700 directory in it,

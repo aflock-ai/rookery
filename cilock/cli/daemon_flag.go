@@ -65,8 +65,8 @@ func parseServeArgs(rest []string) (ServeOptions, error) {
 	var opts ServeOptions
 	fs := pflag.NewFlagSet("cilock -d", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&opts.Listen, "listen", "", "loopback ip:port to serve on")
-	fs.BoolVar(&opts.User, "user", false, "serve the owner-only socket instead of loopback TCP; refuses --listen")
+	fs.StringVar(&opts.Listen, "listen", "", "serve MCP on this loopback ip:port instead of the owner-only socket")
+	fs.BoolVar(&opts.User, "user", false, "serve the owner-only socket, as a flagless start does; refuses --listen")
 	if err := fs.Parse(rest); err != nil {
 		return ServeOptions{}, fmt.Errorf("%w (%v)", errDaemonUsage, err)
 	}

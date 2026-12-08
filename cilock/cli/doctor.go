@@ -212,6 +212,12 @@ func runDoctorChecksAs(platformURL, archivistaServer string, caller *mcptools.Ca
 		checkTelemetry(report, telemetry.BoundPlatformURL())
 	}
 
+	// 7. A client config still registered against cilockd's old loopback URL
+	// (cilockd-mcp-socket.md D13): this user's files, so not for a caller.
+	if caller == nil {
+		report.add(staleRegistrationCheck(staleRoots()))
+	}
+
 	return report
 }
 

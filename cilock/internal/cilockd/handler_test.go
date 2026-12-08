@@ -275,3 +275,29 @@ func TestCD27_StatusAndMalformedBodies(t *testing.T) {
 		}
 	}
 }
+
+// cilockd offers an HTTP client nothing to sign in to: no OAuth discovery
+// document and no 401 challenge. A client registered against the loopback URL
+// with no header of its own (the /mcp card's lines before the socket flip,
+// docs/design/planned/cilockd-mcp-socket.md D6) therefore never obtains a token
+// for it and never sends one, so such a registration left behind by the flip
+// has no bearer to hand whoever binds the port.
+func TestLoopbackOffersNoSignIn(t *testing.T) {
+	addr := serveHandler(t)
+	for _, p := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration", "/register", "/authorize", "/token"} {
+		got := roundTrip(t, addr, http.MethodGet, p, map[string]string{"Host": ListenAddr}, "")
+		if got.status < 400 || got.status == http.StatusUnauthorized || got.header.Get("WWW-Authenticate") != "" {
+			t.Fatalf("GET %s: %d WWW-Authenticate=%q, want a refusal with no sign-in challenge", p, got.status, got.header.Get("WWW-Authenticate"))
+		}
+	}
+	h := map[string]string{"Host": ListenAddr, "Content-Type": "application/json"}
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + legacyEra + `","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+	} {
+		got := roundTrip(t, addr, http.MethodPost, mcpPath, h, body)
+		if got.status == http.StatusUnauthorized || got.header.Get("WWW-Authenticate") != "" {
+			t.Fatalf("POST /mcp with no Authorization: %d WWW-Authenticate=%q, want no sign-in challenge (%s)", got.status, got.header.Get("WWW-Authenticate"), got.body)
+		}
+	}
+}

@@ -148,13 +148,11 @@ func daemonServeCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			// On Windows, no explicit loopback address means the owner-only
-			// named pipe, and nothing binds 7717.
+			// No explicit loopback address means the owner-only channel and
+			// nothing binds 7717: the named pipe on Windows, the socket
+			// elsewhere (cilockd-mcp-socket.md D6).
 			if handled, err := serveOwnerPipe(ctx, listen, cmd.ErrOrStderr()); handled {
 				return err
-			}
-			if listen == "" {
-				listen = cilockd.ListenAddr
 			}
 			return serveListener(ctx, listen, cmd.ErrOrStderr())
 		},

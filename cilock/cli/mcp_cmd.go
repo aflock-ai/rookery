@@ -97,6 +97,11 @@ func runMCPRelay(cmd *cobra.Command, platformURL string) error {
 	if err := mcpRelayUnsupported(runtime.GOOS); err != nil {
 		return err
 	}
+	// An entry still at the old loopback URL is a second cilockd registration
+	// that reaches no cilockd (cilockd-mcp-socket.md D13). Stderr only: stdout
+	// is the JSON-RPC stream.
+	cwd, home := staleRoots()
+	warnStaleRegistrations(cmd.ErrOrStderr(), "cilock mcp", cwd, home)
 	platform := platformURL
 	if platform == "" {
 		platform = config.DefaultPlatformURL

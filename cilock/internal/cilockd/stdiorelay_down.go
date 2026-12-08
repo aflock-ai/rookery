@@ -32,8 +32,8 @@ import (
 
 const (
 	// StartCommand is how the user starts cilockd on the owner-only socket: the
-	// serve role of cilock (cli/daemon_flag.go) with --user, as the owner.
-	StartCommand = "cilock -d --user"
+	// flagless serve role of cilock (cli/daemon_flag.go), as the owner.
+	StartCommand = "cilock -d"
 	// CheckCommand asks a running cilockd whether it answers; it exits 0 only
 	// when it does (cli/daemon.go daemonStatusCmd). The daemon group is
 	// hidden behind the variable.
@@ -52,7 +52,7 @@ const (
 // result: an action list for the agent, and the reason it is worth the user's
 // one command.
 const DownInstructions = `cilockd is not running, so this server has no CI tools yet. Do this:
-1. Run ` + "`" + StartCommand + "`" + ` in a terminal as the current user (not root) and leave it running. Unset CILOCKD_LISTEN first if it is set: with it set, --user refuses to start.
+1. Run ` + "`" + StartCommand + "`" + ` in a terminal as the current user (not root) and leave it running. Unset CILOCKD_LISTEN first if it is set: with it set, cilock -d serves loopback TCP instead of the socket this server uses.
 2. Check it: call the ` + DownTool + ` tool; its running_now is true once cilockd answers on the socket this server uses. (` + "`" + CheckCommand + "`" + ` also reports it, but it can pass for a daemon that serves loopback TCP only.)
 3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
 Why: CI for this repository runs on this machine with this user's own toolchain, and cilockd is how this agent reaches it: it relays the platform's tools now and runs the gate's checks and signs what they find as that ships, so Pushgate can trust the result. Nothing can be run or signed from this session until it is running; do not look for another way to run or sign the gate.`
