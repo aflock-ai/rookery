@@ -19,7 +19,7 @@ environment:
       - build-base
       - busybox
       - ca-certificates-bundle
-      - go-1.26
+      - go-1.27
 
 pipeline:
   - uses: git-checkout

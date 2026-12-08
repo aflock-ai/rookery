@@ -220,8 +220,10 @@ func TestDenialStepsAndExternalsAreRaw(t *testing.T) {
 	}, denialSteps(steps))
 
 	verdict := policy.ErrExternalVerdictNotPassed{External: "gate", Result: "FAILED"}
+	// The pointer form is wrapped on purpose (see no_verdict_test.go in attestation/policy).
+	var rejected error = &policy.ErrExternalAttestationRejected{Name: "gate", Rejections: []error{verdict, errors.New("y")}}
 	verifyErr := errors.Join(
-		fmt.Errorf("attestor policyverify failed: %w", &policy.ErrExternalAttestationRejected{Name: "gate", Rejections: []error{verdict, errors.New("y")}}),
+		fmt.Errorf("attestor policyverify failed: %w", rejected),
 		errors.New("attestor sbom failed: exit 3"),
 		policy.ErrMissingExternalAttestation{Name: "approval", PredicateType: "t"},
 	)

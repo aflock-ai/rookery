@@ -1,6 +1,6 @@
 module github.com/aflock-ai/rookery/plugins/attestors/editor-extensions
 
-go 1.26.4
+go 1.27.4
 
 replace github.com/aflock-ai/rookery/attestation => ../../../attestation
 

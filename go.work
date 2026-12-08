@@ -1,10 +1,8 @@
-go 1.26.4
+go 1.27.4
 
 use (
 	// Core
 	./attestation
-	./compositesig
-	./platformauth
 
 	// Builder
 	./builder
@@ -12,9 +10,11 @@ use (
 
 	// Compatibility shim
 	./compat/go-witness
+	./compositesig
 
 	// Dev tooling
 	./lockctl
+	./platformauth
 
 	// Attestor plugins
 	./plugins/attestors/alps-evidence
@@ -24,17 +24,18 @@ use (
 	./plugins/attestors/aws-iid
 	./plugins/attestors/base-ancestry
 	./plugins/attestors/buildpacks
+	./plugins/attestors/change-approval
 	./plugins/attestors/code-review
 	./plugins/attestors/commandrun
 	./plugins/attestors/commandrun/ebpf
-	./plugins/attestors/configuration
-	./plugins/attestors/credential-use
-	./plugins/attestors/data-inventory
-	./plugins/attestors/docker
-	./plugins/attestors/dagger
-	./plugins/attestors/change-approval
 	./plugins/attestors/compliance-evidence
+	./plugins/attestors/configuration
+	./plugins/attestors/content-facts
+	./plugins/attestors/credential-use
+	./plugins/attestors/dagger
+	./plugins/attestors/data-inventory
 	./plugins/attestors/design-signoff
+	./plugins/attestors/docker
 	./plugins/attestors/docker-bench
 	./plugins/attestors/editor-extensions
 	./plugins/attestors/environment
@@ -44,14 +45,13 @@ use (
 	./plugins/attestors/git
 	./plugins/attestors/github
 	./plugins/attestors/github-review
-	./plugins/attestors/gitlab-review
 	./plugins/attestors/githubaction
 	./plugins/attestors/githubwebhook
 	./plugins/attestors/gitlab
-	./plugins/attestors/content-facts
+	./plugins/attestors/gitlab-review
 	./plugins/attestors/go-build
-	./plugins/attestors/haskell-build
 	./plugins/attestors/govulncheck
+	./plugins/attestors/haskell-build
 	./plugins/attestors/inclusion-proof
 	./plugins/attestors/inspec
 	./plugins/attestors/instruction-file
@@ -63,10 +63,10 @@ use (
 	./plugins/attestors/linkerd-check
 	./plugins/attestors/lockfiles
 	./plugins/attestors/material
-	./plugins/attestors/network-flows
 	./plugins/attestors/maven
-	./plugins/attestors/oci
+	./plugins/attestors/network-flows
 	./plugins/attestors/nix
+	./plugins/attestors/oci
 	./plugins/attestors/omnitrail
 	./plugins/attestors/oscap
 	./plugins/attestors/pip-install

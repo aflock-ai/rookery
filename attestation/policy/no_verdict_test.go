@@ -30,10 +30,13 @@ import (
 // messages that themselves contain ", ": the reason errors.As (first match
 // only) and splitting the rendered text on ", " both got wrong.
 func TestDenyReasonsCollectsEveryDenial(t *testing.T) {
+	// The pointer form is wrapped on purpose. A static error type keeps the
+	// go 1.27 vet %w-operand check from reading it as a mistake.
+	var deniedPtr error = &ErrPolicyDenied{Reasons: []string{"check:w"}}
 	reason := ErrCollectionValidationFailed{Reasons: []error{
 		fmt.Errorf("rego policy evaluation failed for attestor type a: %w", ErrPolicyDenied{Reasons: []string{"check:x, want y", "check:z"}}),
 		errors.New("unrelated"),
-		fmt.Errorf("wrapped: %w", &ErrPolicyDenied{Reasons: []string{"check:w"}}),
+		fmt.Errorf("wrapped: %w", deniedPtr),
 	}}
 	require.Equal(t, []string{"check:x, want y", "check:z", "check:w"}, DenyReasons(fmt.Errorf("step: %w", reason)))
 	require.Empty(t, DenyReasons(errors.New("policy was denied due to: a, b")), "rendered text is not a denial")

@@ -1,6 +1,6 @@
 module github.com/aflock-ai/rookery/presets/all
 
-go 1.26.4
+go 1.27.4
 
 // Core
 replace github.com/aflock-ai/rookery/attestation => ../../attestation
