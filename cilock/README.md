@@ -4,7 +4,7 @@
 
 `cilock` wraps a command (or snapshots at-rest state), records in-toto / DSSE
 attestations from a pluggable set of attestors, signs them, and verifies a chain
-of evidence against a Witness policy. It is the batteries-included CLI built from
+of evidence against a cilock policy. It is the batteries-included CLI built from
 the [Rookery](../) attestation library and plugin set.
 
 By default `cilock` targets the hosted TestifySec platform
@@ -75,7 +75,7 @@ cilock run \
   --platform-url "" \
   -- go build -o app .
 
-# 3. Generate a starter Witness policy from the evidence, then sign it
+# 3. Generate a starter cilock policy from the evidence, then sign it
 cilock policy from-bundles -k cosign.pub build.att.json > policy.json
 cilock sign -k cosign.key -f policy.json -o policy.signed.json --platform-url ""
 
@@ -106,7 +106,7 @@ exposes the hidden signing-backend, attestor-tuning, cache, and env flags.
 |---|---|
 | `run` | Run a command and record attestations about its execution. |
 | `attest` | Record attestations without wrapping a command (sugar for `cilock run -- true`). |
-| `verify` | Verify a Witness policy and exit 0 on success. |
+| `verify` | Verify a cilock policy and exit 0 on success. |
 | `sign` | Sign a file with a key source and emit a DSSE envelope. |
 | `plan` | Show which attestors detection would fire for a command, without executing it. |
 | `bundle` | Create and inspect attestation bundles (tar.gz of DSSE envelopes). |

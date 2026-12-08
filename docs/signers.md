@@ -18,7 +18,7 @@ own `--signer-<type>-*` flags on a signing command — `cilock sign`,
 | Fulcio (keyless) | `--signer-fulcio-*` flags, or run `cilock login` and let the platform issue a short-lived cert |
 | KMS | `--signer-kms-ref <uri>` — the URI scheme picks the provider |
 
-Examples (sign a Witness policy without contacting the hosted platform via
+Examples (sign a cilock policy without contacting the hosted platform via
 `--offline`):
 
 ```

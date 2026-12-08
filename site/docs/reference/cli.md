@@ -41,13 +41,13 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock sign [file]` | Sign an arbitrary file (typically a policy) with the configured signer. |
 | `cilock verify` | Verify an artifact (subject) against a signed policy using attestations as evidence. |
 | `cilock verify-bundle` | Verify a Sigstore bundle (`application/vnd.dev.sigstore.bundle*`) under the Sigstore client verification procedure. Needs a cilock built with `-tags sigstore_verify`. |
-| `cilock policy from-bundles` | Generate a starter Witness policy from one or more signed attestation bundles. |
-| `cilock policy from-commit` | Author a Witness policy from a commit's CI attestations already in the platform's Archivista. |
+| `cilock policy from-bundles` | Generate a starter CI/lock policy from one or more signed attestation bundles. |
+| `cilock policy from-commit` | Author a CI/lock policy from a commit's CI attestations already in the platform's Archivista. |
 | `cilock policy push` | Upload a `cilock sign`-signed policy DSSE and create a release. A platform that requires a passkey approval on record (the default) refuses it with `PASSKEY_APPROVAL_REQUIRED`; publish with `cilock policy publish` there. |
 | `cilock policy bind` | Bind a published policy definition/release to a product on the platform. |
 | `cilock policy releases <definition>` | List a policy definition's published releases: id, tag, policy sha256, publisher, time, status. Not in 4.10.0 or earlier. |
 | `cilock policy bindings pushgate --repo` | List the platform policy bindings that apply to a repository, with mode and activation. Not in 4.10.0 or earlier. |
-| `cilock policy validate` | Validate a Witness/cilock policy document (schema; signature only with `-k` or `--require-signed`). |
+| `cilock policy validate` | Validate a CI/lock policy document (schema; signature only with `-k` or `--require-signed`). |
 | `cilock policy draft` | Hydrate a hand-authored policy with the tenant's platform trust roots. Returns it UNSIGNED. |
 | `cilock keyid` | Print the canonical keyid (`hex(sha256(PEM(pub)))`) derived from a public or private key. |
 | `cilock kyverno explain <image@digest>` | Say in plain words why Kyverno would admit or deny an image that carries VSAs. Not in 4.6.2 or earlier; first in 4.7.0. |
@@ -1315,7 +1315,7 @@ cilock sign -f policy.hydrated.json -o policy.hydrated.signed.json
 
 ## `cilock policy from-bundles`
 
-> Reads one or more signed attestation bundles and emits a **starter Witness policy** — one step per bundle (step name = the bundle basename without the `.bundle.json` suffix), functionaries populated from each signing keyid, and `attestations[]` populated from the predicate types found. Edit, then sign with `cilock sign`. Use `--step-prefix` to prepend a prefix to every generated step name.
+> Reads one or more signed attestation bundles and emits a **starter CI/lock policy** — one step per bundle (step name = the bundle basename without the `.bundle.json` suffix), functionaries populated from each signing keyid, and `attestations[]` populated from the predicate types found. Edit, then sign with `cilock sign`. Use `--step-prefix` to prepend a prefix to every generated step name.
 
 The TSA certificates embedded in the bundles are never trusted: evidence cannot vouch for its own signing time. So a keyless policy comes out with an empty `timestampauthorities[]`, and `cilock verify` rejects its short-lived leaves. `--trust-platform-tsa` anchors the TSA root your platform publishes instead. It fetches the chain from the platform's discovery document (`tsa_cert_chain_url`, https and same-origin only) and checks it against the trust pin `cilock verify` recorded. It writes the self-signed root to `timestampauthorities["platform-tsa"]` and prints each certificate's sha256 for review.
 
@@ -1336,7 +1336,7 @@ cilock policy from-bundles build.bundle.json -o policy.json --trust-platform-tsa
 
 ## `cilock policy from-commit <commit-sha>`
 
-> Authors a starter Witness policy from the CI attestations the platform already holds for a commit — no local bundle files needed. It resolves the commit, finds every DSSE whose subjects include it, groups them by witness collection name (one step per collection), populates functionaries from each collection's signers (raw keyid or Fulcio keyless cert with the leaf SAN email pinned), leaves `timestampauthorities[]` empty unless `--trust-platform-tsa` anchors the platform's published TSA root (the evidence's own TSA certificates are never trusted), and wires cross-step provenance edges. Author-only by default (write the policy, then `cilock sign` → [`policy push`](#cilock-policy-push) → [`policy bind`](#cilock-policy-bind)); pass both `--product` and `--tag` for the one-shot derive → sign → push → bind flow. The Archivista query needs a logged-in session; publication needs `policy:publish`, and the optional Product binding additionally needs legacy `policy:write`.
+> Authors a starter CI/lock policy from the CI attestations the platform already holds for a commit — no local bundle files needed. It resolves the commit, finds every DSSE whose subjects include it, groups them by collection name (one step per collection), populates functionaries from each collection's signers (raw keyid or Fulcio keyless cert with the leaf SAN email pinned), leaves `timestampauthorities[]` empty unless `--trust-platform-tsa` anchors the platform's published TSA root (the evidence's own TSA certificates are never trusted), and wires cross-step provenance edges. Author-only by default (write the policy, then `cilock sign` → [`policy push`](#cilock-policy-push) → [`policy bind`](#cilock-policy-bind)); pass both `--product` and `--tag` for the one-shot derive → sign → push → bind flow. The Archivista query needs a logged-in session; publication needs `policy:publish`, and the optional Product binding additionally needs legacy `policy:write`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1360,7 +1360,7 @@ cilock policy from-commit 1a2b3c4d... --product my-service --tag v1
 
 ## `cilock policy push`
 
-> Publishes an author-signed Witness policy to the platform. It uploads the signed policy DSSE to the platform's Archivista (the same upload path as `cilock run --enable-archivista`), ensures the named PolicyDefinition exists (creating it if absent), then creates a PolicyRelease that pins the definition to the uploaded policy under `--tag`. Before it creates a definition it asks the platform (`checkPolicyRelease`) whether the release would be accepted, so a push that check refuses creates no definition. A release that fails after the check passed, or on a platform without the check, says which definition the push created and kept. The policy file must already be DSSE-signed — produce it with `cilock sign` against the platform's keyless Fulcio. The DSSE upload needs `attestation:upload`; creating the immutable definition and release needs `policy:publish`. That scope cannot bind a Product or assign a Pushgate repository.
+> Publishes an author-signed CI/lock policy to the platform. It uploads the signed policy DSSE to the platform's Archivista (the same upload path as `cilock run --enable-archivista`), ensures the named PolicyDefinition exists (creating it if absent), then creates a PolicyRelease that pins the definition to the uploaded policy under `--tag`. Before it creates a definition it asks the platform (`checkPolicyRelease`) whether the release would be accepted, so a push that check refuses creates no definition. A release that fails after the check passed, or on a platform without the check, says which definition the push created and kept. The policy file must already be DSSE-signed — produce it with `cilock sign` against the platform's keyless Fulcio. The DSSE upload needs `attestation:upload`; creating the immutable definition and release needs `policy:publish`. That scope cannot bind a Product or assign a Pushgate repository.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1576,7 +1576,7 @@ Prints the JSON Schema document for the named attestor's predicate. Useful for w
 
 ## `cilock policy validate -p <path>`
 
-Validates a Witness/cilock policy document for schema correctness. An unsigned policy is the normal input (validate, then `cilock sign`) and produces no signature warning; a DSSE envelope that carries no signatures does.
+Validates a CI/lock policy document for schema correctness. An unsigned policy is the normal input (validate, then `cilock sign`) and produces no signature warning; a DSSE envelope that carries no signatures does.
 
 A raw draft from `cilock policy template` carries two empty platform trust placeholders, `roots.fulcio-root` and `timestampauthorities.platform-tsa`, each exactly `{"certificate": ""}`, which the platform fills when a human signs. A draft whose only gap is those placeholders passes as `PASSED (unsigned draft)` (exit 0), lists them (`placeholders` in JSON), and says it is not releasable. Any other empty root, a placeholder in any other shape, and a placeholder inside a DSSE envelope stay errors. `--strict` refuses the placeholders too.
 

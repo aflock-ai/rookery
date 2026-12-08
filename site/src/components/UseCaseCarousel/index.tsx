@@ -22,10 +22,10 @@ const SLIDES: Slide[] = [
   {
     persona: 'DevOps',
     title: 'Gate the release on signed evidence',
-    body: 'A developer asks Claude to check the release. CI/lock verifies the signed vulnerability-scan attestation against a Witness policy — approved key, approved source — and the gate passes. One command, in or out of CI.',
+    body: 'A developer asks Claude to check the release. CI/lock verifies the signed vulnerability-scan attestation against a CI/lock policy — approved key, approved source — and the gate passes. One command, in or out of CI.',
     cast: '/img/release-gate-pass.cast',
     poster: 'npt:0:15',
-    label: 'A Claude Code session verifying a release against a Witness policy that passes',
+    label: 'A Claude Code session verifying a release against a CI/lock policy that passes',
     href: '/use-cases/release-gates#the-gate-passes',
     cta: 'See the release-gate use case →',
   },

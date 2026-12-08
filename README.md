@@ -43,7 +43,7 @@ go install github.com/aflock-ai/rookery/cilock/cmd/cilock@latest
 | Verify a chain of attestations against policy | `cilock verify` |
 | Package evidence into a portable bundle | `cilock bundle` |
 | Inspect per-file inclusion proofs (inline in v0.3 product attestations) | `cilock verify` with the attestation's inline leaves |
-| Manage and validate Witness policies | `cilock policy` |
+| Manage and validate cilock policies | `cilock policy` |
 | Embed attestation in your own Go program | [`attestation`](attestation/) library |
 | Ship a slimmer CLI with only the attestors you need | [`builder`](builder/) |
 | Drop into a GitHub Actions workflow | [`aflock-ai/cilock-action`](https://github.com/aflock-ai/cilock-action) |
