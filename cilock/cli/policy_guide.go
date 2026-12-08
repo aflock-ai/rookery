@@ -61,7 +61,7 @@ behind, the exact 'cilock run' line, the predicate fields a rule reads, the
 seeded fail-closed Rego, and the tools the detection catalog knows for it
 (suggestions, marked when on PATH; never decisions).
 
-Topics: flow, rego, chain, trace, vex, attestors, rules.`,
+Topics: flow, rego, chain, verify, trace, vex, attestors, rules.`,
 		Example: `  cilock policy guide
   cilock policy guide --goal tests --goal quality
   cilock policy guide --topic chain --topic trace
@@ -356,6 +356,7 @@ var guideTopics = map[string]func() string{
 	"flow":                  func() string { return guideFlow },
 	"rego":                  func() string { return guideTopicRego },
 	"chain":                 func() string { return guideTopicChain },
+	"verify":                func() string { return guideTopicVerify },
 	"trace":                 guideTopicTrace,
 	guideTopicVEXName:       func() string { return guideTopicVEX },
 	guideTopicAttestorsName: guideTopicAttestors,
@@ -378,7 +379,25 @@ attestationsFrom or externalFrom, EVERY attestation of that step instead sees {a
 seeded rule does. Fail closed: a missing field is undefined, and an undefined comparison denies nothing, so
 guard reads (is_number, is_array) and deny when they fail. Keep messages total: object.get(x, "field", "default")
 for anything you interpolate. Builtin type errors abort evaluation (StrictBuiltinErrors), which refuses.
-cilock policy validate lints fail-open negations and probes each attestation's rules against {}.`
+cilock policy validate lints fail-open negations and probes each attestation's rules against {}.
+The verifier backs that up: when no module denies, it re-checks every input path a deny body read, and a path
+the evidence lacks refuses the collection with an error naming it (attestation/policy/regostrict.go). Spell
+absence on purpose: object.get(input, "x", default) to default it, a type guard such as
+not is_number(object.get(input, "x", null)) to deny on it ("not input.x" also fires when x is false). A comparison
+across types does not error: Rego orders null < booleans < numbers < strings < arrays < objects, so
+input.critical > 0 is false for null but true for the string "0", and == across types is false. Check
+is_number first.
+Four attestors wrap their fields one level down: test-results, steampipe, scubagoggles and structured-data are
+read as pred.predicate.<field> after pred := object.get(input, "attestation", input), which works in both input
+shapes (input.predicate.<field> misses under the wrapped one). Modules may use "import rego.v1" and "deny contains msg if { ... }".
+Under the wrapped shape input.collection.tsaTime is the time (Unix ns) a trusted timestamp authority countersigned
+the signature of the collection being judged, and input.steps.<step>.collections[].tsaTime that of each upstream
+one; attestor JSON never supplies it. It proves the signature existed by then, not when the command ran.
+Exit codes: read the top-level command-run exitcode (always written). A process entry's exitcode is omitted when 0,
+so "exitcode != 0" on it cannot tell failure from absence, and a comparison to the wrong JSON type
+(exitcode == "1") is false, never an error. Guard with is_number and deny when it fails, as the seeded rule does.
+Static check: cilock attestors schema <name> prints a predicate's shape, so opa check -s catches a wrong field path.
+It cannot type object.get(input, "attestation", input), so check the predicate-reading helper on its own.`
 
 const guideTopicChain = `Chain steps when a later step must use the bytes an earlier one made: build -> test -> package -> provenance.
 The SDLC reason: the artifact you tested and ship is provably the one you built, not a rebuild.
@@ -391,11 +410,17 @@ The SDLC reason: the artifact you tested and ship is provably the one you built,
                             (attestation/policy/step.go buildStepContext). Seeded cross-step rule: products-from
                             (--rule products-from=<step>): every product this step ships is, by digest, a product of
                             <step>, for a copy/sign/publish step.
-                            Each collections[] entry is exactly {attestations, name, reference, tsaTime}: it carries
-                            NO signer, so no rule can compare signers across steps. Pin who signs each step with
-                            that step's functionaries instead.
-Every step is required; there is no optional or conditional step. Optional evidence is an external attestation
-with "required": false. An attestor that exports (structured-data always; sbom, slsa, link, steampipe with
+                            Each collections[] entry is {attestations, name, reference, tsaTime, signers}: signers
+                            lists the verified signers that matched a functionary of that step (omitted when none, so a
+                            rule reading it is refused, never handed an empty list). Pin who may sign each step with
+                            its functionaries, and use signers only to compare signers across steps.
+A step is required unless the policy says otherwise. "optional": true makes it evidence only an external may read
+through its own attestationsFrom, and "appliesTo": {"class": ...} (policy v0.3) requires it only when a change touches
+that class (the policy must be v0.3 or later). "threshold": N needs N distinct signers on
+ONE collection, not N collections. Optional evidence otherwise is an external attestation with "required": false.
+A step passes when ANY collection of its name passes, and a rejected sibling never counts. Shards of a matrix
+recorded under one step name stay green with one of them red. Give each cell its own step name (test-linux,
+test-darwin) with its own functionaries, and record each with cilock run --step <that name>. An attestor that exports (structured-data always; sbom, slsa, link, steampipe with
 --attestor-<name>-export) writes its own envelope, never the step's collection: declare its type under
 externalAttestations, not a step, and pass <outfile>-<attestor>.json to verify with -a. To nest one policy's VSA in another, declare an external of the VSA predicate type with
 childPolicyDigest (sha256 of the child policy payload: only that policy's VSAs decide it, the latest by RFC 3161
@@ -414,6 +439,32 @@ An external with "mergeBase": true (and signerInput) reads the verifier's merge 
 input.mergeBase.commit (attestation/policy/external_merge_base.go); cilock verify has no such answer, so it refuses that policy too.
 Add a chained step: cilock policy template -p <draft> --add-step test-built --goal tests --artifacts-from app-build
 Record producers first: a step's artifactsFrom and attestationsFrom read evidence its upstream already recorded.`
+
+const guideTopicVerify = `How cilock verify decides, for the model that must explain a refusal. It judges every step and every
+external; one failure fails the policy, it does not stop at the first.
+Which collections a step considers (all must hold; the first mismatch hides the rest):
+  1. the collection name equals the step name, exactly: cilock run --step build-linux never matches step build
+  2. every attestation type the step lists is in the collection (same name AND version: command-run v0.2 is not v0.1)
+  3. one of its signed subjects equals a seed digest. Seeds are the artifact or -s digests you pass, plus producer
+     seeds proved through artifactsFrom. Nothing else widens the search: a BackRef (a commit or pipeline URL an
+     attestor records) is never followed, so evidence recorded under the commit needs -s sha1:<commit>
+  4. a functionary signed it (key id, or a cert chaining to a policy root that meets the certConstraint)
+  5. timestampConstraint, then every rego module, then artifactsFrom digests and allowedUntracked
+Fail closed, each by design: a step with no attestations rejects everything; an empty functionaries list matches no
+signer; an expired policy fails even if every step passes; an external is required unless it says "required": false,
+and an optional external that is found and rejected still fails the policy; commonname "" rejects, write "*";
+publickeyid together with certConstraint is refused; a policy with no steps and no externals is invalid.
+allowedUntracked is enforced by default, but it only has an effect on a step that has artifactsFrom; on any other
+step it is accepted and does nothing, and validate does not warn.
+Freshness: timestampConstraint reads only the RFC 3161 time the policy's timestamp authorities verified, never an
+attestor's own clock. No verified timestamp (offline, --platform-url "") means the step cannot pass. maxAge bounds
+that timestamp, not the signing moment: someone holding an old envelope can obtain a fresh token for it.
+Trust is not transitive. A VSA you consume is judged by your policy's own roots and functionaries, and a
+non-PASSED verificationResult is refused unless the external sets admitFailedVerdicts.
+Read a failure from its type: no collections for the step (name or seed), collections exist but none names your
+subject (seed), a functionary or constraint rejected the signer (trust), a rego deny message (content).
+Run with -l debug to see each envelope's signature verdict. Exit status is 0 or 1 only; -o json states the verdict
+and the matched subject, and a pipe to tail or grep replaces the exit code.`
 
 func guideTopicTrace() string {
 	var b strings.Builder

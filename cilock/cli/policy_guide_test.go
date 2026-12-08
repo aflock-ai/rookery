@@ -21,7 +21,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/detection"
+	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/stretchr/testify/require"
 )
 
@@ -136,4 +139,72 @@ func TestGuideRefusesUnknownGoalAndTopic(t *testing.T) {
 	_, _, err = executeCmdOutput("policy", "guide", "--topic", "nope")
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "chain") && strings.Contains(err.Error(), "trace"))
+}
+
+func TestGuideVerifyTopicStatesHowVerificationDecides(t *testing.T) {
+	stdout, _, err := executeCmdOutput("policy", "guide", "--topic", "verify", "-d", t.TempDir())
+	require.NoError(t, err)
+	for _, want := range []string{
+		"equals the step name, exactly",
+		"is never followed",
+		"-s sha1:<commit>",
+		"a step with no attestations rejects everything",
+		"only has an effect on a step that has artifactsFrom",
+		"maxAge bounds",
+		"Trust is not transitive",
+	} {
+		require.Contains(t, stdout, want)
+	}
+	require.NotContains(t, stdout, "search depth", "BackRef expansion is gone; the guide must not teach it")
+}
+
+func TestGuideChainTopicNamesOptionalAppliesToAndTheMatrixTrap(t *testing.T) {
+	for _, want := range []string{`"optional": true`, `"appliesTo"`, `"threshold": N`, "ANY collection of its name passes", "its own step name"} {
+		require.Contains(t, guideTopicChain, want)
+	}
+	require.NotContains(t, guideTopicChain, "NO signer")
+}
+
+// The guide tells authors to read a command's exit status from the top-level
+// exitcode behind an is_number guard, and to read the predicate through
+// object.get(input, "attestation", input) so one module works in both input
+// shapes. This runs that idiom through the real evaluator in both shapes.
+func TestGuideExitCodeIdiomDecidesInBothInputShapes(t *testing.T) {
+	const module = `package guide.exit_code
+
+deny[msg] {
+	pred := object.get(input, "attestation", input)
+	not is_number(object.get(pred, "exitcode", null))
+	msg := "unreadable evidence: no numeric exitcode"
+}
+
+deny[msg] {
+	pred := object.get(input, "attestation", input)
+	is_number(object.get(pred, "exitcode", null))
+	pred.exitcode != 0
+	msg := sprintf("command exited %v", [pred.exitcode])
+}
+`
+	pol := []policy.RegoPolicy{{Name: "guide.exit_code", Module: []byte(module)}}
+	wrapped := map[string]any{"build": map[string]any{}}
+	for _, shape := range []struct {
+		name string
+		ctx  []map[string]any
+	}{{"plain", nil}, {"wrapped", []map[string]any{wrapped}}} {
+		t.Run(shape.name, func(t *testing.T) {
+			require.NoError(t, policy.EvaluateRegoPolicy(&commandrun.CommandRun{ExitCode: 0}, pol, shape.ctx...))
+			err := policy.EvaluateRegoPolicy(&commandrun.CommandRun{ExitCode: 2}, pol, shape.ctx...)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "command exited 2")
+
+			// Evidence with no exitcode, or a string one, must be refused by
+			// the guard rule; without it these would admit.
+			for _, raw := range []string{`{}`, `{"exitcode":"0"}`, `{"exitcode":null}`} {
+				ev := attestation.NewRawAttestation(commandrun.Type, json.RawMessage(raw))
+				err := policy.EvaluateRegoPolicy(ev, pol, shape.ctx...)
+				require.Error(t, err, raw)
+				require.Contains(t, err.Error(), "no numeric exitcode", raw)
+			}
+		})
+	}
 }

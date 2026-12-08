@@ -70,9 +70,10 @@ do: pred := object.get(input, "attestation", input)
 The verifier also adds fields no envelope carries, so this command cannot
 show them: input.collection.tsaTime (this collection's verified TSA time),
 input.steps.<step>.collections[] entries of {attestations, name, reference,
-tsaTime} for each attestationsFrom step, and input.external.<name>. No signer
-appears anywhere in a rule's input, except in an external attestation that sets
-"signerInput": true: its input is {attestation, signers}, where input.attestation is the
+tsaTime, signers} for each attestationsFrom step, and input.external.<name>.
+input.collection.signers and each entry's signers list the verified signers that
+matched a functionary (omitted when none). An external attestation that sets
+"signerInput": true gets the input {attestation, signers}, where input.attestation is the
 bare predicate and input.signers lists {keyid, x509, emails, uris, assurance} for each
 functionary-matched signer, read from the verified certificate (assurance is aal1, aal2,
 aal3 or ""). attestation/policy/external_signer_input.go. One that also sets

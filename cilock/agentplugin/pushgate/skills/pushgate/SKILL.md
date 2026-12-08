@@ -1,6 +1,6 @@
 ---
 name: pushgate
-description: Push through Pushgate with cilock. Enroll this agent, record signed evidence with `cilock run`, act on a `pushgate-challenge` refusal, and draft and prove a Pushgate policy for a human to sign. Use when a git push is refused by Pushgate, when a repository pushes through Pushgate (pushgate.dev), when asked to attest tests or scans with cilock, or when asked to create a Pushgate or witness policy draft. Do not use it to sign, publish, or activate a policy; those are a human's acts.
+description: Push through Pushgate with cilock. Enroll this agent, record signed evidence with `cilock run`, act on a `pushgate-challenge` refusal, and draft and prove a Pushgate policy for a human to sign. Use when a git push is refused by Pushgate, when a repository pushes through Pushgate (pushgate.dev), when asked to attest tests or scans with cilock, or when asked to create a Pushgate or cilock policy draft. Do not use it to sign, publish, or activate a policy; those are a human's acts.
 ---
 
 # Pushgate with cilock
@@ -102,6 +102,9 @@ cilock is older than this skill. Tell the human; do not improvise a substitute.
    2. `cilock policy guide` lists the goals. `cilock policy guide --goal <id>`
       explains what one goal needs: the command, the attestor, what the
       evidence looks like, and the traps.
+      Before you write a rule, or when evidence you trust is refused, read
+      [references/policy-semantics.md](references/policy-semantics.md): how a
+      step is matched, what fails closed, and how a rule goes vacuous.
    3. `cilock policy template --goal <id>` (or `--add-step <name>`) writes a
       skeleton. The trust roots and functionaries are already filled in; leave
       them. Every `FILL` slot needs your judgment about *this* repository: the

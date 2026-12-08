@@ -35,8 +35,8 @@ func PolicyValidateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "validate",
-		Short: "Validate a Witness policy file",
-		Long: `Validates a Witness policy file for correct schema, structure, and optionally verifies signatures.
+		Short: "Validate a cilock policy file",
+		Long: `Validates a cilock policy file for correct schema, structure, and optionally verifies signatures.
 
 An unsigned draft from 'cilock policy template' carries two empty platform trust
 placeholders, roots.fulcio-root and timestampauthorities.platform-tsa, each

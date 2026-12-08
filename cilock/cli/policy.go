@@ -21,8 +21,8 @@ import (
 func PolicyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "policy",
-		Short:             "Manage and validate Witness policies",
-		Long:              "Commands for managing Witness policies, including validation and schema verification",
+		Short:             "Manage and validate cilock policies",
+		Long:              "Commands for managing cilock policies, including validation and schema verification",
 		DisableAutoGenTag: true,
 	}
 

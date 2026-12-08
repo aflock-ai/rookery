@@ -130,8 +130,8 @@ func PolicyFromCommitCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "from-commit <commit-sha>",
-		Short: "Author a Witness policy from a commit's CI attestations in Archivista",
-		Long: `from-commit authors a starter Witness policy from the CI attestations the
+		Short: "Author a cilock policy from a commit's CI attestations in Archivista",
+		Long: `from-commit authors a starter cilock policy from the CI attestations the
 platform already holds for a commit — no local bundle files needed.
 
 In real CI, an authenticated ` + "`cilock run`" + ` runs in the pipeline and uploads
@@ -139,7 +139,7 @@ attestation collections to the platform's Archivista, keyed by SUBJECTS (the git
 attestor records the commit as a subject). The developer who wants to gate on
 that evidence never has the ` + "`cilock run -o`" + ` bundle files locally — they only
 have the commit. from-commit resolves the commit, finds every DSSE whose
-subjects include it, groups them by their witness collection name (the --step
+subjects include it, groups them by their collection name (the --step
 value), and derives a policy.
 
 It shares from-bundles' derivation core, so the generated policy:

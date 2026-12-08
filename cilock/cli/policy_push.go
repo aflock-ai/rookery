@@ -66,7 +66,7 @@ func PolicyPushCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push",
 		Short: "Upload a cilock-signed policy and create a release (most platforms require `policy publish` instead)",
-		Long: "Publish an author-signed witness policy to the TestifySec platform.\n\n" +
+		Long: "Publish an author-signed cilock policy to the TestifySec platform.\n\n" +
 			"Most platforms refuse it: by default a release needs a human's passkey\n" +
 			"approval of the policy bytes on record, and a DSSE signed with `cilock sign`\n" +
 			"alone is not one. Publish with `cilock policy publish` there; push works only\n" +

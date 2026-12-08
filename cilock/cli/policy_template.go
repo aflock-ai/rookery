@@ -75,9 +75,11 @@ The functionary is read from the agent enrolled on THIS host for
 --platform-url (see 'cilock agent status'); on a host with none, template
 refuses. Run it where the agent that signs the evidence is enrolled.
 
-Every step is required: verify fails unless each step has passing evidence,
-and there is no optional or conditional step. Optional evidence is an
-external attestation with "required": false. template adds steps but never
+Every step is required unless the policy marks it "optional" (evidence only an
+external may read) or "appliesTo" (policy v0.3, required for one change class).
+Optional external evidence is an attestation with "required": false. A step
+passes when any collection of its name passes, so give each matrix cell its own
+step. template adds steps but never
 removes one; delete a step from the JSON by hand.
 
 Three forms:

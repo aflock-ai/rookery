@@ -93,10 +93,10 @@ func PolicyFromBundlesCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "from-bundles <bundle.json>...",
-		Short: "Generate a starter Witness policy from existing signed bundles",
+		Short: "Generate a starter cilock policy from existing signed bundles",
 		Long: `from-bundles reads one or more DSSE-signed attestation bundles
 (as produced by 'cilock run -o ...'), inspects each envelope for its signing
-keyid and inner predicate types, and emits a Witness policy template you can
+keyid and inner predicate types, and emits a cilock policy template you can
 edit + sign.
 
 The generated policy:

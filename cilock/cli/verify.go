@@ -71,7 +71,7 @@ func VerifyCmd() *cobra.Command {
 	}
 	cmd := &cobra.Command{
 		Use:   "verify [artifact-path]",
-		Short: "Verifies a witness policy",
+		Short: "Verifies evidence against a cilock policy",
 		Long: "Verifies a policy provided key source and exits with code 0 if verification succeeds.\n\n" +
 			"Point verify at the artifact itself — `cilock verify ./my-binary` — and its SHA-256 subject\n" +
 			"is computed for you; no digest to extract or paste. The positional path is shorthand for\n" +
