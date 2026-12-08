@@ -43,6 +43,12 @@ type EnrollParams struct {
 	// tenant) and the callback refuses a credential from any other (#15966).
 	// Unlike the hints above it is a constraint, not a pre-fill.
 	Tenant string
+	// Approver binds the person who may approve, by their platform email
+	// (#25434). Device flow only: the platform refuses a review or a delivery
+	// by anyone else, a member of the bound tenant included, and DeviceEnroll
+	// refuses a delivery that names another approver. The loopback URL is
+	// unregistered, so nothing there could enforce it.
+	Approver string
 	// DeviceKey asks for a device-bound principal. Device flow only: the
 	// loopback URL passes through a browser, which must never carry the key
 	// (device-key-enrollment-ceremony.md §3, decision 1).

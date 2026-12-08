@@ -117,15 +117,18 @@ func appAttestChallenge(sealPub, state string) []byte {
 }
 
 type agentEnrollApproval struct {
-	Kind       string                     `json:"kind"`
-	SealPub    string                     `json:"seal_pub"`
-	State      string                     `json:"state"`
-	Name       string                     `json:"name"`
-	Repo       string                     `json:"repo,omitempty"`
-	TTLSeconds int64                      `json:"ttl_seconds"`
-	Host       string                     `json:"host"`
-	TenantID   string                     `json:"tenant_id,omitempty"`
-	DeviceKey  *agentEnrollApprovalDevice `json:"device_key,omitempty"`
+	Kind       string `json:"kind"`
+	SealPub    string `json:"seal_pub"`
+	State      string `json:"state"`
+	Name       string `json:"name"`
+	Repo       string `json:"repo,omitempty"`
+	TTLSeconds int64  `json:"ttl_seconds"`
+	Host       string `json:"host"`
+	TenantID   string `json:"tenant_id,omitempty"`
+	// ApproverEmail is omitted when unbound, so an unbound request stays
+	// readable by a platform that predates the field (#25434).
+	ApproverEmail string                     `json:"approver_email,omitempty"`
+	DeviceKey     *agentEnrollApprovalDevice `json:"device_key,omitempty"`
 	// Workload carries the pod's projected token; the platform verifies it and
 	// stores the issuer, subject and ServiceAccount UID in its place.
 	Workload *agentEnrollApprovalWorkload `json:"workload,omitempty"`
@@ -215,7 +218,7 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 	}
 	var result *DeviceEnrollResult
 	err = pollDevice(ctx, base, agentEnrollClientID, dc, timeout, func(raw []byte) error {
-		r, openErr := openDeviceDelivery(judgeURL, raw, state, seal, params.Tenant, thumbprint, params.WorkloadTokenFile)
+		r, openErr := openDeviceDelivery(judgeURL, raw, state, seal, deliveryBinding{Tenant: params.Tenant, Approver: params.Approver}, thumbprint, params.WorkloadTokenFile)
 		result = r
 		return openErr
 	})
@@ -269,6 +272,7 @@ func deviceEnrollApproval(sealPub, state string, params EnrollParams) agentEnrol
 	return agentEnrollApproval{
 		Kind: agentEnrollKind, SealPub: sealPub, State: state, Name: name,
 		Repo: params.Repo, TTLSeconds: int64(ttl / time.Second), Host: host, TenantID: params.Tenant,
+		ApproverEmail: params.Approver,
 	}
 }
 
@@ -338,12 +342,19 @@ func deviceAppAttest(dk *DeviceKey, sealPub, state string) (*agentEnrollApproval
 	return &agentEnrollApprovalAppAttest{KeyID: keyID, Attestation: attestation}, nil
 }
 
+// deliveryBinding is what a device delivery must match: the bound tenant and
+// the bound approver's email, each "" when unbound.
+type deliveryBinding struct {
+	Tenant, Approver string
+}
+
 // openDeviceDelivery checks and opens a successful poll's body, then stores
 // the credential pending. Refusal-first: nothing is stored unless the body is
 // an enrollment delivery naming an identity, in the bound tenant, that opens
 // under this ceremony's key and state. With a device key (thumbprint set) the
 // delivery must be of exactly that key and carry nothing to open.
-func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollSealKey, boundTenant, thumbprint, workloadFile string) (*DeviceEnrollResult, error) {
+func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollSealKey, bound deliveryBinding, thumbprint, workloadFile string) (*DeviceEnrollResult, error) {
+	boundTenant := bound.Tenant
 	var d agentEnrollDelivery
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return nil, fmt.Errorf("decode the enrollment delivery: %w", err)
@@ -357,6 +368,11 @@ func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollS
 	if boundTenant != "" && !strings.EqualFold(d.TenantID, boundTenant) {
 		return nil, fmt.Errorf("the enrollment was approved into tenant %s (%s), not the --tenant %s this command bound; nothing was stored",
 			d.TenantID, d.TenantName, boundTenant)
+	}
+	// The platform already refused any other approver; this holds a platform
+	// that did not to the same answer. An unnamed approver is not a match.
+	if bound.Approver != "" && !strings.EqualFold(strings.TrimSpace(d.Email), bound.Approver) {
+		return nil, fmt.Errorf("the enrollment was approved by %q, not %s, the approver this command bound; nothing was stored", d.Email, bound.Approver)
 	}
 	expiresAt, err := parseCallbackExpiry(d.ExpiresAt)
 	if err != nil {

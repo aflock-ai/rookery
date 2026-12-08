@@ -139,14 +139,17 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 	"chosen automatically over SSH, with BROWSER=none, or on Linux with no display.\n" +
 	"--tenant refuses an approval into any other organization, on either flow. Without it\n" +
 	"the tenant of this machine's `cilock login` session is used; with neither, any\n" +
-	"organization is accepted and the command says so."
+	"organization is accepted and the command says so.\n" +
+	"--approver refuses an approval by anyone but that person, a member of the same\n" +
+	"organization included. It takes the device flow, the only one the platform can hold\n" +
+	"to it; on the device flow the email of the `cilock login` session is used without it."
 
 // EnrollAgentCmd runs the whole enrollment ceremony in one command: a browser
 // opens, a human signs in and approves at AAL2, the minted credential lands in
 // the agent store without ever being displayed, and the command REDEEMS it
 // with the platform before it reports success.
 func EnrollAgentCmd() *cobra.Command {
-	var platformURL, displayName, repo, tenant, deviceKey, workloadTokenFile string
+	var platformURL, displayName, repo, tenant, deviceKey, workloadTokenFile, approver string
 	var ttl time.Duration
 	var deviceFlag bool
 	cmd := &cobra.Command{
@@ -159,6 +162,8 @@ func EnrollAgentCmd() *cobra.Command {
 			"  cilock enroll agent --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h\n\n" +
 			"  # On a headless or SSH-reached mint worker: print a code, approve on your laptop\n" +
 			"  cilock enroll agent --device --tenant <tenant-uuid> --repo testifysec/judge\n\n" +
+			"  # Only this person may approve, even among the organization's members\n" +
+			"  cilock enroll agent --tenant <tenant-uuid> --approver you@example.com\n\n" +
 			"  # In a Kubernetes pod: the projected ServiceAccount token is the credential\n" +
 			"  cilock enroll agent --workload-token-file /var/run/secrets/platform/token --tenant <tenant-uuid>",
 		Args:          cobra.NoArgs,
@@ -188,12 +193,12 @@ func EnrollAgentCmd() *cobra.Command {
 			// A working identity is superseded only by one the platform has
 			// redeemed.
 			// A workload enrollment is always the device flow: a pod has no browser.
-			device := withWorkload || useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
-			bound, err := bindEnrollTenant(cmd.ErrOrStderr(), url, tenant)
+			device := enrollUsesDeviceFlow(enrollGetenv, enrollGOOS, withWorkload, cmd.Flags().Changed("device"), deviceFlag, cmd.Flags().Changed("approver"))
+			bound, boundApprover, err := bindEnrollIdentity(cmd, url, tenant, approver, device)
 			if err != nil {
 				return err
 			}
-			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: bound, WorkloadTokenFile: workloadTokenFile}
+			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: bound, Approver: boundApprover, WorkloadTokenFile: workloadTokenFile}
 			custody := ""
 			if withKey {
 				custody = deviceKey
@@ -234,6 +239,7 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Pre-select the principal's lifetime on the approve page (15m to 168h; the platform defaults to 8h)")
 	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
 	cmd.Flags().StringVar(&tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID (default: the tenant of this machine's cilock login session for the platform)")
+	cmd.Flags().StringVar(&approver, "approver", "", "Device flow: refuse an approval by anyone but the platform user with this email, a member of the same organization included (default on the device flow: the email of this machine's cilock login session for the platform)")
 	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\") or, on macOS with the cilock-enclave helper installed beside cilock, its Secure Enclave (\"secure_enclave\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
 	cmd.Flags().StringVar(&workloadTokenFile, "workload-token-file", "", "Enroll a workload principal whose credential is the projected ServiceAccount token at this absolute path, re-read at every exchange (device flow; --tenant required; --ttl may be up to 8760h). The agent store moves to version 4, which older callers cannot read")
 	return cmd
