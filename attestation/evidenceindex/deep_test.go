@@ -24,8 +24,8 @@ import (
 // repeated inside the timed region until the quarter-size run takes at least
 // minBaseline (the same repeat count is used at both sizes); a shape that cannot
 // reach it fails the test instead of passing without checking anything. The
-// repeat count is calibrated to three times the floor, so a lucky best-of-three
-// stays above it. The garbage collector is off inside each timed sample (and a
+// repeat count is calibrated to three times the floor, and doubled again when
+// the best-of-three still lands under it (measurePair). The garbage collector is off inside each timed sample (and a
 // collection runs before it, outside the clock): it scans every
 // goroutine stack in full each cycle, and a 10,000-deep walk has a stack that
 // grows with the input, which adds depth-proportional work to the Go runtime's
@@ -37,7 +37,6 @@ import (
 func TestDeepShapesAreLinear(t *testing.T) {
 	const (
 		minBaseline = 5 * time.Millisecond
-		calibrate   = 3 * minBaseline
 		maxRatio    = 8.0
 		maxReps     = 4096
 	)
@@ -101,15 +100,12 @@ func TestDeepShapesAreLinear(t *testing.T) {
 	for name, sh := range shapes {
 		small, large := []byte(sh.mk(sh.full/4)), []byte(sh.mk(sh.full))
 		check(t, large)
-		reps := 1
-		for run(t, small, reps, sh.gcOff) < calibrate && reps < maxReps {
-			reps *= 2
-		}
-		bestS, bestL := time.Duration(1<<62), time.Duration(1<<62)
-		for i := 0; i < 3; i++ {
-			bestS = min(bestS, run(t, small, reps, sh.gcOff))
-			bestL = min(bestL, run(t, large, reps, sh.gcOff))
-		}
+		reps, bestS, bestL := measurePair(func(isLarge bool, reps int) time.Duration {
+			if isLarge {
+				return run(t, large, reps, sh.gcOff)
+			}
+			return run(t, small, reps, sh.gcOff)
+		}, minBaseline, maxReps)
 		if bestS < minBaseline {
 			t.Errorf("%s: the quarter-size baseline is %v after %d repeats, under %v: the ratio would be vacuous", name, bestS, reps, minBaseline)
 			continue
@@ -227,5 +223,67 @@ func TestChunkScanWorkIsBoundedAcrossChildTapes(t *testing.T) {
 				prev = sc
 			}
 		}
+	}
+}
+
+// #25266: the "mixed" shape failed a loaded mint with a 4.6 ms baseline after
+// calibration. Calibration is one sample, so a single slow one (a stall on a
+// busy worker) stops the doubling early, and the best-of-three that follows on
+// a quieter moment lands under the floor. measurePair must keep doubling the
+// repeat count until the best-of-three baseline itself clears the floor.
+func TestMeasurePairRecalibratesAVacuousBaseline(t *testing.T) {
+	const floor = 5 * time.Millisecond
+	calls := 0
+	// The quarter-size run costs 1 ms a repeat, except that the very first
+	// sample, the calibration, stalls for 100 ms. The full-size run is 4x.
+	sample := func(large bool, reps int) time.Duration {
+		calls++
+		d := time.Duration(reps) * time.Millisecond
+		if calls == 1 {
+			return 100 * time.Millisecond
+		}
+		if large {
+			return 4 * d
+		}
+		return d
+	}
+	reps, bestS, bestL := measurePair(sample, floor, 4096)
+	if bestS < floor {
+		t.Fatalf("measurePair returned a %v baseline at %d repeats, under the %v floor", bestS, reps, floor)
+	}
+	if reps != 8 || bestL != 4*bestS {
+		t.Errorf("reps=%d bestS=%v bestL=%v, want 8 repeats and a 4x large sample", reps, bestS, bestL)
+	}
+
+	// A shape that never reaches the floor stops at maxReps rather than
+	// looping, and its baseline stays under the floor for the caller to fail.
+	never := func(bool, int) time.Duration { return time.Microsecond }
+	if reps, bestS, _ := measurePair(never, floor, 64); reps != 64 || bestS >= floor {
+		t.Errorf("a shape that cannot reach the floor: reps=%d bestS=%v, want 64 and under %v", reps, bestS, floor)
+	}
+}
+
+// measurePair finds a repeat count at which the quarter-size sample is
+// measurable, then takes the best of three samples at each size with that
+// count, interleaved. Calibration aims at three times minBaseline from one
+// sample; when a slow sample ended it early and the best-of-three baseline
+// lands under minBaseline anyway, the count doubles and the pair is measured
+// again (#25266). It stops at maxReps; a baseline still under the floor there
+// is the caller's to fail.
+func measurePair(sample func(large bool, reps int) time.Duration, minBaseline time.Duration, maxReps int) (reps int, bestS, bestL time.Duration) {
+	reps = 1
+	for sample(false, reps) < 3*minBaseline && reps < maxReps {
+		reps = min(reps*2, maxReps)
+	}
+	for {
+		bestS, bestL = time.Duration(1<<62), time.Duration(1<<62)
+		for i := 0; i < 3; i++ {
+			bestS = min(bestS, sample(false, reps))
+			bestL = min(bestL, sample(true, reps))
+		}
+		if bestS >= minBaseline || reps >= maxReps {
+			return reps, bestS, bestL
+		}
+		reps = min(reps*2, maxReps)
 	}
 }

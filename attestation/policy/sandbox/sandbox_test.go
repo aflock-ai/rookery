@@ -528,10 +528,91 @@ func assertDead(t *testing.T, pidFile string) {
 	for i := 0; i < 200 && alive(pid); i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if alive(pid) {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatalf("process %d still alive after Run returned", pid)
+	if !alive(pid) {
+		return
 	}
+	// Still here two seconds on. That is an escape only if nothing killed it:
+	// a process the sandbox did SIGKILL can take longer than that to finish
+	// exiting on a loaded worker (#25266), and widening the wait for every
+	// case would hide a real escape. The kernel records the kill, so ask it.
+	// A thread takes SIGKILL off its pending set a moment before it sets
+	// PF_EXITING, so one sample can land between the two: only a run of
+	// negative samples is an escape.
+	dying := false
+	for i := 0; i < 10 && !dying; i++ {
+		d, ok := killedOrExiting(pid)
+		if !ok && !alive(pid) {
+			return // exited between reads
+		}
+		dying = d
+		if !dying {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !dying && !alive(pid) {
+		return
+	}
+	if !dying {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("process %d still alive after Run returned, with no SIGKILL pending and no exit under way in 10 /proc samples (or /proc unreadable): treated as an escape from the sandbox", pid)
+	}
+	for i := 0; i < 3000 && alive(pid); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if alive(pid) {
+		t.Fatalf("process %d showed SIGKILL pending or an exit under way but still had not exited 32s after Run returned", pid)
+	}
+	t.Logf("process %d was killed but took over 2s to exit (a loaded host)", pid)
+}
+
+// sigkillBit is SIGKILL in a /proc/<pid>/status pending mask (bit n-1 holds
+// signal n).
+const sigkillBit = 1 << (9 - 1)
+
+// pfExiting is the kernel's PF_EXITING task flag, set once exit has begun.
+const pfExiting = 0x4
+
+// killedOrExiting reports whether pid has been killed: SIGKILL pending, or its
+// exit already under way. ok is false when /proc has no record of pid (it
+// exited, or this OS has no /proc).
+func killedOrExiting(pid int) (dying, ok bool) {
+	dir := "/proc/" + strconv.Itoa(pid)
+	stat, err := os.ReadFile(dir + "/stat")
+	if err != nil {
+		return false, false
+	}
+	status, err := os.ReadFile(dir + "/status")
+	if err != nil {
+		return false, false
+	}
+	return procDying(stat, status), true
+}
+
+// procDying reads the kill record out of a /proc/<pid>/stat line and the
+// matching /proc/<pid>/status text: SIGKILL in the thread's (SigPnd) or the
+// process's (ShdPnd) pending set, or PF_EXITING in the stat flags field. A
+// fatal SIGKILL stays pending until a thread takes it, and that thread sets
+// PF_EXITING as its exit begins, so a killed process shows one or the other.
+// Anything it cannot parse is "not dying": the caller then fails the test.
+func procDying(stat, status []byte) bool {
+	if i := bytes.LastIndexByte(stat, ')'); i >= 0 {
+		// After the command name: state ppid pgrp session tty_nr tpgid flags.
+		if f := strings.Fields(string(stat[i+1:])); len(f) > 6 {
+			if flags, err := strconv.ParseUint(f[6], 10, 64); err == nil && flags&pfExiting != 0 {
+				return true
+			}
+		}
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		k, v, found := strings.Cut(line, ":")
+		if !found || (k != "SigPnd" && k != "ShdPnd") {
+			continue
+		}
+		if mask, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64); err == nil && mask&sigkillBit != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func TestConfigValidation(t *testing.T) {
