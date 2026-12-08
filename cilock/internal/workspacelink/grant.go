@@ -31,12 +31,16 @@ import (
 // 4.6) that this package acts on. Tenant, agent principal and the two
 // endpoints belong to the transport layer, which checks them at the handshake.
 type Grant struct {
-	ID            string    // unique per grant; a node accepts each ID once
-	WorkspaceID   string    // the workspace this grant is for
-	NodeKeyDigest string    // lowercase hex SHA-256 of the node's link key
-	Sha           string    // the commit the step runs at
-	Step          string    // the step name the agent may run
-	ExpiresAt     time.Time // short-lived (5 minutes)
+	ID            string // unique per grant; a node accepts each ID once
+	WorkspaceID   string // the workspace this grant is for
+	NodeKeyDigest string // lowercase hex SHA-256 of the node's link key
+	// AgentKeyDigest is the same digest of the key the agent proves at the
+	// handshake. A link with an authenticated peer (ServePeer) accepts only a
+	// grant that names that peer's key. Serve has no peer, so there it must be empty.
+	AgentKeyDigest string
+	Sha            string    // the commit the step runs at
+	Step           string    // the step name the agent may run
+	ExpiresAt      time.Time // short-lived (5 minutes)
 }
 
 // Verifier checks the token's signature and returns its claims. The real one
@@ -66,7 +70,7 @@ func grantErr(format string, args ...any) error {
 // checkGrant refuses a grant that is malformed, expired, or names another
 // workspace or another node key. Every field the decision depends on is
 // compared, and the zero value of any of them is a refusal.
-func (n *Node) checkGrant(g Grant) error {
+func (n *Node) checkGrant(g Grant, peer string) error {
 	switch {
 	case !idRE.MatchString(g.ID):
 		return grantErr("id is missing or malformed")
@@ -83,6 +87,12 @@ func (n *Node) checkGrant(g Grant) error {
 	}
 	if g.WorkspaceID != n.WorkspaceID {
 		return grantErr("grant is for workspace %q, this node is %q", g.WorkspaceID, n.WorkspaceID)
+	}
+	if g.AgentKeyDigest != "" && !hexRE.MatchString(g.AgentKeyDigest) {
+		return grantErr("agent key digest is malformed")
+	}
+	if g.AgentKeyDigest != peer {
+		return grantErr("grant names agent key %q, the peer's is %q", g.AgentKeyDigest, peer)
 	}
 	if g.NodeKeyDigest != n.NodeKeyDigest {
 		return grantErr("grant names node key %s, this node's is %s", g.NodeKeyDigest, n.NodeKeyDigest)

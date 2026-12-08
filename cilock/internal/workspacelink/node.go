@@ -110,6 +110,7 @@ type session struct {
 	rw    io.ReadWriter // the guard
 	g     *guard
 	lim   Limits
+	peer  string
 	grant Grant
 	ran   bool
 }
@@ -118,6 +119,12 @@ type session struct {
 // refusal is sent to the agent as a TypeRefusal frame and returned. A clean
 // close between frames returns nil.
 func (n *Node) Serve(ctx context.Context, rw io.ReadWriter) error {
+	return n.ServePeer(ctx, rw, "")
+}
+
+// ServePeer is Serve for a link whose peer proved a key at the handshake:
+// peer is the lowercase hex SHA-256 of that key, and the grant must name it.
+func (n *Node) ServePeer(ctx context.Context, rw io.ReadWriter, peer string) error {
 	g := &guard{rw: rw, idle: n.IdleTimeout}
 	if g.idle <= 0 {
 		g.idle = StandardIdleTimeout
@@ -134,7 +141,7 @@ func (n *Node) Serve(ctx context.Context, rw io.ReadWriter) error {
 		return n.refuse(g, CodeBusy, errors.New("another job holds this workspace"))
 	}
 	defer n.mu.Unlock()
-	s := &session{n: n, rw: g, g: g, lim: n.limits()}
+	s := &session{n: n, rw: g, g: g, lim: n.limits(), peer: peer}
 	return s.loop(ctx)
 }
 
@@ -204,7 +211,7 @@ func (s *session) offer(ctx context.Context, h Header) error {
 	if err != nil {
 		return s.refuse(CodeGrant, grantErr("token not verified: %v", err))
 	}
-	if err := s.n.checkGrant(g); err != nil {
+	if err := s.n.checkGrant(g, s.peer); err != nil {
 		return s.refuse(CodeGrant, err)
 	}
 	fresh, err := s.n.used.claim(s.n.GrantLog, g.ID, g.ExpiresAt, s.n.now())
