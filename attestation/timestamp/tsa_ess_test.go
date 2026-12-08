@@ -160,3 +160,35 @@ func TestTSPVerifierRequiresESSSigningCertificate(t *testing.T) {
 		})
 	}
 }
+
+// In FIPS 140-3 mode the SHA-1 ESSCertID is refused (#10940). SHA-1 is not on
+// the Go Cryptographic Module's certificate (CMVP #5247), and the v1 certHash is
+// the only thing binding the signer certificate to the signature, so a v1-only
+// token would rest a security decision on a non-approved hash. A token that also
+// carries SigningCertificateV2 still verifies: v2 is the attribute checked.
+func TestTSPVerifierRefusesSHA1ESSCertIDInFIPSMode(t *testing.T) {
+	root, leaf, leafKey := trustedTSAChain(t)
+	payload := []byte("signature bytes")
+	h1 := sha1.Sum(leaf.Raw) //nolint:gosec // ESSCertID v1 is SHA-1 by definition
+	is := essTestIssuerSerialOf(leaf, leaf.SerialNumber)
+	v1 := struct{ Certs []essTestCertID }{[]essTestCertID{{h1[:], is}}}
+	v2oid, v2 := essV2For(leaf)
+
+	verify := func(tok []byte) error {
+		_, err := NewVerifier(VerifyWithCerts([]*x509.Certificate{root})).
+			Verify(context.Background(), bytes.NewReader(tok), bytes.NewReader(payload))
+		return err
+	}
+	v1Only := essTestToken(t, leaf, leafKey, payload, []asn1.ObjectIdentifier{essTestOIDv1}, []interface{}{v1})
+	both := essTestToken(t, leaf, leafKey, payload, []asn1.ObjectIdentifier{essTestOIDv1, v2oid}, []interface{}{v1, v2})
+
+	orig := fipsModeEnabled
+	t.Cleanup(func() { fipsModeEnabled = orig })
+
+	fipsModeEnabled = func() bool { return false }
+	require.NoError(t, verify(v1Only), "outside FIPS mode a v1 ESSCertID naming the signer verifies")
+
+	fipsModeEnabled = func() bool { return true }
+	require.ErrorIs(t, verify(v1Only), ErrSHA1ESSCertIDInFIPSMode)
+	require.NoError(t, verify(both), "a token carrying SigningCertificateV2 verifies in FIPS mode")
+}

@@ -17,6 +17,7 @@ package timestamp
 import (
 	"bytes"
 	"crypto"
+	"crypto/fips140"
 	"crypto/sha1" //nolint:gosec // RFC 5816 ESSCertID (v1) identifies the signer by a SHA-1 certificate hash
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -49,6 +50,15 @@ var (
 // ErrSigningCertificate is returned when a token's ESS signing-certificate
 // attribute is missing, malformed, or does not name the signer certificate.
 var ErrSigningCertificate = errors.New("timestamp token ESS signing-certificate attribute does not identify the signer")
+
+// ErrSHA1ESSCertIDInFIPSMode is returned in FIPS 140-3 mode for a token whose
+// only ESS attribute is the SHA-1 SigningCertificate (#10940). SHA-1 is outside
+// the Go Cryptographic Module, so it cannot be what binds the signer.
+var ErrSHA1ESSCertIDInFIPSMode = fmt.Errorf("%w: SigningCertificate (SHA-1 ESSCertID) is refused in FIPS 140-3 mode; the TSA must include SigningCertificateV2", ErrSigningCertificate)
+
+// fipsModeEnabled reports the module's effective FIPS 140-3 state. A variable
+// so the test can exercise both modes in one process.
+var fipsModeEnabled = fips140.Enabled
 
 type essIssuerSerial struct {
 	Issuer asn1.RawValue
@@ -156,7 +166,8 @@ func verifySigningCertificateV2(v2 []byte, signer *x509.Certificate) error {
 // verifySigningCertificate requires the token's ESS attribute to identify the
 // signer certificate: SigningCertificateV2 (any SHA-2 certificate hash) when
 // present, else SigningCertificate (SHA-1), per RFC 5816 §2.2.1. The first
-// ESSCertID names the signing certificate (RFC 5035 §5.4).
+// ESSCertID names the signing certificate (RFC 5035 §5.4). In FIPS 140-3 mode
+// the SHA-1 form is refused and only SigningCertificateV2 binds the signer.
 func verifySigningCertificate(p7 *pkcs7.PKCS7, signer *x509.Certificate) error {
 	v2, hasV2, err := signedAttribute(p7, oidSigningCertificateV2)
 	if err != nil {
@@ -171,6 +182,9 @@ func verifySigningCertificate(p7 *pkcs7.PKCS7, signer *x509.Certificate) error {
 	}
 	if !hasV1 {
 		return fmt.Errorf("%w: no SigningCertificate or SigningCertificateV2 attribute (RFC 3161 §2.4.1)", ErrSigningCertificate)
+	}
+	if fipsModeEnabled() {
+		return ErrSHA1ESSCertIDInFIPSMode
 	}
 	var sc essSigningCertificate
 	if rest, err := asn1.Unmarshal(v1, &sc); err != nil || len(rest) != 0 || len(sc.Certs) == 0 {

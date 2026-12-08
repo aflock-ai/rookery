@@ -85,7 +85,8 @@ def Ess.identifiesSigner : Ess → Bool
 -- The RSA floor on the signer and its chain (`admitTSARSA`, #24608) is not modelled; it only narrows acceptance.
 -- cite: attestation/timestamp/tsp.go:475-501 sha256:662d4ac04e2ea047
 -- cite: attestation/timestamp/tsp.go:529-551 sha256:9c0e7cd843e8b125
--- cite: attestation/timestamp/ess.go:81-184 sha256:55587e9d92d7a389
+-- In FIPS 140-3 mode the code also refuses a v1-only ESS attribute (#10940); not modelled, it only narrows acceptance.
+-- cite: attestation/timestamp/ess.go:91-198 sha256:0d272ca066afc7e9
 -- cite: attestation/cryptoutil/x509_keyusage.go:27-54 sha256:8c93d0ffdb62bcf4
 def tspVerifyReq (anchors : List Nat) (tok : Token) (now : Time) : Option Time :=
   if tok.ess.identifiesSigner && tok.leaf.kuSigns then tspVerify anchors tok now else none
