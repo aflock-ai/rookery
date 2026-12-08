@@ -1,0 +1,369 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cidiscover
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aflock-ai/rookery/attestation/policy"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
+	"github.com/aflock-ai/rookery/attestation/policy/seededrules"
+	"github.com/sigstore/fulcio/pkg/certificate"
+)
+
+// Draft turns a Report into the policy bytes `--policy` and
+// pushgate_policy_draft take (design stage 2, docs/design/planned/
+// pushgate-policy-discovery.md, Decided 16 to 19). A gate is as strong as its
+// rules, so a step asserts an outcome the evidence can show: a test step
+// requires test-results with no failed or errored test, a scanner that writes
+// SARIF requires no result at level error, and every step requires the git
+// attestation that binds its evidence to the commit. The exit code stays as a
+// second rule, and the command is pinned only when the person asks for it:
+// who runs the step and how is the agent's decision, not the policy's. A step
+// whose tool emits no outcome attestor the catalog knows can assert only the
+// exit code, and the draft says so on the step.
+
+const (
+	// The platform's auto-inject sentinels (cilock/internal/policy/validate.go
+	// PlatformRootPlaceholder and PlatformTSAPlaceholder): hydration fills
+	// them with the platform's own trust material.
+	rootSentinel = "fulcio-root"
+	tsaSentinel  = "platform-tsa"
+
+	typeCommandRun  = "https://aflock.ai/attestations/command-run/v0.2"
+	typeGit         = "https://aflock.ai/attestations/git/v0.1"
+	typeTestResults = "https://aflock.ai/attestations/test-results/v0.1"
+	typeSARIF       = "https://aflock.ai/attestations/sarif/v0.1"
+
+	githubIssuer = "https://token.actions.githubusercontent.com"
+	githubHost   = "github.com"
+
+	// Where each step's evidence comes from.
+	OriginCI = "ci" // a check the repository's CI already runs
+)
+
+// RepoRef names the repository the draft is for, for the CI identity a
+// CI-only step admits. Host is the forge's host name and Path its project
+// path: "github.com" and "owner/name", or "gitlab.com" and "group/sub/project".
+type RepoRef struct {
+	Host string
+	Path string
+}
+
+var (
+	repoHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+	// repoPathRE is a path of words with no glob metacharacter: the path is
+	// written into a certificate constraint that treats * ? { [ as patterns.
+	repoPathRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$`)
+)
+
+// ParseRepo reads owner/name (GitHub), host/path, or an https URL of either.
+func ParseRepo(s string) (RepoRef, error) {
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://"), ".git")
+	s = strings.Trim(s, "/")
+	host, path := githubHost, s
+	if first, rest, ok := strings.Cut(s, "/"); ok && strings.Contains(first, ".") {
+		host, path = strings.ToLower(first), rest
+	}
+	if !repoHostRE.MatchString(host) || !repoPathRE.MatchString(path) || strings.Contains(path, "..") {
+		return RepoRef{}, fmt.Errorf("repo %q: want owner/name, host/group/project or the https URL of one", s)
+	}
+	if host == githubHost && strings.Count(path, "/") != 1 {
+		return RepoRef{}, fmt.Errorf("repo %q: a GitHub repository is owner/name", s)
+	}
+	return RepoRef{Host: host, Path: path}, nil
+}
+
+// DraftOptions are what the platform knows and discovery cannot.
+type DraftOptions struct {
+	// Repo is the repository the draft is for; a CI-only step needs it.
+	Repo RepoRef
+	// TrustDomain and TenantID name the agents this platform mints for the
+	// tenant (spiffe://<domain>/tenant/<id>/agent/*). Both are required: a
+	// draft that names no signer would refuse every push.
+	TrustDomain string
+	TenantID    string
+	// PinCommands also pins each step's argv, for a person who wants the gate
+	// to accept only that command. Off by default (Decided 16).
+	PinCommands bool
+	// Expires is the policy's expiry (default: the UTC midnight a year after
+	// today, so one discovery repeated the same day yields the same bytes and
+	// the digest a validation reports is the digest a proposal shows).
+	Expires time.Time
+}
+
+// DraftStep is one step of the draft as the person reads it.
+type DraftStep struct {
+	Name          string            `json:"name"`
+	Origin        string            `json:"origin"`
+	Source        string            `json:"source"` // file:line of the CI command
+	Argv          []string          `json:"argv"`
+	Dir           string            `json:"working_directory"`
+	Env           map[string]string `json:"env,omitempty"`
+	Matrix        map[string]string `json:"matrix,omitempty"`
+	Goal          string            `json:"goal,omitempty"`
+	Functionaries []string          `json:"functionaries"` // "ci", "agent"
+	// SuggestedCommand is one way to record this step's evidence. It is a
+	// suggestion: the policy does not name who runs the step or how.
+	SuggestedCommand string `json:"suggested_command"`
+	// Rules says in plain words what the gate checks for this step.
+	Rules []string `json:"rules"`
+	// ExitCodeOnly is true when the only outcome the step asserts is that a
+	// command exited 0, which says nothing about what the command found.
+	ExitCodeOnly bool     `json:"checks_only_exit_code"`
+	Attestors    []string `json:"attestors"` // what the evidence must carry
+	Mode         string   `json:"mode"`
+
+	pin bool // pin the argv (DraftOptions.PinCommands)
+}
+
+// Omission is a discovered check the draft does not carry, with the reason.
+type Omission struct {
+	Name   string `json:"name,omitempty"`
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+}
+
+// Draft is the policy and what it carries.
+type Draft struct {
+	Policy  *policy.Policy `json:"-"`
+	Steps   []DraftStep    `json:"steps"`
+	Omitted []Omission     `json:"omitted"`
+}
+
+// Draft builds the policy from the report. It never signs, publishes or
+// assigns: the bytes are a proposal for the server to validate and a person
+// to approve.
+func (r *Report) Draft(o DraftOptions) (*Draft, error) {
+	if o.TrustDomain == "" || o.TenantID == "" {
+		return nil, errors.New("a draft needs the trust domain and tenant of the agents that may sign it")
+	}
+	if o.Expires.IsZero() {
+		o.Expires = time.Now().UTC().Truncate(24*time.Hour).AddDate(1, 0, 0)
+	}
+	d := &Draft{Steps: []DraftStep{}, Omitted: []Omission{}}
+	p := &policy.Policy{
+		Expires:              metav1.NewTime(o.Expires),
+		Roots:                map[string]policy.Root{rootSentinel: {}},
+		TimestampAuthorities: map[string]policy.Root{tsaSentinel: {}},
+		Steps:                map[string]policy.Step{},
+	}
+	d.Policy = p
+	for _, s := range r.Steps {
+		if why := notDraftable(s); why != "" {
+			d.Omitted = append(d.Omitted, Omission{Name: s.Name, Source: s.Source, Reason: why})
+			continue
+		}
+		ds, fn, why := stepFor(s, o)
+		if why != "" {
+			d.Omitted = append(d.Omitted, Omission{Name: s.Name, Source: s.Source, Reason: why})
+			continue
+		}
+		if err := addStep(p, d, ds, s.Name, fn); err != nil {
+			return nil, err
+		}
+	}
+	for _, a := range r.Actions {
+		d.Omitted = append(d.Omitted, Omission{Source: a.Source, Reason: "runs as the action " + a.Uses + ", which cilock cannot wrap: it stays a CI check outside the gate"})
+	}
+	return d, nil
+}
+
+// notDraftable says why a discovered step cannot be a pinned command.
+func notDraftable(s Step) string {
+	switch {
+	case s.Uses != "" || len(s.Argv) == 0:
+		return "runs as the action " + s.Uses + ", which cilock cannot wrap: it stays a CI check outside the gate"
+	case s.Mode != ModeWarn:
+		return "discovery proposed mode " + s.Mode + "; a draft step never starts anywhere but warn"
+	}
+	for _, w := range s.Argv {
+		if strings.Contains(w, "$") || strings.Contains(w, "`") {
+			return "its command holds " + w + ", which the shell fills in at run time: the command that runs differs from the one that could be pinned"
+		}
+	}
+	return ""
+}
+
+// stepFor is the DraftStep and the functionaries (in policy order) of one
+// discovered check.
+func stepFor(s Step, o DraftOptions) (DraftStep, []policy.Functionary, string) {
+	var fns []policy.Functionary
+	var who []string
+	if s.Functionary == FunctionaryCIOrAgent {
+		fns = append(fns, agentFunctionary(o))
+		who = append(who, "agent")
+	}
+	ci, why := ciFunctionary(s.Source, o.Repo)
+	switch {
+	case why == "":
+		fns = append(fns, ci)
+		who = append(who, "ci")
+	case s.Functionary == FunctionaryCI:
+		return DraftStep{}, nil, "it needs an input only CI has (or one discovery could not classify), and " + why
+	}
+	return DraftStep{
+		Name: s.Name, Origin: OriginCI, Source: s.Source, Argv: s.Argv, Dir: s.Dir, Env: s.Env, Matrix: s.Matrix, Goal: s.Goal,
+		Functionaries: who, Mode: ModeWarn, SuggestedCommand: runLine(s.Name, s.Dir, s.Env, s.Argv),
+		Attestors: s.Attestors, pin: o.PinCommands,
+	}, fns, ""
+}
+
+func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy.Functionary) error {
+	if _, dup := p.Steps[name]; dup {
+		return fmt.Errorf("two discovered checks are named %s", name)
+	}
+	exit := policy.RegoPolicy{Name: seededrules.RuleCommandSucceeded, Module: []byte(seededrules.CommandSucceeded),
+		Checks: map[string]string{seededrules.RuleCommandSucceeded: "the command exited 0"}}
+	cmdRules := []policy.RegoPolicy{exit}
+	ds.Rules = []string{"every piece of evidence is bound to the commit being pushed (git)", "the command exited 0 (command-run)"}
+	if ds.pin {
+		pin, err := seededrules.CommandPin(ds.Argv)
+		if err != nil {
+			return fmt.Errorf("step %s: %w", name, err)
+		}
+		cmdRules = append(cmdRules, policy.RegoPolicy{Name: seededrules.RuleCommandPin, Module: []byte(pin),
+			Checks: map[string]string{seededrules.RuleCommandPin: "the command was exactly " + strings.Join(ds.Argv, " ")}})
+		ds.Rules = append(ds.Rules, "the command was exactly "+strings.Join(ds.Argv, " "))
+	}
+	atts := []policy.Attestation{
+		{Type: typeGit}, // the commit binding: no rule, its presence is the requirement
+		{Type: typeCommandRun, RegoPolicies: cmdRules},
+	}
+	ds.ExitCodeOnly = true
+	names := []string{"git", "command-run"}
+	if slices.Contains(ds.Attestors, "test-results") {
+		names = append(names, "test-results")
+		atts = append(atts, policy.Attestation{Type: typeTestResults, RegoPolicies: []policy.RegoPolicy{{
+			Name: seededrules.RuleTestsPass, Module: []byte(seededrules.TestsPass),
+			Checks: map[string]string{seededrules.RuleTestsPass: "at least one test passed, and none failed or errored"}}}})
+		ds.Rules = append(ds.Rules, "at least one test passed, and none failed or errored (test-results)")
+		ds.ExitCodeOnly = false
+	}
+	if slices.Contains(ds.Attestors, "sarif") {
+		names = append(names, "sarif")
+		atts = append(atts, policy.Attestation{Type: typeSARIF, RegoPolicies: []policy.RegoPolicy{{
+			Name: seededrules.RuleSARIFNoErrors, Module: []byte(seededrules.SARIFNoErrors),
+			Checks: map[string]string{seededrules.RuleSARIFNoErrors: "no scanner result at level error"}}}})
+		ds.Rules = append(ds.Rules, "the scanner reported no result at level error (sarif)")
+		ds.ExitCodeOnly = false
+	}
+	ds.Attestors = names
+	p.Steps[name] = policy.Step{
+		Name:          name,
+		Description:   describe(ds),
+		Functionaries: fns,
+		Attestations:  atts,
+	}
+	d.Steps = append(d.Steps, ds)
+	return nil
+}
+
+func describe(ds DraftStep) string {
+	where := ds.Dir
+	if where == "" || where == "." {
+		where = "the repository root"
+	}
+	keys := make([]string, 0, len(ds.Matrix))
+	for k := range ds.Matrix {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	variant := ""
+	for _, k := range keys {
+		variant += fmt.Sprintf(" %s=%s", k, ds.Matrix[k])
+	}
+	if variant != "" {
+		variant = " (matrix variant:" + variant + ")"
+	}
+	what := "Checks " + strings.Join(ds.Rules, "; ") + "."
+	if ds.ExitCodeOnly {
+		what = "Checks only that its command exited 0, not what the command found: " + strings.Join(ds.Rules, "; ") + "."
+	}
+	return fmt.Sprintf("Transposed from %s%s (%s, run from %s). %s", ds.Source, variant, strings.Join(ds.Argv, " "), where, what)
+}
+
+// runLine is the command that records a step's evidence: the pinned argv
+// wrapped by cilock under the step's name, from the step's directory.
+func runLine(name, dir string, env map[string]string, argv []string) string {
+	var b strings.Builder
+	if dir != "" && dir != "." {
+		b.WriteString("cd " + shellWord(dir) + " && ")
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		b.WriteString(k + "=" + shellWord(env[k]) + " ")
+	}
+	b.WriteString("cilock run --step " + name + " --")
+	for _, a := range argv {
+		b.WriteString(" " + shellWord(a))
+	}
+	return b.String()
+}
+
+var plainWordRE = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+func shellWord(s string) string {
+	if plainWordRE.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// agentFunctionary admits any agent this platform mints for the tenant.
+func agentFunctionary(o DraftOptions) policy.Functionary {
+	return policy.Functionary{Type: "root", CertConstraint: policy.CertConstraint{
+		CommonName: policy.AllowAllConstraint, DNSNames: []string{"*"}, Emails: []string{"*"}, Organizations: []string{"*"},
+		URIs:  []string{fmt.Sprintf("spiffe://%s/tenant/%s/agent/*", strings.ToLower(o.TrustDomain), o.TenantID)},
+		Roots: []string{rootSentinel},
+	}}
+}
+
+// ciFunctionary admits the one workflow file the command is read from, in
+// this repository, on any ref. It returns the reason when it cannot name one.
+func ciFunctionary(source string, repo RepoRef) (policy.Functionary, string) {
+	file, _, _ := strings.Cut(source, ":")
+	var uri, issuer string
+	switch {
+	case repo.Host == "" || repo.Path == "":
+		return policy.Functionary{}, "the draft was not told which repository it is for"
+	case strings.HasPrefix(file, workflowDir+"/"):
+		if repo.Host != githubHost {
+			return policy.Functionary{}, "a GitHub workflow cannot sign for a repository on " + repo.Host
+		}
+		uri, issuer = fmt.Sprintf("https://github.com/%s/%s@refs/*", repo.Path, file), githubIssuer
+	case file == gitlabFile:
+		if repo.Host == githubHost {
+			return policy.Functionary{}, "a GitLab pipeline cannot sign for a repository on github.com"
+		}
+		uri, issuer = fmt.Sprintf("https://%s/%s//%s@refs/*", repo.Host, repo.Path, gitlabFile), "https://"+repo.Host
+	default:
+		return policy.Functionary{}, "no CI identity is known for " + file
+	}
+	return policy.Functionary{Type: "root", CertConstraint: policy.CertConstraint{
+		CommonName: policy.AllowAllConstraint, DNSNames: []string{"*"}, Emails: []string{"*"}, Organizations: []string{"*"},
+		URIs: []string{uri}, Roots: []string{rootSentinel}, Extensions: certificate.Extensions{Issuer: issuer},
+	}}, ""
+}
