@@ -1,0 +1,5 @@
+go 1.27.3 (.tool-versions golang) -> go_1_27
+node 22.23.5 (.tool-versions nodejs) -> nodejs_22
+python 3.13.18 (.tool-versions python) -> python313
+rust 1.99.1 (.tool-versions rust) -> rustc, cargo
+could not map terraform 1.9.0 (.tool-versions): no mapping for this tool; add it to the flake by hand

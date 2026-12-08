@@ -1,0 +1,4 @@
+could not map go 1.25.0 (go.mod go): not in the pinned nixpkgs table (it carries 1.26, 1.27)
+could not map node lts/* (.nvmrc): not a plain version or a single ^, ~ or x range
+could not map python pypy3.10 (.python-version): not a plain CPython 3.x version
+could not map rust nightly-2024-05-01 (rust-toolchain.toml): the pinned nixpkgs carries one Rust, 1.99.1, and the channel stable

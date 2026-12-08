@@ -27,6 +27,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock work declare` / `show` / `clear` | Record which issue or task this worktree's commits belong to. |
+| `cilock workspace init` | Write `.cilock/flake.nix` (a Nix flake naming the toolchain and the test and lint steps) from the versions the repository already pins. |
 | `cilock git hooks install` / `uninstall` | Add or remove the prepare-commit-msg hook that runs `cilock git stamp`. |
 | `cilock git stamp` | Add the declared work to a commit message as a `Work:` trailer; run by the prepare-commit-msg hook. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
@@ -544,6 +545,33 @@ Print the work declared for this worktree, or say that none is declared. No flag
 
 Remove the declaration for this worktree. Commits made afterwards carry no
 `Work:` trailer. No flags.
+
+## `cilock workspace init`
+
+Write `.cilock/flake.nix` for the repository in the current directory, from the
+versions it already pins: the `go` and `toolchain` lines of `go.mod` and `go.work`, `.nvmrc` or
+`package.json` `engines.node`, `.python-version`, `rust-toolchain.toml` or
+`rust-toolchain`, and asdf's `.tool-versions` for any tool no other file pins.
+The flake pins one nixpkgs revision (a constant in the binary, so the same files
+give the same flake on every machine), builds a `toolchain` of the tools it could
+map, and lists the steps it detected under `cilock.steps` (`go test ./...`,
+`npm test`, `cargo test` and the like).
+
+It only reads files: no network and no Nix. A version the pinned nixpkgs does not
+carry, or one written as a range it cannot read, is printed to stderr as
+`could not map ...` and left out; it is never rounded to a neighbouring version.
+A repository with nothing it can map gets no file and exit status 66 or 70. The
+lock that pins each output by hash is not written yet.
+
+| Flag | Meaning |
+| --- | --- |
+| `--dry-run` | Print the flake to stdout instead of writing it. |
+| `--force` | Overwrite an existing `.cilock/flake.nix`. Without it, `init` refuses. |
+
+```bash
+cilock workspace init --dry-run
+cilock workspace init
+```
 
 ## `cilock git stamp`
 

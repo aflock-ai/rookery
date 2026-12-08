@@ -1,0 +1,2 @@
+rust stable (rust-toolchain.toml) -> rustc, cargo
+could not map rust components and targets clippy (rust-toolchain.toml): the toolchain has rustc and cargo only; add what the repository asks for by hand

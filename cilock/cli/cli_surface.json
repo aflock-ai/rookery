@@ -110,5 +110,7 @@
 {"path":["work"],"runnable":false,"hasChildren":true,"hidden":false,"deprecated":false,"reports":false,"flags":[]},
 {"path":["work","clear"],"runnable":true,"hasChildren":false,"hidden":false,"deprecated":false,"reports":false,"flags":[]},
 {"path":["work","declare"],"runnable":true,"hasChildren":false,"hidden":false,"deprecated":false,"reports":false,"flags":[]},
-{"path":["work","show"],"runnable":true,"hasChildren":false,"hidden":false,"deprecated":false,"reports":false,"flags":[]}
+{"path":["work","show"],"runnable":true,"hasChildren":false,"hidden":false,"deprecated":false,"reports":false,"flags":[]},
+{"path":["workspace"],"runnable":false,"hasChildren":true,"hidden":false,"deprecated":false,"reports":false,"flags":[]},
+{"path":["workspace","init"],"runnable":true,"hasChildren":false,"hidden":false,"deprecated":false,"reports":false,"flags":[{"name":"dry-run","short":"","kind":"bool","hidden":false,"deprecated":false,"shortDeprecated":false,"persistent":false},{"name":"force","short":"","kind":"bool","hidden":false,"deprecated":false,"shortDeprecated":false,"persistent":false}]}
 ]}

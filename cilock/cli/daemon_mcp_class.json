@@ -540,6 +540,10 @@
     "class": "deferred",
     "reason": "reads the caller's worktree git dir, which the daemon does not share (cli/work.go)"
   },
+  "workspace init": {
+    "class": "deferred",
+    "reason": "reads the pin files of, and writes .cilock/flake.nix into, the caller's working directory, which the daemon does not share (cli/workspace.go)"
+  },
   "git hooks install": {
     "class": "deferred",
     "reason": "writes the prepare-commit-msg hook into the caller's repository hooks directory, which the daemon does not share (cli/git_hooks.go)"
