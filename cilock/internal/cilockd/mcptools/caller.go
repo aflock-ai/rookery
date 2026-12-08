@@ -45,6 +45,11 @@ const (
 	// VerifiedByPcblistN is the darwin source, net.inet.tcp.pcblist_n
 	// (docs/design/cilockd/macos.md §2.1). Its cookie is so_gencnt.
 	VerifiedByPcblistN = "pcblist_n"
+	// VerifiedByPipeToken is the Windows owner-pipe source: the client's token,
+	// read by impersonating the pipe client at identification level
+	// (docs/design/planned/cilockd-windows-service.md). Its cookie is the
+	// daemon's own per-connection number.
+	VerifiedByPipeToken = "ImpersonateNamedPipeClient"
 	// The owner-only Unix socket's sources (docs/design/planned/
 	// cilockd-mcp-socket.md): the kernel's credential of the process that
 	// connected, SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS.
@@ -56,6 +61,7 @@ var knownSources = map[string]bool{
 	VerifiedBySockDiag:            true,
 	VerifiedByGetExtendedTCPTable: true,
 	VerifiedByPcblistN:            true,
+	VerifiedByPipeToken:           true,
 	VerifiedBySoPeer:              true,
 	VerifiedByLocalPeer:           true,
 }
