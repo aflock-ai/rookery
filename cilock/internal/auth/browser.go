@@ -5,12 +5,14 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -80,7 +82,8 @@ func BrowserLogin(judgeURL string, params LoginParams) (*Credential, error) {
 
 	loginURL := cliAuthURL(judgeURL, callbackURL, state, params)
 	fmt.Printf("Opening browser to sign in to %s ...\n", judgeURL)
-	opened := openBrowserURL(loginURL)
+	opened, closeHandoff := openCeremonyURL(loginURL)
+	defer closeHandoff()
 	fmt.Print(ceremonyInvitation("sign in", loginURL, opened))
 
 	select {
@@ -241,8 +244,10 @@ func ceremonyInvitation(verb, ceremonyURL string, browserOpened bool) string {
 	return fmt.Sprintf("The ceremony is at:\n  %s\n\n"+
 		"Its authorizing parameters are withheld on purpose: anything that can read them —\n"+
 		"another local process, a saved transcript, a log — can deliver a credential of its\n"+
-		"own before the browser does. If no browser came up, re-run with BROWSER=none and\n"+
-		"copy the whole URL from a terminal only you can read.\n\n",
+		"own before the browser does. If no browser came up, or what opened is an editor or\n"+
+		"an unreadable local file (a snap-packaged browser cannot read cilock's private\n"+
+		"forwarding page), re-run with BROWSER=none and copy the whole URL from a terminal\n"+
+		"only you can read.\n\n",
 		redactCeremonyURL(ceremonyURL))
 }
 
@@ -348,10 +353,221 @@ func cliAuthURL(judgeURL, callbackURL, state string, params LoginParams) string 
 	return judgeURL + "/auth/cli?" + q.Encode()
 }
 
-// openBrowserURL launches the ceremony page and REPORTS WHETHER IT DID. The
-// bool is load-bearing, not informational: the ceremony URL carries this
-// flow's one-time verifier, so it is printed in full only when nothing opened
-// it — the one case where a human has no other way to reach the page.
+// openCeremonyURL opens a ceremony page WITHOUT putting its URL on any command
+// line, and reports whether an opener started (#25432). The bool is
+// load-bearing: the URL carries the flow's one-time verifier (`state`, and
+// `seal_pub` for enrollment), so it is printed in full only when nothing
+// opened it.
+//
+// An opener's argv is readable by every local user on a Linux host whose /proc
+// has no `hidepid`, and the browser the opener starts receives the same argv.
+// So the URL goes into a handoff page instead: a 0600 file in a fresh 0700
+// directory inside cilock's state directory (defaultHandoffBase) that
+// redirects the browser on to the ceremony, and only that file's path is an
+// argument. Another OS user learns the path and cannot read
+// it. The same user can, which the contract leaves out of scope ("Same-UID
+// processes"). The page is removed by cleanup, which the caller runs when the
+// ceremony ends.
+//
+// If the handoff page cannot be written the ceremony reports that nothing
+// opened, so the URL is printed to this user's terminal. It never falls back
+// to the opener's argv.
+//
+// Windows is the exception and keeps the argv: there Go's mode bits set no
+// ACL, so the page would inherit whatever its directory grants (a %TMP% on a
+// shared path grants other users read), while a process's command line is
+// readable only by principals its DACL admits, by default its owner, SYSTEM
+// and administrators. So on Windows the URL stays out of every file and in the
+// argv, as before #25432.
+func openCeremonyURL(rawURL string) (opened bool, cleanup func()) {
+	return openCeremonyURLOn(runtime.GOOS, rawURL)
+}
+
+func openCeremonyURLOn(goos, rawURL string) (opened bool, cleanup func()) {
+	cleanup = func() {}
+	if os.Getenv("BROWSER") == "none" || !openableURL(rawURL) {
+		return false, cleanup
+	}
+	if goos == "windows" {
+		return startOpener(rawURL), cleanup
+	}
+	page, remove, err := makeHandoffPage(rawURL)
+	if err != nil {
+		return false, cleanup
+	}
+	if !startOpener(handoffFileURL(page)) {
+		remove()
+		return false, cleanup
+	}
+	return true, remove
+}
+
+// makeHandoffPage writes the handoff page for rawURL and returns its path and
+// the cleanup that removes it. On error nothing it made is left behind.
+func makeHandoffPage(rawURL string) (page string, remove func(), err error) {
+	base, err := ceremonyHandoffBase()
+	if err != nil {
+		return "", nil, err
+	}
+	if base, err = filepath.Abs(base); err != nil {
+		return "", nil, err
+	}
+	pruneStaleHandoffs(base, time.Now())
+	dir, err := os.MkdirTemp(base, "ceremony-") // 0700
+	if err != nil {
+		return "", nil, err
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		_ = os.Remove(dir)
+		return "", nil, err
+	}
+	page = filepath.Join(dir, "open.html")
+	var pageInfo os.FileInfo
+	// remove deletes only what this ceremony created: the page and then the
+	// directory, each only if the name still resolves to the very file made
+	// here, and the directory only once empty. Never RemoveAll: an entry
+	// swapped in under the name must not be emptied with this user's rights.
+	remove = func() {
+		if fi, err := os.Lstat(page); err == nil && pageInfo != nil && os.SameFile(fi, pageInfo) {
+			_ = os.Remove(page)
+		}
+		if fi, err := os.Lstat(dir); err == nil && os.SameFile(fi, dirInfo) {
+			_ = os.Remove(dir)
+		}
+	}
+	// The modes asked for are not the modes granted on every filesystem: an
+	// exFAT or vfat volume mounted with umask=022 reports every file 0755 or
+	// 0644 whatever was requested. So the effective mode is read back, the
+	// directory's before the page exists and the page's before the URL is in
+	// it, and anything group or other may read takes the no-opener path.
+	if !ownerOnly(dir) {
+		remove()
+		return "", nil, fmt.Errorf("handoff directory %s is readable beyond its owner", dir)
+	}
+	if pageInfo, err = writeHandoffPage(page, rawURL); err != nil {
+		remove()
+		return "", nil, err
+	}
+	return page, remove, nil
+}
+
+// staleHandoffAge is past every ceremony's timeout (enrollment's ten minutes),
+// so a handoff this old belongs to a ceremony that can no longer complete.
+const staleHandoffAge = 15 * time.Minute
+
+// pruneStaleHandoffs removes the pages a killed ceremony left behind, whose
+// deferred cleanup never ran: each old ceremony-* directory's open.html, then
+// the directory if that left it empty. Never RemoveAll, as for cleanup.
+func pruneStaleHandoffs(base string, now time.Time) {
+	entries, err := os.ReadDir(base) // never a glob: base is a path, not a pattern
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "ceremony-") {
+			continue
+		}
+		d := filepath.Join(base, e.Name())
+		fi, err := os.Lstat(d)
+		if err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < staleHandoffAge {
+			continue
+		}
+		_ = os.Remove(filepath.Join(d, "open.html"))
+		_ = os.Remove(d)
+	}
+}
+
+// ceremonyHandoffBase is the directory a handoff page's own 0700 directory is
+// made in. A test points it elsewhere.
+var ceremonyHandoffBase = defaultHandoffBase
+
+// defaultHandoffBase is browser-handoff/ in cilock's own state directory, the one that holds the
+// 0600 session and agent stores, created 0700 as those stores create it and
+// refused unless it is a real owner-only directory. The page then sits behind
+// exactly the boundary that already guards the long-lived credentials it is a
+// step toward: whatever could read, sync or replace an entry there already
+// holds the agent store, which is strictly more than a ten-minute verifier.
+// A temporary or download directory would add a location with its own
+// readers (sync clients, shared mounts, group-writable ancestors).
+func defaultHandoffBase() (string, error) {
+	dir, err := cilockStateDirectory()
+	if err != nil {
+		return "", err
+	}
+	// A directory of its own, so pruning never touches anything but handoffs.
+	dir = filepath.Join(dir, "browser-handoff")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		fi, err := os.Lstat(d)
+		if err != nil {
+			return "", err
+		}
+		if !fi.IsDir() || !privateDirectoryMode(fi.Mode()) {
+			return "", fmt.Errorf("%s is not an owner-only directory", d)
+		}
+	}
+	return dir, nil
+}
+
+// handoffMode reports the effective permission bits of path; a test stands in
+// for a filesystem that ignores the modes asked for.
+var handoffMode = func(path string) (os.FileMode, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return fi.Mode().Perm(), nil
+}
+
+// ownerOnly reports whether path's effective mode grants group and other
+// nothing. A mode that cannot be read is not owner-only.
+func ownerOnly(path string) bool {
+	m, err := handoffMode(path)
+	return err == nil && m&0o077 == 0
+}
+
+// writeHandoffPage writes the page that moves the browser on to rawURL. It is
+// created 0600 and exclusively, so it is never a file another user prepared.
+// It returns the created file's identity, even on a later error, so cleanup
+// removes exactly that file.
+func writeHandoffPage(path, rawURL string) (os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: path is inside the 0700 directory MkdirTemp just made
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path) // created exclusively just above, so it is this file
+		return nil, err
+	}
+	if !ownerOnly(path) {
+		_ = f.Close()
+		return info, fmt.Errorf("handoff page %s is readable beyond its owner", path)
+	}
+	u := html.EscapeString(rawURL)
+	_, werr := fmt.Fprintf(f, "<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"referrer\" content=\"no-referrer\">\n"+
+		"<meta http-equiv=\"refresh\" content=\"0;url=%s\">\n<title>cilock</title>\n"+
+		"<p><a href=\"%s\">Continue to the platform</a></p>\n", u, u)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return info, werr
+}
+
+// handoffFileURL is the file: URL of an absolute Unix path. openCeremonyURL
+// resolves the base with filepath.Abs first, so a relative TMPDIR cannot make
+// the URL name a file other than the page.
+func handoffFileURL(path string) string {
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+}
+
+// openBrowserURL launches a page that carries NO secret (a review link) with
+// the URL as the opener's argument, and reports whether an opener started. A
+// ceremony URL never goes through here; it goes through openCeremonyURL.
 func openBrowserURL(rawURL string) bool {
 	// BROWSER=none is the conventional way to say "print the URL, do not open
 	// anything" — a harness that drives its own browser (the UAT lane) sets
@@ -364,8 +580,15 @@ func openBrowserURL(rawURL string) bool {
 	if !openableURL(rawURL) {
 		return false
 	}
-	name, args := openerCommand(runtime.GOOS, rawURL)
-	cmd := exec.Command(name, args...) //nolint:gosec // G204: fixed opener binary per GOOS (openerCommand); only the URL (built by cliAuthURL) varies
+	return startOpener(rawURL)
+}
+
+// startOpener starts this platform's opener on target, which the caller has
+// already vetted: an http(s) URL from openableURL, or the file: URL of a
+// handoff page openCeremonyURL wrote.
+func startOpener(target string) bool {
+	name, args := openerCommand(runtime.GOOS, target)
+	cmd := exec.Command(name, args...) //nolint:gosec // G204: fixed opener binary per GOOS (openerCommand); only the vetted target varies
 	// Start, not Run: the opener is fire-and-forget. A failure to START (no
 	// opener binary on this machine) is the honest "nothing opened" signal;
 	// what the browser does afterwards is not observable from here, which is

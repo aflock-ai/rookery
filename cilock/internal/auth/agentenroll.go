@@ -110,7 +110,8 @@ func BrowserEnroll(judgeURL string, params EnrollParams) (*AgentCredential, erro
 
 	enrollURL := agentEnrollURL(judgeURL, callbackURL, state, seal.PublicKeyB64(), params)
 	fmt.Print(enrollPreamble(judgeURL))
-	opened := openBrowserURL(enrollURL)
+	opened, closeHandoff := openCeremonyURL(enrollURL)
+	defer closeHandoff()
 	fmt.Print(ceremonyInvitation(enrollInvitationVerb, enrollURL, opened))
 
 	select {
