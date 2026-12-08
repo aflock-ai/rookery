@@ -12,7 +12,10 @@
 #      entry timestamp, the Fulcio certificate chain and its validity at the
 #      logged time, the signer (release-fanout.yml in testifysec/judge at this
 #      version's tag, or on main) and the signature itself.
-#   3. that the verified cilock.exe reports the version requested.
+#   3. the release statement (cilock-<ver>.statement), which the same release
+#      workflow signs the same way as (2): it must name this version,
+#      windows/<arch> and cilock.exe's SHA-256. That binds the version; this
+#      script never runs the cilock.exe it downloaded.
 # Any failure refuses, and nothing is installed. Windows needs (2): cilock.exe
 # carries no Authenticode signature, so there is nothing to fall back to.
 # The reasoning, and what it does not cover, is in the judge repo at
@@ -88,8 +91,8 @@ $REKOR_LOG_ID = 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801
 
 # Who must have signed: the release workflow at the tag being installed, or on
 # main, where every release is dispatched with the tag as input. A main-ref
-# certificate does not name the version, so the verified binary's own
-# `cilock version` binds it (step 3).
+# certificate does not name the version, so the release statement the same
+# workflow signs binds it (step 3).
 $RELEASE_SIGNER = 'https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/tags/'
 $RELEASE_SIGNER_MAIN = 'https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/heads/main'
 $RELEASE_ISSUER = 'https://token.actions.githubusercontent.com'
@@ -178,10 +181,12 @@ function Ext($cert, [string]$oid) {
   , $e[0].RawData
 }
 
-# VerifyBundle checks the Sigstore bundle the release workflow made for $bin,
-# offline, against the pinned trust root. Each value it relies on is pinned or
-# covered by a signature it has already checked. The order is install.sh's.
-function VerifyBundle([string]$bin, [string]$bundlePath, [string]$version) {
+# VerifyBundle checks the Sigstore bundle the release workflow made for $bin
+# (cilock.exe, or the release statement; $what names it in messages), offline,
+# against the pinned trust root, and returns $bin's verified SHA-256. Each value
+# it relies on is pinned or covered by a signature it has already checked. The
+# order is install.sh's.
+function VerifyBundle([string]$bin, [string]$bundlePath, [string]$version, [string]$what = 'cilock') {
   $wantSigner = $RELEASE_SIGNER + $version
   try { $bundle = [IO.File]::ReadAllText($bundlePath) | ConvertFrom-Json } catch { Fail 'signature check failed: the bundle is not JSON' }
   $entries = @($bundle.verificationMaterial.tlogEntries)
@@ -252,14 +257,14 @@ function VerifyBundle([string]$bin, [string]$bundlePath, [string]$version) {
   if ($null -eq $eku -or (Hex $eku) -cne '300a06082b06010505070303') { Fail 'signature check failed: the certificate is not for code signing' }
   Say "  signature: signer is $wantSigner (issuer $RELEASE_ISSUER)"
 
-  # 5. The binary: its digest is the signed one, and the signature verifies.
+  # 5. The file: its digest is the signed one, and the signature verifies.
   $digest = FileSha256 $bin; $gotSha = Hex $digest
-  if ($gotSha -cne $signedSha) { Fail "signature check failed: cilock's SHA-256 $gotSha is not the signed one ($signedSha)" }
+  if ($gotSha -cne $signedSha) { Fail "signature check failed: ${what}'s SHA-256 $gotSha is not the signed one ($signedSha)" }
   $leafKey = EcKey $leaf
   if ($null -eq $leafKey -or $leafKey.KeySize -ne 256 -or -not $leafKey.VerifyHash($digest, (P1363 $binarySig 32))) {
-    Fail 'signature check failed: the ECDSA signature over cilock does not verify'
+    Fail "signature check failed: the ECDSA signature over $what does not verify"
   }
-  Say "  signature: cilock's SHA-256 $gotSha is the signed one, and its ECDSA signature verifies"
+  Say "  signature: ${what}'s SHA-256 $gotSha is the signed one, and its ECDSA signature verifies"
   $gotSha
 }
 
@@ -324,154 +329,6 @@ function CompareVersion([string]$a, [string]$b) {
   if ($pa.Count -eq 1) { return 1 }
   if ($pb.Count -eq 1) { return -1 }
   [string]::CompareOrdinal($pa[1], $pb[1])
-}
-
-# RestrictedProbe runs `<exe> version` without the installer's privileges and
-# returns its stdout; the exit code goes to $code, stderr to $stderr. As
-# LocalSystem the probe runs as NT AUTHORITY\LocalService; otherwise as this
-# user's LUA-filtered token (Administrators deny-only, no privileges). Both at
-# medium integrity, with an allowlisted environment and only the two output
-# pipes inherited. Named limit: the second keeps the user's own SID, so the
-# probe can read that user's own files. $dir holds the probe's copy of the
-# binary, readable by Users, and is its working directory.
-$PROBE_SOURCE = @'
-using System; using System.IO; using System.IO.Pipes; using System.Runtime.InteropServices; using System.Text;
-public static class CilockProbeV6 {
-  [StructLayout(LayoutKind.Sequential)] struct SidAttr { public IntPtr Sid; public uint Attributes; }
-  [StructLayout(LayoutKind.Sequential)] struct Label { public SidAttr L; }
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct StartupInfo {
-    public int cb; public string lpReserved, lpDesktop, lpTitle;
-    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
-    public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }
-  [StructLayout(LayoutKind.Sequential)] struct StartupInfoEx { public StartupInfo Info; public IntPtr AttributeList; }
-  [StructLayout(LayoutKind.Sequential)] struct ProcInfo { public IntPtr hProcess, hThread; public int pid, tid; }
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attr, IntPtr value, IntPtr size, IntPtr prev, IntPtr ret);
-  [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr t);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool CreateRestrictedToken(IntPtr t, uint flags, uint nd, SidAttr[] d, uint np, IntPtr p, uint nr, SidAttr[] r, out IntPtr nt);
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSidToSid(string s, out IntPtr sid);
-  [DllImport("advapi32.dll")] static extern int GetLengthSid(IntPtr sid);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int cls, IntPtr buf, int len, out int ret);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr t, int cls, ref Label l, int len);
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LogonUser(string user, string domain, string pw, int type, int provider, out IntPtr tok);
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessAsUser(IntPtr t, string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref StartupInfoEx si, out ProcInfo pi);
-  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
-  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out int code);
-  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
-  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr h);
-  static Exception Err(string what) { return new Exception(what + " failed (Win32 error " + Marshal.GetLastWin32Error() + ")"); }
-  static IntPtr Sid(string s) { IntPtr p; if (!ConvertStringSidToSid(s, out p)) throw Err("ConvertStringSidToSid " + s); return p; }
-  // Token builds the probe token. Measured on Windows Server 2025 (wintest,
-  // 2026-12-08, run r14): a token with restricting SIDs or WRITE_RESTRICTED
-  // dies in DLL initialisation (0xC0000142), so neither is used.
-  //   LocalSystem caller: NT AUTHORITY\LocalService (LogonUser, service logon;
-  //   SYSTEM holds SeTcbPrivilege), lowered to medium integrity. It is not the
-  //   installer's identity, so it cannot read what only SYSTEM may; all its
-  //   privileges but SeChangeNotifyPrivilege are removed.
-  //   Any other caller: this process's token, LUA-filtered (Administrators
-  //   deny-only, no privileges), medium integrity. NAMED LIMIT: it keeps the
-  //   caller's own user SID, so the probe can read that user's own files; that
-  //   is the identity that runs cilock afterwards anyway.
-  static void Medium(IntPtr tok, System.Collections.Generic.List<IntPtr> sids) {
-    IntPtr medium = Sid("S-1-16-8192"); sids.Add(medium);
-    var label = new Label { L = new SidAttr { Sid = medium, Attributes = 0x20 } };
-    if (!SetTokenInformation(tok, 25, ref label, Marshal.SizeOf(typeof(Label)) + GetLengthSid(medium))) throw Err("SetTokenInformation");
-  }
-  public static IntPtr Token(bool asLocalService, System.Collections.Generic.List<IntPtr> sids) {
-    IntPtr tok;
-    if (asLocalService) {
-      IntPtr ls;
-      if (!LogonUser("LocalService", "NT AUTHORITY", null, 5, 0, out ls)) throw Err("LogonUser LocalService");
-      // DISABLE_MAX_PRIVILEGE: LocalService holds SeImpersonatePrivilege and
-      // others by default; the probe keeps only SeChangeNotifyPrivilege.
-      try { if (!CreateRestrictedToken(ls, 0x1, 0, null, 0, IntPtr.Zero, 0, null, out tok)) throw Err("CreateRestrictedToken LocalService"); }
-      finally { CloseHandle(ls); }
-      try { Medium(tok, sids); } catch { CloseHandle(tok); throw; }
-      return tok;
-    }
-    IntPtr self;
-    // TOKEN_ASSIGN_PRIMARY | DUPLICATE | QUERY | ADJUST_DEFAULT: the restricted
-    // token takes this handle's access, and lowering its integrity needs 0x80.
-    if (!OpenProcessToken(GetCurrentProcess(), 0x0001 | 0x0002 | 0x0008 | 0x0080, out self)) throw Err("OpenProcessToken");
-    try {
-      IntPtr admins = Sid("S-1-5-32-544"); sids.Add(admins);
-      if (!CreateRestrictedToken(self, 0x1 | 0x4, 1, new SidAttr[] { new SidAttr { Sid = admins } }, 0, IntPtr.Zero, 0, null, out tok)) throw Err("CreateRestrictedToken");
-      try { Medium(tok, sids); } catch { CloseHandle(tok); throw; }
-      return tok;
-    } finally { CloseHandle(self); }
-  }
-  // Run starts the probe with exactly the environment in env ("NAME=value"
-  // entries; nothing of this process's environment, so no credential in it
-  // reaches the probe) and inheriting exactly its two output pipes
-  // (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), nothing else this process holds.
-  public static string Run(string exe, string args, string dir, bool asLocalService, string[] env, out int code, out string stderr) {
-    var sids = new System.Collections.Generic.List<IntPtr>(); var hg = new System.Collections.Generic.List<IntPtr>();
-    IntPtr tok = IntPtr.Zero, attrs = IntPtr.Zero, handles = IntPtr.Zero, block = IntPtr.Zero;
-    try {
-      tok = Token(asLocalService, sids);
-      if (string.IsNullOrEmpty(dir)) dir = null;
-      var sorted = (string[])env.Clone(); Array.Sort(sorted, StringComparer.OrdinalIgnoreCase);
-      block = Marshal.StringToHGlobalUni(string.Join("\0", sorted) + "\0");
-      using (var o = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable))
-      using (var e = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable)) {
-        var si = new StartupInfoEx(); si.Info.cb = Marshal.SizeOf(typeof(StartupInfoEx)); si.Info.dwFlags = 0x100;
-        si.Info.hStdOutput = o.ClientSafePipeHandle.DangerousGetHandle();
-        si.Info.hStdError = e.ClientSafePipeHandle.DangerousGetHandle();
-        IntPtr size = IntPtr.Zero;
-        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
-        attrs = Marshal.AllocHGlobal(size);
-        if (!InitializeProcThreadAttributeList(attrs, 1, 0, ref size)) { Marshal.FreeHGlobal(attrs); attrs = IntPtr.Zero; throw Err("InitializeProcThreadAttributeList"); }
-        handles = Marshal.AllocHGlobal(2 * IntPtr.Size);
-        Marshal.WriteIntPtr(handles, 0, si.Info.hStdOutput); Marshal.WriteIntPtr(handles, IntPtr.Size, si.Info.hStdError);
-        if (!UpdateProcThreadAttribute(attrs, 0, (IntPtr)0x20002, handles, (IntPtr)(2 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw Err("UpdateProcThreadAttribute");
-        si.AttributeList = attrs;
-        ProcInfo pi;
-        // CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
-        if (!CreateProcessAsUser(tok, exe, new StringBuilder("\"" + exe + "\" " + args), IntPtr.Zero, IntPtr.Zero, true, 0x08000000 | 0x80000 | 0x400, block, dir, ref si, out pi)) throw Err("CreateProcessAsUser");
-        o.DisposeLocalCopyOfClientHandle(); e.DisposeLocalCopyOfClientHandle();
-        try {
-          var ro = new StreamReader(o).ReadToEndAsync(); var re = new StreamReader(e).ReadToEndAsync();
-          if (WaitForSingleObject(pi.hProcess, 60000) != 0) { TerminateProcess(pi.hProcess, 1); throw new Exception("the probe did not exit within 60 s"); }
-          GetExitCodeProcess(pi.hProcess, out code);
-          if (!ro.Wait(10000) || !re.Wait(10000)) throw new Exception("the probe kept its output open");
-          stderr = re.Result;
-          return ro.Result;
-        } finally { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
-      }
-    } finally {
-      if (tok != IntPtr.Zero) CloseHandle(tok);
-      if (attrs != IntPtr.Zero) { DeleteProcThreadAttributeList(attrs); Marshal.FreeHGlobal(attrs); }
-      if (handles != IntPtr.Zero) Marshal.FreeHGlobal(handles);
-      if (block != IntPtr.Zero) Marshal.FreeHGlobal(block);
-      foreach (var p in sids) LocalFree(p);
-      foreach (var p in hg) Marshal.FreeHGlobal(p);
-    }
-  }
-}
-'@
-# ProbeEnvironment is the whole environment the probe gets: what a Windows
-# program needs to start, the two switches install.sh also sets, and any
-# CILOCK_TEST_* switch (install_test.ps1's stand-in reads them; cilock does
-# not). Nothing else of this process's environment, which may hold credentials.
-function ProbeEnvironment([string]$dir) {
-  $root = [Environment]::GetEnvironmentVariable('SystemRoot')
-  $e = @("SystemRoot=$root", "windir=$root", "SystemDrive=$([Environment]::GetEnvironmentVariable('SystemDrive'))",
-    "PATH=$root\System32;$root", "TEMP=$dir", "TMP=$dir", 'CILOCK_SKIP_VERSION_CHECK=true', 'CILOCK_NO_TELEMETRY=1')
-  foreach ($k in [Environment]::GetEnvironmentVariables().Keys) { if ([string]$k -cmatch '^CILOCK_TEST_[A-Z_]+$') { $e += "$k=$([Environment]::GetEnvironmentVariable($k))" } }
-  , [string[]]$e
-}
-
-function RestrictedProbe([string]$exe, [string]$dir, [ref]$code, [ref]$stderr) {
-  if (-not ('CilockProbeV6' -as [type])) {
-    # Windows PowerShell 5.1 compiles against .NET Framework, where the pipe types live in System.Core.
-    if ($PSVersionTable.PSVersion.Major -lt 6) { Add-Type -TypeDefinition $PROBE_SOURCE -ReferencedAssemblies System.Core -ErrorAction Stop }
-    else { Add-Type -TypeDefinition $PROBE_SOURCE -ErrorAction Stop }
-  }
-  $c = 0; $e = ''; $system = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ceq 'S-1-5-18'
-  $out = [CilockProbeV6]::Run($exe, 'version', $dir, $system, (ProbeEnvironment $dir), [ref]$c, [ref]$e); $code.Value = $c; $stderr.Value = $e; $out
 }
 
 # PeMachine reads the machine type from a PE header, or -1 for a file that has none.
@@ -606,9 +463,9 @@ try {
   $versionClean = $version.Substring(1)
   Say "installing cilock $version for windows/$arch to $binDir"
   $dest = Join-Path $binDir 'cilock.exe'
-  # Before anything is downloaded or run, so an older release a mirror calls
-  # latest never even executes for its version check. Under the install lock,
-  # so a concurrent upgrade is never seen half done.
+  # Before anything is downloaded, so an older release a mirror calls latest is
+  # never even fetched. Under the install lock, so a concurrent upgrade is never
+  # seen half done.
   $lockName = 'Global\cilock-install-' + (Hex ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($dest.ToLowerInvariant())))).Substring(0, 32)
   Locked $lockName { NoDowngrade $dest $versionClean }
 
@@ -662,53 +519,22 @@ try {
     Say "  architecture: cilock.exe is a windows/$arch executable"
   }
 
-  # The signature proves the release workflow built it; this proves it is the
-  # release requested, so a genuinely signed older binary is refused.
-  # Windows PowerShell 5.1 turns a native command's stderr into a terminating
-  # error under 'Stop', so the binary runs under 'Continue'.
-  # Under irm | iex this is the caller's session, so its own values come back after.
-  $saved = @{}
-  foreach ($n in 'CILOCK_SKIP_VERSION_CHECK', 'CILOCK_NO_TELEMETRY') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
-  $env:CILOCK_SKIP_VERSION_CHECK = 'true'; $env:CILOCK_NO_TELEMETRY = '1'; $ErrorActionPreference = 'Continue'
-  # A mirror can serve an older, genuinely signed release that only running it
-  # tells apart (#25407). On Windows the probe always runs under a restricted
-  # token: Administrators deny-only, no privileges, medium integrity. So it
-  # never runs as admin, whatever the scope and however this shell was started
-  # (Cole, 2026-12-08: an elevated shell with the default user scope too).
-  $probeError = $null
-  try {
-    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-      $code = 0
-      try {
-        # The probe's own copy, in a directory Users may read and run from,
-        # checked against the signed digest before it runs.
-        $probeDir = [IO.Path]::GetFullPath("$tmp/probe")
-        New-Item -ItemType Directory -Path $probeDir | Out-Null
-        $acl = Get-Acl -LiteralPath $probeDir
-        # LocalService is in Users; the caller's own token reads it anyway.
-        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule ((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545'), 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
-        Set-Acl -LiteralPath $probeDir -AclObject $acl
-        Copy-Item -LiteralPath "$tmp/cilock.exe" -Destination "$probeDir/cilock.exe"
-        if ((Hex (FileSha256 "$probeDir/cilock.exe")) -cne $signedSha) { throw 'the probe copy does not hash to the signed digest' }
-        $probeErr = ''
-        $text = RestrictedProbe ([IO.Path]::GetFullPath("$probeDir/cilock.exe")) $probeDir ([ref]$code) ([ref]$probeErr)
-        # A probe that said nothing is reported with its exit status, not as "no version".
-        if (-not $text -and $code -ne 0) { throw ("cilock version exited 0x{0:X8} with no output on stdout and {1} characters on stderr{2}" -f $code, $probeErr.Length, $(if ($probeErr) { ': ' + $probeErr.Substring(0, [Math]::Min(200, $probeErr.Length)) } else { '' })) }
-      } catch { $probeError = $_.Exception.Message; throw }
-      $reported = [string](@($text -split "`r?`n") | Select-Object -First 1); $vcode = $code
-    } else { $reported = [string](@(& "$tmp/cilock.exe" version 2>$null) | Select-Object -First 1); $vcode = $LASTEXITCODE }
-  } catch { $reported = ''; $vcode = -1 }
-  finally {
-    $ErrorActionPreference = 'Stop'
-    foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
-  }
-  if ($probeError) { Fail "version check failed: could not run cilock under a restricted token ($probeError); refusing" }
-  if ($reported -cne "cilock $versionClean") {
-    $shown = if ($reported) { $reported -replace '^cilock ', '' } else { 'no version' }
-    Fail "version check failed: cilock reports $shown, not the requested $versionClean"
-  }
-  if ($vcode -ne 0) { Fail "version check failed: cilock version exited $vcode" }
-  Say "  version: cilock reports $versionClean, the version requested"
+  # The signature proves the release workflow built it; the release statement,
+  # signed by the same workflow, proves it is the release requested, so a
+  # genuinely signed binary of another release, served as this one, is refused
+  # (#25407). Nothing downloaded is ever run.
+  $statement = "cilock-$versionClean.statement"
+  Say "  checking the release statement $statement"
+  try { Fetch "$base/$statement" "$tmp/$statement" } catch { Fail "no release statement at $base/$statement; it is what binds the version, so this installer refuses" }
+  try { Fetch "$base/$statement.cosign.bundle" "$tmp/$statement.cosign.bundle" } catch { Fail "no Sigstore bundle for the release statement at $base/$statement.cosign.bundle; refusing" }
+  $null = VerifyBundle "$tmp/$statement" "$tmp/$statement.cosign.bundle" $version $statement
+  # Exactly the format line first, then exactly one line naming this version,
+  # windows/<arch>, cilock.exe and its verified digest, compared as one string.
+  $lines = [IO.File]::ReadAllText("$tmp/$statement") -split "`n"
+  if ($lines[0] -cne 'cilock-release-statement v1') { Fail "release statement check failed: $statement is not a cilock-release-statement v1" }
+  $want = "cilock $versionClean windows $arch cilock.exe $signedSha"
+  if (@($lines | Where-Object { $_ -ceq $want }).Count -ne 1) { Fail "release statement check failed: $statement does not name cilock $versionClean for windows/$arch with SHA-256 $signedSha" }
+  Say "  version: $statement names cilock $versionClean for windows/$arch with SHA-256 $signedSha"
 
   Say "  installing to $dest"
   # Two installers into one directory take turns, each with its own staged file.

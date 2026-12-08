@@ -13,10 +13,15 @@
 #      testifysec/judge at this version's tag) and the signature itself.
 #   3. on macOS, when the binary is Developer ID signed (or its release says it
 #      is), `codesign --verify --strict` for TestifySec's team, BV6FQB74F8.
-# Linux needs (2). macOS needs (2) or (3) and checks each one present. Any
-# failure refuses. This script itself comes from cilock.dev, so (2) holds only
-# if the script you run is this one: read it before you pipe it to sh. The
-# reasoning, and what it does not cover, is in the judge repo at
+#   4. the release statement (cilock-<ver>.statement), which the same release
+#      workflow signs the same way as (2): it must name this version, this
+#      platform and this binary's SHA-256. That is how the version is bound;
+#      this script never runs the cilock it downloaded.
+# Linux needs (2). macOS needs (2) or (3) and checks each one present. Every
+# platform needs (4). Any failure refuses. This script itself comes from
+# cilock.dev, so (2) and (4) hold only if the script you run is this one: read it
+# before you pipe it to sh. The reasoning, and what it does not cover, is in the
+# judge repo at
 # docs/design/planned/installer-signature-verification.md.
 #
 # The release pipeline also signs build and source attestations against the
@@ -123,8 +128,8 @@ REKOR_LOG_ID=c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d
 # Who must have signed: the release workflow, run for the tag being installed,
 # or run on main, where every release is now dispatched with the tag as input
 # (docs/design/planned/release-policy-resign.md). A main-ref certificate does
-# not name the version, so the version is bound by the verified binary itself:
-# its `cilock version` must equal the version requested (check_version).
+# not name the version, so the version is bound by the release statement the
+# same workflow signs (check_statement), never by running the binary.
 RELEASE_SIGNER='https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/tags/'
 RELEASE_SIGNER_MAIN='https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/heads/main'
 RELEASE_ISSUER='https://token.actions.githubusercontent.com'
@@ -269,28 +274,31 @@ leaf_signed_by() {
   openssl dgst -sha384 -verify "$d/issuer.pub" -signature "$d/leaf-cert.sig" "$d/tbs.der" >/dev/null 2>&1
 }
 
-# check_version BINARY VERSION runs the binary, whose signature has already
-# been verified, and dies unless the first line of its `cilock version` is
-# exactly "cilock VERSION". The signature proves the release workflow built
-# it; this proves it is the release requested, so a genuinely signed older
-# binary served under a newer version is refused (a rollback).
-check_version() {
-  reported="$(CILOCK_SKIP_VERSION_CHECK=true CILOCK_NO_TELEMETRY=1 "$1" version 2>/dev/null | sed -n 1p)" \
-    || reported=""
-  if [ "$reported" != "cilock $2" ]; then
-    shown="${reported#cilock }"
-    [ -n "$shown" ] || shown="no version"
-    die "version check failed: cilock reports ${shown}, not the requested $2"
-  fi
-  log "  version: cilock reports $2, the version requested"
+# check_statement STATEMENT NAME VERSION OS ARCH BINARY: STATEMENT, whose
+# signature has already been verified, must start with its format line and
+# hold exactly one line naming VERSION, OS, ARCH, the file name cilock and
+# BINARY's SHA-256, all compared at once. The signature proves the release
+# workflow wrote it; this proves the binary is the release requested, so a
+# genuinely signed binary of another release, served under this version, is
+# refused (a rollback) without ever being run.
+check_statement() {
+  [ "$(sed -n 1p "$1")" = "cilock-release-statement v1" ] \
+    || die "release statement check failed: ${2} is not a cilock-release-statement v1"
+  have="$(sha256_file "$6")" || die "release statement check failed: could not hash cilock"
+  is_sha256 "$have" || die "release statement check failed: could not hash cilock"
+  want="cilock $3 $4 $5 cilock ${have}"
+  [ "$(grep -cxF -- "$want" "$1")" = 1 ] \
+    || die "release statement check failed: ${2} does not name cilock $3 for $4/$5 with SHA-256 ${have}"
+  log "  version: ${2} names cilock $3 for $4/$5 with SHA-256 ${have}"
 }
 
-# verify_bundle BINARY BUNDLE VERSION DIR checks the Sigstore bundle the
-# release workflow made for BINARY, offline, against the pinned trust root,
-# and dies on the first check that fails. Each value it relies on is either
-# pinned above or covered by a signature it has already checked.
+# verify_bundle FILE BUNDLE VERSION DIR NAME checks the Sigstore bundle the
+# release workflow made for FILE (the cilock binary, or the release
+# statement), offline, against the pinned trust root, and dies on the first
+# check that fails. NAME is what the log calls FILE. Each value it relies on
+# is either pinned above or covered by a signature it has already checked.
 verify_bundle() {
-  bin="$1"; d="$4"; want_signer="${RELEASE_SIGNER}$3"
+  bin="$1"; d="$4"; what="$5"; want_signer="${RELEASE_SIGNER}$3"
   printf '%s\n' "$FULCIO_ROOT" >"$d/fulcio-root.pem"
   printf '%s\n' "$FULCIO_INTERMEDIATE" >"$d/fulcio-intermediate.pem"
   printf '%s\n' "$REKOR_KEY" >"$d/rekor.pem"
@@ -353,14 +361,14 @@ verify_bundle() {
   [ "$eku" = "Code Signing" ] || die "signature check failed: the certificate is not for code signing"
   log "  signature: signer is ${want_signer} (issuer ${RELEASE_ISSUER})"
 
-  # 5. The binary: its digest is the signed one, and the signature verifies.
-  got_sha="$(sha256_file "$bin")" || die "signature check failed: could not hash cilock"
+  # 5. The file: its digest is the signed one, and the signature verifies.
+  got_sha="$(sha256_file "$bin")" || die "signature check failed: could not hash ${what}"
   [ "$got_sha" = "$signed_sha" ] \
-    || die "signature check failed: cilock's SHA-256 ${got_sha} is not the signed one (${signed_sha})"
+    || die "signature check failed: ${what}'s SHA-256 ${got_sha} is not the signed one (${signed_sha})"
   openssl x509 -noout -pubkey -in "$d/leaf.pem" >"$d/leaf.pub"
   openssl dgst -sha256 -verify "$d/leaf.pub" -signature "$d/binary.sig" "$bin" >/dev/null 2>&1 \
-    || die "signature check failed: the ECDSA signature over cilock does not verify"
-  log "  signature: cilock's SHA-256 ${got_sha} is the signed one, and its ECDSA signature verifies"
+    || die "signature check failed: the ECDSA signature over ${what} does not verify"
+  log "  signature: ${what}'s SHA-256 ${got_sha} is the signed one, and its ECDSA signature verifies"
 }
 
 # apple_signed BINARY CLAIMED succeeds when BINARY carries TestifySec's
@@ -562,7 +570,7 @@ main() {
   signed=0
   log "  checking the Sigstore signature in ${bundle}"
   if curl -fsSL "${base}/${bundle}" -o "${tmpdir}/${bundle}"; then
-    verify_bundle "${tmpdir}/cilock" "${tmpdir}/${bundle}" "$version" "$tmpdir"
+    verify_bundle "${tmpdir}/cilock" "${tmpdir}/${bundle}" "$version" "$tmpdir" cilock
     signed=1
   elif [ "$os" = linux ]; then
     die "no Sigstore bundle at ${base}/${bundle}; refusing to install a binary with no signature"
@@ -578,7 +586,17 @@ main() {
   fi
   [ "$signed" -eq 1 ] \
     || die "cilock ${version} for ${os}/${arch} carries no signature (no Sigstore bundle, no Developer ID); refusing"
-  check_version "${tmpdir}/cilock" "$version_clean"
+
+  # The version: the release statement, signed by the same workflow, names
+  # this binary's digest under this version. Nothing downloaded is ever run.
+  statement="cilock-${version_clean}.statement"
+  log "  checking the release statement ${statement}"
+  curl -fsSL "${base}/${statement}" -o "${tmpdir}/${statement}" \
+    || die "no release statement at ${base}/${statement}; it is what binds the version, so this installer refuses. A release published without one (before #25407) installs with its own https://cilock.dev/dl/${version}/install.sh (the canonical copy, never a mirror's)"
+  curl -fsSL "${base}/${statement}.cosign.bundle" -o "${tmpdir}/${statement}.cosign.bundle" \
+    || die "no Sigstore bundle for the release statement at ${base}/${statement}.cosign.bundle; refusing"
+  verify_bundle "${tmpdir}/${statement}" "${tmpdir}/${statement}.cosign.bundle" "$version" "$tmpdir" "$statement"
+  check_statement "${tmpdir}/${statement}" "$statement" "$version_clean" "$os" "$arch" "${tmpdir}/cilock"
 
   log "  installing to ${bin_dir}/cilock"
   if [ "$use_sudo" = 1 ]; then

@@ -27,9 +27,11 @@
 #      version, or (Windows only) the other architecture's build; a main-ref
 #      certificate installs; a pre-release that only the
 #      unsigned "latest" names refuses, and installs when CILOCK_VERSION names it;
-#  11. on Windows, run the version probe without the Administrators group
-#      enabled, in machine scope and in the default scope from an elevated
-#      shell (elevated harness);
+#  16. take the version from the release statement (#25407): a missing,
+#      unsigned, tampered, foreign-signed or malformed statement, and one for
+#      another version, all refuse;
+#   N. never run the cilock.exe it downloads, in any case above (#25407): every
+#      stand-in writes the file CILOCK_TEST_GROUPS_OUT names when it runs;
 #   9. print the provenance command with this version's manifest commit, or a
 #      placeholder when it records none;
 #  10. refuse on a host that is not Windows, naming install.sh;
@@ -138,10 +140,10 @@ function SignBundle([string]$bin, [string]$out, [string]$san = "$IDENTITY$VERSIO
 function FakeExe([string]$version, [string]$out) {
   if ($Fakes) { Copy-Item (Join-Path $Fakes "cilock-$version.exe") $out; return }
   if (-not $isWin) {
-    [IO.File]::WriteAllText($out, "#!/bin/sh`necho `"cilock $version`"`n"); & chmod +x $out; return
+    [IO.File]::WriteAllText($out, "#!/bin/sh`n[ -z `"`${CILOCK_TEST_GROUPS_OUT:-}`" ] || echo ran >> `"`$CILOCK_TEST_GROUPS_OUT`"`necho `"cilock $version`"`n"); & chmod +x $out; return
   }
   $go = Join-Path $work "fake-$version"; New-Item -ItemType Directory $go | Out-Null
-  [IO.File]::WriteAllText("$go/main.go", "package main`nimport `"fmt`"`nfunc main() { fmt.Println(`"cilock $version`") }`n")
+  [IO.File]::WriteAllText("$go/main.go", "package main`nimport (`"fmt`"; `"os`")`nfunc main() { if p := os.Getenv(`"CILOCK_TEST_GROUPS_OUT`"); p != `"`" { _ = os.WriteFile(p, []byte(`"ran`"), 0o644) }; fmt.Println(`"cilock $version`") }`n")
   [IO.File]::WriteAllText("$go/go.mod", "module fake`ngo 1.21`n")
   Push-Location $go; try { $env:GOOS = 'windows'; & go build -o $out . ; if ($LASTEXITCODE) { throw 'go build failed' } } finally { Pop-Location }
 }
@@ -158,10 +160,6 @@ New-Item -ItemType Directory "$bins/planted" | Out-Null
 $plantedMark = Join-Path $work 'planted-ran'
 if ($isWin) { Copy-Item "$bins/newer/cilock.exe" "$bins/planted/cilock.exe" }
 else { [IO.File]::WriteAllText("$bins/planted/cilock.exe", "#!/bin/sh`ntouch '$plantedMark'`necho `"cilock 9.9.1`"`n"); & chmod +x "$bins/planted/cilock.exe" }
-if (-not $isWin) {
-  New-Item -ItemType Directory "$bins/badexit" | Out-Null
-  [IO.File]::WriteAllText("$bins/badexit/cilock.exe", "#!/bin/sh`necho `"cilock $CLEAN`"`nexit 3`n"); & chmod +x "$bins/badexit/cilock.exe"
-}
 if ($Fakes -and (Test-Path (Join-Path $Fakes "cilock-$CLEAN-otherarch.exe"))) {
   New-Item -ItemType Directory "$bins/otherarch" | Out-Null; FakeExe "$CLEAN-otherarch" "$bins/otherarch/cilock.exe"
 }
@@ -192,7 +190,11 @@ $handle = $rs.BeginInvoke()
 
 # Release builds $dist for one case. $files maps a dl/<version>/ name to a
 # source path; $manifestSha is the archive's manifest digest ('' = none).
-function Release([string]$exe, [string]$bundleFrom, [string]$manifestSha = 'auto', $checksums = $null, [string]$commit = $COMMIT, [hashtable]$zipMembers = $null, [switch]$dupe, [string]$ver = $VERSION) {
+# The release statement names $stFor's digest (default $exe) under $stVer
+# (default $ver), signed on main as releases are; $stMode is good, none,
+# unsigned, tampered or bad-header, and $stSan overrides its signer.
+function Release([string]$exe, [string]$bundleFrom, [string]$manifestSha = 'auto', $checksums = $null, [string]$commit = $COMMIT, [hashtable]$zipMembers = $null, [switch]$dupe, [string]$ver = $VERSION,
+    [string]$stFor = '', [string]$stVer = '', [string]$stMode = 'good', [string]$stSan = $MAIN) {
   if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
   $ARCHIVE = "cilock-$($ver.Substring(1))-windows-$ARCH.zip"; $BUNDLE = "cilock-$($ver.Substring(1))-windows-$ARCH.cosign.bundle"
   $d = Join-Path (Join-Path $dist 'dl') $ver; New-Item -ItemType Directory -Force $d | Out-Null
@@ -200,6 +202,14 @@ function Release([string]$exe, [string]$bundleFrom, [string]$manifestSha = 'auto
   Zip "$d/$ARCHIVE" $zipMembers
   if ($manifestSha -eq 'auto') { $manifestSha = Sha256File "$d/$ARCHIVE" }
   if ($bundleFrom) { Copy-Item $bundleFrom "$d/$BUNDLE" }
+  if ($stMode -ne 'none') {
+    if (-not $stFor) { $stFor = $exe }; if (-not $stVer) { $stVer = $ver }
+    $st = "$d/cilock-$($ver.Substring(1)).statement"; $sha = Sha256File $stFor; $sv = $stVer.Substring(1)
+    $head = if ($stMode -eq 'bad-header') { 'cilock-release-statement v2' } else { 'cilock-release-statement v1' }
+    [IO.File]::WriteAllText($st, "$head`ncilock $sv linux amd64 cilock $sha`ncilock $sv windows $ARCH cilock.exe $sha`n")
+    if ($stMode -ne 'unsigned') { SignBundle $st "$st.cosign.bundle" -san $stSan }
+    if ($stMode -eq 'tampered') { [IO.File]::AppendAllText($st, "cilock $sv windows $ARCH cilock.exe $sha`n") }
+  }
   if ($null -ne $checksums) { [IO.File]::WriteAllText("$d/checksums-sha256.txt", $checksums.Replace('@SHA@', (Sha256File "$d/$ARCHIVE"))) }
   $files = @(@{ name = "$BUNDLE.unrelated"; sha256 = ('f' * 64) })
   if ($manifestSha) { $files += @{ name = $ARCHIVE; sha256 = $manifestSha } }
@@ -210,12 +220,23 @@ function Release([string]$exe, [string]$bundleFrom, [string]$manifestSha = 'auto
 }
 
 $stage = Join-Path $work 'stage'
+# Any stand-in the installer runs writes here (case N), in a directory Everyone
+# may write on Windows, so a run under another identity (the restricted token
+# or LocalService the removed version probe used) still leaves the mark.
+$ranDir = Join-Path $work 'ran-dir'; New-Item -ItemType Directory $ranDir | Out-Null
+if ($isWin) {
+  $acl = Get-Acl -LiteralPath $ranDir
+  $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule ((New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'), 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+  Set-Acl -LiteralPath $ranDir -AclObject $acl
+}
+$ranMark = Join-Path $ranDir 'ran'
 function Run([string]$shell, [string]$mode = 'file', [hashtable]$envs = @{}, [string]$after = '', [string]$before = '', [switch]$sameBin) {
   if (-not $sameBin) { $script:bin = Join-Path $work ('bin-' + [Guid]::NewGuid().ToString('N')) }
   if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }; New-Item -ItemType Directory $stage | Out-Null
   $set = @{ OS = 'Windows_NT'
     CILOCK_DIST_BASE = "http://127.0.0.1:$port"; CILOCK_BIN_DIR = $script:bin; CILOCK_MODIFY_PATH = '0'
-    CILOCK_VERSION = $null; CILOCK_INSTALL_SCOPE = $null; NO_COLOR = '1'; TERM = 'dumb'; TMP = $stage; TEMP = $stage; TMPDIR = $stage }
+    CILOCK_VERSION = $null; CILOCK_INSTALL_SCOPE = $null; NO_COLOR = '1'; TERM = 'dumb'; TMP = $stage; TEMP = $stage; TMPDIR = $stage
+    CILOCK_TEST_GROUPS_OUT = $ranMark }
   foreach ($k in $envs.Keys) { $set[$k] = $envs[$k] }
   $saved = @{}; foreach ($k in $set.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
   $ErrorActionPreference = 'Continue'   # 5.1: a child's stderr under 'Stop' would throw here
@@ -271,7 +292,6 @@ SignBundle "$bins/cilock.exe" "$b/main" -san $MAIN
 SignBundle "$bins/older/cilock.exe" "$b/older" -san $MAIN
 SignBundle "$bins/rc/cilock.exe" "$b/rc" -san $MAIN
 if (Test-Path "$bins/otherarch") { SignBundle "$bins/otherarch/cilock.exe" "$b/otherarch" }
-if (Test-Path "$bins/badexit") { SignBundle "$bins/badexit/cilock.exe" "$b/badexit" }
 $bad = [ordered]@{
   'other-tag' = @{ f = { SignBundle "$bins/cilock.exe" "$b/x" -san "${IDENTITY}v9.9.8" }; want = 'signer is not' }
   'other-branch' = @{ f = { SignBundle "$bins/cilock.exe" "$b/x" -san ($MAIN -replace 'main$', 'feature') }; want = 'signer is not' }
@@ -296,7 +316,7 @@ try {
     foreach ($mode in 'file', 'iex') {
       Run $sh $mode
       $ok = $code -eq 0 -and (Installed) -and $out.Contains('verifying SHA256 against the release manifest') -and $out.Contains('valid signed entry timestamp') -and
-        $out.Contains('valid at the logged time') -and $out.Contains("signer is $IDENTITY$VERSION") -and $out.Contains('its ECDSA signature verifies') -and $out.Contains("cilock reports $CLEAN")
+        $out.Contains('valid at the logged time') -and $out.Contains("signer is $IDENTITY$VERSION") -and $out.Contains('its ECDSA signature verifies') -and $out.Contains("names cilock $CLEAN for windows/$ARCH")
       Check "1/$tag/$mode" $ok 'installs with the manifest sha256 and prints every check'
     }
     Check "9/$tag" ($out.Contains("-s sha1:$COMMIT")) "the provenance command seeds this version's manifest commit"
@@ -333,57 +353,15 @@ try {
       try { Run $sh 'file' -sameBin } finally { $h.Dispose() }
       Check "1h/$tag" ($code -ne 0 -and (Sha256File (Join-Path $script:bin 'cilock.exe')) -eq (Sha256File "$bins/older/cilock.exe") -and [IO.File]::ReadAllText($recPath) -eq $recBefore -and @(Get-ChildItem -Force $script:bin | Where-Object { $_.Name -ne 'cilock.exe' -and $_.Name -ne 'cilock.install' }).Count -eq 0) 'a record that cannot be replaced puts the previous cilock.exe back'
     } else { Write-Host "NOT RUN[1h/$tag]: needs Windows file sharing semantics" }
-    # Windows, elevated harness: the version probe runs with Administrators
-    # deny-only at medium integrity and cannot read a file only SYSTEM and
-    # Administrators may read, in machine scope and in the default scope. The
-    # stand-in writes `whoami /groups`, then "secret: read" or "secret:
-    # denied", where CILOCK_TEST_GROUPS_OUT names.
+    # Elevated Windows harness: a machine-scope install, the path that used to
+    # run the version probe under another identity; case N reads its mark.
     $elevated = $false
     if ($isWin) { try { $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { } }
-    if ($elevated -and $Fakes) {
-      $secret = Join-Path $work 'secret.txt'
-      if (-not (Test-Path $secret)) {
-        [IO.File]::WriteAllText($secret, 'only SYSTEM and Administrators may read this')
-        $acl = Get-Acl -LiteralPath $secret; $acl.SetAccessRuleProtection($true, $false)
-        foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule ((New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'Allow'))) }
-        Set-Acl -LiteralPath $secret -AclObject $acl
-      }
-      $outDir = Join-Path $work 'probe-out'
-      if (-not (Test-Path $outDir)) {
-        New-Item -ItemType Directory $outDir | Out-Null
-        $acl = Get-Acl -LiteralPath $outDir
-        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule ((New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'), 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
-        Set-Acl -LiteralPath $outDir -AclObject $acl
-      }
+    if ($elevated) {
       Release "$bins/cilock.exe" "$b/good"
-      foreach ($mode in 'machine', 'user') {
-        $groups = Join-Path $outDir ([Guid]::NewGuid().ToString('N') + '.csv')
-        $envs = @{ CILOCK_TEST_GROUPS_OUT = $groups; CILOCK_TEST_SECRET = $secret }
-        if ($mode -eq 'machine') { $envs.CILOCK_INSTALL_SCOPE = 'machine' }
-        Run $sh 'file' $envs
-        $g = if (Test-Path $groups) { @(Get-Content $groups) } else { @() }
-        $adm = @($g | Where-Object { $_ -match 'S-1-5-32-544' })
-        $lvl = @($g | Where-Object { $_ -match 'S-1-16-' })
-        $sec = @($g | Where-Object { $_ -match '^secret: ' })
-        # `whoami /priv /fo csv` rows: only SeChangeNotifyPrivilege may remain.
-        $priv = @($g | Where-Object { $_ -match '^"Se[A-Za-z]+Privilege"' })
-        $extra = @($priv | Where-Object { $_ -notmatch '^"SeChangeNotifyPrivilege"' })
-        # As SYSTEM the probe is LocalService (no Administrators line); otherwise
-        # Administrators is deny-only. Medium integrity and no access to the file either way.
-        $admOk = ($adm.Count -eq 0) -or ($adm.Count -eq 1 -and $adm[0] -match 'deny only' -and $adm[0] -notmatch 'Enabled group')
-        Check "$mode-probe/$tag" ($code -eq 0 -and (Installed) -and $admOk -and $lvl -match 'S-1-16-8192' -and $sec.Count -eq 1 -and $sec[0] -match '^secret: denied' -and $priv.Count -ge 1 -and $extra.Count -eq 0) "the $mode-scope version probe runs with Administrators deny-only at medium integrity and cannot read a SYSTEM/Administrators-only file (probe saw: $($adm -join ' ') / $($lvl -join ' ') / $($sec -join ' ') / extra privileges: $($extra -join ' '))"
-      }
-      # Control: the harness reads the file, and the stand-in run directly
-      # sees Administrators enabled and reads it too, so the cases above can fail.
-      $groups = Join-Path $outDir 'direct.csv'
-      $env:CILOCK_TEST_GROUPS_OUT = $groups; $env:CILOCK_TEST_SECRET = $secret
-      try { & "$bins/cilock.exe" | Out-Null } finally { Remove-Item Env:\CILOCK_TEST_GROUPS_OUT, Env:\CILOCK_TEST_SECRET }
-      $g = @(Get-Content $groups)
-      $adm = @($g | Where-Object { $_ -match 'S-1-5-32-544' }); $sec = @($g | Where-Object { $_ -match '^secret: ' })
-      $direct = $false; try { $direct = [IO.File]::ReadAllText($secret).Length -gt 0 } catch { }
-      $extra = @($g | Where-Object { $_ -match '^"Se[A-Za-z]+Privilege"' -and $_ -notmatch '^"SeChangeNotifyPrivilege"' })
-      Check "probe-control/$tag" ($direct -and $adm.Count -eq 1 -and $adm[0] -match 'Enabled group' -and $sec.Count -eq 1 -and $sec[0] -eq 'secret: read' -and $extra.Count -ge 1) 'control: the harness and the stand-in run directly both read the file, with Administrators enabled and more privileges than SeChangeNotify'
-    } else { Write-Host "NOT RUN[machine-probe/$tag]: needs an elevated Windows harness and -Fakes built with the groups writer" }
+      Run $sh 'file' @{ CILOCK_INSTALL_SCOPE = 'machine' }
+      Check "machine/$tag" ($code -eq 0 -and (Installed) -and $out.Contains("names cilock $CLEAN for windows/$ARCH")) 'an elevated machine-scope install binds the version from the statement'
+    } else { Write-Host "NOT RUN[machine/$tag]: needs an elevated Windows harness" }
     if ($isWin -and $env:INSTALL_TEST_PATH_CASE -eq '1') { PathCase $sh $tag }
     else { Write-Host "NOT RUN[path/$tag]: it rewrites this user's persistent PATH; set INSTALL_TEST_PATH_CASE=1 on a disposable Windows host or runner" }
     # A relative CILOCK_BIN_DIR is read from PowerShell's location after
@@ -424,12 +402,8 @@ try {
     Run $sh; Check "13-missing/$tag" (Refused 'no Sigstore bundle') 'a missing bundle refuses'
     Release "$bins/cilock.exe" "$b/main"
     Run $sh; Check "13-main/$tag" ($code -eq 0 -and (Installed) -and $out.Contains("signer is $MAIN")) 'a main-ref certificate installs'
-    if (Test-Path "$bins/badexit") {
-      Release "$bins/badexit/cilock.exe" "$b/badexit"
-      Run $sh; Check "13-badexit/$tag" (Refused 'cilock version exited 3') 'a binary that prints the version and then fails refuses'
-    } else { Write-Host "NOT RUN[13-badexit/$tag]: needs a stand-in that exits nonzero (non-Windows hosts make one)" }
-    Release "$bins/older/cilock.exe" "$b/older"
-    Run $sh; Check "13-older/$tag" (Refused 'version check failed: cilock reports 9.9.8,') 'a signed older binary served as this version refuses'
+    Release "$bins/older/cilock.exe" "$b/older" -stFor "$bins/cilock.exe"
+    Run $sh; Check "13-older/$tag" (Refused "does not name cilock $CLEAN for windows/$ARCH") 'a signed older binary served as this version refuses by the release statement'
     foreach ($name in $bad.Keys) {
       & $bad[$name].f; Release "$bins/cilock.exe" "$b/x"
       Run $sh; Check "13-$name/$tag" (Refused $bad[$name].want) "refuses: $($bad[$name].want)"
@@ -441,11 +415,33 @@ try {
     Release "$bins/rc/cilock.exe" "$b/rc" -ver $RC
     Run $sh; Check "pre-latest/$tag" (Refused "latest, '$RC', is a pre-release") "a pre-release named by the manifest's latest refuses"
     Run $sh 'file' @{ CILOCK_VERSION = $RC }
-    Check "pre-pinned/$tag" ($code -eq 0 -and (Installed) -and $out.Contains("cilock reports $($RC.Substring(1))")) 'the same pre-release installs when CILOCK_VERSION names it'
+    Check "pre-pinned/$tag" ($code -eq 0 -and (Installed) -and $out.Contains("names cilock $($RC.Substring(1)) for windows/$ARCH")) 'the same pre-release installs when CILOCK_VERSION names it'
+    # 16. the release statement binds the version.
+    Release "$bins/cilock.exe" "$b/main" -stMode none
+    Run $sh; Check "16-missing/$tag" (Refused 'no release statement at') 'a release with no statement refuses'
+    Release "$bins/cilock.exe" "$b/main" -stMode unsigned
+    Run $sh; Check "16-unsigned/$tag" (Refused 'no Sigstore bundle for the release statement') 'an unsigned statement refuses'
+    Release "$bins/cilock.exe" "$b/main" -stMode tampered
+    Run $sh; Check "16-tampered/$tag" (Refused 'is not the signed one') 'a statement edited after signing refuses'
+    Release "$bins/cilock.exe" "$b/main" -stSan ($MAIN -replace 'main$', 'feature')
+    Run $sh; Check "16-other-signer/$tag" (Refused 'signer is not') 'a statement another workflow ref signed refuses'
+    Release "$bins/cilock.exe" "$b/main" -stVer 'v9.9.8'
+    Run $sh; Check "16-other-version/$tag" (Refused "does not name cilock $CLEAN for windows/$ARCH") 'a statement for another version refuses'
+    Release "$bins/cilock.exe" "$b/main" -stMode bad-header
+    Run $sh; Check "16-bad-header/$tag" (Refused 'is not a cilock-release-statement v1') 'a statement of another format refuses'
     Release "$bins/cilock.exe" "$b/good"
     Run $sh 'file' @{ OS = $null }
     Check "10/$tag" (Refused 'install.sh') 'a host that is not Windows is refused and pointed at install.sh'
   }
+
+  # N: no installer run above ran a cilock.exe it downloaded.
+  $script:out = if (Test-Path $ranMark) { [IO.File]::ReadAllText($ranMark) } else { '' }
+  Check 'N' (-not (Test-Path $ranMark)) 'no installer run executed the cilock.exe it downloaded'
+  # Control: the stand-in run directly does leave the mark, so N can fail.
+  $control = Join-Path $work 'ran-control'
+  $env:CILOCK_TEST_GROUPS_OUT = $control
+  try { & "$bins/cilock.exe" | Out-Null } finally { Remove-Item Env:\CILOCK_TEST_GROUPS_OUT }
+  $script:out = ''; Check 'N-control' (Test-Path $control) 'the stand-in cilock.exe, run directly, leaves the mark case N looks for'
 
   # P: the pinned root is install.sh's, byte for byte.
   $sh = [IO.File]::ReadAllText((Join-Path $here 'install.sh'))

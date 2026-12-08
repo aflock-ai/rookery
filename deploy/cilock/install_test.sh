@@ -52,6 +52,12 @@
 #  14. on darwin, require `codesign --verify --strict` with team BV6FQB74F8
 #      when the binary is Developer ID signed or the manifest says it is, and
 #      refuse a darwin binary that carries no signature at all;
+#  16. take the version from the release statement (#25407): a file the
+#      release workflow signs like a binary, naming each cilock binary's
+#      version, platform, file name and SHA-256. A missing, unsigned,
+#      tampered, foreign-signed or malformed statement, one for another
+#      version, and one that does not name this binary's digest all refuse;
+#   N. never run the cilock it downloads, in any case above (#25407);
 # and, in every case, pass or fail, remove its staging directory.
 # The installer under test is install.sh with its pinned trust root replaced
 # by a stand-in Sigstore this harness generates; P checks the real pinned root
@@ -102,8 +108,12 @@ fail() { # $1 = case label, $2 = reason; prints the installer's stderr from the 
 
 # A fake "cilock" binary packed into the release tarball.
 # The first line `cilock version` prints, as the real binary prints it
-# (cilock 4.7.1-rc.1: "cilock 4.7.1-rc.1", no leading v).
-printf '#!/bin/sh\necho "cilock %s"\n' "$VERSION_CLEAN" > "$work/cilock"
+# (cilock 4.7.1-rc.1: "cilock 4.7.1-rc.1", no leading v). Run by an installer
+# (which sets INSTALL_TEST_EXEC_LOG), it records that it ran: the installer
+# must never run what it downloads (#25407), which case N checks.
+# shellcheck disable=SC2016 # $INSTALL_TEST_EXEC_LOG expands when the fake runs, not here
+fake_cilock() { printf '#!/bin/sh\n[ -z "${INSTALL_TEST_EXEC_LOG:-}" ] || echo "$0" >> "$INSTALL_TEST_EXEC_LOG"\necho "cilock %s"\n' "$1"; }
+fake_cilock "$VERSION_CLEAN" > "$work/cilock"
 chmod +x "$work/cilock"
 
 # macOS `mktemp -d` ignores TMPDIR, so a shim pins the installer's staging
@@ -306,7 +316,7 @@ MAIN_BUNDLE="$pki/main-ref.bundle"
 SB_SAN="$MAIN_SIGNER" sign_bundle "$work/cilock" "$MAIN_BUNDLE"
 # A genuinely signed binary of ANOTHER release, served as this one: the
 # rollback the tag in the SAN used to stop. Signed both ways.
-mkdir -p "$work/older"; printf '#!/bin/sh\necho "cilock 9.9.8-test"\n' > "$work/older/cilock"; chmod +x "$work/older/cilock"
+mkdir -p "$work/older"; fake_cilock 9.9.8-test > "$work/older/cilock"; chmod +x "$work/older/cilock"
 SB_SAN="$MAIN_SIGNER" sign_bundle "$work/older/cilock" "$pki/older-main.bundle"
 SB_SAN="$IDENTITY$VERSION" sign_bundle "$work/older/cilock" "$pki/older-tag.bundle"
 SB_SAN="${IDENTITY}v9.9.8-test" sign_bundle "$work/cilock" "$pki/b-other-tag.bundle"
@@ -316,6 +326,25 @@ SB_ISSUER="https://issuer.example" sign_bundle "$work/cilock" "$pki/b-issuer.bun
 SB_CA=evil sign_bundle "$work/cilock" "$pki/b-evil-ca.bundle"
 SB_CLAIM_TIME=1700000000 sign_bundle "$work/cilock" "$pki/b-forged-time.bundle"
 SB_TIME=1000000000 sign_bundle "$work/cilock" "$pki/b-before-cert.bundle"
+# The release statement (#25407): signed on main like every release, one line
+# per cilock binary. make_statement OUT VERSION BINARY names BINARY's digest
+# for every platform, as the release workflow's step writes it.
+STATEMENT="cilock-${VERSION_CLEAN}.statement"
+make_statement() {
+  local sha p; sha="$(sha_of "$3")"
+  {
+    echo "cilock-release-statement v1"
+    for p in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do echo "cilock $2 ${p%-*} ${p#*-} cilock $sha"; done
+    echo "cilock $2 windows amd64 cilock.exe $sha"
+  } > "$1"
+}
+make_statement "$pki/good.statement" "$VERSION_CLEAN" "$work/cilock"
+SB_SAN="$MAIN_SIGNER" sign_bundle "$pki/good.statement" "$pki/good.statement.bundle"
+make_statement "$pki/st-other-version.statement" 9.9.8-test "$work/cilock"
+SB_SAN="$MAIN_SIGNER" sign_bundle "$pki/st-other-version.statement" "$pki/st-other-version.statement.bundle"
+SB_SAN="${MAIN_SIGNER%main}feature" sign_bundle "$pki/good.statement" "$pki/st-other-signer.statement.bundle"
+{ echo "cilock-release-statement v2"; sed 1d "$pki/good.statement"; } > "$pki/st-bad-header.statement"
+SB_SAN="$MAIN_SIGNER" sign_bundle "$pki/st-bad-header.statement" "$pki/st-bad-header.statement.bundle"
 bad_bundles="other-branch:signer is not|other-tag:signer is not|other-repo:signer is not|issuer:issuer is not|evil-ca:not issued by the pinned|forged-time:signed entry timestamp does not verify|before-cert:not valid when Rekor logged it"
 
 # A darwin host for case 14: uname says Darwin/arm64, and codesign answers as
@@ -353,6 +382,8 @@ build_dist() {
   tar -C "$work" -czf "$dist/dl/$VERSION/$ARCHIVE" cilock
   local sha; sha="$(sha_of "$dist/dl/$VERSION/$ARCHIVE")"
   cp "$GOOD_BUNDLE" "$dist/dl/$VERSION/${ARCHIVE%.tar.gz}.cosign.bundle"
+  cp "$pki/good.statement" "$dist/dl/$VERSION/$STATEMENT"
+  cp "$pki/good.statement.bundle" "$dist/dl/$VERSION/$STATEMENT.cosign.bundle"
   case "$mode" in
     with-manifest-sha)
       # Deliberately NO checksums-sha256.txt; the manifest must be sufficient.
@@ -402,7 +433,7 @@ JSON
 run_install() { # $1 = dist dir, $2 = bin dir, $3 = PATH (default ours); stderr -> $work/err; returns the installer's status
   rm -rf "$work/stage"; mkdir -p "$work/stage"
   cat -- "$INSTALLER" | PATH="$work/shim:${3:-$work/ossl:$PATH}" INSTALL_TEST_STAGE="$work/stage" \
-    CILOCK_DIST_BASE="file://$1" CILOCK_BIN_DIR="$2" "$sh_path" >/dev/null 2>"$work/err"
+    INSTALL_TEST_EXEC_LOG="$work/exec.log" CILOCK_DIST_BASE="file://$1" CILOCK_BIN_DIR="$2" "$sh_path" >/dev/null 2>"$work/err"
 }
 
 staging_left() { [ -n "$(ls -A "$work/stage")" ]; }
@@ -639,7 +670,7 @@ for sh in "${shells[@]}"; do
         askpass) p="$work/shim:$work/pwsudo:$work/nosudo"; askpass=/nonexistent/askpass ;;
       esac
       rm -rf "$work/stage"; mkdir -p "$work/stage"
-      if cat -- "$INSTALLER" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" SUDO_ASKPASS="$askpass" CILOCK_SUDO_NOPROMPT="$noprompt" \
+      if cat -- "$INSTALLER" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" INSTALL_TEST_EXEC_LOG="$work/exec.log" SUDO_ASKPASS="$askpass" CILOCK_SUDO_NOPROMPT="$noprompt" \
         CILOCK_DIST_BASE="file://$dist" CILOCK_BIN_DIR="$target" "$sh" >/dev/null 2>"$work/err"; then
         rc=0
       else
@@ -727,7 +758,8 @@ for sh in "${shells[@]}"; do
   elif ! grep -qF 'signature: Rekor entry 42 has a valid signed entry timestamp' "$work/err" \
     || ! grep -qF 'signature: certificate issued by the pinned Sigstore Fulcio intermediate' "$work/err" \
     || ! grep -qF "signature: signer is $IDENTITY$VERSION" "$work/err" \
-    || ! grep -qF "signature: cilock's SHA-256 $(sha_of "$work/cilock") is the signed one" "$work/err"; then
+    || ! grep -qF "signature: cilock's SHA-256 $(sha_of "$work/cilock") is the signed one" "$work/err" \
+    || ! grep -qF "version: $STATEMENT names cilock $VERSION_CLEAN for $OS/$ARCH with SHA-256 $(sha_of "$work/cilock")" "$work/err"; then
     fail "13/good/$sh" "installed, but did not print each signature check it made"
   else
     pass "13/good/$sh" "installed a correctly signed release and printed each check"
@@ -763,13 +795,13 @@ for sh in "${shells[@]}"; do
   if ! run_install "$dist" "$bin" || [ ! -x "$bin/cilock" ]; then
     fail "13/main-ref/$sh" "a release signed by the release workflow on main did not install"
   elif ! grep -qF "signature: signer is $MAIN_SIGNER" "$work/err" \
-    || ! grep -qF "version: cilock reports $VERSION_CLEAN, the version requested" "$work/err"; then
+    || ! grep -qF "version: $STATEMENT names cilock $VERSION_CLEAN for $OS/$ARCH" "$work/err"; then
     fail "13/main-ref/$sh" "installed, but did not print the signer and the version check"
   else
-    pass "13/main-ref/$sh" "installed a release signed on main, version bound by the binary"
+    pass "13/main-ref/$sh" "installed a release signed on main, version bound by the signed release statement"
   fi
   # Another release's genuinely signed binary, served as this version, under
-  # either signer: refused by the version the binary reports.
+  # either signer: refused because this version's statement names another digest.
   for older in older-main older-tag; do
     build_dist "$dist" with-manifest-sha
     tar -C "$work/older" -czf "$dist/dl/$VERSION/$ARCHIVE" cilock
@@ -778,8 +810,8 @@ for sh in "${shells[@]}"; do
     rm -f "$bin/cilock"
     if run_install "$dist" "$bin" || [ -e "$bin/cilock" ]; then
       fail "13/$older/$sh" "installed another release's binary as $VERSION"
-    elif ! grep -qF "cilock reports 9.9.8-test, not the requested $VERSION_CLEAN" "$work/err"; then
-      fail "13/$older/$sh" "refused, but not by the version check"
+    elif ! grep -qF "$STATEMENT does not name cilock $VERSION_CLEAN for $OS/$ARCH with SHA-256 $(sha_of "$work/older/cilock")" "$work/err"; then
+      fail "13/$older/$sh" "refused, but not by the release statement"
     elif staging_left; then
       fail "13/$older/$sh" "left its staging directory behind after a refusal"
     else
@@ -796,6 +828,33 @@ for sh in "${shells[@]}"; do
   printf '{"schema":1,"latest":"v9.9.8-test","versions":[{"version":"%s","files":[{"name":"%s","sha256":"%s"}]},{"version":"v9.9.8-test","files":[{"name":"%s","sha256":"%s"}]}]}\n' \
     "$VERSION" "$ARCHIVE" "$(sha_of "$dist/dl/$VERSION/$ARCHIVE")" "$old" "$(sha_of "$dist/dl/v9.9.8-test/$old")" > "$dist/dl/manifest.json"
   sig_refuses downgrade-unsigned "no Sigstore bundle"
+  # --- 16. the release statement binds the version (#25407) -------------------
+  st="$dist/dl/$VERSION/$STATEMENT"
+  st_refuses() { # $1 = label, $2 = the refusal it must print; the dist is set up by the caller
+    rm -f "$bin/cilock"
+    if run_install "$dist" "$bin" || [ -e "$bin/cilock" ]; then
+      fail "16/$1/$sh" "installed"
+    elif ! refused_with "$2"; then
+      fail "16/$1/$sh" "refused, but not with '$2'"
+    elif staging_left; then
+      fail "16/$1/$sh" "left its staging directory behind after a refusal"
+    else
+      pass "16/$1/$sh" "refused: $2"
+    fi
+  }
+  build_dist "$dist" with-manifest-sha; rm -f "$st" "$st.cosign.bundle"
+  st_refuses missing "no release statement at"
+  build_dist "$dist" with-manifest-sha; rm -f "$st.cosign.bundle"
+  st_refuses unsigned "no Sigstore bundle for the release statement at"
+  build_dist "$dist" with-manifest-sha; echo "cilock $VERSION_CLEAN $OS $ARCH cilock $(sha_of "$work/cilock")" >> "$st"
+  st_refuses tampered "is not the signed one"
+  build_dist "$dist" with-manifest-sha; cp "$pki/st-other-signer.statement.bundle" "$st.cosign.bundle"
+  st_refuses other-signer "signer is not"
+  build_dist "$dist" with-manifest-sha; cp "$pki/st-other-version.statement" "$st"; cp "$pki/st-other-version.statement.bundle" "$st.cosign.bundle"
+  st_refuses other-version "does not name cilock $VERSION_CLEAN for $OS/$ARCH"
+  build_dist "$dist" with-manifest-sha; cp "$pki/st-bad-header.statement" "$st"; cp "$pki/st-bad-header.statement.bundle" "$st.cosign.bundle"
+  st_refuses bad-header "is not a cilock-release-statement v1"
+
   # The distribution is unreachable.
   if run_install "$d/nowhere" "$bin" || [ -e "$bin/cilock" ] || ! grep -qF 'error: could not fetch' "$work/err"; then
     fail "13/offline/$sh" "did not refuse cleanly with the distribution unreachable"
@@ -1107,6 +1166,14 @@ elif "$INSTALL_TEST_PWSH" -NoProfile -NonInteractive -File "$HERE/install_test.p
   pass 15 "install_test.ps1: $(grep -c '^PASS' "$work/err") cases passed"
 else
   fail 15 "install_test.ps1 failed"
+fi
+
+# --- N. no installer run above ran the cilock it downloaded (#25407) ------------
+if [ -e "$work/exec.log" ]; then
+  echo "FAIL[N]: the installer ran the cilock it downloaded:"; sed 's/^/    | /' "$work/exec.log"
+  failed=$((failed + 1))
+else
+  pass N "no installer run executed the cilock it downloaded"
 fi
 
 if [ "$failed" -ne 0 ]; then
