@@ -5,6 +5,7 @@
 package nodeenroll
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,5 +99,58 @@ func TestLoadStateRefusesAJunctionAncestor(t *testing.T) {
 	}
 	if st, err := LoadState(filepath.Join(link, "cilockd", "node")); err == nil {
 		t.Fatalf("LoadState read node state through a junction ancestor: %+v", st)
+	}
+}
+
+// An ancestor swapped for a junction after mkdirPrivate judged it is never
+// followed (#25398): the walk holds a handle to each component it judged and
+// makes the next one relative to that handle, never by path. A walk by path
+// creates a\b in the junction's target.
+func TestMkdirPrivateDoesNotFollowAnAncestorSwappedAfterItsCheck(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a")
+	if err := mkdirPrivate(filepath.Join(a, "seed")); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(root, "elsewhere")
+	if err := os.Mkdir(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	swapped, renamed := false, false
+	testHookJudged = func(p string) {
+		if p != a || swapped {
+			return
+		}
+		swapped = true
+		// The swap: move a aside and plant a junction where it was. The walk
+		// holds a for metadata only, which Windows does not share-check, so the
+		// rename is expected to succeed.
+		if err := os.Rename(a, a+".old"); err != nil {
+			t.Logf("rename refused while the walk holds a: %v", err)
+			return
+		}
+		renamed = true
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", a, elsewhere).CombinedOutput(); err != nil {
+			t.Errorf("cannot make a junction here: %v %s", err, out)
+		}
+	}
+	t.Cleanup(func() { testHookJudged = nil })
+	err := mkdirPrivate(filepath.Join(a, "b", "node"))
+	if !swapped {
+		t.Fatal("the swap was never injected: the hook did not see the ancestor judged")
+	}
+	if _, statErr := os.Stat(filepath.Join(elsewhere, "b")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("elsewhere\\b: %v; want it absent: node state followed the swapped-in junction (mkdirPrivate err=%v)", statErr, err)
+	}
+	if err != nil {
+		t.Fatalf("mkdirPrivate: %v; the judged ancestor is held, so the walk should finish in it", err)
+	}
+	// The state directory is a child of the object that was judged, wherever it moved.
+	held := a
+	if renamed {
+		held = a + ".old"
+	}
+	if err := checkPrivatePath(filepath.Join(held, "b", "node")); err != nil {
+		t.Fatalf("the state directory under the judged ancestor (%s): %v", held, err)
 	}
 }

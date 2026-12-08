@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"unsafe"
 
+	"github.com/aflock-ai/rookery/cilock/internal/winfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -44,8 +45,35 @@ func checkPrivatePath(p string) error {
 	return checkPrivateSecurity(p, me.String(), s, fi.IsDir())
 }
 
+// securityOf reads p's reparse attribute by path and reduces sd with it.
 func securityOf(p string, sd *windows.SECURITY_DESCRIPTOR) (pathSecurity, error) {
-	var s pathSecurity
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return pathSecurity{}, err
+	}
+	attrs, err := windows.GetFileAttributes(name)
+	if err != nil {
+		return pathSecurity{}, err
+	}
+	return securityFrom(sd, attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+// securityOfHandle reads the owner, DACL and reparse attribute of the object
+// h holds, whatever path now leads to it.
+func securityOfHandle(h windows.Handle) (pathSecurity, error) {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return pathSecurity{}, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return pathSecurity{}, err
+	}
+	return securityFrom(sd, info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+func securityFrom(sd *windows.SECURITY_DESCRIPTOR, reparse bool) (pathSecurity, error) {
+	s := pathSecurity{Reparse: reparse}
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return s, err
@@ -58,15 +86,6 @@ func securityOf(p string, sd *windows.SECURITY_DESCRIPTOR) (pathSecurity, error)
 		return s, err
 	}
 	s.Protected = control&windows.SE_DACL_PROTECTED != 0
-	name, err := windows.UTF16PtrFromString(p)
-	if err != nil {
-		return s, err
-	}
-	attrs, err := windows.GetFileAttributes(name)
-	if err != nil {
-		return s, err
-	}
-	s.Reparse = attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 	acl, _, err := sd.DACL()
 	if err != nil {
 		return s, err
@@ -98,55 +117,138 @@ func securityOf(p string, sd *windows.SECURITY_DESCRIPTOR) (pathSecurity, error)
 // mkdirPrivate makes dir with a protected DACL that grants only the current
 // account, inherited by what it holds, supplied at creation so the directory is
 // never readable by anyone else, even for a moment (the pattern of
-// cli/private_storage_windows.go). Nothing is created until every ancestor that
-// already exists is known not to be a reparse point, so a junction an ordinary
-// user planted anywhere on the path (ProgramData\Vendor, ProgramData\cilockd)
-// cannot make the node create a directory elsewhere with its rights. dir's
-// parent is made the same private way when absent; when it already exists it
-// must be owned by a trusted account and grant no untrusted one the right to
-// add to, delete from or re-permission it (checkTrustedParent,
-// checkParentGrants). An existing dir is left as it is: LoadState judges it.
-//
-// Not defended: an account that can already rewrite an ancestor swapping it
-// for a link between this check and the create. That needs handle-pinned
-// creation (cli/private_storage_windows.go openRunHandle); here the created
-// directory is verified in place afterwards and a mismatch is an error.
+// cli/private_storage_windows.go). The walk goes root to leaf one handle at a
+// time: each component is opened, or made private, relative to the handle of
+// the component above it, with OBJ_DONT_REPARSE and without following a link
+// (winfs.OpenAt), and judged through its own handle before the walk descends.
+// So a junction an ordinary user planted anywhere on the path
+// (ProgramData\Vendor, ProgramData\cilockd) cannot make the node create a
+// directory elsewhere with its rights, and neither can an ancestor swapped for
+// one after it was judged (#25398): what is made is a child of the object that
+// was judged, wherever that object has been moved since. Every
+// existing ancestor must pass checkAncestor; dir's parent, when it already
+// exists, must also grant no untrusted account the right to add to, delete from
+// or re-permission it (checkParentGrants). An existing dir is left as it is:
+// LoadState judges it.
 func mkdirPrivate(dir string) error {
 	dir, chain, err := ancestorsOf(dir)
 	if err != nil {
 		return err
 	}
-	parent := chain[0]
 	me, err := currentSID()
 	if err != nil {
 		return err
 	}
-	// One pass, root to leaf: each component is judged, or made private, at the
-	// moment the walk reaches it and before it descends. A component another
-	// account creates while the walk is at its parent is met as an existing one
-	// (ERROR_ALREADY_EXISTS) and judged, never trusted for having been absent.
-	for i := len(chain) - 1; i >= 0; i-- {
-		c := chain[i]
-		isRoot := i == len(chain)-1
-		existed, err := ensureAncestor(c, me, isRoot)
+	sd, err := windows.SecurityDescriptorFromString("O:" + me.String() + "D:P(A;OICI;FA;;;" + me.String() + ")")
+	if err != nil {
+		return err
+	}
+	root := chain[len(chain)-1]
+	cur, err := openVolumeRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(cur) }()
+	if err := judgeHeld(root, cur, me, len(chain) == 1); err != nil {
+		return err
+	}
+	for i := len(chain) - 2; i >= 0; i-- {
+		next, existed, err := openOrMakeDir(cur, chain[i], sd)
 		if err != nil {
 			return err
 		}
-		if existed && c == parent {
-			if err := checkParentPath(parent, me); err != nil { // its own grants matter too
+		_ = windows.CloseHandle(cur) // the child is held now; its parent may go
+		cur = next
+		if existed { // never trusted for having been absent a moment ago
+			if err := judgeHeld(chain[i], cur, me, i == 0); err != nil {
 				return err
 			}
 		}
 	}
-	created, err := createPrivateDir(dir, me)
+	h, existed, err := openOrMakeDir(cur, dir, sd)
 	if err != nil {
 		return err
 	}
-	if !created {
+	defer func() { _ = windows.CloseHandle(h) }()
+	if existed {
 		return nil // LoadState judges an existing dir
 	}
-	// What was just made is private and is not a link, by its own attributes.
-	return checkPrivatePath(dir)
+	// What was just made is private and is not a link, by its own handle.
+	s, err := securityOfHandle(h)
+	if err != nil {
+		return err
+	}
+	return checkPrivateSecurity(dir, me.String(), s, true)
+}
+
+// testHookJudged, when a test sets it, runs once the walk has judged an
+// existing component and still holds its handle: the race test swaps the
+// component for a junction there.
+var testHookJudged func(path string)
+
+// openVolumeRoot opens the volume root itself, not a link's target. It is
+// opened by its Win32 name because a drive letter is an object-manager link,
+// which is how the root is reached at all; everything below it is opened
+// relative to a held handle (openOrMakeDir).
+func openVolumeRoot(root string) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return 0, err
+	}
+	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, fmt.Errorf("open volume root %s: %w", root, err)
+	}
+	return h, nil
+}
+
+// openOrMakeDir opens p's last component relative to parent, or makes it
+// private there (sd) when it is absent, and says whether it existed. One that
+// another account makes between the open and the create is opened and
+// reported as existing, so the caller judges it.
+func openOrMakeDir(parent windows.Handle, p string, sd *windows.SECURITY_DESCRIPTOR) (h windows.Handle, existed bool, err error) {
+	name := filepath.Base(p)
+	h, err = winfs.OpenAt(parent, name, nil, true, false)
+	if err == nil {
+		return h, true, nil
+	}
+	if !errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) {
+		return 0, false, fmt.Errorf("%s: %w: refusing to create or read node state through it", p, err)
+	}
+	h, err = winfs.OpenAt(parent, name, sd, true, true)
+	if err == nil {
+		return h, false, nil
+	}
+	if errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
+		if h, err = winfs.OpenAt(parent, name, nil, true, false); err == nil {
+			return h, true, nil
+		}
+	}
+	return 0, false, fmt.Errorf("make %s: %w", p, err)
+}
+
+// judgeHeld applies checkAncestor (no reparse point, trusted owner, no
+// untrusted rename rights) to the object h holds, and for dir's parent also
+// checkParentGrants.
+func judgeHeld(p string, h windows.Handle, me *windows.SID, isParent bool) error {
+	s, err := securityOfHandle(h)
+	if err != nil {
+		return err
+	}
+	if err := checkAncestor(p, me.String(), s); err != nil {
+		return err
+	}
+	if isParent {
+		if err := checkParentGrants(p, me.String(), s); err != nil {
+			return err
+		}
+	}
+	if testHookJudged != nil {
+		testHookJudged(p)
+	}
+	return nil
 }
 
 // ancestorsOf resolves dir (stateDirPath: an empty one is refused) and lists
@@ -174,8 +276,9 @@ func ancestorsOf(dir string) (abs string, chain []string, err error) {
 // LoadState runs it, so a read that never went through mkdirPrivate (cilock
 // node status, vouch-agent, serve, the device key) cannot be pointed by a
 // junction higher up the path at another directory that is private too. Not
-// defended, as in mkdirPrivate: an account that can already rewrite an
-// ancestor swapping it for a link between this check and the read.
+// defended here, unlike mkdirPrivate's handle-pinned walk: an account that can
+// already rewrite an ancestor swapping it for a link between this check and
+// the read, which goes by path.
 func checkStateAncestors(dir string) error {
 	_, chain, err := ancestorsOf(dir)
 	if err != nil {
@@ -191,33 +294,6 @@ func checkStateAncestors(dir string) error {
 		}
 	}
 	return checkParentPath(chain[0], me)
-}
-
-// ensureAncestor makes sure c exists and may hold the node's state: an existing
-// c is judged (not a reparse point, checkAncestor), a missing one is made
-// private. It reports whether c was there before. A volume root is only judged.
-func ensureAncestor(c string, me *windows.SID, isRoot bool) (existed bool, err error) {
-	name, err := windows.UTF16PtrFromString(c)
-	if err != nil {
-		return false, err
-	}
-	_, err = windows.GetFileAttributes(name)
-	switch {
-	case err == nil:
-		return true, judgeAncestor(c, me)
-	case !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_PATH_NOT_FOUND):
-		return false, err
-	case isRoot:
-		return false, fmt.Errorf("%s does not exist", c)
-	}
-	created, err := createPrivateDir(c, me)
-	if err != nil {
-		return false, err
-	}
-	if !created { // another account got there first
-		return true, judgeAncestor(c, me)
-	}
-	return false, nil
 }
 
 // judgeAncestor refuses a reparse point and applies checkAncestor.
@@ -258,27 +334,4 @@ func checkParentPath(parent string, me *windows.SID) error {
 		return err
 	}
 	return checkParentGrants(parent, me.String(), s)
-}
-
-// createPrivateDir creates p with the protected, inheritable, current-account
-// DACL and says whether it did: an existing p is not an error, and the caller
-// judges one it did not create.
-func createPrivateDir(p string, me *windows.SID) (created bool, err error) {
-	sd, err := windows.SecurityDescriptorFromString("O:" + me.String() + "D:P(A;OICI;FA;;;" + me.String() + ")")
-	if err != nil {
-		return false, err
-	}
-	name, err := windows.UTF16PtrFromString(p)
-	if err != nil {
-		return false, err
-	}
-	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(sa))
-	if err := windows.CreateDirectory(name, &sa); err != nil {
-		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
 }

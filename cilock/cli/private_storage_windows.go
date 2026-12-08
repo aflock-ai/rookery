@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
+	"github.com/aflock-ai/rookery/cilock/internal/winfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -60,59 +60,8 @@ func checkPrivateRunSecurity(sd *windows.SECURITY_DESCRIPTOR, sid *windows.SID) 
 	return nil
 }
 
-// OBJ_DONT_REPARSE rejects reparse points anywhere in an absolute path.
-// Relative child creation uses a pinned parent handle; no path-based ACL edits.
-func openRunHandle(parent windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR, directory, create bool) (windows.Handle, error) {
-	if parent == 0 {
-		abs, err := filepath.Abs(name)
-		if err != nil {
-			return 0, err
-		}
-		if strings.HasPrefix(abs, `\\`) {
-			abs = `UNC\` + strings.TrimPrefix(abs, `\\`)
-		}
-		name = `\??\` + abs
-	} else if name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
-		return 0, fmt.Errorf("invalid evidence basename %q", name)
-	}
-	ntName, err := windows.NewNTUnicodeString(name)
-	if err != nil {
-		return 0, err
-	}
-	oa := windows.OBJECT_ATTRIBUTES{RootDirectory: parent, ObjectName: ntName, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd}
-	oa.Length = uint32(unsafe.Sizeof(oa))
-	options := uint32(windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_REPARSE_POINT)
-	access := uint32(windows.READ_CONTROL | windows.SYNCHRONIZE | windows.FILE_READ_ATTRIBUTES)
-	if directory {
-		options |= windows.FILE_DIRECTORY_FILE
-	} else {
-		options |= windows.FILE_NON_DIRECTORY_FILE
-	}
-	disposition := uint32(windows.FILE_OPEN)
-	if create {
-		disposition = windows.FILE_CREATE
-		access |= windows.GENERIC_WRITE
-	}
-	var h windows.Handle
-	var iosb windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&h, access, &oa, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, disposition, options, 0, 0)
-	if err != nil {
-		return 0, err
-	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		_ = windows.CloseHandle(h)
-		return 0, err
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		_ = windows.CloseHandle(h)
-		return 0, fmt.Errorf("evidence path is a reparse point")
-	}
-	return h, nil
-}
-
 func ensureRunParent(path string, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
-	h, err := openRunHandle(0, path, nil, true, false)
+	h, err := winfs.OpenAt(0, path, nil, true, false)
 	if err == nil {
 		return h, nil
 	}
@@ -128,9 +77,9 @@ func ensureRunParent(path string, sd *windows.SECURITY_DESCRIPTOR) (windows.Hand
 		return 0, err
 	}
 	defer func() { _ = windows.CloseHandle(parent) }()
-	h, err = openRunHandle(parent, filepath.Base(path), sd, true, true)
+	h, err = winfs.OpenAt(parent, filepath.Base(path), sd, true, true)
 	if errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
-		return openRunHandle(parent, filepath.Base(path), nil, true, false)
+		return winfs.OpenAt(parent, filepath.Base(path), nil, true, false)
 	}
 	return h, err
 }
@@ -145,9 +94,9 @@ func newPrivateRunDir(dir string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = windows.CloseHandle(parent) }()
-	h, err := openRunHandle(parent, filepath.Base(dir), sd, true, true)
+	h, err := winfs.OpenAt(parent, filepath.Base(dir), sd, true, true)
 	if errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
-		h, err = openRunHandle(parent, filepath.Base(dir), nil, true, false)
+		h, err = winfs.OpenAt(parent, filepath.Base(dir), nil, true, false)
 	}
 	if err != nil {
 		return "", err
@@ -157,7 +106,7 @@ func newPrivateRunDir(dir string) (string, error) {
 		return "", err
 	}
 	name := "run-" + rand.Text()
-	run, err := openRunHandle(h, name, sd, true, true)
+	run, err := winfs.OpenAt(h, name, sd, true, true)
 	if err != nil {
 		return "", err
 	}
@@ -173,12 +122,12 @@ func writePrivateRunEnvelope(path string, body []byte) error {
 	if err != nil {
 		return err
 	}
-	parent, err := openRunHandle(0, filepath.Dir(path), nil, true, false)
+	parent, err := winfs.OpenAt(0, filepath.Dir(path), nil, true, false)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = windows.CloseHandle(parent) }()
-	h, err := openRunHandle(parent, filepath.Base(path), sd, false, true)
+	h, err := winfs.OpenAt(parent, filepath.Base(path), sd, false, true)
 	if err != nil {
 		return err
 	}

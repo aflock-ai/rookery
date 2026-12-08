@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/winfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -17,7 +18,7 @@ func assertPrivateStorage(t *testing.T, path string, directory bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := openRunHandle(0, path, nil, directory, false)
+	h, err := winfs.OpenAt(0, path, nil, directory, false)
 	if err != nil {
 		t.Fatal(err)
 	}
