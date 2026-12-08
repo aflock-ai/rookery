@@ -1112,7 +1112,12 @@ type ProcessInfo struct {
 	ProgramDigest cryptoutil.DigestSet `json:"programdigest,omitempty"`
 	Comm          string               `json:"comm,omitempty"`
 	Cmdline       string               `json:"cmdline,omitempty"`
-	ExeDigest     cryptoutil.DigestSet `json:"exedigest,omitempty"`
+	// Argv is Cmdline before its join: one entry per argv element, so a
+	// quoted argument holding a space stays one element. Nil when the
+	// tracer could not see every boundary (setCmdline); read it through
+	// ArgvList. WireArgv decodes only JSON strings, here as on the v0.2 wire.
+	Argv      WireArgv             `json:"argv,omitempty"`
+	ExeDigest cryptoutil.DigestSet `json:"exedigest,omitempty"`
 	// ExeDigestSource says what ExeDigest measures; see the ExeDigestSource*
 	// constants. Empty when ExeDigest is empty, and on backends that
 	// predate the field or never populate ExeDigest (darwin). A consumer
@@ -6197,9 +6202,18 @@ func redactArgv(argv []string) {
 // The sensitive values were masked, and then the URL userinfo of each element
 // taken out, before that join, where the elements were still apart
 // (procCmdline); this pass reads the line as text.
+//
+// Each Argv element gets the same scrub, and the list is then kept only if
+// it still joins to the scrubbed line (argvMatching): a pattern the line's
+// scrub found across two elements, which neither element's scrub saw, drops
+// the list rather than sign what the line no longer carries.
 func redactProcessCmdlines(processes []ProcessInfo) {
 	for i := range processes {
 		processes[i].Cmdline = redactOutput(processes[i].Cmdline)
+		for j := range processes[i].Argv {
+			processes[i].Argv[j] = redactOutput(processes[i].Argv[j])
+		}
+		processes[i].Argv = argvMatching(processes[i].Argv, processes[i].Cmdline)
 	}
 }
 

@@ -162,6 +162,9 @@ func (r *CommandRun) redactRecordedCommand() {
 	}
 	for i := range r.Processes {
 		r.Processes[i].Cmdline = r.secrets.scrub(r.Processes[i].Cmdline)
+		for j := range r.Processes[i].Argv {
+			r.Processes[i].Argv[j] = r.secrets.scrub(r.Processes[i].Argv[j])
+		}
 	}
 	r.argvKept = redactArgvKeeping(r.Cmd, r.keepArgs)
 	redactProcessCmdlines(r.Processes)

@@ -426,12 +426,46 @@ type V02Process struct {
 	PycSourcesOmitted wholeCount     `json:"pycSourcesOmitted,omitempty"`
 	// Probes and Listings are ProcessInfo's on the wire, carried inline
 	// (lookups.go). Additive and optional: absent means none recorded.
-	Probes   []PathProbe      `json:"probes,omitempty"`
-	Listings []DirListing     `json:"listings,omitempty"`
+	Probes   []PathProbe  `json:"probes,omitempty"`
+	Listings []DirListing `json:"listings,omitempty"`
+	// Argv is ProcessInfo.Argv on the wire, inline: the process's argv
+	// element by element, joined by one space equal to its cmdlines entry
+	// (docs/design/planned/trace-argv-list.md). Additive and optional:
+	// absent means the boundaries are not known, and a reader that needs
+	// them refuses the process.
+	Argv     WireArgv         `json:"argv,omitempty"`
 	Network  *NetworkActivity `json:"network,omitempty"`
 	FileOps  *FileActivity    `json:"fileOps,omitempty"`
 	Syscalls []SyscallEvent   `json:"syscalls,omitempty"`
 	ExitCode int              `json:"exitcode,omitempty"`
+}
+
+// WireArgv is a process's argv on the wire. It decodes only a list of JSON
+// strings: encoding/json would read a null element as "", an empty argument
+// the process never received.
+type WireArgv []string
+
+// UnmarshalJSON refuses any element that is not a JSON string.
+func (a *WireArgv) UnmarshalJSON(b []byte) error {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return fmt.Errorf("argv: %w", err)
+	}
+	if raw == nil {
+		*a = nil
+		return nil
+	}
+	out := make([]string, len(raw))
+	for i, r := range raw {
+		if len(r) == 0 || r[0] != '"' {
+			return fmt.Errorf("argv element %d is not a string", i)
+		}
+		if err := json.Unmarshal(r, &out[i]); err != nil {
+			return fmt.Errorf("argv element %d: %w", i, err)
+		}
+	}
+	*a = out
+	return nil
 }
 
 // keysOnce refuses a command-run body in which any object, at any depth,
@@ -490,7 +524,7 @@ func keysOnce(body []byte) error {
 // spelling.
 var exactSpellings = func() map[string]string {
 	m := map[string]string{}
-	for _, k := range []string{"versionReads", "pycSources", "pycSourcesOmitted", "probes", "listings"} {
+	for _, k := range []string{"versionReads", "pycSources", "pycSourcesOmitted", "probes", "listings", "argv"} {
 		m[foldKey(k)] = k
 	}
 	return m
@@ -1008,6 +1042,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 			PycSourcesOmitted:        int(vp.PycSourcesOmitted),
 			Probes:                   vp.Probes,
 			Listings:                 vp.Listings,
+			Argv:                     vp.Argv,
 			DirCreates:               de.dirCreates(vp.DirCreates),
 			Network:                  vp.Network,
 			FileOps:                  vp.FileOps,
@@ -1253,6 +1288,7 @@ func (in *v02Interner) process(p *ProcessInfo) V02Process {
 		PycSourcesOmitted:  wholeCount(p.PycSourcesOmitted),
 		Probes:             p.Probes,
 		Listings:           p.Listings,
+		Argv:               p.Argv,
 		DirCreates:         in.dirCreates(p.DirCreates),
 		Network:            p.Network,
 		FileOps:            p.FileOps,

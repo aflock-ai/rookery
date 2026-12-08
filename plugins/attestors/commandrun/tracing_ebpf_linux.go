@@ -1644,8 +1644,11 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	switch {
 	case ev.ArgvUnread:
 		pctx.execCmdlinesUnread++
+		procInfo.Argv = nil
 	default:
-		procInfo.Cmdline = procCmdline(string(ev.Argv))
+		// A truncated copy keeps its prefix as the line and gives no list:
+		// a prefix cannot show which flags are absent.
+		procInfo.setCmdline(string(ev.Argv), !ev.ArgvTruncated)
 		if ev.ArgvTruncated {
 			pctx.execCmdlinesTruncated++
 		}
@@ -2928,7 +2931,8 @@ func enrichFromProc(pctx *ptraceContext, procInfo *ProcessInfo) {
 	// /proc/<pid>/cmdline: argv joined by NULs.
 	if procInfo.Cmdline == "" {
 		if data, err := os.ReadFile(procDir + "/cmdline"); err == nil { //nolint:gosec // G304: see above
-			procInfo.Cmdline = procCmdline(string(data))
+			// Read after the exec, not at it: the line, never a list.
+			procInfo.setCmdline(string(data), false)
 		}
 	}
 

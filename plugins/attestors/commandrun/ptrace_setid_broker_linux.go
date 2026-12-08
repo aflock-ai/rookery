@@ -779,7 +779,7 @@ func (p *ptraceContext) recordBrokeredExec(pid int, plan *setIDBrokerPlan, statu
 	rec.setProgram(plan.path, plan.digest)
 	rec.setExeDigest(nil, "", "", execImage{})
 	rec.Comm = filepath.Base(plan.path)
-	rec.Cmdline = procCmdline(strings.Join(plan.argv, "\x00"))
+	rec.setArgs(plan.argv)
 	rec.SyscallEvents = append(rec.SyscallEvents, SyscallEvent{
 		Syscall: "execve",
 		Path:    plan.path,

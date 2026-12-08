@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -723,7 +722,7 @@ func (s *esState) admit(tok esToken, parentPid int, from *ProcessInfo) *esProc {
 	info := &ProcessInfo{ProcessID: tok.PID, ParentPID: parentPid}
 	if from != nil {
 		info.setProgram(from.Program, nil)
-		info.Comm, info.Cmdline = from.Comm, from.Cmdline
+		info.Comm, info.Cmdline, info.Argv = from.Comm, from.Cmdline, slices.Clone(from.Argv)
 	}
 	if !s.addRecord(p, &esRecord{info: info}) {
 		return nil
@@ -772,7 +771,7 @@ func (s *esState) recordExec(p *esProc, target esToken, m *esMessage) {
 	if path != "" {
 		info.Comm = esComm(path)
 	}
-	info.Cmdline = procCmdline(strings.Join(ev.Args, "\x00"))
+	info.setArgs(ev.Args)
 	info.setProgram(path, nil)
 	info.SyscallEvents = append(info.SyscallEvents, SyscallEvent{
 		Syscall:   "execve",

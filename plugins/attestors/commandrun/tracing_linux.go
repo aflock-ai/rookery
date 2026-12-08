@@ -1368,10 +1368,10 @@ func (p *ptraceContext) recordExec(pid int, program string) {
 		procInfo.Environ = strings.Join(env, " ")
 	}
 
-	procInfo.Cmdline = ""
+	procInfo.Cmdline, procInfo.Argv = "", nil
 	cmdline, err := os.ReadFile(cmdlineLocation) //nolint:gosec // G304: reading /proc/<pid>/cmdline
 	if err == nil {
-		procInfo.Cmdline = procCmdline(string(cmdline))
+		procInfo.setCmdline(string(cmdline), true)
 	}
 
 	p.beginImageMeasurement(procInfo, program)
