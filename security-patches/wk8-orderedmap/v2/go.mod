@@ -8,7 +8,7 @@
 // the upstream path so import statements elsewhere do not change.
 module github.com/wk8/go-ordered-map/v2
 
-go 1.26
+go 1.27.4
 
 require (
 	github.com/bahlo/generic-list-go v0.2.0

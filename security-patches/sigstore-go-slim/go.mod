@@ -1,8 +1,9 @@
 module github.com/sigstore/sigstore-go
 
-go 1.26.0
+go 1.27.4
 
 require (
+	github.com/aflock-ai/rookery/compositesig v0.0.0-00010101000000-000000000000
 	github.com/blang/semver v3.5.1+incompatible
 	github.com/cyberphone/json-canonicalization v0.0.0-20241213102144-19d51d7fe467
 	github.com/digitorus/timestamp v0.0.0-20231217203849-220c5c2851b7
@@ -26,7 +27,6 @@ require (
 )
 
 require (
-	github.com/aflock-ai/rookery/compositesig v0.0.0-00010101000000-000000000000
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
