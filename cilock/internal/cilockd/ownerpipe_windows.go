@@ -71,6 +71,9 @@ func ListenOwnerPipe(owner string, id *Identity, log io.Writer) (net.Listener, e
 	if err != nil {
 		return nil, fmt.Errorf("owner pipe: reading this process's SID: %w", err)
 	}
+	if want, err := ServiceSIDFor(DaemonServiceName); err != nil || want != service {
+		return nil, fmt.Errorf("owner pipe: this process runs as %s, not %s (%v); cilockd serves the pipe only as its own service account", service, DaemonAccount, err)
+	}
 	sddl, err := OwnerPipeSDDL(service, owner)
 	if err != nil {
 		return nil, fmt.Errorf("owner pipe: %w (cilockd serves the pipe only as its own service account)", err)
@@ -259,7 +262,7 @@ func pipeSelfTest(ctx context.Context) error {
 // their caller. A client that stays silent is closed after pipeFirstReadWait.
 func OwnerPipeListener(ln net.Listener, id *Identity, owner string, log io.Writer) net.Listener {
 	l := &ownerPipeListener{ln: ln, id: id, owner: owner, log: log,
-		conns: make(chan net.Conn), errc: make(chan error, 1), done: make(chan struct{})}
+		conns: make(chan net.Conn), dead: make(chan struct{}), done: make(chan struct{})}
 	go l.loop()
 	return l
 }
@@ -271,7 +274,8 @@ type ownerPipeListener struct {
 	log   io.Writer
 	seq   atomic.Uint64
 	conns chan net.Conn
-	errc  chan error
+	err   error         // set before dead is closed
+	dead  chan struct{} // closed when the underlying listener's Accept failed
 	done  chan struct{}
 	once  sync.Once
 }
@@ -280,10 +284,9 @@ func (l *ownerPipeListener) loop() {
 	for {
 		c, err := l.ln.Accept()
 		if err != nil {
-			select {
-			case l.errc <- err:
-			default:
-			}
+			// The terminal error is kept for every current and future Accept.
+			l.err = err
+			close(l.dead)
 			return
 		}
 		go l.admit(c)
@@ -323,8 +326,8 @@ func (l *ownerPipeListener) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.conns:
 		return c, nil
-	case err := <-l.errc:
-		return nil, err
+	case <-l.dead:
+		return nil, l.err
 	case <-l.done:
 		return nil, net.ErrClosed
 	}

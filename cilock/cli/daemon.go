@@ -50,6 +50,7 @@ func DaemonCmd() *cobra.Command {
 		Hidden: true,
 	}
 	cmd.AddCommand(daemonRenderCmd(), daemonStatusCmd(), daemonServeCmd(), daemonMCPParityCmd())
+	cmd.AddCommand(daemonInstallCmds()...)
 	return cmd
 }
 
@@ -136,11 +137,16 @@ func daemonServeCmd() *cobra.Command {
 			if listen == "" {
 				listen = os.Getenv("CILOCKD_LISTEN")
 			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			// On Windows, no explicit loopback address means the owner-only
+			// named pipe, and nothing binds 7717.
+			if handled, err := serveOwnerPipe(ctx, listen, cmd.ErrOrStderr()); handled {
+				return err
+			}
 			if listen == "" {
 				listen = cilockd.ListenAddr
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 			return serveListener(ctx, listen, cmd.ErrOrStderr())
 		},
 	}
