@@ -1,0 +1,216 @@
+{
+  "steps": [
+    {
+      "name": "ci.unit.m0.go-test",
+      "source": ".github/workflows/ci.yaml:15",
+      "argv": [
+        "go",
+        "test",
+        "./..."
+      ],
+      "working_directory": ".",
+      "env": {
+        "CGO_ENABLED": "0",
+        "GOFLAGS": "-mod=readonly"
+      },
+      "matrix": {
+        "cgo": "0"
+      },
+      "tool": "go-test",
+      "category": "unit-test",
+      "goal": "tests",
+      "attestors": [
+        "command-run",
+        "test-results"
+      ],
+      "functionary": "ci-or-agent",
+      "mode": "warn"
+    },
+    {
+      "name": "ci.unit.m1.go-test",
+      "source": ".github/workflows/ci.yaml:15",
+      "argv": [
+        "go",
+        "test",
+        "./..."
+      ],
+      "working_directory": ".",
+      "env": {
+        "CGO_ENABLED": "1",
+        "GOFLAGS": "-mod=readonly"
+      },
+      "matrix": {
+        "cgo": "1"
+      },
+      "tool": "go-test",
+      "category": "unit-test",
+      "goal": "tests",
+      "attestors": [
+        "command-run",
+        "test-results"
+      ],
+      "functionary": "ci-or-agent",
+      "mode": "warn"
+    },
+    {
+      "name": "ci.api.go-vet",
+      "source": ".github/workflows/ci.yaml:23",
+      "argv": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "working_directory": "api",
+      "env": {
+        "GOFLAGS": "-mod=readonly"
+      },
+      "tool": "go-vet",
+      "category": "lint",
+      "goal": "quality",
+      "attestors": [
+        "command-run"
+      ],
+      "functionary": "ci-or-agent",
+      "mode": "warn"
+    },
+    {
+      "name": "ci.api.go-test",
+      "source": ".github/workflows/ci.yaml:24",
+      "argv": [
+        "go",
+        "test",
+        "./..."
+      ],
+      "working_directory": "api",
+      "env": {
+        "GOFLAGS": "-mod=readonly"
+      },
+      "tool": "go-test",
+      "category": "unit-test",
+      "goal": "tests",
+      "attestors": [
+        "command-run",
+        "test-results"
+      ],
+      "functionary": "ci-or-agent",
+      "mode": "warn"
+    },
+    {
+      "name": "ci.api.trivy",
+      "source": ".github/workflows/ci.yaml:25",
+      "uses": "aquasecurity/trivy-action@0.28.0",
+      "working_directory": ".",
+      "env": {
+        "GOFLAGS": "-mod=readonly"
+      },
+      "tool": "trivy",
+      "category": "vulnerability-scan",
+      "goal": "quality",
+      "attestors": [
+        "sarif"
+      ],
+      "functionary": "ci",
+      "ci_only_inputs": [
+        "GitHub Actions step"
+      ],
+      "mode": "warn"
+    },
+    {
+      "name": "ci.integration.go-test",
+      "source": ".github/workflows/ci.yaml:33",
+      "argv": [
+        "go",
+        "test",
+        "-tags",
+        "integration",
+        "./..."
+      ],
+      "working_directory": ".",
+      "env": {
+        "DB_PASSWORD": "${{ secrets.DB_PASSWORD }}",
+        "GOFLAGS": "-mod=readonly"
+      },
+      "tool": "go-test",
+      "category": "unit-test",
+      "goal": "tests",
+      "attestors": [
+        "command-run",
+        "test-results"
+      ],
+      "functionary": "ci",
+      "ci_only_inputs": [
+        "job services",
+        "secret DB_PASSWORD"
+      ],
+      "mode": "warn"
+    }
+  ],
+  "baseline": [
+    {
+      "preset": "signed",
+      "mode": "block",
+      "cite": "defaultprotection.js:22: signed is never Warn"
+    },
+    {
+      "preset": "git-metadata",
+      "mode": "warn",
+      "cite": "defaultprotection.js:29"
+    },
+    {
+      "preset": "agent-metadata",
+      "mode": "warn",
+      "cite": "defaultprotection.js:29"
+    },
+    {
+      "preset": "no-secrets",
+      "mode": "warn",
+      "cite": "policies.js:1607"
+    }
+  ],
+  "goals": [
+    {
+      "id": "tests",
+      "covered_by": "ci.unit.m0.go-test"
+    },
+    {
+      "id": "secrets",
+      "covered_by": "no-secrets"
+    },
+    {
+      "id": "quality",
+      "covered_by": "ci.api.go-vet"
+    },
+    {
+      "id": "sbom",
+      "question": "Nothing discovery read checks sbom, but 1 delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?",
+      "recommended": "syft",
+      "coverage_unknown": true
+    }
+  ],
+  "standalone_targets": [],
+  "actions_not_transposed": [
+    {
+      "uses": "actions/checkout@v4",
+      "source": ".github/workflows/ci.yaml:14"
+    },
+    {
+      "uses": "some-org/custom-check@v1",
+      "source": ".github/workflows/ci.yaml:26"
+    }
+  ],
+  "not_placed": [
+    {
+      "source": ".github/workflows/ci.yaml:36",
+      "text": "go test ./... | tee out.txt",
+      "reason": "shell operator | is not read"
+    }
+  ],
+  "delegated_not_read": [
+    {
+      "ref": "acme/workflows/.github/workflows/scan.yml@main",
+      "source": ".github/workflows/ci.yaml:38",
+      "reason": "reusable workflow: its checks are not read"
+    }
+  ],
+  "unsupported_ci": []
+}

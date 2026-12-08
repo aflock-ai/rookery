@@ -1,0 +1,123 @@
+{
+  "steps": [
+    {
+      "name": "gitlab.test.go-test",
+      "source": ".gitlab-ci.yml:13",
+      "argv": [
+        "go",
+        "test",
+        "./..."
+      ],
+      "working_directory": "service",
+      "env": {
+        "GOFLAGS": "-mod=readonly"
+      },
+      "tool": "go-test",
+      "category": "unit-test",
+      "goal": "tests",
+      "attestors": [
+        "command-run",
+        "test-results"
+      ],
+      "functionary": "ci",
+      "unclassified_inputs": [
+        "include: configuration discovery did not read"
+      ],
+      "mode": "warn"
+    },
+    {
+      "name": "gitlab.test.gitleaks",
+      "source": ".gitlab-ci.yml:14",
+      "argv": [
+        "gitleaks",
+        "detect",
+        "--source",
+        ".",
+        "--log-opts",
+        "$SCAN_RANGE"
+      ],
+      "working_directory": "service",
+      "env": {
+        "GOFLAGS": "-mod=readonly"
+      },
+      "tool": "gitleaks",
+      "category": "secret-scan",
+      "goal": "secrets",
+      "attestors": [
+        "command-run",
+        "sarif"
+      ],
+      "functionary": "ci",
+      "unclassified_inputs": [
+        "include: configuration discovery did not read",
+        "variable $SCAN_RANGE has no definition in the repository"
+      ],
+      "mode": "warn"
+    }
+  ],
+  "baseline": [
+    {
+      "preset": "signed",
+      "mode": "block",
+      "cite": "defaultprotection.js:22: signed is never Warn"
+    },
+    {
+      "preset": "git-metadata",
+      "mode": "warn",
+      "cite": "defaultprotection.js:29"
+    },
+    {
+      "preset": "agent-metadata",
+      "mode": "warn",
+      "cite": "defaultprotection.js:29"
+    },
+    {
+      "preset": "no-secrets",
+      "mode": "warn",
+      "cite": "policies.js:1607"
+    }
+  ],
+  "goals": [
+    {
+      "id": "tests",
+      "covered_by": "gitlab.test.go-test"
+    },
+    {
+      "id": "secrets",
+      "covered_by": "gitlab.test.gitleaks"
+    },
+    {
+      "id": "quality",
+      "question": "Nothing discovery read checks quality, but 2 delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?",
+      "coverage_unknown": true
+    },
+    {
+      "id": "sbom",
+      "question": "Nothing discovery read checks sbom, but 2 delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?",
+      "recommended": "syft",
+      "coverage_unknown": true
+    }
+  ],
+  "standalone_targets": [],
+  "actions_not_transposed": [],
+  "not_placed": [
+    {
+      "source": ".gitlab-ci.yml:18",
+      "text": "make lint",
+      "reason": "job uses extends: its inherited context is not read"
+    }
+  ],
+  "delegated_not_read": [
+    {
+      "ref": "template=Security/SAST.gitlab-ci.yml",
+      "source": ".gitlab-ci.yml:4",
+      "reason": "include is not followed: its jobs are not read"
+    },
+    {
+      "ref": "lint extends",
+      "source": ".gitlab-ci.yml:16",
+      "reason": "extends is not followed: the job's inherited script is not read"
+    }
+  ],
+  "unsupported_ci": []
+}

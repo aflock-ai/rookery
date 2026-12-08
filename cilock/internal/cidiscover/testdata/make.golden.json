@@ -1,0 +1,75 @@
+{
+  "steps": [],
+  "baseline": [
+    {
+      "preset": "signed",
+      "mode": "block",
+      "cite": "defaultprotection.js:22: signed is never Warn"
+    },
+    {
+      "preset": "git-metadata",
+      "mode": "warn",
+      "cite": "defaultprotection.js:29"
+    },
+    {
+      "preset": "agent-metadata",
+      "mode": "warn",
+      "cite": "defaultprotection.js:29"
+    },
+    {
+      "preset": "no-secrets",
+      "mode": "warn",
+      "cite": "policies.js:1607"
+    }
+  ],
+  "goals": [
+    {
+      "id": "tests",
+      "question": "Nothing discovery read checks tests, but 1 delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?",
+      "recommended": "make test",
+      "coverage_unknown": true,
+      "source": "Makefile:5"
+    },
+    {
+      "id": "secrets",
+      "covered_by": "no-secrets"
+    },
+    {
+      "id": "quality",
+      "question": "Nothing discovery read checks quality, but 1 delegated reference(s) or CI file(s) were not read. Does one of them? If not, add a Warn step for it?",
+      "recommended": "make lint",
+      "coverage_unknown": true,
+      "source": "Makefile:7"
+    },
+    {
+      "id": "sbom",
+      "declined": true
+    }
+  ],
+  "standalone_targets": [
+    {
+      "command": "make test",
+      "source": "Makefile:5",
+      "goal": "tests"
+    },
+    {
+      "command": "make lint",
+      "source": "Makefile:7",
+      "goal": "quality"
+    },
+    {
+      "command": "make vet",
+      "source": "Makefile:8",
+      "goal": "quality"
+    }
+  ],
+  "actions_not_transposed": [],
+  "not_placed": [],
+  "delegated_not_read": [],
+  "unsupported_ci": [
+    {
+      "file": "Jenkinsfile",
+      "system": "jenkins"
+    }
+  ]
+}
