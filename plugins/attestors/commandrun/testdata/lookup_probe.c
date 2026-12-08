@@ -56,11 +56,6 @@ static int child_gated(void *arg) {
     return read(gate[0], &x, 1) == 1 ? 0 : 1;
 }
 
-static int child_ok(void *arg) {
-    (void)arg;
-    return 0;
-}
-
 static void *idler(void *arg) {
     (void)arg;
     while (!stop) usleep(1000);
@@ -202,13 +197,18 @@ int main(int argc, char **argv) {
         while (syscall(SYS_getdents64, fd, buf, sizeof buf) > 0) {}
     }
     else if (!strcmp(mode, "rel-after-clone-fs")) {
-        /* a separate process shares this one's cwd */
+        /* a separate process shares this one's cwd, and stays until the stat has
+         * returned: a child that exited first shares nothing by the time the
+         * tracer asks the kernel (its fs is gone), and the stat was then safe to
+         * record, so the race the test is about exists only on one scheduling */
         static char stack[1 << 16];
         int status = 0;
-        long pid = clone(child_ok, stack + sizeof stack, CLONE_FS | SIGCHLD, NULL);
+        if (pipe(gate) < 0) return 3;
+        long pid = clone(child_gated, stack + sizeof stack, CLONE_FS | SIGCHLD, NULL);
         if (pid < 0) return 3;
-        if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 4;
         if (chdir(path) == 0) syscall(SYS_newfstatat, AT_FDCWD, argv[3], buf, 0);
+        if (write(gate[1], "x", 1) != 1) return 4;
+        if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 4;
     }
     else if (!strcmp(mode, "stat-after-thread")) {
         /* a thread that existed, could have written the buffer, and is gone before the stop reads Threads: */
