@@ -112,16 +112,10 @@ func LoadState(dir string) (*State, error) {
 	return &st, nil
 }
 
-func checkPrivate(p string) error {
-	fi, err := os.Lstat(p)
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s (mode %v) must be a non-symlink private to its owner (0700 dir, 0600 file)", p, fi.Mode())
-	}
-	return nil
-}
+// checkPrivate: p is private to the account running the node: no group or
+// other bit on Unix (private_unix.go), the owner's own DACL on Windows
+// (private_windows.go, judged by checkPrivateSecurity).
+func checkPrivate(p string) error { return checkPrivatePath(p) }
 
 // saveState writes a temp file (CreateTemp makes it 0600) and renames it in.
 func saveState(dir string, st *State) error {
@@ -305,7 +299,7 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID, ek
 	if tenantID == "" {
 		return nil, errors.New("nodeenroll: tenant id is required (the tenant the EK was approved in)")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := mkdirPrivate(dir); err != nil {
 		return nil, err
 	}
 	st, ak, key, err := loadKeys(tpm, dir)

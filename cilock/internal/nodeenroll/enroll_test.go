@@ -26,6 +26,16 @@ import (
 
 func openSWTPM(t *testing.T) transport.TPM {
 	t.Helper()
+	// NODETPM_DEVICE runs these tests on a real TPM (nodetpm's tests do the
+	// same): on Windows any non-empty value opens TBS.
+	if dev := os.Getenv("NODETPM_DEVICE"); dev != "" {
+		tpm, err := nodetpm.OpenDevice(dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tpm.Close() })
+		return tpm
+	}
 	return swtpmtest.Open(t, swtpmtest.Binary(t))
 }
 
@@ -306,6 +316,9 @@ func TestEKTypeForRecordedAndLegacyState(t *testing.T) {
 // only a P-256 certificate, keeps presenting its approved RSA EK; a node
 // that never enrolled would choose P-256 there.
 func TestSelectEKLegacyEnrollmentKeepsRSAWhateverTheCertificates(t *testing.T) {
+	if os.Getenv("NODETPM_DEVICE") != "" {
+		t.Skip("defines an NV index that stays behind: simulator only, never a real TPM")
+	}
 	tpm := openSWTPM(t)
 	owner := tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)}
 	if _, err := (tpm2.NVDefineSpace{AuthHandle: owner, PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{

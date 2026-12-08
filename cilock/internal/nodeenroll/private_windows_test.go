@@ -1,0 +1,75 @@
+// jade:ring local
+
+//go:build windows
+
+package nodeenroll
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// The directory the node makes for itself passes its own check, a file made
+// in it inherits the same grant, and a directory made the ordinary way (it
+// inherits the temp directory's ACEs, which name more than one account) is
+// refused: the real Windows ACL decides, not a mode.
+func TestMkdirPrivateIsPrivateAndOrdinaryDirsAreNot(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "node")
+	if err := mkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivatePath(dir); err != nil {
+		t.Fatalf("the directory the node made is not private: %v", err)
+	}
+	f := filepath.Join(dir, "node.json")
+	if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivatePath(f); err != nil {
+		t.Fatalf("a file created in it is not private: %v", err)
+	}
+	ordinary := filepath.Join(t.TempDir(), "plain")
+	if err := os.Mkdir(ordinary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivatePath(ordinary); err == nil {
+		t.Fatal("a directory that inherits its parent's DACL was credited as private")
+	}
+	if err := checkPrivatePath(filepath.Join(dir, "absent")); !os.IsNotExist(err) {
+		t.Fatalf("a missing path is %v; want not-exist", err)
+	}
+}
+
+// A state directory given with a trailing separator is made private, not
+// created as its own parent with inherited permissions.
+func TestMkdirPrivateWithTrailingSeparator(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a", "node") + string(filepath.Separator)
+	if err := mkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivatePath(filepath.Clean(dir)); err != nil {
+		t.Fatalf("the directory made from a path with a trailing separator is not private: %v", err)
+	}
+}
+
+// A parent that is a junction is refused, so a planted ProgramData\cilockd
+// link cannot redirect where the node writes.
+func TestMkdirPrivateRefusesAJunctionParent(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "elsewhere")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "cilockd")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot make a junction here: %v %s", err, out)
+	}
+	if err := mkdirPrivate(filepath.Join(link, "node")); err == nil {
+		t.Fatal("mkdirPrivate created node state through a junction")
+	}
+	if _, err := os.Stat(filepath.Join(target, "node")); err == nil {
+		t.Fatal("state was created in the junction's target")
+	}
+}

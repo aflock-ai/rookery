@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const defaultNodeStateDir = "/var/lib/cilockd/node"
+// defaultNodeStateDir and defaultTPMDevice: node_paths_*.go
 
 // cmdEnroll names both `cilock enroll` and `cilock node enroll`.
 const cmdEnroll = "enroll"
@@ -22,7 +22,7 @@ func NodeCmd() *cobra.Command {
 }
 
 func nodeFlags(cmd *cobra.Command, device, stateDir *string) {
-	cmd.Flags().StringVar(device, "tpm-device", "/dev/tpmrm0", "TPM device (the kernel resource manager)")
+	cmd.Flags().StringVar(device, "tpm-device", defaultTPMDevice, "TPM device (the kernel resource manager)")
 	cmd.Flags().StringVar(stateDir, "state-dir", defaultNodeStateDir, "private (0700) directory for the node's key blobs and registration")
 }
 
