@@ -10,21 +10,34 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/spf13/cobra"
 )
 
+// enrollSession reads this machine's login session for one enrollment.
+type enrollSession func() (*auth.Credential, error)
+
 // bindEnrollIdentity binds the tenant (bindEnrollTenant) and then the
-// approver (bindEnrollApprover) of one enrollment.
+// approver (bindEnrollApprover) of one enrollment. Both defaults come from
+// ONE read of the login session (#25455): two reads could straddle a login
+// or a logout and bind one person's tenant to another person's approval.
+// The read happens only if a default needs it.
 func bindEnrollIdentity(cmd *cobra.Command, platformURL, tenant, approver string, device bool) (string, string, error) {
-	bound, err := bindEnrollTenant(cmd.ErrOrStderr(), platformURL, tenant)
+	session := enrollSession(sync.OnceValues(func() (*auth.Credential, error) { return lookupEnrollSession(platformURL) }))
+	bound, err := bindEnrollTenant(cmd.ErrOrStderr(), platformURL, tenant, cmd.Flags().Changed("tenant"), session)
 	if err != nil {
 		return "", "", err
 	}
-	boundApprover, err := bindEnrollApprover(cmd.ErrOrStderr(), platformURL, approver, cmd.Flags().Changed("approver"), device)
+	boundApprover, err := bindEnrollApprover(cmd.ErrOrStderr(), platformURL, approver, cmd.Flags().Changed("approver"), device, session)
 	if err != nil {
 		return "", "", err
+	}
+	// The platform resolves an approver among one organization's members
+	// only, and refuses a request that names an approver and no tenant.
+	if boundApprover != "" && bound == "" {
+		return "", "", errors.New("--approver needs --tenant (or a cilock login session for the platform): an approver is bound within one organization")
 	}
 	return bound, boundApprover, nil
 }
@@ -53,7 +66,7 @@ func enrollUsesDeviceFlow(getenv func(string) string, goos string, withWorkload,
 // does for the tenant. flagSet is whether --approver was given at all: an
 // explicitly empty value (an unset variable) refuses, never reads as unbound.
 // See docs/design/planned/agent-enroll-expected-approver.md.
-func bindEnrollApprover(w io.Writer, platformURL, flag string, flagSet, device bool) (string, error) {
+func bindEnrollApprover(w io.Writer, platformURL, flag string, flagSet, device bool, session enrollSession) (string, error) {
 	if flagSet {
 		email := strings.TrimSpace(flag)
 		if local, domain, ok := strings.Cut(email, "@"); !ok || local == "" || domain == "" || strings.ContainsAny(domain, "@ ") || strings.ContainsAny(email, " <>,;") {
@@ -70,7 +83,7 @@ func bindEnrollApprover(w io.Writer, platformURL, flag string, flagSet, device b
 		_, _ = io.WriteString(w, "The browser flow does not bind who approves: anyone in the organization who may enroll agents can approve this ceremony. Pass --device, or --approver <email>, to bind it.\n\n")
 		return "", nil
 	}
-	sess, err := lookupEnrollSession(platformURL)
+	sess, err := session()
 	if err != nil {
 		return "", fmt.Errorf("read this machine's cilock login session to bind the enrollment's approver (or pass --approver): %w", err)
 	}

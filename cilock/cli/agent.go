@@ -260,12 +260,17 @@ var lookupEnrollSession = auth.LookupAnyIncludingExpired
 // a UUID, refuses rather than enrolling unbound. With neither source the
 // enrollment runs unbound, as before, and says so: refusing it would break the
 // callers that enroll without a login (mint workers); see
-// docs/design/planned/agent-enroll-callback-binding.md, Decided 3.
-func bindEnrollTenant(w io.Writer, platformURL, flag string) (string, error) {
-	if flag != "" {
+// docs/design/planned/agent-enroll-callback-binding.md, Decided 3. flagSet
+// is whether --tenant was given at all: an explicitly empty value (an unset
+// variable in a script) refuses, never falls through to the session (#25455).
+func bindEnrollTenant(w io.Writer, platformURL, flag string, flagSet bool, session enrollSession) (string, error) {
+	if flagSet {
+		if strings.TrimSpace(flag) == "" {
+			return "", errors.New("--tenant is empty: name the tenant UUID, or drop the flag to bind the login session's tenant")
+		}
 		return strings.ToLower(flag), nil
 	}
-	sess, err := lookupEnrollSession(platformURL)
+	sess, err := session()
 	if err != nil {
 		return "", fmt.Errorf("read this machine's cilock login session to bind the enrollment to its organization (or pass --tenant): %w", err)
 	}

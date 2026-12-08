@@ -179,35 +179,35 @@ func TestBindEnrollTenant(t *testing.T) {
 	isolateAgentConfig(t)
 
 	var out bytes.Buffer
-	got, err := bindEnrollTenant(&out, enrollPlatform, "")
+	got, err := bindEnrollTenant(&out, enrollPlatform, "", false, readSession())
 	require.NoError(t, err)
 	assert.Empty(t, got, "no flag and no session: unbound")
 	assert.Contains(t, out.String(), "accepts an approval into any organization")
 
 	saveLoginSession(t, strings.ToUpper(victimTenant))
 	out.Reset()
-	got, err = bindEnrollTenant(&out, enrollPlatform, "")
+	got, err = bindEnrollTenant(&out, enrollPlatform, "", false, readSession())
 	require.NoError(t, err)
 	assert.Equal(t, victimTenant, got, "the session's tenant, lower-cased")
 	assert.Contains(t, out.String(), "Bound to tenant "+victimTenant+` ("Acme")`)
 
-	got, err = bindEnrollTenant(io.Discard, enrollPlatform, strings.ToUpper(forgerTenant))
+	got, err = bindEnrollTenant(io.Discard, enrollPlatform, strings.ToUpper(forgerTenant), true, readSession())
 	require.NoError(t, err)
 	assert.Equal(t, forgerTenant, got, "--tenant beats the session")
 
 	saveLoginSession(t, "acme")
-	_, err = bindEnrollTenant(io.Discard, enrollPlatform, "")
+	_, err = bindEnrollTenant(io.Discard, enrollPlatform, "", false, readSession())
 	require.Error(t, err, "a session tenant that is not a UUID refuses rather than enrolling unbound")
 	assert.Contains(t, err.Error(), "not a tenant UUID")
 
 	saveLoginSession(t, "")
-	_, err = bindEnrollTenant(io.Discard, enrollPlatform, "")
+	_, err = bindEnrollTenant(io.Discard, enrollPlatform, "", false, readSession())
 	require.Error(t, err, "a session that names no tenant refuses rather than enrolling unbound")
 
 	prev := lookupEnrollSession
 	lookupEnrollSession = func(string) (*auth.Credential, error) { return nil, errors.New("store unreadable") }
 	t.Cleanup(func() { lookupEnrollSession = prev })
-	_, err = bindEnrollTenant(io.Discard, enrollPlatform, "")
+	_, err = bindEnrollTenant(io.Discard, enrollPlatform, "", false, readSession())
 	require.Error(t, err, "a session that cannot be read refuses rather than enrolling unbound")
 }
 
