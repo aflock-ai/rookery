@@ -27,6 +27,14 @@ import (
 	"time"
 )
 
+// clearStaleEnv unsets every variable that moves a config the scan reads.
+func clearStaleEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(k, "")
+	}
+}
+
 func writeStaleConfig(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -40,8 +48,7 @@ func writeStaleConfig(t *testing.T, path, body string) {
 // Each client config format: the loopback entry is found with the file and its
 // removal; an entry elsewhere, the hosted server, and the stdio line are not.
 func TestStaleRegistrationPerFormat(t *testing.T) {
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	clearStaleEnv(t)
 	cwd, home := t.TempDir(), t.TempDir()
 	for name, c := range map[string]struct {
 		path, body, entry, remove string
@@ -79,10 +86,67 @@ func TestStaleRegistrationPerFormat(t *testing.T) {
 	}
 }
 
+// OpenCode's user config: $OPENCODE_CONFIG_DIR/opencode.json, else
+// $XDG_CONFIG_HOME/opencode/opencode.json, else ~/.config/opencode/opencode.json,
+// and the file OPENCODE_CONFIG names (opencode dev 383873d1:
+// packages/util/src/global-roots.ts:7, packages/util/src/global.ts:79,
+// packages/cli/src/server-process.ts:132, packages/core/src/config/discovery.ts:13,160).
+func TestStaleRegistrationReadsOpenCodeUserConfig(t *testing.T) {
+	clearStaleEnv(t)
+	entry := `{"mcp":{"cilockd":{"type":"remote","url":"http://127.0.0.1:7717/mcp"}}}`
+	cwd, home := t.TempDir(), t.TempDir()
+	def := filepath.Join(home, ".config", "opencode", "opencode.json")
+	writeStaleConfig(t, def, entry)
+	found, _ := findStaleRegistrations(cwd, home)
+	if len(found) != 1 || found[0].File != def || found[0].Remove != "delete the \"cilockd\" entry under mcp in "+def {
+		t.Fatalf("~/.config/opencode/opencode.json: %+v", found)
+	}
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if found, _ := findStaleRegistrations(cwd, home); len(found) != 0 {
+		t.Fatalf("XDG_CONFIG_HOME set: the default path was read: %+v", found)
+	}
+	writeStaleConfig(t, filepath.Join(xdg, "opencode", "opencode.json"), entry)
+	if found, _ := findStaleRegistrations(cwd, home); len(found) != 1 || found[0].File != filepath.Join(xdg, "opencode", "opencode.json") {
+		t.Fatalf("XDG_CONFIG_HOME: %+v", found)
+	}
+	dir := t.TempDir()
+	t.Setenv("OPENCODE_CONFIG_DIR", dir)
+	writeStaleConfig(t, filepath.Join(dir, "opencode.json"), entry)
+	if found, _ := findStaleRegistrations(cwd, home); len(found) != 1 || found[0].File != filepath.Join(dir, "opencode.json") {
+		t.Fatalf("OPENCODE_CONFIG_DIR: %+v", found)
+	}
+	explicit := filepath.Join(t.TempDir(), "custom.json")
+	writeStaleConfig(t, explicit, entry)
+	t.Setenv("OPENCODE_CONFIG", explicit)
+	found, _ = findStaleRegistrations(cwd, home)
+	files := map[string]bool{}
+	for _, f := range found {
+		files[f.File] = true
+	}
+	if len(found) != 2 || !files[explicit] || !files[filepath.Join(dir, "opencode.json")] {
+		t.Fatalf("OPENCODE_CONFIG: %+v", found)
+	}
+	// opencode.jsonc: read when it is plain JSON, and named unchecked, never
+	// clean, when it carries a comment this reader cannot parse.
+	clearStaleEnv(t)
+	cwd2, home2 := t.TempDir(), t.TempDir()
+	jsonc := filepath.Join(home2, ".config", "opencode", "opencode.jsonc")
+	writeStaleConfig(t, jsonc, entry)
+	if found, _ := findStaleRegistrations(cwd2, home2); len(found) != 1 || found[0].File != jsonc {
+		t.Fatalf("opencode.jsonc: %+v", found)
+	}
+	writeStaleConfig(t, jsonc, "// my config\n"+entry)
+	if found, unchecked := findStaleRegistrations(cwd2, home2); len(found) != 0 || len(unchecked) != 1 || unchecked[0] != jsonc {
+		t.Fatalf("opencode.jsonc with a comment: found %+v unchecked %v", found, unchecked)
+	}
+}
+
 // The scan reads the profile the printed removal edits: with CODEX_HOME or
 // CLAUDE_CONFIG_DIR set, a stale entry in the default file is not reported (its
 // removal would act on the other profile), and one in the active file is.
 func TestStaleRegistrationFollowsTheActiveProfile(t *testing.T) {
+	clearStaleEnv(t)
 	cwd, home, codex, claude := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("CODEX_HOME", codex)
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
@@ -110,8 +174,7 @@ func TestStaleRegistrationFollowsTheActiveProfile(t *testing.T) {
 // A file that cannot be parsed is reported as unchecked, never as clean, and
 // the others are still read.
 func TestStaleRegistrationUnparseableFileIsNamed(t *testing.T) {
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	clearStaleEnv(t)
 	cwd, home := t.TempDir(), t.TempDir()
 	writeStaleConfig(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers\n")
 	writeStaleConfig(t, filepath.Join(cwd, ".mcp.json"), `{"mcpServers":{"cilockd":{"url":"http://127.0.0.1:7717/mcp"}}}`)
@@ -129,8 +192,7 @@ func TestStaleRegistrationUnparseableFileIsNamed(t *testing.T) {
 // The doctor row warns on an entry, skips when a file could not be read, and
 // passes when there is nothing; the files are never written.
 func TestStaleRegistrationDoctorRowAndReadOnly(t *testing.T) {
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	clearStaleEnv(t)
 	cwd, home := t.TempDir(), t.TempDir()
 	if c := staleRegistrationCheck(cwd, home); c.Status != doctorPass {
 		t.Fatalf("nothing registered: %+v", c)
@@ -156,8 +218,7 @@ func TestStaleRegistrationDoctorRowAndReadOnly(t *testing.T) {
 // A path that is not a regular file is not read: a FIFO would block a read to
 // EOF forever, so it is named unchecked at once. An oversized file is too.
 func TestStaleRegistrationReadsOnlyBoundedRegularFiles(t *testing.T) {
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	clearStaleEnv(t)
 	cwd, home := t.TempDir(), t.TempDir()
 	fifo := filepath.Join(cwd, "opencode.json")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
@@ -188,8 +249,7 @@ func TestStaleRegistrationReadsOnlyBoundedRegularFiles(t *testing.T) {
 
 // The URL is never printed: a loopback proxy URL can carry a token in its query.
 func TestStaleRegistrationNeverPrintsTheURL(t *testing.T) {
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	clearStaleEnv(t)
 	cwd, home := t.TempDir(), t.TempDir()
 	writeStaleConfig(t, filepath.Join(cwd, ".mcp.json"), `{"mcpServers":{"proxy":{"url":"http://127.0.0.1:7717/mcp?token=s3cr3t-value"}}}`)
 	var w strings.Builder

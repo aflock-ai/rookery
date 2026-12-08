@@ -125,6 +125,28 @@ func claudeJSON(home string) string {
 	return filepath.Join(home, ".claude.json")
 }
 
+// openCodeUserConfigs are OpenCode's own config files outside the project:
+// opencode.json in its config directory ($OPENCODE_CONFIG_DIR, else
+// $XDG_CONFIG_HOME/opencode, else ~/.config/opencode) and the file
+// $OPENCODE_CONFIG names, as opencode.json or opencode.jsonc. Source, opencode dev 383873d1:
+// packages/util/src/global-roots.ts:7, packages/util/src/global.ts:79,
+// packages/cli/src/server-process.ts:132, packages/core/src/config/discovery.ts:13,160.
+func openCodeUserConfigs(home string) []string {
+	dir := os.Getenv("OPENCODE_CONFIG_DIR")
+	if dir == "" {
+		base := os.Getenv("XDG_CONFIG_HOME")
+		if base == "" {
+			base = filepath.Join(home, ".config")
+		}
+		dir = filepath.Join(base, "opencode")
+	}
+	out := []string{filepath.Join(dir, "opencode.json"), filepath.Join(dir, "opencode.jsonc")}
+	if f := os.Getenv("OPENCODE_CONFIG"); f != "" && f != out[0] && f != out[1] {
+		out = append(out, f)
+	}
+	return out
+}
+
 func staleConfigs(cwd, home string) []staleConfig {
 	// .mcp.json (Claude Code, project scope) and the Gemini settings share a shape.
 	servers := func(remove func(file string) func(string) string) func([]byte, string) ([]staleRegistration, error) {
@@ -138,7 +160,7 @@ func staleConfigs(cwd, home string) []staleConfig {
 			return jsonServers(doc.MCPServers, file, remove(file)), nil
 		}
 	}
-	return []staleConfig{
+	configs := []staleConfig{
 		{filepath.Join(cwd, ".mcp.json"), servers(func(string) func(string) string { return claudeRemove("project") })},
 		{claudeJSON(home), func(raw []byte, file string) ([]staleRegistration, error) {
 			// User scope at the top, local scope under this project's path.
@@ -173,16 +195,24 @@ func staleConfigs(cwd, home string) []staleConfig {
 		}},
 		{filepath.Join(cwd, ".gemini", "settings.json"), servers(func(file string) func(string) string { return editOut("mcpServers", file) })},
 		{filepath.Join(home, ".gemini", "settings.json"), servers(func(file string) func(string) string { return editOut("mcpServers", file) })},
-		{filepath.Join(cwd, "opencode.json"), func(raw []byte, file string) ([]staleRegistration, error) {
-			var doc struct {
-				MCP map[string]json.RawMessage `json:"mcp"`
-			}
-			if err := json.Unmarshal(raw, &doc); err != nil {
-				return nil, err
-			}
-			return jsonServers(doc.MCP, file, editOut("mcp", file)), nil
-		}},
 	}
+	openCode := func(raw []byte, file string) ([]staleRegistration, error) {
+		var doc struct {
+			MCP map[string]json.RawMessage `json:"mcp"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, err
+		}
+		return jsonServers(doc.MCP, file, editOut("mcp", file)), nil
+	}
+	// opencode.jsonc may carry comments, which this strict JSON reader cannot
+	// parse: such a file is reported as not checked, never as clean.
+	ocPaths := append([]string{filepath.Join(cwd, "opencode.json"), filepath.Join(cwd, "opencode.jsonc")}, openCodeUserConfigs(home)...)
+	oc := make([]staleConfig, 0, len(ocPaths))
+	for _, p := range ocPaths {
+		oc = append(oc, staleConfig{p, openCode})
+	}
+	return append(oc, configs...)
 }
 
 // maxClientConfig bounds one config read; ~/.claude.json carries history and
