@@ -243,8 +243,12 @@ type Attestor struct {
 	Inventory        *fileinventory.Reference `json:"inventory,omitempty"`
 	compactInventory bool
 	retainInventory  bool
-	captureMode      string
-	inventoryBytes   []byte
+	// inlineBudgetSet selects the inline-or-detached representation
+	// (WithInlineInventoryBytes); inlineInventoryBytes is its byte budget.
+	inlineBudgetSet      bool
+	inlineInventoryBytes int
+	captureMode          string
+	inventoryBytes       []byte
 
 	// emitManifest is the producer-side opt-in set by WithManifest. It
 	// governs only what a RUNNING attestor emits; it is never decoded from a
@@ -731,7 +735,7 @@ func (a *Attestor) UnmarshalJSON(data []byte) error {
 	// previous predicate's materials, and artifactsFrom would be satisfied by
 	// digests this predicate never signed. emitManifest is producer-side
 	// configuration, never decoded, and is the one thing kept.
-	*a = Attestor{emitManifest: a.emitManifest, compactInventory: a.compactInventory, retainInventory: a.retainInventory}
+	*a = Attestor{emitManifest: a.emitManifest, compactInventory: a.compactInventory, retainInventory: a.retainInventory, inlineBudgetSet: a.inlineBudgetSet, inlineInventoryBytes: a.inlineInventoryBytes}
 	a.MerkleRoot = aux.MerkleRoot
 	a.TreeSize = aux.TreeSize
 	a.HashAlgorithmField = aux.HashAlgorithmField
