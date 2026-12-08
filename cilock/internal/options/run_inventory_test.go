@@ -19,10 +19,33 @@ func TestRunInventoryConsentFlag(t *testing.T) {
 	var ro RunOptions
 	cmd := &cobra.Command{}
 	ro.AddFlags(cmd)
+	require.True(t, ro.UploadInventories, "compact builds consent to companion upload by default")
+	require.NoError(t, cmd.ParseFlags([]string{"--upload-inventories=false"}))
 	require.False(t, ro.UploadInventories)
-	require.NoError(t, cmd.ParseFlags([]string{"--upload-inventories"}))
-	require.True(t, ro.UploadInventories)
-	require.False(t, ro.MaterialManifest, "upload consent must not enable material retention")
+	require.True(t, ro.MaterialManifest, "upload consent is independent of material retention")
+}
+
+func TestRunMaterialManifestExplicit(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		flags          []string
+		retain, forced bool
+	}{
+		{"default", nil, true, false},
+		{"flag", []string{"--material-manifest"}, true, true},
+		{"flag-true", []string{"--material-manifest=true"}, true, true},
+		{"opt-out", []string{"--material-manifest=false"}, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var ro RunOptions
+			cmd := &cobra.Command{}
+			ro.AddFlags(cmd)
+			require.NoError(t, cmd.ParseFlags(tt.flags))
+			ro.ResolvePlatformDefaults(cmd)
+			require.Equal(t, tt.retain, ro.MaterialManifest)
+			require.Equal(t, tt.forced, ro.MaterialManifestExplicit)
+		})
+	}
 }
 
 func TestRunInventoryCompiledChainDefaults(t *testing.T) {
@@ -34,10 +57,13 @@ func TestRunInventoryCompiledChainDefaults(t *testing.T) {
 		flags          []string
 		retain, upload bool
 	}{
-		{"stock", "compact", nil, false, false},
+		{"stock", "compact", nil, true, true},
 		{"chain", "compact-chain", nil, true, true},
 		{"legacy", "legacy", nil, false, false},
 		{"no-retention", "compact-chain", []string{"--material-manifest=false"}, false, true},
+		{"stock-no-retention", "compact", []string{"--material-manifest=false"}, false, true},
+		{"stock-no-upload", "compact", []string{"--upload-inventories=false"}, true, false},
+		{"stock-offline", "compact", []string{"--offline"}, true, false},
 		{"no-upload", "compact-chain", []string{"--upload-inventories=false"}, true, false},
 		{"offline", "compact-chain", []string{"--offline"}, true, false},
 		{"platform-disabled", "compact-chain", []string{"--platform-url", ""}, true, false},

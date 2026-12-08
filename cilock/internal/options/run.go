@@ -494,8 +494,14 @@ type RunOptions struct {
 	MaxProductsFromEnv *int
 
 	// MaterialManifest retains the complete material inventory in the compact
-	// distribution. The legacy profile keeps its detached-manifest behavior.
+	// distribution (on by default: inline within the inline budget, otherwise a
+	// signed companion). False is the explicit opt-out that omits the details.
+	// The legacy profile keeps its detached-manifest behavior.
 	MaterialManifest bool
+	// MaterialManifestExplicit is set when the operator typed
+	// --material-manifest. It asks for the signed companion whatever the size,
+	// the contract callers that name <outfile>-material-inventory.json rely on.
+	MaterialManifestExplicit bool
 	// UploadInventories is consent from an explicit flag or the compiled chain
 	// profile. Normal collection upload and local retention alone never imply it.
 	UploadInventories bool
@@ -777,6 +783,7 @@ func (ro *RunOptions) startResolve(cmd *cobra.Command) bool {
 }
 
 func (ro *RunOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
+	ro.MaterialManifestExplicit = ro.MaterialManifest && cmd.Flags().Changed("material-manifest")
 	// The agent marker describes THIS resolution; one left by an earlier run in
 	// the same process (in-process CLI tests) must not carry over (#12941).
 	platformconfig.MarkAgentPrincipal("")
@@ -1557,12 +1564,13 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 	// same compiled defaults before any command or identity resolution.
 	retainMaterial, uploadInventories, _ := platformconfig.EvidenceRetentionDefaults()
 	cmd.Flags().BoolVar(&ro.MaterialManifest, "material-manifest", retainMaterial,
-		"Retain complete material details locally (enabled by default in compact-chain builds). "+
-			"Inventories are saved beside --outfile, or in the private cilock evidence directory. "+
+		"Retain complete material details (on by default in compact builds: inline when the predicate fits the inline budget, "+
+			"otherwise a signed companion). Passing the flag always writes the companion. --material-manifest=false omits the details. "+
+			"Companions are saved beside --outfile, or in the private cilock evidence directory. "+
 			"Upload follows the separate --upload-inventories setting. Legacy builds retain the old detached-manifest "+
 			"behavior, including upload when Archivista is enabled.")
 	cmd.Flags().BoolVar(&ro.UploadInventories, "upload-inventories", uploadInventories,
-		"Upload retained file inventories before the collection (enabled by default in compact-chain builds). "+
+		"Upload retained file inventories before the collection (on by default in compact builds). "+
 			"Requires Archivista upload to be enabled; does not enable material retention. "+
 			"Set false to keep modern inventories local even when the collection is uploaded.")
 	cmd.Flags().BoolVar(&ro.RequireProducts, "require-products", false,

@@ -89,8 +89,9 @@ cilock verify ./app \
 ```
 
 `product` and `material` attestations are present by default, even with
-`--attestations environment`. In compact builds, `--material-manifest` retains
-the full input details needed to infer artifact links for the starter policy.
+`--attestations environment`. In compact builds, material details are retained
+by default (inline when small, otherwise a signed companion), which is what the
+starter policy needs to infer artifact links.
 Keep the signed inventory companions beside `build.att.json` for local policy
 generation and verification. The CLI discovers them there and verifies their
 content against the signed collection's inventory references.
@@ -217,8 +218,9 @@ Key flags:
                                     (auto | walk | trace[:ebpf|:ptrace|:auto] | ima) (default "auto")
     --enable-archivista             Use Archivista to store or retrieve attestations
                                     (automatic for authenticated platform runs)
-    --material-manifest             Retain complete material details locally in compact builds
-    --upload-inventories            Permit retained inventory upload when Archivista is enabled
+    --material-manifest             Always write the material companion (details are kept by default;
+                                    --material-manifest=false omits them)
+    --upload-inventories            Upload companions when Archivista is enabled (default true)
     --max-attestation-bytes bytes   Largest in-toto statement cilock will sign (default 4MiB)
 ```
 
@@ -296,16 +298,19 @@ profile arguments. There is no runtime profile flag. Build operators can select
 [custom-build guide](../site/docs/guides/build-a-custom-cilock.md#compiled-evidence-defaults).
 This describes the source contract, not the version of an installed binary.
 
-For artifact-chain producers, distribute a `compact-chain` build. It retains
-material details and enables inventory upload by default when Archivista is
-enabled. It uses the same product budget and detachment rules as `compact`.
-Users and agents then run ordinary commands without a per-run inventory flag
-list. The operator must also verify that the deployed verifier supports compact
-inventories before requiring them in a policy.
+Attestor data is never thrown away by default. Both `compact` and `compact-chain`
+retain material and product details and upload companions before the collection
+when Archivista is enabled (`compact-chain` is an alias). Users and agents run
+ordinary commands without a per-run inventory flag list. The operator must also
+verify that the deployed verifier supports compact inventories before requiring
+them in a policy.
 
-- **Materials (`compact`):** a nonempty captured set keeps its v0.3 root commitment and an
-  `inventory` reference with `state: "omitted"`. Per-file details are not retained
-  by default. Omitted details do not mean an empty input set.
+- **Materials (`compact`):** like products, the complete serialized material
+  predicate stays inline at or below the budget, provided every captured path
+  survives the inline leaves. Equal content at several paths, or a larger
+  predicate, uses a complete signed local inventory companion. `state: "omitted"`
+  appears only after an explicit `--material-manifest=false`, and it does not mean
+  an empty input set.
 - **Products:** the complete serialized product predicate stays inline at or
   below the budget, provided the inline representation preserves every captured
   path. Duplicate-content paths require a detached inventory even below the
@@ -321,16 +326,18 @@ encoding does not establish lower scan CPU cost, isolation, or hermeticity.
 
 ### Retention and upload
 
-In a `compact` build, `--material-manifest` retains complete material details as a
-signed local inventory companion. It does not permit upload. Product inventories
-that cannot stay inline are retained automatically.
+In a `compact` build, material and product inventories that cannot stay inline
+are retained automatically as signed local companions. Passing `--material-manifest`
+writes the material companion even when the details would fit inline;
+`--material-manifest=false` omits the material details.
 
 With `--outfile build.att.json`, companions use names such as
 `build.att.json-material-inventory.json` and
 `build.att.json-product-inventory.json`. Without `--outfile`, a run that needs
 companions creates a private persistent `evidence/run-*` directory under the
-Cilock auth-state directory. The CLI prints that directory and stores the
-collection as `attestation.json` beside its companions. On Unix, automatic
+Cilock auth-state directory. The CLI prints that directory and each companion
+digest, keeps a private copy of the collection as `attestation.json` beside the
+companions, and still writes the collection to stdout as it always has. On Unix, automatic
 directories use mode `0700`, and evidence files use `0600`. On Windows, Cilock
 creates and verifies protected current-user-only ACLs and rejects reparse points.
 Compact builds refuse existing
@@ -339,20 +346,20 @@ companion paths are checked before the wrapped command runs, so a taken path
 costs no build time. Headless inventory retention and
 upload never prompt.
 
-In a `compact` build, `--upload-inventories` explicitly permits bulk inventory
-upload when Archivista upload is enabled. It does not enable material retention
-or Archivista itself. Without this flag, detached inventories remain local even
-when the normal collection automatically uploads during an authenticated platform run. Inline
-product details travel with that collection. A local companion is not evidence
-of remote availability. The run summary reports local paths and upload outcomes
+In a `compact` build, detached inventories upload before the collection when
+Archivista upload is enabled, so each companion is retrievable by gitoid next to
+the envelope. `--upload-inventories=false` keeps them local, and offline runs
+without an enabled store keep them local. Upload does not enable Archivista
+itself. Inline details travel with the collection. A local companion that was not
+uploaded is not evidence of remote availability. The run summary reports local paths and upload outcomes
 separately from the signed inventory reference.
 
-In a `compact-chain` build, the compiled profile enables retention and upload
-consent separately. Explicit `--material-manifest=false` disables material
-retention. `--upload-inventories=false` keeps detached inventories local. Neither
-flag changes the other setting. Offline runs without an enabled store keep
-retained inventories local instead of applying the compiled upload default.
-An explicit upload request without an enabled store fails.
+The compiled profile enables retention and upload consent separately. Explicit
+`--material-manifest=false` disables material retention. `--upload-inventories=false`
+keeps detached inventories local. Neither flag changes the other setting. Offline
+runs without an enabled store keep retained inventories local instead of applying
+the compiled upload default. An explicit upload request without an enabled store
+fails.
 
 Legacy builds retain their previous material-manifest behavior, including
 upload when Archivista is enabled.

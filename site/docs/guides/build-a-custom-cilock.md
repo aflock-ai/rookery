@@ -56,12 +56,12 @@ Choose evidence defaults once for your distribution. Users and agents then need 
 
 | Variable | Source default | Meaning |
 |---|---|---|
-| `DefaultEvidenceProfile` | `"compact"` | Compact material/product representation. `"compact-chain"` also enables material retention and inventory upload consent. `"legacy"` preserves the previous representation. |
+| `DefaultEvidenceProfile` | `"compact"` | Compact material/product representation. `"compact-chain"` is an alias of it. Both retain material and product details (inline within the budget, otherwise a signed companion) and consent to companion upload. `"legacy"` preserves the previous representation. |
 | `DefaultProductInlineBytes` | `"131072"` | Maximum serialized product predicate size for inline encoding in compact builds, in bytes. |
 
 These are build-time operator choices, not runtime profile flags. The CLI validates them before a run. The valid profiles are `compact`, `compact-chain`, and `legacy`. The budget must be a base-10 integer from `0` through `2147483647`, including in a legacy build. Invalid compiled values cause an error rather than a silent fallback. A successful `go build` alone does not validate those values.
 
-For artifact-chain producers, compile `compact-chain` once rather than give users or agents a per-run inventory flag list. This profile retains materials and uploads retained inventories before the collection when Archivista is enabled. It does not enable a store or grant credentials.
+The stock `compact` profile already retains materials and uploads companions before the collection when Archivista is enabled, so users and agents need no per-run inventory flag list. It does not enable a store or grant credentials. The commands below build the `compact-chain` alias, which behaves the same.
 
 From your fork's `cilock` module:
 
@@ -95,11 +95,11 @@ The 64 KiB example keeps the source default `compact` profile. A budget of `0` d
 
 ### Compact representation
 
-- With `compact`, a nonempty material set keeps its v0.3 root commitment and an `inventory` reference with `state: "omitted"`. With `compact-chain`, the CLI retains the details in a signed local companion and the reference has `state: "detached"`.
+- Material follows the same rule as products: the complete serialized predicate stays inline when it fits the budget and preserves every captured path, otherwise the CLI retains the details in a signed local companion and the reference has `state: "detached"`. `state: "omitted"` appears only after an explicit `--material-manifest=false`.
 - Products remain inline when the complete serialized product predicate fits the budget and the inline encoding preserves every captured path. Duplicate-content paths require detachment even below the budget. Otherwise, the CLI retains the complete product inventory in a signed local companion.
 - Confirmed empty sets retain the existing empty commitment encoding. Omitted or missing details are not empty sets.
 
-The default 131072-byte (128 KiB) budget applies to the inline product predicate, not the whole signed envelope. Capture and the before-command baseline remain unchanged. Compact encoding does not establish reduced scan CPU cost, isolation, or hermeticity.
+The default 131072-byte (128 KiB) budget applies to each inline predicate (product and material), not the whole signed envelope. Capture and the before-command baseline remain unchanged. Compact encoding does not establish reduced scan CPU cost, isolation, or hermeticity.
 
 The `material` and `product` names and their `https://aflock.ai/attestations/material/v0.3` and `https://aflock.ai/attestations/product/v0.3` URIs do not change. Existing material/product v0.3 evidence remains readable, with legacy manifest fields retaining their original meaning. Direct library `material.New()` and `product.New()` calls keep their legacy inline defaults. The CLI applies the compiled profile separately.
 
@@ -107,21 +107,21 @@ The root commits to distinct file contents, not every path or duplicate-content 
 
 ### Local retention and upload
 
-In a `compact` build, `--material-manifest` retains full material details as a signed local companion. The `compact-chain` profile enables this retention by default. Product inventories that cannot stay inline are retained automatically. Companions are private files beside an explicit `--outfile`.
+In a `compact` build, material and product inventories that cannot stay inline are retained automatically as signed local companions. Passing `--material-manifest` writes the material companion even when it would fit inline. Companions are private files beside an explicit `--outfile`.
 
-Without `--outfile`, a run that needs companions creates a private persistent `evidence/run-*` directory under the Cilock auth-state directory. The CLI prints its location and stores the collection and companions there. On Unix, automatic directories use mode `0700`, and evidence files use `0600`. On Windows, Cilock creates and verifies protected current-user-only ACLs and rejects reparse points. Compact builds refuse existing evidence files instead of overwriting them. Headless inventory retention and upload never prompt.
+Without `--outfile`, a run that needs companions creates a private persistent `evidence/run-*` directory under the Cilock auth-state directory. The CLI prints its location and each companion digest, stores the companions there with a private copy of the collection, and still writes the collection to stdout as it always has. On Unix, automatic directories use mode `0700`, and evidence files use `0600`. On Windows, Cilock creates and verifies protected current-user-only ACLs and rejects reparse points. Compact builds refuse existing evidence files instead of overwriting them. Headless inventory retention and upload never prompt.
 
-The `compact` profile keeps inventory upload off unless `--upload-inventories` explicitly permits it. The `compact-chain` profile supplies that consent at build time. Upload still requires an enabled Archivista store. Retention does not enable upload, and upload consent does not enable retention or Archivista itself. Inline product details travel with the collection. Local retention does not imply remote availability. Legacy builds retain their previous material-manifest behavior, including upload when Archivista is enabled.
+Companions upload before the collection by default, so each is retrievable by gitoid beside the envelope. Upload still requires an enabled Archivista store. Retention does not enable upload, and upload consent does not enable retention or Archivista itself. Inline details travel with the collection. Local retention does not imply remote availability. Legacy builds retain their previous material-manifest behavior, including upload when Archivista is enabled.
 
 Explicit `--material-manifest=false` disables material retention. Explicit `--upload-inventories=false` keeps detached inventories local even when the collection uploads. These overrides are independent. Offline runs without an enabled store keep retained inventories local instead of applying the compiled upload default. An explicit upload request without an enabled store fails.
 
-A command-only policy can pass without optional inventory details. Artifact-chain checks require complete input data and the relevant product evidence. Omitted, missing, or invalid required inventories fail explicitly. Policy generation also refuses to infer artifact links from unavailable details. Use a `compact-chain` distribution for those workflows. Keep required companions with local evidence, and verify upload before relying on a remote verifier.
+A command-only policy can pass without optional inventory details. Artifact-chain checks require complete input data and the relevant product evidence. Omitted, missing, or invalid required inventories fail explicitly. Policy generation also refuses to infer artifact links from unavailable details. Use the stock `compact` distribution for those workflows. Keep required companions with local evidence, and verify upload before relying on a remote verifier.
 
 The signed schema, retention boundary, and consumer requirements follow the CI/lock compact-inventories contract.
 
 ### Platform and trust defaults are separate
 
-The existing `config.DefaultPlatformURL` build override and your distribution's trust configuration remain separate from these evidence defaults. Selecting a platform, logging in, or changing trust roots does not select an evidence profile. No evidence profile authorizes signing or changes trusted identities. Only `compact-chain` supplies default inventory-upload consent, and it still requires an enabled store. Keep the stock platform adapter and Fulcio signer required by the Pushgate contract.
+The existing `config.DefaultPlatformURL` build override and your distribution's trust configuration remain separate from these evidence defaults. Selecting a platform, logging in, or changing trust roots does not select an evidence profile. No evidence profile authorizes signing or changes trusted identities. The compact profiles supply default inventory-upload consent, and it still requires an enabled store. Keep the stock platform adapter and Fulcio signer required by the Pushgate contract.
 
 Agents produce evidence as enrolled agent principals. They can start `cilock enroll agent`, but the human must approve enrollment. A stored human login is not a substitute. Humans sign authoritative policies and approve exact repository assignments separately. A custom binary does not authorize an agent to sign as a human. Product `policy bind` is not Pushgate activation.
 

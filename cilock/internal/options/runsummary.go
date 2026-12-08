@@ -532,8 +532,13 @@ func (s *RunSummary) writeInventoryLines(b *strings.Builder) {
 		switch {
 		case inv.State == "omitted":
 			b.WriteString("; details not retained (not an empty capture)")
+		case inv.State == "inline":
+			b.WriteString("; carried in the signed collection")
 		case inv.Path != "":
 			fmt.Fprintf(b, "; local: %s", sanitizeForTerminal(inv.Path))
+			if inv.Digest != "" {
+				fmt.Fprintf(b, " (sha256:%s)", sanitizeForTerminal(inv.Digest))
+			}
 			if !inv.Uploaded {
 				b.WriteString(" (not uploaded)")
 			}

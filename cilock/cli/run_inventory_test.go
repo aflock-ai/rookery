@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -117,7 +118,7 @@ func TestRunInventoryDefaultsAndRetention(t *testing.T) {
 				command += "; cp product product-copy"
 			}
 			if mode == "retained-material" || mode == "legacy-manifest" || mode == "automatic-directory" {
-				ro.MaterialManifest = true
+				ro.MaterialManifest, ro.MaterialManifestExplicit = true, true
 			}
 			if strings.HasPrefix(mode, "legacy") {
 				config.DefaultEvidenceProfile = "legacy"
@@ -345,7 +346,7 @@ func TestRunInventoryOutputFailures(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			inventoryProfile(t, "compact", "131072")
 			ro, signer, _ := inventoryRunFixture(t)
-			ro.MaterialManifest = true
+			ro.MaterialManifest, ro.MaterialManifestExplicit = true, true
 			sidecar := ro.OutFilePath + "-material-inventory.json"
 			switch mode {
 			case "missing-parent":
@@ -461,7 +462,9 @@ func TestRunInventoryCompactChainProfile(t *testing.T) {
 		retain, upload, store, refuse bool
 	}{
 		{"chain", "compact-chain", nil, true, true, true, false},
-		{"stock", "compact", nil, false, false, true, false},
+		{"stock", "compact", nil, true, true, true, false},
+		{"stock-explicit-companion", "compact", []string{"--material-manifest"}, true, true, true, false},
+		{"stock-opt-out", "compact", []string{"--material-manifest=false"}, false, true, true, false},
 		{"no-retention", "compact-chain", []string{"--material-manifest=false"}, false, true, true, false},
 		{"no-upload", "compact-chain", []string{"--upload-inventories=false"}, true, false, true, false},
 		{"both-disabled", "compact-chain", []string{"--material-manifest=false", "--upload-inventories=false"}, false, false, true, false},
@@ -541,8 +544,9 @@ func TestRunInventoryCompactChainProfile(t *testing.T) {
 			require.Equal(t, tt.store, summary.Uploaded)
 			require.Len(t, summary.Inventories, 2)
 			var expected []string
+			forced := slices.Contains(tt.flags, "--material-manifest")
 			if tt.upload && tt.store {
-				if tt.retain {
+				if tt.retain && forced {
 					expected = append(expected, "inventory:material")
 				}
 				expected = append(expected, "inventory:product")
@@ -556,6 +560,14 @@ func TestRunInventoryCompactChainProfile(t *testing.T) {
 					require.Equal(t, "omitted", inv.State)
 					require.Empty(t, inv.Path)
 					require.False(t, inv.Uploaded)
+					continue
+				}
+				if inv.Kind == "material" && !forced {
+					// One small file: inline in the collection, so it travels
+					// (and is stored) with it. Never omitted.
+					require.Equal(t, "inline", inv.State)
+					require.Empty(t, inv.Path)
+					require.Equal(t, tt.store, inv.Uploaded)
 					continue
 				}
 				require.Equal(t, "detached", inv.State)
@@ -616,13 +628,13 @@ func TestRunInventoryAutomaticCollectionUpload(t *testing.T) {
 	require.NoError(t, cmd.PreRunE(cmd, nil))
 	ro.ResolvePlatformDefaults(cmd)
 	require.True(t, ro.ArchivistaOptions.Enable, "fake stored session should auto-enable collection upload")
-	require.False(t, ro.UploadInventories)
+	require.True(t, ro.UploadInventories, "attestor data is never thrown away: companions upload by default")
 	ro.TimestampServers = nil // Upload lifecycle seam; no TSA is needed for this test.
 	stdout, _, err := inventoryCapture(t, func() error {
 		return runRun(t.Context(), ro, []string{"sh", "-c", "printf output > product"}, nil, nil, signer)
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{attestation.CollectionType}, uploaded, "automatic collection upload must not consent to inventory upload")
+	require.Equal(t, []string{fileinventory.Type, attestation.CollectionType}, uploaded, "the material companion is stored before the collection")
 	var summary options.RunSummary
 	require.NoError(t, json.Unmarshal(stdout, &summary))
 	require.True(t, summary.Uploaded)
@@ -630,7 +642,8 @@ func TestRunInventoryAutomaticCollectionUpload(t *testing.T) {
 	for _, inv := range summary.Inventories {
 		if inv.Kind == "material" {
 			require.Equal(t, "detached", inv.State, "registry defaults must not overwrite the compiled representation")
-			require.False(t, inv.Uploaded)
+			require.True(t, inv.Uploaded)
+			require.NotEmpty(t, inv.Gitoid)
 			require.FileExists(t, inv.Path)
 		}
 	}

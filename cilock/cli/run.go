@@ -749,15 +749,15 @@ Platform & trust:
 
 Evidence defaults:
   The evidence profile is compiled into this binary, independent of login.
-  Stock compact builds omit per-file material details and keep small product sets inline.
-  Large product sets and duplicate-content paths use private local inventories.
-  Without --outfile, retained inventories select a persistent cilock evidence directory.
+  Stock compact builds keep every material and product detail: inline in the signed
+  collection when the predicate fits the inline budget, otherwise in a signed
+  companion file (nothing is dropped). Duplicate-content paths use companions too.
+  Without --outfile, companions select a persistent cilock evidence directory.
   Compact builds refuse existing evidence files instead of overwriting them.
-  --material-manifest retains complete material details. --upload-inventories
-  separately permits inventory upload when Archivista is enabled.
-  Compact-chain builds enable both flags by default for artifact-chain evidence.
-  Explicit false flags override these defaults. Offline runs without an enabled
-  store retain inventories locally instead of applying the compiled upload default.
+  Companions upload before the collection when Archivista is enabled.
+  --material-manifest always writes the material companion; --material-manifest=false
+  omits material details. --upload-inventories=false keeps companions local.
+  Offline runs without an enabled store keep companions local.
   Legacy builds keep the previous inline and material-manifest behavior.
 
 Exit-code policy (finding #221):
@@ -1154,7 +1154,16 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 				// Retention selects the modern inventory, never a legacy export
 				// (including the confirmed-empty capture case).
 				material.WithManifest(false)(a)
-				material.WithCompactInventory(ro.MaterialManifest)(a)
+				switch {
+				case !ro.MaterialManifest:
+					// Explicit --material-manifest=false: the only way details are omitted.
+					material.WithCompactInventory(false)(a)
+				case ro.MaterialManifestExplicit:
+					material.WithCompactInventory(true)(a)
+				default:
+					// Like products: inline within the budget, else a signed companion.
+					material.WithInlineInventoryBytes(inlineBytes)(a)
+				}
 			case *product.Attestor:
 				product.WithCompactInventory(inlineBytes)(a)
 			}
@@ -1636,6 +1645,11 @@ func persistRunResults(ctx context.Context, ro *options.RunOptions, results []wo
 	if ro.OutFilePath == "" && len(inventories) == 0 && len(exported) > 0 {
 		return exportNeedsOutfileError(ro.StepName, exported)
 	}
+	// With no --outfile the collection still goes to stdout, as it always has, so
+	// pipes and CI steps keep working when a run produces companions. The
+	// companions (and a private copy of the collection beside them) go to the
+	// evidence directory, whose location and digests the run summary prints.
+	collectionToStdout := ro.OutFilePath == "" && len(inventories) > 0
 	if ro.OutFilePath == "" && len(inventories) > 0 {
 		runDir, err := newRunEvidenceDir()
 		if err != nil {
@@ -1715,8 +1729,8 @@ func persistRunResults(ctx context.Context, ro *options.RunOptions, results []wo
 			if err := saveRunEnvelope(result.SignedEnvelope, paths[i], compact || len(inventories) > 0, ro.OutputJSON()); err != nil {
 				return err
 			}
-			if attestation.IsCollectionType(statements[i].PredicateType) {
-				summary.OutFile = paths[i]
+			if err := recordCollection(summary, statements[i].PredicateType, paths[i], collectionToStdout, result.SignedEnvelope, ro.OutputJSON()); err != nil {
+				return err
 			}
 		}
 		if !ro.ArchivistaOptions.Enable || (modern && !ro.UploadInventories) {
@@ -1771,6 +1785,20 @@ func newRunEvidenceDir() (string, error) {
 		return "", fmt.Errorf("create run evidence directory: %w", err)
 	}
 	return runDir, nil
+}
+
+// recordCollection notes where a saved collection went. With no --outfile and
+// companions it also writes the collection to stdout, where such a run has
+// always put it, after its private copy and companions are on disk.
+func recordCollection(summary *options.RunSummary, predicateType, path string, toStdout bool, envelope dsse.Envelope, jsonOutput bool) error {
+	if !attestation.IsCollectionType(predicateType) {
+		return nil
+	}
+	summary.OutFile = path
+	if !toStdout {
+		return nil
+	}
+	return saveRunEnvelope(envelope, "", false, jsonOutput)
 }
 
 func saveRunEnvelope(envelope dsse.Envelope, path string, private, jsonOutput bool) error {

@@ -65,6 +65,8 @@ func (ro *RunOptions) AddPushgateDemoFlag(cmd *cobra.Command) {
 //   - uploads the signed collection to <sandbox-url>/upload (Archivista's API)
 //   - records git, alps-evidence and cred-leak beside command-run, material
 //     and product; -a adds to that set instead of replacing it
+//   - sends no detached inventories unless --material-manifest or
+//     --upload-inventories is passed with it
 //   - scans the whole tree; findings are cred-leak/v0.2, which carry no part
 //     of a secret and no digest of one (#14387), so any scan is safe to upload
 //
@@ -107,6 +109,14 @@ func (ro *RunOptions) ApplyPushgateDemo(cmd *cobra.Command, stderr io.Writer) (f
 		{"archivista-oidc", strconv.FormatBool(false)},
 		{"attestations", strings.Join(ro.pushgateDemoAttestors(cmd), ",")},
 		{"attestor-cred-leak-scope", "tree"},
+	}
+	// The sandbox takes one collection per run, so unless the operator asked for
+	// inventories (the try page's trace command passes both flags), the demo
+	// keeps the pre-sidecar representation instead of defaulting to companions.
+	for _, name := range []string{"material-manifest", "upload-inventories"} {
+		if f := cmd.Flags().Lookup(name); f != nil && !f.Changed {
+			sets = append(sets, [2]string{name, strconv.FormatBool(false)})
+		}
 	}
 	for _, kv := range sets {
 		if cmd.Flags().Lookup(kv[0]) == nil {

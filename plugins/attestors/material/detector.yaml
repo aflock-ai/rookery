@@ -32,7 +32,11 @@ contract:
       byte-identical merkleRoot, treeSize, hashAlgorithm and construction. The
       legacy manifestUploaded / manifest fields retain their original meaning.
       Compact nonempty captures instead carry an inventory reference with the
-      path count and capture scope. Retained inventories bind exact predicate
+      path count and capture scope. With an inline budget (the CLI default) a
+      capture whose complete predicate fits keeps its leaves inline, and one
+      that does not, or that would collapse equal-content paths, detaches; a
+      signed collection over the statement limit detaches inline leaves too.
+      Retained inventories bind exact predicate
       bytes including every path and metadata field. No inventory field claims
       publication or upload success.
     volatile_fields: []

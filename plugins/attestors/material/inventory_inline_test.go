@@ -147,3 +147,21 @@ func TestInlineMaterialInventoryDetachForSize(t *testing.T) {
 		require.Equal(t, before, mustMarshal(t, other), name)
 	}
 }
+
+// A path normalization would rewrite cannot live in an inline leaf, so it
+// detaches even with a generous budget, and the companion keeps the original.
+func TestInlineMaterialInventoryRewrittenPathDetaches(t *testing.T) {
+	a := makeMaterialAttestor(t, map[string]string{`a\b`: "one", "c": "two"}, WithInlineInventoryBytes(1<<20))
+	ref := a.InventoryReference()
+	require.NotNil(t, ref)
+	require.Equal(t, "detached", ref.State)
+	body, err := a.InventoryBytes()
+	require.NoError(t, err)
+	entries, err := fileinventory.Verify(ref, body, "material", a.MerkleRoot, a.TreeSize)
+	require.NoError(t, err)
+	paths := make([]string, 0, len(entries))
+	for _, e := range entries {
+		paths = append(paths, e.Path)
+	}
+	require.Contains(t, paths, `a\b`)
+}

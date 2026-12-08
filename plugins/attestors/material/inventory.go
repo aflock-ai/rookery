@@ -124,7 +124,7 @@ func (a *Attestor) HydrateInventory(body []byte) error {
 // store normalized paths, so equal content at several paths, or a path the
 // normalization would rewrite, needs the detached inventory even when small.
 func (a *Attestor) fitsInline(entries []fileinventory.Entry) (bool, error) {
-	if len(entries) != len(a.leaves) {
+	if a.inlineInventoryBytes == 0 || len(entries) != len(a.leaves) {
 		return false, nil
 	}
 	for _, e := range entries {

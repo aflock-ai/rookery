@@ -45,7 +45,17 @@ func TestMainIsolatesTheAmbientCredentialStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg, "cilock")); !os.IsNotExist(err) {
-		t.Fatalf("the default cilock store under %s already exists before any test wrote one (err=%v)", cfg, err)
+	// Companions of a run with no --outfile are written under evidence/ in the
+	// store directory, so a test that runs cilock over a tree with duplicate
+	// content creates that directory. It holds no credential; anything else here
+	// is the machine's store.
+	entries, err := os.ReadDir(filepath.Join(cfg, "cilock"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "evidence" {
+			t.Fatalf("the default cilock store under %s already holds %q before any test wrote one", cfg, e.Name())
+		}
 	}
 }

@@ -33,13 +33,17 @@ func EvidenceDefaults() (compact bool, inlineBytes int, err error) {
 	return compact, int(budget), nil
 }
 
-// EvidenceRetentionDefaults reports build-time consent for chain-producing
-// distributions. It does not enable a network destination. Explicit CLI flags
-// override these defaults; ordinary compact builds keep both defaults off.
+// EvidenceRetentionDefaults reports build-time consent to retain material
+// details and to upload detached inventories. Attestor data is never thrown away
+// by default (Cole, 2026-12-08): both compact profiles retain, inline within the
+// budget or as a signed companion, and upload companions when Archivista is
+// enabled. compact-chain is kept as an alias of compact. Only legacy keeps both
+// off. The result does not enable a network destination; explicit CLI flags
+// (--material-manifest=false, --upload-inventories=false) override it.
 func EvidenceRetentionDefaults() (retainMaterial bool, uploadInventories bool, err error) {
 	if _, _, err := EvidenceDefaults(); err != nil {
 		return false, false, err
 	}
-	chain := DefaultEvidenceProfile == "compact-chain"
-	return chain, chain, nil
+	compact := DefaultEvidenceProfile != "legacy"
+	return compact, compact, nil
 }

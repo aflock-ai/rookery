@@ -22,8 +22,8 @@ Snapshots the working directory **before** the step's command runs, computes a M
 The attestor name remains `material`. Its predicate type remains `https://aflock.ai/attestations/material/v0.3`. The content-root construction does not change with inventory retention.
 
 - Generic library constructors retain the existing inline leaves and legacy manifest fields.
-- The compact profile omits material details by default. The signed `inventory.state` is `omitted`, not empty.
-- With complete retention, the compact profile emits a `detached` inventory reference and a full inventory companion.
+- The compact profile keeps material details by default, like products: inline leaves when the serialized predicate fits the inline budget and every path survives, otherwise a `detached` inventory reference and a full signed companion. `material.WithInlineInventoryBytes(n)` selects this.
+- `state: omitted` appears only after an explicit `--material-manifest=false`. It is not empty.
 
 The signed reference describes capture and retention, not upload success. Capture and the in-memory material baseline remain unchanged.
 
@@ -138,7 +138,7 @@ An empty-but-present `"leaves": []` describes an empty captured set. An absent k
 
 ## Compact inventories
 
-`material.WithCompactInventory(retain)` changes representation, not capture. Nonempty captures omit inline leaves and both legacy manifest fields.
+`material.WithCompactInventory(retain)` changes representation, not capture. Nonempty captures omit inline leaves and both legacy manifest fields. `retain=false` omits the details, and `retain=true` always writes the companion. `material.WithInlineInventoryBytes(n)` keeps the leaves inline when the whole predicate is at most `n` bytes and no path collapses, and otherwise detaches.
 
 The reference schema is `https://aflock.ai/attestations/file-inventory/v0.1`. Its `kind` is `material`, and `fileCount` counts all captured paths.
 

@@ -52,7 +52,7 @@ func TestEvidenceRetentionDefaults(t *testing.T) {
 		profile, budget  string
 		enabled, invalid bool
 	}{
-		{"compact", "131072", false, false},
+		{"compact", "131072", true, false},
 		{"compact-chain", "131072", true, false},
 		{"legacy", "131072", false, false},
 		{"unknown", "131072", false, true},
