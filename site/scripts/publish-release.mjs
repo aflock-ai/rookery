@@ -8,7 +8,7 @@
  *   2. Writes/updates manifest.json with the new version. Only when the version
  *      becomes "latest" (not a pre-release, and >= the live manifest.latest by
  *      semver) does it move the "latest" pointer and promote the version-agnostic
- *      files (install.sh{,.sig,.cert}, the release policy) to canonical root keys.
+ *      files (install.sh{,.sig,.cert}, install.ps1, the release policy) to canonical root keys.
  *   3. Writes a per-version `verification` block into manifest.json indexing the
  *      OFFLINE-verification material the release publishes alongside the binaries
  *      (the signed policy, the Fulcio CA + Root CA `fulcio-roots.pem`, the TSA
@@ -368,6 +368,7 @@ console.log(`\n== Stage 2: PLAN upload to r2://${opts.bucket} ==`);
 // Version-agnostic root promotions: name in --dir -> canonical root key.
 const rootPromotions = {
   'install.sh': 'install.sh',
+  'install.ps1': 'install.ps1',
   'install.sh.sig': 'install.sh.sig',
   'install.sh.cert': 'install.sh.cert',
   [opts.policy]: `policy/${opts.policy}`,

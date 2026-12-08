@@ -273,6 +273,7 @@ function bucketHarness(latest) {
     const prefix = `cilock-${version.slice(1)}-linux-amd64`;
     writeFileSync(join(dir, 'release-policy.json'), `policy of ${version}`);
     writeFileSync(join(dir, 'install.sh'), `installer of ${version}`);
+    writeFileSync(join(dir, 'install.ps1'), `windows installer of ${version}`);
     writeFileSync(join(dir, `${prefix}.tar.gz`), archive);
     for (const step of ['source-git', 'build']) {
       writeFileSync(join(dir, `${prefix}.${step}.att.json`), envelope({ predicate: { attestations: [] } }));
@@ -387,6 +388,22 @@ test('a rebuilt rehearsal publishes under its own run prefix and overwrites noth
     // The root is untouched throughout.
     assert.deepEqual(b.manifest(), { schema: 1, latest: 'v1.2.3', versions: [{ version: 'v1.2.3' }] });
     assert.equal(b.read(tarball), null);
+  } finally {
+    b.cleanup();
+  }
+});
+
+test('install.ps1 is promoted to the root with install.sh, and never by an rc (#25390)', async () => {
+  const b = bucketHarness('v1.2.3');
+  try {
+    const rc = await b.publish('v1.3.0-rc.1');
+    assert.equal(rc.status, 0, rc.stderr);
+    assert.equal(b.read('install.ps1'), null, 'an rc promoted install.ps1');
+    assert.equal(b.read('v1.3.0-rc.1/install.ps1'), 'windows installer of v1.3.0-rc.1', 'CILOCK_VERSION installs need the versioned copy');
+    const ga = await b.publish('v1.3.0');
+    assert.equal(ga.status, 0, ga.stderr);
+    assert.equal(b.read('install.ps1'), 'windows installer of v1.3.0');
+    assert.equal(b.read('v1.3.0/install.ps1'), 'windows installer of v1.3.0');
   } finally {
     b.cleanup();
   }

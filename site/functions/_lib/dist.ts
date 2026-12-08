@@ -7,6 +7,7 @@
  *
  *   manifest.json                                   <- versions index + "latest" pointer
  *   install.sh                                      <- bootstrap installer (version-agnostic)
+ *   install.ps1                                     <- the Windows bootstrap installer
  *   install.sh.sig, install.sh.cert                 <- routed, but no release publishes them yet (#12623)
  *   policy/release-policy.json                    <- verification policy referenced by cilock verify
  *   <version>/cilock-<version>-<os>-<arch>.tar.gz    <- binary tarballs (+ .sig / .pem)
@@ -94,6 +95,8 @@ export function contentTypeFor(name: string): string {
   if (n.endsWith('.txt') || n.endsWith('.sig') || n.endsWith('.pem') || n.endsWith('.cert'))
     return 'text/plain; charset=utf-8';
   if (n.endsWith('.sh')) return 'text/x-shellscript; charset=utf-8';
+  // irm | iex reads text; a binary type would make Invoke-RestMethod return bytes.
+  if (n.endsWith('.ps1')) return 'text/plain; charset=utf-8';
   // The APT and DNF repositories (/apt, /rpm) and their key (/cilock.asc).
   if (n === 'cilock.asc') return 'application/pgp-keys';
   if (n.endsWith('.asc') || n.endsWith('.gpg')) return 'application/pgp-signature';

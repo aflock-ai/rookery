@@ -159,8 +159,8 @@ test('the manifest itself is still served from /dl/manifest.json', async () => {
 });
 
 test('root objects (policy, installer) revalidate within five minutes and carry an ETag', async () => {
-  const env = { DIST: bucket({ 'policy/release-policy.json': '{}', 'install.sh': '#!/bin/sh' }) };
-  for (const key of ['policy/release-policy.json', 'install.sh']) {
+  const env = { DIST: bucket({ 'policy/release-policy.json': '{}', 'install.sh': '#!/bin/sh', 'install.ps1': '& {}' }) };
+  for (const key of ['policy/release-policy.json', 'install.sh', 'install.ps1']) {
     for (const method of ['GET', 'HEAD']) {
       const res = await serveRootObject(env, method, key);
       assert.equal(res.status, 200, key);
@@ -179,7 +179,7 @@ test('every route serves the type the file name names over a generic stored type
     ...r2Object(key, body),
     writeHttpMetadata(h) { if (type) h.set('content-type', type); h.set('content-encoding', 'identity'); },
   });
-  const names = ['install.sh', 'install.sh.sig', 'install.sh.cert', 'release-policy.json', 'cilock.tar.gz', 'cilock.zip', 'checksums.txt'];
+  const names = ['install.sh', 'install.ps1', 'install.sh.sig', 'install.sh.cert', 'release-policy.json', 'cilock.tar.gz', 'cilock.zip', 'checksums.txt'];
   for (const name of names) assert.notEqual(contentTypeFor(name), 'application/octet-stream', `${name} has no specific type; pick another name`);
   const routes = [];
   for (const method of ['GET', 'HEAD']) {
