@@ -118,6 +118,11 @@ var deliberateExclusionsWhitelist = map[string]struct{}{
 	// environment variable or a project's PATH names (nixstorebin.go; nix-fleet.md section 9.2).
 	"defaultNixStoreCandidates": {},
 
+	// cilock/internal/workspacejob: the Nix store a workspace node realizes the toolchain into. Deliberately
+	// not overridable by flag or environment: the lock pins store paths by name, so a different store would
+	// name different paths, and the node's store is fixed by its image. Job.StoreDir sets it for tests.
+	"defaultStore": {},
+
 	// cilock/internal/nodesetup: the dedicated agent account `cilock node
 	// setup` creates. It IS overridable, by `--agent`, but the flag lives in
 	// cilock/cli (node_setup_linux.go) and the default lives beside Resolve so

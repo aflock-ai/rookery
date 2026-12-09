@@ -27,6 +27,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock workspace init` | Write `.cilock/flake.nix` (a Nix flake naming the toolchain and the test and lint steps) from the versions the repository already pins. |
+| `cilock workspace lock` | Pin the SHA-256 of the realized toolchain's whole Nix closure for this system in `.cilock-toolchain.lock`. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. Not in 4.6.2 or earlier; first in 4.7.0. |
@@ -555,6 +556,25 @@ lock that pins each output by hash is not written yet.
 ```bash
 cilock workspace init --dry-run
 cilock workspace init
+```
+
+## `cilock workspace lock`
+
+Realize the toolchain of `.cilock/flake.nix` with Nix and write the SHA-256 of
+its whole closure (every store path and its NAR hash) for this system to
+`.cilock-toolchain.lock` at the repository root, as `<system> sha256:<hex>`.
+Other systems' lines and comments are kept. Run it at the repository root after
+changing `.cilock/flake.nix` or `.cilock/flake.lock`, and commit the result. A
+workspace is meant to refuse a step whose realized toolchain does not match the
+line. It refuses a lock that is a symlink, larger than 64 KiB, or holds a line
+that is not `<system> sha256:<hex>`. It also refuses a `.cilock` that differs from
+git's index in any way, because Nix hashes the directory as it is on disk: an
+untracked or ignored file, an empty directory, an unstaged edit, CRLF where git
+stores LF, a changed executable bit, a submodule, or a `filter` or `eol=crlf`
+attribute. Stage your `.cilock` edits before you run it. No flags.
+
+```bash
+cilock workspace lock
 ```
 
 ## `cilock pushgate status`

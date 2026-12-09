@@ -45,6 +45,7 @@ the steps (test, lint) of a repository.`,
 	// Local only: no usage telemetry after any workspace command.
 	cmd.PersistentPostRun = func(*cobra.Command, []string) {}
 	cmd.AddCommand(workspaceInitCmd())
+	cmd.AddCommand(workspaceLockCmd())
 	return cmd
 }
 

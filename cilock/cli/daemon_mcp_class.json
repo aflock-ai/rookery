@@ -527,5 +527,9 @@
   "workspace init": {
     "class": "deferred",
     "reason": "reads the pin files of, and writes .cilock/flake.nix into, the caller's working directory, which the daemon does not share (cli/workspace.go)"
+  },
+  "workspace lock": {
+    "class": "deferred",
+    "reason": "realizes the caller's .cilock flake with Nix and writes .cilock-toolchain.lock into the caller's working directory, which the daemon does not share (cli/workspace_lock.go)"
   }
 }
