@@ -135,10 +135,21 @@ func (a *Attestor) getSensitiveEnvVarsList() map[string]struct{} {
 // values appear in every attestation by design: the working directory alone
 // denied every push under a no-findings policy. Any key ending in PATH is a
 // search path (GOPATH, MANPATH, LD_LIBRARY_PATH) and is treated the same way.
+//
+// GitLab CI sets three such variables whose names hit a glob. Each is named
+// here, never by pattern, so CI_JOB_TOKEN, CI_JOB_JWT, CI_REGISTRY_PASSWORD
+// and every other GitLab credential stay secrets:
+//   - CI_RUNNER_SHORT_TOKEN (*TOKEN*): the runner's public identifier, shown
+//     in job logs and the runner list. The runner builds in
+//     <builds_dir>/<CI_RUNNER_SHORT_TOKEN>/<CI_CONCURRENT_ID>/<project path>,
+//     so it is in every working directory and every clean job reported it.
+//   - CI_COMMIT_AUTHOR (*AUTH*): "Name <email>", as GIT_AUTHOR_NAME/EMAIL.
+//   - CI_PROJECT_PATH_SLUG (*PAT*): the project path; PATH is not its suffix.
 var nonSecretEnvKeys = map[string]struct{}{
 	"PWD": {}, "OLDPWD": {}, "HOME": {}, "TMPDIR": {}, "TMP": {}, "TEMP": {}, "SHELL": {},
 	"USER": {}, "LOGNAME": {}, "SSH_AUTH_SOCK": {},
 	"GIT_AUTHOR_NAME": {}, "GIT_AUTHOR_EMAIL": {}, "GIT_AUTHOR_DATE": {},
+	"CI_RUNNER_SHORT_TOKEN": {}, "CI_COMMIT_AUTHOR": {}, "CI_PROJECT_PATH_SLUG": {},
 }
 
 func isNonSecretEnvKey(key string) bool {
