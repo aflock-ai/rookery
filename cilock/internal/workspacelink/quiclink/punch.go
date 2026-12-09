@@ -20,8 +20,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"net"
 	"net/netip"
+	"os"
 	"time"
 )
 
@@ -39,13 +41,16 @@ import (
 // public port.
 
 const (
-	stunMagic       = 0x2112A442
-	stunBindingReq  = 0x0001
-	stunBindingOK   = 0x0101
-	stunXORMapped   = 0x0020
-	stunHeaderLen   = 20
-	reflectAttempts = 4
-	reflectWait     = 500 * time.Millisecond
+	stunMagic          = 0x2112A442
+	stunBindingReq     = 0x0001
+	stunBindingOK      = 0x0101
+	stunXORMapped      = 0x0020
+	stunMapped         = 0x0001
+	stunFingerprint    = 0x8028
+	stunFingerprintXOR = 0x5354554e
+	stunHeaderLen      = 20
+	reflectAttempts    = 4
+	reflectWait        = 500 * time.Millisecond
 )
 
 // ErrReflect wraps every refusal of a reflector's answer.
@@ -65,7 +70,11 @@ func bindingRequest() (req []byte, txid [12]byte, err error) {
 
 // ParseBindingResponse reads a Binding success response and returns the
 // XOR-MAPPED-ADDRESS in it, refusing any packet that is not an answer to
-// the request carrying txid.
+// the request carrying txid. It validates every attribute, not only the one it
+// returns: each must fit the message, the message carries exactly one
+// XOR-MAPPED-ADDRESS, a FINGERPRINT must be last and match, and a
+// comprehension-required attribute a binding answer does not carry is refused
+// (RFC 5389 7.3.3: the client discards such a response).
 func ParseBindingResponse(b []byte, txid [12]byte) (netip.AddrPort, error) {
 	bad := func(format string, args ...any) (netip.AddrPort, error) {
 		return netip.AddrPort{}, fmt.Errorf("%w: %s", ErrReflect, fmt.Sprintf(format, args...))
@@ -83,19 +92,72 @@ func ParseBindingResponse(b []byte, txid [12]byte) (netip.AddrPort, error) {
 	if n != len(b)-stunHeaderLen {
 		return bad("length field %d does not match %d bytes of attributes", n, len(b)-stunHeaderLen)
 	}
-	attrs := b[stunHeaderLen:]
-	for len(attrs) >= 4 {
-		typ, l := binary.BigEndian.Uint16(attrs), int(binary.BigEndian.Uint16(attrs[2:]))
-		pad := (l + 3) &^ 3
-		if 4+pad > len(attrs) {
-			return bad("attribute %#x overruns the message", typ)
-		}
-		if typ == stunXORMapped {
-			return xorMapped(attrs[4:4+l], txid)
-		}
-		attrs = attrs[4+pad:]
+	if n%4 != 0 {
+		return bad("length %d is not a whole number of padded attributes", n)
 	}
-	return bad("no XOR-MAPPED-ADDRESS")
+	var (
+		mapped netip.AddrPort
+		found  bool
+	)
+	for off := stunHeaderLen; off < len(b); {
+		// n%4 == 0, so at least a whole attribute header remains here.
+		end, ap, err := attribute(b, off, txid)
+		if err != nil {
+			return netip.AddrPort{}, err
+		}
+		if ap.IsValid() {
+			if found {
+				return bad("more than one XOR-MAPPED-ADDRESS")
+			}
+			mapped, found = ap, true
+		}
+		off = end
+	}
+	if !found {
+		return bad("no XOR-MAPPED-ADDRESS")
+	}
+	return mapped, nil
+}
+
+// attribute checks the attribute at b[off:] and returns where the next one
+// starts and, for an XOR-MAPPED-ADDRESS, the address in it.
+func attribute(b []byte, off int, txid [12]byte) (int, netip.AddrPort, error) {
+	bad := func(format string, args ...any) (int, netip.AddrPort, error) {
+		return 0, netip.AddrPort{}, fmt.Errorf("%w: %s", ErrReflect, fmt.Sprintf(format, args...))
+	}
+	typ, l := binary.BigEndian.Uint16(b[off:]), int(binary.BigEndian.Uint16(b[off+2:]))
+	end := off + 4 + (l+3)&^3
+	if end > len(b) {
+		return bad("attribute %#04x overruns the message", typ)
+	}
+	v := b[off+4 : off+4+l]
+	switch {
+	case typ == stunXORMapped:
+		ap, err := xorMapped(v, txid)
+		return end, ap, err
+	case typ == stunMapped:
+		// The classic form some servers send beside the XOR one. Only its
+		// shape is checked; the XOR form is the one returned.
+		if !addressShape(v) {
+			return bad("MAPPED-ADDRESS of %d bytes is not an address of a known family", len(v))
+		}
+	case typ == stunFingerprint:
+		if end != len(b) {
+			return bad("FINGERPRINT is not the last attribute")
+		}
+		if l != 4 || binary.BigEndian.Uint32(v) != crc32.ChecksumIEEE(b[:off])^stunFingerprintXOR {
+			return bad("FINGERPRINT does not match the message")
+		}
+	case typ < 0x8000:
+		return bad("comprehension-required attribute %#04x is not one a binding answer carries", typ)
+	}
+	return end, netip.AddrPort{}, nil
+}
+
+// addressShape reports whether v is a (XOR-)MAPPED-ADDRESS value of a known
+// family and the length that family takes.
+func addressShape(v []byte) bool {
+	return len(v) >= 4 && ((v[1] == 1 && len(v) == 8) || (v[1] == 2 && len(v) == 20))
 }
 
 func xorMapped(v []byte, txid [12]byte) (netip.AddrPort, error) {
@@ -125,7 +187,8 @@ func xorMapped(v []byte, txid [12]byte) (netip.AddrPort, error) {
 
 // Reflect returns the public address and port pc has, as seen by the reflector
 // at server. Call it before QUIC uses pc: it reads from pc, and ignores
-// packets that are not the answer.
+// packets that are not the answer. Each attempt that times out sends the
+// request again; any other read error ends it.
 func Reflect(ctx context.Context, pc net.PacketConn, server net.Addr) (netip.AddrPort, error) {
 	req, txid, err := bindingRequest()
 	if err != nil {
@@ -138,23 +201,37 @@ func Reflect(ctx context.Context, pc net.PacketConn, server net.Addr) (netip.Add
 			return netip.AddrPort{}, err
 		}
 		_ = pc.SetReadDeadline(time.Now().Add(reflectWait))
-		for {
-			if ctx.Err() != nil {
-				return netip.AddrPort{}, ctx.Err()
-			}
-			n, from, err := pc.ReadFrom(buf)
-			if err != nil {
-				break // this attempt timed out; send again
-			}
-			if from.String() != server.String() {
-				continue
-			}
-			if ap, err := ParseBindingResponse(buf[:n], txid); err == nil {
-				return ap, nil
-			}
+		ap, err := awaitAnswer(ctx, pc, server, txid, buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue // this attempt timed out; send again
 		}
+		return ap, err
 	}
 	return netip.AddrPort{}, fmt.Errorf("%w: no answer from %s after %d tries", ErrReflect, server, reflectAttempts)
+}
+
+// awaitAnswer reads from pc until the answer to txid arrives from server, the
+// read deadline passes (an error that is os.ErrDeadlineExceeded), another read
+// error happens, or ctx ends.
+func awaitAnswer(ctx context.Context, pc net.PacketConn, server net.Addr, txid [12]byte, buf []byte) (netip.AddrPort, error) {
+	for {
+		if ctx.Err() != nil {
+			return netip.AddrPort{}, ctx.Err()
+		}
+		n, from, err := pc.ReadFrom(buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return netip.AddrPort{}, err
+		}
+		if err != nil {
+			return netip.AddrPort{}, fmt.Errorf("quiclink: reading the reflector's answer: %w", err)
+		}
+		if from.String() != server.String() {
+			continue
+		}
+		if ap, err := ParseBindingResponse(buf[:n], txid); err == nil {
+			return ap, nil
+		}
+	}
 }
 
 // punchPacket is one byte with the QUIC fixed bit clear, so a QUIC endpoint
