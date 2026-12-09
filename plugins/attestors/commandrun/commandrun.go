@@ -3370,12 +3370,16 @@ func (rc *CommandRun) traceReads(withConflicts bool) (map[string]attestation.Cap
 		if rc.Processes[i].DescentUnproven {
 			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
 		}
+		kept := toolStateKeptPaths(&rc.Processes[i])
 		for path, ds := range rc.Processes[i].OpenedFiles {
 			if ds == nil {
-				// Skip nil-digest entries — the path was opened but
+				// Skip nil-digest entries: the path was opened but
 				// the trace didn't capture content (write-only,
 				// O_PATH, etc.). Material attestor needs digests.
 				continue
+			}
+			if _, ok := kept[path]; ok {
+				continue // an unhashed open of tool state, as eBPF records it (tool_state.go)
 			}
 			digest, err := ds.ToNameMap()
 			if err != nil {
@@ -5739,6 +5743,11 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow, bound: fanBound})
 		markUnreadOpens(r.Processes, r.unreadReleases)
 		finalizeBuildWrittenReads(r.Processes)
+		// ptrace hashed each counter a Go tool keeps at its open; the eBPF
+		// backend leaves those opens unhashed (tool_state.go, #25497).
+		if r.resolvedTraceBackend == TraceBackendPtrace {
+			unhashToolStateReads(r.Processes, toolStateRules(r.childEnv0))
+		}
 		r.overhead.detached = time.Now()
 
 		// Build the AI-agent-friendly summary from the captured

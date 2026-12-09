@@ -17,6 +17,8 @@ package commandrun
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,8 +46,10 @@ import (
 
 // toolStateRule is one named kind of tool state.
 type toolStateRule struct {
-	name  string
-	match func(path string) bool
+	name string
+	// match reports whether path is this kind's file for the program that
+	// opened it (ProcessInfo.Program).
+	match func(path, program string) bool
 	// opener reports whether the program that made the open is one of the
 	// toolchain's own (ProcessInfo.Program).
 	opener func(program string) bool
@@ -72,8 +76,10 @@ func toolStateRules(env []string) []toolStateRule {
 	// (golang.org/x/telemetry counter files). They are written, never read
 	// as input: no build output depends on their bytes. The directory is
 	// GOTELEMETRYDIR when set, else os.UserConfigDir()/go/telemetry
-	// ($XDG_CONFIG_HOME, else $HOME/.config). Only *.count files count; the
-	// mode file, upload reports and anything else there stay gaps.
+	// ($XDG_CONFIG_HOME, else $HOME/.config). Only a file directly in its
+	// local/ with a counter file's name counts (goCounterName); the mode
+	// file, upload reports, any other *.count and anything else there stay
+	// gaps.
 	var teleDir string
 	if d := absOrEmpty(get("GOTELEMETRYDIR")); d != "" {
 		teleDir = d
@@ -84,10 +90,27 @@ func toolStateRules(env []string) []toolStateRule {
 	}
 
 	return []toolStateRule{
-		{name: "go-telemetry", match: func(p string) bool {
-			return teleDir != "" && p == filepath.Clean(p) && strings.HasSuffix(p, ".count") && strings.HasPrefix(p, teleDir+"/")
+		{name: "go-telemetry", match: func(p, program string) bool {
+			return teleDir != "" && p == filepath.Clean(p) && filepath.Dir(p) == filepath.Join(teleDir, "local") && isGoCounterOf(filepath.Base(p), program)
 		}, opener: isGoToolchainProgram},
 	}
+}
+
+// goCounterName is the name x/telemetry gives a counter file:
+// <program>@<program version>-<go version>-<goos>-<goarch>-<YYYY-MM-DD>.v1.count
+// (golang.org/x/telemetry/internal/counter, file.go), e.g.
+// compile@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count. A version is a
+// Go release (go1.27, go1.27.4, go1.27rc1) or "devel", which x/telemetry
+// writes for any other.
+var goCounterName = regexp.MustCompile(`^([a-z0-9_]+)@(go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?|devel)-(go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?|devel)-[a-z0-9]+-[a-z0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}\.v1\.count$`)
+
+// isGoCounterOf reports whether name is the counter file program keeps: a
+// toolchain program's version is its Go version (x/telemetry ProgramInfo,
+// for a cmd/ program), and the file is named for the program that writes it,
+// so compile keeps compile@..., never link@....
+func isGoCounterOf(name, program string) bool {
+	m := goCounterName.FindStringSubmatch(name)
+	return m != nil && m[2] == m[3] && m[1] == filepath.Base(program)
 }
 
 // isGoToolchainProgram: the go command (<GOROOT>/bin/go) or a tool it runs
@@ -176,7 +199,7 @@ func collectToolStateOpens(processes []ProcessInfo, rules []toolStateRule) []Too
 				continue
 			}
 			for _, r := range rules {
-				if !r.match(u.Path) || !r.opener(p.Program) || !mappedShared(p, u.writer.id) || !everyOpenWritable(p, u.Path) {
+				if !r.match(u.Path, p.Program) || !r.opener(p.Program) || !mappedShared(p, u.writer.id) || !everyOpenWritable(p, u) {
 					continue
 				}
 				k := key{r.name, u.Path, p.Program, toolDigestKey(dig), u.writer.id.dev, u.writer.id.ino}
@@ -194,14 +217,22 @@ func collectToolStateOpens(processes []ProcessInfo, rules []toolStateRule) []Too
 	return out
 }
 
-// everyOpenWritable reports whether p opened path at least once, as the
-// eBPF tracer saw it (ProcessInfo.openOrder), and every time with write
-// access. A process with no recorded open (the ptrace backend records none)
-// proves nothing.
-func everyOpenWritable(p *ProcessInfo, path string) bool {
-	opens := p.openOrder[path]
+// everyOpenWritable reports whether p opened path at least once, and every
+// time with write access: as the eBPF tracer saw the opens
+// (ProcessInfo.openOrder), else as the ptrace tracer recorded the opens that
+// read (ProcessInfo.ReadEvents, keptFileOf), every one of them of the file
+// the unhashed open and its mapping name. The read events speak only for an
+// entry unhashToolStateReads made from them: an open ptrace left unhashed
+// for another reason (a hash that failed) is not shown to be one of them. A
+// process with no recorded open proves nothing.
+func everyOpenWritable(p *ProcessInfo, u *UnhashedOpen) bool {
+	opens := p.openOrder[u.Path]
 	if len(opens) == 0 {
-		return false
+		if u.Reason != reasonToolStateKept {
+			return false
+		}
+		kept, ok := keptFileOf(p, u.Path)
+		return ok && kept.dev == u.writer.id.dev && kept.ino == u.writer.id.ino
 	}
 	for _, o := range opens {
 		if !o.write {
@@ -209,6 +240,88 @@ func everyOpenWritable(p *ProcessInfo, path string) bool {
 		}
 	}
 	return true
+}
+
+// keptFileOf is the one file every ptrace read event of path by p reached,
+// when every one of them asked for write access (ReadEvent.Write: an O_RDWR
+// mode read from the registers) and named its inode. A read-only open, an
+// open whose mode was assumed (openat2), an open of no known inode, or opens
+// of two files at the path give none.
+func keptFileOf(p *ProcessInfo, path string) (fileID, bool) {
+	var id fileID
+	for _, e := range p.ReadEvents {
+		if e.Path != path {
+			continue
+		}
+		if !e.Write || e.Ino == 0 || (id != fileID{} && (id.dev != e.Dev || id.ino != e.Ino)) {
+			return fileID{}, false
+		}
+		id = fileID{dev: e.Dev, ino: e.Ino}
+	}
+	return id, id != fileID{}
+}
+
+// reasonToolStateKept is the unhashed-open reason the ptrace backend gives a
+// file of tool state it had hashed at the open (unhashToolStateReads).
+const reasonToolStateKept = "toolchain-kept: a toolchain program opened it read-write and mapped it shared and writable (ptrace); its open-time digest stays in openedFiles and is no material"
+
+// unhashToolStateReads makes the ptrace backend's record of tool state what
+// the eBPF backend's is (#25497). ptrace has no read tap: it hashes a file at
+// an open that may read, so every Go tool's O_RDWR open of its telemetry
+// counter became a digest, and the counter, rewritten by every tool process,
+// a read conflict. The eBPF backend never hashes such an open (a store
+// through a mapping is no read it taps) and leaves it in opens-unhashed.
+//
+// An open is taken back when a rule names its path and its program, and the
+// process's every read event of the path asked for write access and reached
+// one inode (keptFileOf), the inode the process mapped shared and writable
+// (mappedShared). The identity is the inode the open's pinned descriptor
+// reached and the kernel's mapping of it, never the name: a file put at the
+// counter's path that the process did not map, or one it opened read-only
+// even once, stays a material. A taken-back open keeps the digest ptrace took
+// in the process's openedFiles, so the signed record loses no byte it
+// observed: a stand-in at a toolchain path that reads input through the
+// descriptor it maps is still on record with what it read. The path leaves
+// TraceInputs (toolStateKeptPaths) and becomes an unhashed open, so cilock
+// exempts nothing: it is the opens-unhashed gap, named in
+// summary.toolStateOpens for a policy that pins the toolchain to admit.
+func unhashToolStateReads(processes []ProcessInfo, rules []toolStateRule) {
+	for i := range processes {
+		p := &processes[i]
+		var named []string
+		for path, d := range p.OpenedFiles {
+			if d != nil && slices.ContainsFunc(rules, func(r toolStateRule) bool { return r.opener(p.Program) && r.match(path, p.Program) }) {
+				named = append(named, path)
+			}
+		}
+		sort.Strings(named) // the evidence list's order is not the map's
+		for _, path := range named {
+			if slices.ContainsFunc(p.UnhashedOpens, func(u UnhashedOpen) bool { return u.Path == path }) {
+				continue
+			}
+			id, ok := keptFileOf(p, path)
+			if !ok || !mappedShared(p, id) {
+				continue
+			}
+			p.UnhashedOpens = append(p.UnhashedOpens, UnhashedOpen{Path: path, Reason: reasonToolStateKept, writer: writerSnapshot{id: id}})
+		}
+	}
+}
+
+// toolStateKeptPaths are the paths whose open-time digest p keeps in
+// OpenedFiles as tool state (unhashToolStateReads), read from the signed
+// unhashed opens themselves, so a decoded record answers the same.
+func toolStateKeptPaths(p *ProcessInfo) map[string]struct{} {
+	var out map[string]struct{}
+	for _, u := range p.UnhashedOpens {
+		if u.Reason == reasonToolStateKept {
+			if out == nil {
+				out = make(map[string]struct{})
+			}
+			out[u.Path] = struct{}{}
+		}
+	}
+	return out
 }
 
 // openerDigest is the process's exe digest, else its program digest.
