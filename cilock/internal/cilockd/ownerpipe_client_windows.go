@@ -88,7 +88,7 @@ func dialVerified(ctx context.Context, name string, serviceProcess func() (uint3
 	after, err := serviceProcess()
 	if err != nil || server != before || server != after {
 		_ = c.Close()
-		return nil, fmt.Errorf("the pipe %s is served by process %d, not the cilockd service (%d, %d): refusing to send anything (%v)", name, server, before, after, err)
+		return nil, fmt.Errorf("the pipe %s is served by process %d, not the cilockd service (%d, %d): refusing to send anything (%v): %w", name, server, before, after, err, ErrNotTheService)
 	}
 	return c, nil
 }
