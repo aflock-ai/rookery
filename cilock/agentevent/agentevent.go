@@ -51,7 +51,7 @@ const MaxPayload = 1 << 20
 const MaxRefs = 8
 
 // Adapters are the harnesses this package maps.
-var Adapters = []string{"claude-code", "codex"}
+var Adapters = []string{AdapterClaudeCode, AdapterCodex}
 
 // Payload is the subset of a hook payload the mapping reads.
 type Payload struct {
