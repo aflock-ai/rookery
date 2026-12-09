@@ -66,9 +66,9 @@ func ProbeOwnerSocket(ctx context.Context, s OwnerSocket, uid int) (ListenerStat
 	}
 	_ = resp.Body.Close()
 	if resp.Header.Get(ProtocolHeader) != strconv.Itoa(ProtocolVersion) {
-		st.Status, st.State, st.Detail = statusFail, "not-cilockd", "something answers "+s.Path+" without "+ProtocolHeader+": 1; it is not cilockd"
+		st.Status, st.State, st.Detail = statusFail, stateNotCilockd, "something answers "+s.Path+" without "+ProtocolHeader+": 1; it is not cilockd"
 		return st, true
 	}
-	st.Status, st.State = statusPass, "listening"
+	st.Status, st.State = statusPass, stateListening
 	return st, true
 }

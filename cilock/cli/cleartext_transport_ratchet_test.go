@@ -21,7 +21,8 @@ var unguardedTransports = map[string]string{
 	"cilock/internal/cilockd/status.go":       "dials the local cilockd unix socket; sends no credential",
 	"cilock/cli/doctor_daemon.go":             "dials the local cilockd unix socket; sends no credential",
 	"cilock/internal/cilockd/status_owner.go": "dials the owner-only cilockd unix socket after Verify; sends no credential",
-	"cilock/internal/cilockd/stdiorelay.go":   "dials only the owner-only cilockd unix socket, re-verified (owner, 0700 dir, 0600 socket, no symlink) before every dial, so the agent's MCP token never leaves the host or reaches a path another user can bind",
+	"cilock/internal/cilockd/stdiorelay.go":   "dials only the owner-only cilockd door (a unix socket re-verified for owner, 0700 dir, 0600 socket and no symlink, or the Windows pipe whose server is checked to be the cilockd service) before every dial, so the agent's MCP token never leaves the host or reaches a process another user can bind",
+	"cilock/internal/cilockd/ownerchannel.go": "probes the owner-only cilockd pipe through its verified dial with a GET that carries no credential",
 }
 
 // TestEveryTransportIsGuarded holds #24994's structure: the cleartext refusal

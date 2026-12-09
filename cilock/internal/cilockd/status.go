@@ -27,14 +27,22 @@ const (
 	statusPass        = "pass"
 	statusFail        = "fail"
 	stateNotListening = "not-listening"
+	stateNotCilockd   = "not-cilockd"
+	stateListening    = "listening"
 )
 
 // ListenerState is the daemon-listener check (§11.3). Status is pass or fail.
+// StateNotListening is the State of a probe that nothing answered.
+const StateNotListening = stateNotListening
+
 type ListenerState struct {
 	Status string `json:"status"`
 	State  string `json:"state"` // listening | not-listening | not-cilockd
 	URL    string `json:"url"`
 	Detail string `json:"detail,omitempty"`
+	// Kind is why a failed probe failed, for the degraded server's guidance
+	// (a Down* constant); empty where the channel gives one text for all.
+	Kind string `json:"-"`
 }
 
 // ProbeListener asks addr whether cilockd answers it. A process that answers
@@ -67,10 +75,10 @@ func ProbeListener(ctx context.Context, addr string) ListenerState {
 	}
 	_ = resp.Body.Close()
 	if resp.Header.Get(ProtocolHeader) != strconv.Itoa(ProtocolVersion) {
-		st.Status, st.State = statusFail, "not-cilockd"
+		st.Status, st.State = statusFail, stateNotCilockd
 		st.Detail = "something answers " + addr + " without " + ProtocolHeader + ": 1; it is not cilockd"
 		return st
 	}
-	st.Status, st.State = statusPass, "listening"
+	st.Status, st.State = statusPass, stateListening
 	return st
 }

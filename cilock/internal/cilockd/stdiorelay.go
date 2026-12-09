@@ -24,7 +24,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -65,6 +64,9 @@ const (
 type StdioRelay struct {
 	Socket OwnerSocket
 	UID    int
+	// Channel, when set, is the owner-only door instead of Socket and UID:
+	// the named pipe of the cilockd service on Windows.
+	Channel *OwnerChannel
 	// Bearer returns the agent's MCP token for the platform, or an error
 	// when none can be had (no enrolled agent).
 	Bearer func(context.Context) (string, error)
@@ -92,20 +94,27 @@ type StdioRelay struct {
 	out      sync.Mutex
 }
 
+// channel is the door this session uses.
+func (r *StdioRelay) channel() OwnerChannel {
+	if r.Channel != nil {
+		return *r.Channel
+	}
+	return SocketChannel(r.Socket, r.UID)
+}
+
 func (r *StdioRelay) httpClient() *http.Client {
 	if r.client == nil {
+		ch := r.channel()
 		r.client = &http.Client{Timeout: relayHTTPLimit, Transport: &http.Transport{
 			DisableKeepAlives: true,
-			// Every connection re-verifies the path first, so a socket that was
-			// replaced after the last request never receives a token.
+			// Every connection re-verifies the far end first (the socket's
+			// path, the pipe's server), so a door that was replaced after the
+			// last request never receives a token.
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if r.dials != nil {
 					r.dials(network, addr)
 				}
-				if err := r.Socket.Verify(r.UID); err != nil {
-					return nil, err
-				}
-				return (&net.Dialer{}).DialContext(ctx, "unix", r.Socket.Path)
+				return ch.Dial(ctx)
 			}}}
 	}
 	return r.client
@@ -214,11 +223,12 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 	}
 	// Before the token is fetched, let alone sent: a path that is not the
 	// owner's own socket gets nothing.
-	if err := r.Socket.Verify(r.UID); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			r.fail(out, q, "cilockd is not running (no socket at "+r.Socket.Path+"); start it with `"+StartCommand+"`")
+	ch := r.channel()
+	if err := ch.Check(); err != nil {
+		if detail, absent := ch.NotRunning(err); absent {
+			r.fail(out, q, "cilockd is not running ("+detail+"); "+ch.StartHint)
 		} else {
-			r.fail(out, q, "refusing the socket at "+r.Socket.Path+" and sending nothing to it: "+err.Error())
+			r.fail(out, q, "refusing the "+ch.Noun+" at "+ch.Where+" and sending nothing to it: "+err.Error())
 		}
 		return
 	}
@@ -229,7 +239,7 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 	}
 	resp, err := r.httpClient().Do(req)
 	if err != nil {
-		r.fail(out, q, "cilockd did not answer on its owner-only socket ("+socketReason(err)+"); if it is not running, start it with `"+StartCommand+"`")
+		r.fail(out, q, "cilockd did not answer on its owner-only "+ch.Noun+" ("+socketReason(err)+"); if it is not running, "+ch.StartHint)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()

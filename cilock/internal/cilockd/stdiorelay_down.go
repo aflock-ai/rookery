@@ -61,15 +61,16 @@ Why: CI for this repository runs on this machine with this user's own toolchain,
 // Verify demands and a cilockd answers its protocol there (a socket that only
 // accepts into a stalled backlog is not an answer).
 func (r *StdioRelay) probe() error {
-	st, ok := ProbeOwnerSocket(context.Background(), r.Socket, r.UID)
+	ch := r.channel()
+	st, ok := ch.Probe(context.Background())
 	switch {
 	case !ok:
-		if err := r.Socket.Verify(r.UID); err != nil {
-			return err
+		if err := ch.Check(); err != nil {
+			return &downErr{ch.AbsentKind, err}
 		}
-		return fmt.Errorf("nothing accepts connections on %s", r.Socket.Path)
+		return &downErr{ch.AbsentKind, fmt.Errorf("nothing accepts connections on %s", ch.Where)}
 	case st.Status != statusPass:
-		return fmt.Errorf("%s: %s", st.State, st.Detail)
+		return &downErr{st.Kind, fmt.Errorf("%s: %s", st.State, st.Detail)}
 	}
 	return nil
 }
@@ -126,9 +127,9 @@ func (r *StdioRelay) serveDown(out io.Writer, q relayRequest, msg []byte) {
 	switch q.Method {
 	case methodDiscover:
 		// The 2026-07-28 handshake: what initialize carries, in discover's shape.
-		r.answerResult(out, q.ID, r.modernResult(q, downDiscover{SupportedVersions: []string{downModernProtocol, downProtocol}, Instructions: DownInstructions}))
+		r.answerResult(out, q.ID, r.modernResult(q, downDiscover{SupportedVersions: []string{downModernProtocol, downProtocol}, Instructions: r.downInstructions()}))
 	case methodInitialize:
-		r.answerResult(out, q.ID, downInit{ProtocolVersion: downProtocol, ServerInfo: downInfo{DaemonServiceName, r.Version}, Instructions: DownInstructions})
+		r.answerResult(out, q.ID, downInit{ProtocolVersion: downProtocol, ServerInfo: downInfo{DaemonServiceName, r.Version}, Instructions: r.downInstructions()})
 	case "ping":
 		r.answerResult(out, q.ID, map[string]any{})
 	case methodToolsList:
@@ -159,11 +160,25 @@ func (r *StdioRelay) serveDownCall(out io.Writer, q relayRequest, msg []byte) {
 	// The probe is read again: the answer should be true when it is asked.
 	now := r.probe()
 	text := r.downExplanation(now)
+	ch := r.channel()
+	state, start := downKindOf(now), ""
+	if now == nil {
+		state = "running"
+	} else {
+		_, start = ch.guide(state)
+	}
 	r.answerResult(out, q.ID, r.modernResult(q, downCall{
 		Content: []downText{{Type: "text", Text: text}},
-		StructuredContent: downStatus{Daemon: DaemonServiceName, RunningNow: now == nil, Socket: r.Socket.Path,
-			Error: errString(r.down), StartCommand: StartCommand, CheckCommand: CheckCommand},
+		StructuredContent: downStatus{Daemon: DaemonServiceName, RunningNow: now == nil, Socket: ch.Where,
+			Error: errString(r.down), StartCommand: start, CheckCommand: ch.CheckCommand, State: state},
 	}))
+}
+
+// downInstructions is the action list for why this session started without a
+// cilockd (the kind the probe at start found).
+func (r *StdioRelay) downInstructions() string {
+	ins, _ := r.channel().guide(downKindOf(r.down))
+	return ins
 }
 
 // downStatus is the structured content of cilockd_status.
@@ -175,6 +190,8 @@ type downStatus struct {
 	Error        string `json:"error"`
 	StartCommand string `json:"start_command"`
 	CheckCommand string `json:"check_command"`
+	// State is why cilockd is out of reach now: a Down* kind, or "running".
+	State string `json:"state"`
 }
 
 func errString(err error) string {
@@ -188,17 +205,26 @@ func errString(err error) string {
 // the error, and whether cilockd has come up since this connection began.
 func (r *StdioRelay) downExplanation(now error) string {
 	var b strings.Builder
-	b.WriteString(DownInstructions)
-	if r.Socket.Path == "" {
+	ch := r.channel()
+	if now == nil {
+		// It came up while this connection was down: the steps no longer apply.
+		b.WriteString("cilockd answers now. This connection began before it did, so reconnect this MCP server or start a new session to use it. Do not install or start anything.\n")
+		fmt.Fprintf(&b, "\nWhen this connection began: %s\n", errString(r.down))
+		return b.String()
+	}
+	// The steps for the state now: a service installed by another account
+	// since this connection began is not the state it started in.
+	ins, _ := ch.guide(downKindOf(now))
+	if downKindOf(now) == downKindUnknown {
+		ins = r.downInstructions()
+	}
+	b.WriteString(ins)
+	if ch.Where == "" {
 		fmt.Fprintf(&b, "\n\nTried: no socket (no per-user runtime directory)\nError: %s\n", errString(r.down))
 	} else {
-		fmt.Fprintf(&b, "\n\nTried: %s\nError: %s\n", r.Socket.Path, errString(r.down))
+		fmt.Fprintf(&b, "\n\nTried: %s\nError: %s\n", ch.Where, errString(r.down))
 	}
-	if now == nil {
-		b.WriteString("\ncilockd answers now. This connection began before it did, so reconnect this MCP server or start a new session to use it.\n")
-	} else {
-		fmt.Fprintf(&b, "\nStill not reachable: %s\n", now)
-	}
+	fmt.Fprintf(&b, "\nStill not reachable: %s\n", now)
 	return b.String()
 }
 
