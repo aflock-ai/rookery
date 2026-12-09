@@ -79,6 +79,10 @@ func runOwnerPipe(ctx context.Context, log io.Writer, ready func() error) error 
 	if err != nil {
 		return err
 	}
+	// The status tool and `cilock daemon status` name what is served; without
+	// this the default (loopback TCP) was reported for a daemon that opens no port.
+	cfg.Listener = "pipe:" + cilockd.OwnerPipeName
+	setServedListener(cfg.Listener)
 	h, err := cilockd.Handler(cfg)
 	if err != nil {
 		return err

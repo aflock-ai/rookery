@@ -139,16 +139,49 @@ func TestAgentMCPTokenSourceWithNoEnrolledAgent(t *testing.T) {
 	}
 }
 
-// Windows has no owner-only channel yet: cilock mcp refuses, and says why and
-// where to go, rather than dial loopback.
-func TestMCPRelayRefusesOnWindows(t *testing.T) {
-	err := mcpRelayUnsupported("windows")
-	if err == nil || !strings.Contains(err.Error(), "#25388") || !strings.Contains(err.Error(), "WSL2") || !strings.Contains(err.Error(), "will not fall back to loopback TCP") {
-		t.Fatalf("err %v", err)
+// On Windows the printed line is for PowerShell and cmd.exe: a value that needs
+// quoting gets double quotes, never the POSIX single quotes, and the line says
+// what the vendors' add commands were and were not run on.
+func TestMCPConfigPrintsWindowsLines(t *testing.T) {
+	old := mcpConfigGOOS
+	t.Cleanup(func() { mcpConfigGOOS = old })
+	argv := []string{"mcp", "--platform-url", "https://plat form.example"}
+	for _, c := range mcpClients {
+		mcpConfigGOOS = "linux"
+		unix := c.Render(argv)
+		mcpConfigGOOS = goosWindows
+		win := c.Render(argv)
+		if c.File != "" {
+			if win != unix {
+				t.Errorf("%s: a JSON entry differs by OS: %q vs %q", c.ID, win, unix)
+			}
+			continue
+		}
+		if !strings.Contains(unix, "'https://plat form.example'") || !strings.Contains(win, `"https://plat form.example"`) || strings.Contains(win, "'") {
+			t.Errorf("%s: unix %q, windows %q", c.ID, unix, win)
+		}
+		if !strings.Contains(win, " cilock mcp --platform-url ") || !strings.HasPrefix(win, c.ID+" mcp add ") {
+			t.Errorf("%s: windows line %q does not launch `cilock mcp`", c.ID, win)
+		}
 	}
-	for _, goos := range []string{"linux", "darwin"} {
-		if err := mcpRelayUnsupported(goos); err != nil {
-			t.Errorf("%s: %v", goos, err)
+	mcpConfigGOOS = goosWindows
+	if got := shellArg(`C:\$metadata\it's`); got != `'C:\$metadata\it''s'` {
+		t.Errorf("a value PowerShell would expand: %s", got)
+	}
+	cmd := MCPCmd()
+	var out, errb strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetErr(&errb)
+	cmd.SetArgs([]string{"config", "claude"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "claude mcp add --scope project cilockd -- cilock mcp" {
+		t.Errorf("claude on Windows: %q", got)
+	}
+	for _, must := range []string{"macOS and Linux only", "administrator prompt", "daemon install"} {
+		if !strings.Contains(errb.String(), must) {
+			t.Errorf("the Windows note %q lacks %q", errb.String(), must)
 		}
 	}
 }

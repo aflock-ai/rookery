@@ -92,18 +92,18 @@ func daemonListenerState(cmd *cobra.Command) cilockd.ListenerState {
 // answers only on addr is running, so it passes, but `cilock mcp` dials only
 // the socket and will not reach it: the detail says so (#25388).
 func ownerThenLoopback(ctx context.Context, addr string) cilockd.ListenerState {
-	uid := os.Geteuid()
-	s, serr := cilockd.DefaultOwnerSocket(os.Getenv, uid)
-	if serr == nil {
-		if st, ok := cilockd.ProbeOwnerSocket(ctx, s, uid); ok {
-			return st
-		}
+	ch, err := cilockd.DefaultOwnerChannel(os.Getenv, os.Geteuid())
+	if err != nil {
+		return cilockd.ProbeListener(ctx, addr)
 	}
-	st := cilockd.ProbeListener(ctx, addr)
-	if st.Status == doctorPass && serr == nil {
-		st.Detail = loopbackOnlyNote(s.Path)
+	st, ok := ch.Probe(ctx)
+	got := composeDaemonState(st, ok, func() cilockd.ListenerState {
+		return cilockd.ProbeListener(ctx, addr)
+	}, pipeAbsence(ch), ch.Where)
+	if !ok && ch.Noun == cilockd.NounSocket && got.Status == doctorPass {
+		got.Detail = loopbackOnlyNote(ch.Where)
 	}
-	return st
+	return got
 }
 
 // loopbackOnlyNote is what a status or doctor report adds when cilockd
@@ -116,11 +116,58 @@ func loopbackOnlyNote(sock string) string {
 		", which no cilockd serves, so an agent's `cilock mcp` will not reach this daemon; for that, run `cilock -d` as this user"
 }
 
+// pipeAbsence is why there is no cilockd service to ask, for a pipe channel; ""
+// for any other channel or when there is one.
+func pipeAbsence(ch cilockd.OwnerChannel) string {
+	if ch.Noun != cilockd.NounPipe {
+		return ""
+	}
+	if err := ch.Check(); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// composeDaemonState is the one rule for what `daemon status` reports from the
+// owner channel's probe (st, ok) and the loopback port (lb, asked only when the
+// channel cannot answer for itself):
+//   - the channel answered and the service is not merely stopped: that answer;
+//   - no service, or a stopped one: whatever answered the port, as observed, and
+//     only when nothing did, the missing or stopped service.
+func composeDaemonState(st cilockd.ListenerState, ok bool, lb func() cilockd.ListenerState, why, where string) cilockd.ListenerState {
+	switch {
+	case ok && st.Kind != cilockd.DownStopped:
+		return st
+	case ok:
+		return stoppedOrLoopback(st, lb())
+	}
+	return withServiceAbsence(lb(), why, where)
+}
+
+// stoppedOrLoopback is the loopback probe's report when something answered the
+// port, and the stopped service's otherwise.
+func stoppedOrLoopback(stopped, lb cilockd.ListenerState) cilockd.ListenerState {
+	if lb.State != cilockd.StateNotListening {
+		return lb
+	}
+	return stopped
+}
+
+// withServiceAbsence is the loopback probe's report, with the missing service
+// named when nothing answered the port. Anything that did answer (cilockd, or
+// something that is not cilockd) is reported as observed.
+func withServiceAbsence(lb cilockd.ListenerState, why, where string) cilockd.ListenerState {
+	if why == "" || lb.State != cilockd.StateNotListening {
+		return lb
+	}
+	return cilockd.ListenerState{Status: doctorFail, State: cilockd.StateNotListening, URL: where, Detail: why + "; nothing answers " + cilockd.ListenAddr + " either"}
+}
+
 func daemonStatusCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   statusUse,
-		Short: "Report whether cilockd answers on its owner-only socket or its loopback listener",
+		Short: "Report whether cilockd answers on its owner-only socket (Windows: pipe) or its loopback listener",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			st := daemonListenerState(cmd)

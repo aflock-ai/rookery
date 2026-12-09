@@ -68,7 +68,7 @@ func TestResolveOwnerSocket(t *testing.T) {
 		{"darwin without tmpdir refused, never /tmp", "darwin", nil, 501, "", "TMPDIR"},
 		{"relative tmpdir refused", "darwin", map[string]string{"TMPDIR": "T"}, 501, "", "absolute"},
 		{"too long for sun_path refused", "linux", map[string]string{"XDG_RUNTIME_DIR": "/" + strings.Repeat("a", 95)}, 1000, "", "sun_path"},
-		{"windows is not built", "windows", nil, 0, "", "not built"},
+		{"windows has no unix socket", "windows", nil, 0, "", "does not exist on this OS"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

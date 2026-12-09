@@ -141,10 +141,15 @@ func ownerThenPort(ctx context.Context, addr string) (DoctorCheck, portState) {
 		return c, port
 	}
 	c, port := probeDaemon(ctx, addr)
-	if c.Status == doctorPass {
-		if s, err := cilockd.DefaultOwnerSocket(os.Getenv, os.Geteuid()); err == nil {
-			c.Detail += "; " + loopbackOnlyNote(s.Path)
+	if ch, err := cilockd.DefaultOwnerChannel(os.Getenv, os.Geteuid()); err == nil {
+		switch {
+		case c.Status == doctorPass && ch.Noun == cilockd.NounSocket:
+			c.Detail += "; " + loopbackOnlyNote(ch.Where)
 			c.Hint = "for an agent's `cilock mcp`, run `cilock -d` as this user; keep the loopback daemon only if it was started with `--listen` or `CILOCKD_LISTEN` on purpose"
+		case port == portRefused:
+			if why := pipeAbsence(ch); why != "" {
+				c.Detail = why + ", and nothing answers " + addr + "; no cilockd runs here, and `cilock run` signs in-process as it does without one"
+			}
 		}
 	}
 	return c, port
@@ -154,23 +159,25 @@ func ownerThenPort(ctx context.Context, addr string) (DoctorCheck, portState) {
 // is false when there is no socket to ask.
 func probeOwnerSocketCheck(ctx context.Context) (DoctorCheck, portState, bool) {
 	uid := os.Geteuid()
-	s, err := cilockd.DefaultOwnerSocket(os.Getenv, uid)
+	ch, err := cilockd.DefaultOwnerChannel(os.Getenv, uid)
 	if err != nil {
 		return DoctorCheck{}, portUnknown, false
 	}
-	st, ok := cilockd.ProbeOwnerSocket(ctx, s, uid)
-	if !ok {
+	st, ok := ch.Probe(ctx)
+	// A stopped service says nothing about a console-run cilockd on loopback:
+	// ask the port, as for no service, and keep the stopped detail if nothing answers.
+	if !ok || st.Kind == cilockd.DownStopped {
 		return DoctorCheck{}, portUnknown, false
 	}
 	c := DoctorCheck{Name: checkNameDaemonReachable}
 	if st.Status == doctorPass {
 		c.Status = doctorPass
-		c.Detail = "cilockd answers on its owner-only socket " + st.URL + " (checked: owner, a 0700 directory, a 0600 socket, no symlink)"
+		c.Detail = "cilockd answers on its owner-only " + ch.Noun + " " + st.URL + " (" + ch.Checked + ")"
 		return c, portAnswered, true
 	}
 	c.Status = doctorWarn
-	c.Detail = "the owner-only socket " + st.URL + " is not usable: " + st.Detail
-	c.Hint = "stop cilockd, remove what is at that path only if it is yours, and start `cilock -d` again"
+	c.Detail = "the owner-only " + ch.Noun + " " + st.URL + " is not usable: " + st.Detail
+	c.Hint = ch.HintFor(st.Kind)
 	return c, portUnknown, true
 }
 

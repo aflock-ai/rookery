@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"sync"
 	"time"
 
@@ -63,10 +62,10 @@ func MCPCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "mcp [config [client]]",
-		Short: "Serve MCP on stdio for an agent, relayed to cilockd's owner-only socket",
+		Short: "Serve MCP on stdio for an agent, relayed to cilockd's owner-only socket or pipe",
 		Long: `Run as an MCP server an agent launches as a command. Each message on stdin
-goes to the cilockd you started with "cilock -d", over a Unix socket only you
-can open, and each answer comes back on stdout. The agent's own MCP token for
+goes to cilockd over a channel only you can open (a Unix socket, started with
+"cilock -d", or on Windows the named pipe of the cilockd service), and each answer comes back on stdout. The agent's own MCP token for
 the platform is added to the calls cilockd relays; nothing else is read. With
 no cilockd to reach it still answers, telling the agent how to start it, and
 never falls back to loopback TCP.
@@ -94,9 +93,6 @@ agent (` + mcpClientIDs() + `), and writes nothing.`,
 
 // runMCPRelay is the server: stdin to the owner-only socket and back.
 func runMCPRelay(cmd *cobra.Command, platformURL string) error {
-	if err := mcpRelayUnsupported(runtime.GOOS); err != nil {
-		return err
-	}
 	// An entry still at the old loopback URL is a second cilockd registration
 	// that reaches no cilockd (cilockd-mcp-socket.md D13). Stderr only: stdout
 	// is the JSON-RPC stream.
@@ -112,22 +108,12 @@ func runMCPRelay(cmd *cobra.Command, platformURL string) error {
 	}
 	uid := os.Geteuid()
 	r := &cilockd.StdioRelay{Platform: canon, UID: uid, Bearer: agentMCPTokenSource(platform), Log: cmd.ErrOrStderr(), Version: Version}
-	if s, err := cilockd.DefaultOwnerSocket(os.Getenv, uid); err != nil {
+	if ch, err := cilockd.DefaultOwnerChannel(os.Getenv, uid); err != nil {
 		// No per-user runtime directory: still a server that answers, so the
 		// agent is told rather than left with a process that exited.
 		r.Unreachable = err
 	} else {
-		r.Socket = s
+		r.Channel = &ch
 	}
 	return r.Run(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
-}
-
-// mcpRelayUnsupported refuses `cilock mcp` where there is no owner-only channel
-// to the daemon yet. It never offers loopback TCP in its place: that is the
-// listener another local user can race for.
-func mcpRelayUnsupported(goos string) error {
-	if goos != goosWindows {
-		return nil
-	}
-	return errors.New("cilock mcp is not built for Windows yet: the owner-only channel there is a named pipe with an access list for your account alone (#25388), and it will not fall back to loopback TCP. Run cilock and your agent inside WSL2 until it lands")
 }

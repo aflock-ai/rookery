@@ -18,8 +18,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
 	"github.com/spf13/cobra"
 )
 
@@ -65,9 +67,24 @@ type mcpClient struct {
 	Ran string
 }
 
+// mcpConfigGOOS is the OS the printed lines are for: the one this cilock runs
+// on, since the line is pasted into that OS's shell. A variable so a test can
+// print the other spelling.
+var mcpConfigGOOS = runtime.GOOS
+
 func shellArg(s string) string {
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./-_") == "" {
 		return s
+	}
+	if mcpConfigGOOS == goosWindows {
+		// PowerShell and cmd.exe both take double quotes; neither reads single
+		// quotes the way a POSIX shell does (cmd.exe passes them through).
+		// A value holding $, % or a backtick would be expanded by one of the
+		// two; a platform URL holds none.
+		if strings.ContainsAny(s, "$`") {
+			return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+		}
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -214,6 +231,12 @@ func printMCPClient(cmd *cobra.Command, id string, argv []string, rows []mcpConf
 	}
 	if strings.HasPrefix(c.Ran, "NOT RUN") {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "not run as written: "+c.Ran)
+	}
+	if mcpConfigGOOS == goosWindows && strings.Contains(c.Render(argv), "'") && c.File == "" {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "this line quotes a value with single quotes, which PowerShell reads and cmd.exe does not: run it in PowerShell")
+	}
+	if mcpConfigGOOS == goosWindows {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Windows: the vendors' add commands were run on macOS and Linux only; the entry each writes launches `cilock mcp`, which must be on PATH. Install the cilockd service once (one administrator prompt) so it has something to reach: `"+cilockd.WindowsInstallCommand+"`")
 	}
 	return writeLine(cmd.OutOrStdout(), c.Render(argv))
 }
