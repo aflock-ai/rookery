@@ -395,7 +395,7 @@ cilock agent event --adapter claude-code < payload.json
 
 > New; not yet in a released CI/lock.
 
-Add one async `cilock agent event` hook for each mapped event (`SessionStart`, `UserPromptSubmit`, `Notification`, `Stop`, `SessionEnd`) to the repository's `.claude/settings.json`. Every other setting and hook is left alone; the file is rewritten with two-space indentation and sorted keys. Running it again changes nothing. It never writes a home directory, refuses to write through a symbolic link, and refuses a settings file whose `hooks` it would have to overwrite.
+Add a synchronous [`cilock session start --hook`](#cilock-session-start) hook on `SessionStart` and [`cilock session end --hook`](#cilock-session-end) on `SessionEnd` to the repository's `.claude/settings.json`, and remove the `cilock agent event` hooks an older install added on five events. Every other setting and hook is left alone; the file is rewritten with two-space indentation and sorted keys. Running it again changes nothing. It never writes a home directory, refuses to write through a symbolic link, and refuses a settings file whose `hooks` it would have to overwrite.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -410,7 +410,7 @@ cilock agent hook install --agent claude-code
 
 > New; not yet in a released CI/lock.
 
-Remove only the hooks `install` added, and any event or group that leaves empty. Running it again changes nothing.
+Remove only the hooks `install` added (and an older install's `cilock agent event` hooks), and any event or group that leaves empty. Running it again changes nothing.
 
 | Flag | Default | Description |
 |---|---|---|

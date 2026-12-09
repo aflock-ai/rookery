@@ -30,16 +30,16 @@ func AgentHookCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hook",
 		Short: "Install or remove the agent-session hooks in a repository",
-		Long: `hook manages the hooks that run cilock agent event from a coding agent.
-They are repository-scoped: they go in the repository's .claude/settings.json,
-never in a home directory, and they record only what the agent's own harness
-reports (see cilock agent event).`,
+		Long: `hook manages the hooks that start and end the agent's session log
+(cilock session start and end) from a coding agent. They are
+repository-scoped: they go in the repository's .claude/settings.json, never in
+a home directory.`,
 		PersistentPostRun: func(*cobra.Command, []string) {},
 	}
 	cmd.AddCommand(agentHookActionCmd("install", "Add the agent-session hooks to this repository's Claude Code settings",
-		"adds one async `cilock agent event` hook per mapped event to .claude/settings.json and leaves every other\nsetting and hook alone. Running it again changes nothing.", agenthook.Install))
+		"adds a synchronous `cilock session start` hook on SessionStart and `cilock session end` on SessionEnd to\n.claude/settings.json, removes the `cilock agent event` hooks an older install added, and leaves every\nother setting and hook alone. Running it again changes nothing.", agenthook.Install))
 	cmd.AddCommand(agentHookActionCmd("uninstall", "Remove the agent-session hooks from this repository's Claude Code settings",
-		"removes only the hooks install added, and any event or group that leaves empty. Running it again\nchanges nothing.", agenthook.Uninstall))
+		"removes only the hooks install added (and an older install's `cilock agent event` hooks), and any\nevent or group that leaves empty. Running it again changes nothing.", agenthook.Uninstall))
 	return cmd
 }
 

@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package agenthook installs and removes the `cilock agent event` hooks in a
-// repository's Claude Code project settings (.claude/settings.json).
+// Package agenthook installs and removes the `cilock session` hooks in a
+// repository's Claude Code project settings (.claude/settings.json): start the
+// agent's session log when the harness session starts, end it when it ends
+// (docs/design/planned/agent-sessions.md section 4).
 //
 // It is repo-scoped by design: it never touches a user's home settings. It
 // adds one command hook per mapped event, leaves every other key and hook
@@ -34,10 +36,27 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
-// Events are the Claude Code hook events `cilock agent event` maps.
-var Events = []string{"SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"}
+// Events are the Claude Code hook events a hook is installed on.
+var Events = []string{eventStart, eventEnd}
+
+// The Claude Code hook events a session starts and ends on.
+const (
+	eventStart = "SessionStart"
+	eventEnd   = "SessionEnd"
+)
+
+// legacyEvents carried the `cilock agent event` hooks installs wrote before
+// cilock session existed. Merge and Remove take those out, so no install keeps
+// calling a command that is gone.
+var legacyEvents = []string{eventStart, "UserPromptSubmit", "Notification", "Stop", eventEnd}
+
+func legacyCommand(adapter string) string { return legacyPrefix + adapter }
+
+// legacyPrefix starts every legacy hook command.
+const legacyPrefix = "cilock agent event --adapter "
 
 // Timeout is each hook's budget in seconds.
 const Timeout = 60
@@ -46,7 +65,7 @@ const Timeout = 60
 // session's start and end against each other and against a resume
 // (sessions-by-observation.md 1.1, hook order). Every other hook runs async,
 // so the agent never waits on it.
-var Sync = []string{"SessionStart", "SessionEnd"}
+var Sync = []string{eventStart, eventEnd}
 
 func isSync(event string) bool {
 	for _, e := range Sync {
@@ -57,8 +76,15 @@ func isSync(event string) bool {
 	return false
 }
 
-// Command is the hook command for an adapter.
-func Command(adapter string) string { return "cilock agent event --adapter " + adapter }
+// Command is the hook command for an adapter on event: cilock session start
+// on SessionStart, cilock session end on SessionEnd.
+func Command(adapter, event string) string {
+	verb := "start"
+	if event == eventEnd {
+		verb = "end"
+	}
+	return "cilock session " + verb + " --hook --adapter " + adapter
+}
 
 // SettingsPath is the project settings file under root.
 func SettingsPath(root string) string { return filepath.Join(root, ".claude", "settings.json") }
@@ -70,26 +96,20 @@ func Merge(settings []byte, adapter string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	cmd := Command(adapter)
-	changed := false
+	changed, err := dropLegacy(hooks, adapter)
+	if err != nil {
+		return nil, false, err
+	}
 	for _, ev := range Events {
+		cmd := Command(adapter, ev)
 		groups, err := groupsOf(hooks, ev)
 		if err != nil {
 			return nil, false, err
 		}
-		// An install from before start and end ran synchronously, or an older
-		// installer run after this one, holds the async form beside or instead
-		// of the current one; it goes, so each event converges to one hook.
-		var stale bool
-		if isSync(ev) {
-			groups, stale = pruneLegacy(groups, cmd)
-		}
-		if !hasCommand(groups, cmd, ev) {
-			groups = append(groups, map[string]any{"hooks": []any{entry(cmd, ev)}})
-		} else if !stale {
+		if hasCommand(groups, cmd, ev) {
 			continue
 		}
-		hooks[ev] = groups
+		hooks[ev] = append(groups, map[string]any{"hooks": []any{entry(cmd, ev)}})
 		changed = true
 	}
 	if !changed {
@@ -107,23 +127,16 @@ func Remove(settings []byte, adapter string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	cmd := Command(adapter)
-	changed := false
+	changed, err := dropLegacy(hooks, adapter)
+	if err != nil {
+		return nil, false, err
+	}
 	for _, ev := range Events {
-		groups, err := groupsOf(hooks, ev)
+		dropped, err := drop(hooks, ev, Command(adapter, ev))
 		if err != nil {
 			return nil, false, err
 		}
-		kept, removed := prune(groups, cmd, ev)
-		if !removed {
-			continue
-		}
-		changed = true
-		if len(kept) == 0 {
-			delete(hooks, ev)
-		} else {
-			hooks[ev] = kept
-		}
+		changed = changed || dropped
 	}
 	if !changed {
 		return settings, false, nil
@@ -135,6 +148,37 @@ func Remove(settings []byte, adapter string) ([]byte, bool, error) {
 	}
 	out, err := render(doc)
 	return out, true, err
+}
+
+// dropLegacy removes the `cilock agent event` hooks of every legacy event.
+func dropLegacy(hooks map[string]any, adapter string) (bool, error) {
+	changed := false
+	for _, ev := range legacyEvents {
+		dropped, err := drop(hooks, ev, legacyCommand(adapter))
+		if err != nil {
+			return false, err
+		}
+		changed = changed || dropped
+	}
+	return changed, nil
+}
+
+// drop removes cmd's managed entries on ev, and ev when that leaves it empty.
+func drop(hooks map[string]any, ev, cmd string) (bool, error) {
+	groups, err := groupsOf(hooks, ev)
+	if err != nil {
+		return false, err
+	}
+	kept, removed := prune(groups, cmd, ev)
+	if !removed {
+		return false, nil
+	}
+	if len(kept) == 0 {
+		delete(hooks, ev)
+	} else {
+		hooks[ev] = kept
+	}
+	return true, nil
 }
 
 // prune drops cmd's entries from each group, and a group they leave empty.
@@ -173,45 +217,17 @@ func entry(cmd, event string) map[string]any {
 	return e
 }
 
-// pruneLegacy removes the async form of cmd's entry from a sync event's
-// managed groups, and reports whether it found one.
-func pruneLegacy(groups []any, cmd string) ([]any, bool) {
-	var kept []any
-	removed := false
-	for _, g := range groups {
-		gm, _ := g.(map[string]any)
-		if !managed(gm) {
-			kept = append(kept, g)
-			continue
-		}
-		entries, _ := gm["hooks"].([]any)
-		var left []any
-		for _, e := range entries {
-			if same(e, asyncEntry(cmd)) {
-				removed = true
-				continue
-			}
-			left = append(left, e)
-		}
-		if len(left) == len(entries) {
-			kept = append(kept, g)
-		} else if len(left) > 0 {
-			gm["hooks"] = left
-			kept = append(kept, gm)
-		}
-	}
-	return kept, removed
-}
-
 // asyncEntry is the entry every event got before Sync existed.
 func asyncEntry(cmd string) map[string]any {
 	return map[string]any{"type": "command", "command": cmd, "async": true, "timeout": json.Number(strconv.Itoa(Timeout))}
 }
 
-// own reports an entry Merge wrote for cmd on event: entry(cmd, event), or the
-// async form an older install wrote for it.
+// own reports an entry Merge wrote for cmd on event: entry(cmd, event), or,
+// for the legacy `cilock agent event` command only, the async form an older
+// install wrote on every event. A user's own async hook for a current command
+// is theirs: Merge never wrote that form, so uninstall leaves it.
 func own(e any, cmd, event string) bool {
-	return same(e, entry(cmd, event)) || same(e, asyncEntry(cmd))
+	return same(e, entry(cmd, event)) || (strings.HasPrefix(cmd, legacyPrefix) && same(e, asyncEntry(cmd)))
 }
 
 // same reports an entry identical to want: every key, no others.

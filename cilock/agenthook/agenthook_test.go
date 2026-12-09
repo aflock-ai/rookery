@@ -47,18 +47,22 @@ func commands(t *testing.T, b []byte, ev string) []string {
 	return out
 }
 
-func TestMergeIntoEmptyAddsEveryEvent(t *testing.T) {
+func TestMergeIntoEmptyAddsStartAndEnd(t *testing.T) {
 	out, changed, err := Merge(nil, "claude-code")
 	if err != nil || !changed {
 		t.Fatalf("merge: %v changed=%v", err, changed)
 	}
-	for _, ev := range Events {
-		if got := commands(t, out, ev); len(got) != 1 || got[0] != Command("claude-code") {
+	want := map[string]string{
+		"SessionStart": "cilock session start --hook --adapter claude-code",
+		"SessionEnd":   "cilock session end --hook --adapter claude-code",
+	}
+	for ev, cmd := range want {
+		if got := commands(t, out, ev); len(got) != 1 || got[0] != cmd || Command("claude-code", ev) != cmd {
 			t.Errorf("%s: %v", ev, got)
 		}
 	}
-	if !strings.Contains(string(out), `"async": true`) {
-		t.Error("no hook is async")
+	if hooks := decode(t, out)["hooks"].(map[string]any); len(hooks) != len(want) {
+		t.Errorf("hooks on events other than start and end: %v", hooks)
 	}
 }
 
@@ -85,88 +89,71 @@ func TestStartAndEndRunSynchronously(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ev := range Events {
+	for _, ev := range []string{"SessionStart", "SessionEnd"} {
 		got := entries(t, out, ev)
 		if len(got) != 1 {
 			t.Fatalf("%s: %v", ev, got)
 		}
-		// The expectation is spelled out here, not read from Sync.
-		want := map[string]bool{"SessionStart": false, "UserPromptSubmit": true, "Notification": true, "Stop": true, "SessionEnd": false}[ev]
-		if _, async := got[0]["async"]; async != want {
-			t.Errorf("%s: async=%v, want %v", ev, async, want)
+		if _, async := got[0]["async"]; async {
+			t.Errorf("%s runs async", ev)
 		}
 	}
 }
 
-func TestAnAllAsyncInstallIsUpgradedAndRemoved(t *testing.T) {
-	old := `{"type":"command","command":"` + Command("claude-code") + `","async":true,"timeout":60}`
-	in := []byte(`{"hooks":{"SessionStart":[{"hooks":[` + old + `]}],"Stop":[{"hooks":[` + old + `]}],"SessionEnd":[{"hooks":[` + old + `]}]}}`)
-	up, changed, err := Merge(in, "claude-code")
+// legacyInstall is what installs wrote for `cilock agent event`: start and end
+// synchronous, the other three async, beside a user's own Stop hook.
+func legacyInstall() []byte {
+	sync := `{"type":"command","command":"cilock agent event --adapter claude-code","timeout":60}`
+	async := `{"type":"command","command":"cilock agent event --adapter claude-code","async":true,"timeout":60}`
+	return []byte(`{"hooks":{"SessionStart":[{"hooks":[` + sync + `]}],"SessionEnd":[{"hooks":[` + sync + `]}],` +
+		`"UserPromptSubmit":[{"hooks":[` + async + `]}],"Notification":[{"hooks":[` + async + `]}],` +
+		`"Stop":[{"hooks":[` + async + `]},{"hooks":[{"type":"command","command":"./mine.sh"}]}]}}`)
+}
+
+// TestTheAgentEventInstallIsReplacedAndRemoved: an install never keeps calling
+// the removed `cilock agent event`, and a user's hook beside it stays.
+func TestTheAgentEventInstallIsReplacedAndRemoved(t *testing.T) {
+	up, changed, err := Merge(legacyInstall(), "claude-code")
 	if err != nil || !changed {
 		t.Fatalf("merge: %v %v", err, changed)
 	}
-	for _, ev := range Sync {
-		got := entries(t, up, ev)
-		if len(got) != 1 {
-			t.Fatalf("%s kept the old async hook beside the new one: %v", ev, got)
-		}
-		if _, async := got[0]["async"]; async {
-			t.Errorf("%s is still async after the upgrade", ev)
+	if strings.Contains(string(up), "agent event") {
+		t.Fatalf("the agent event hooks survived the install:\n%s", up)
+	}
+	for _, ev := range []string{"SessionStart", "SessionEnd"} {
+		if got := commands(t, up, ev); len(got) != 1 || got[0] != Command("claude-code", ev) {
+			t.Errorf("%s: %v", ev, got)
 		}
 	}
-	if got := entries(t, up, "Stop"); len(got) != 1 || got[0]["async"] != true {
+	if got := commands(t, up, "Stop"); len(got) != 1 || got[0] != "./mine.sh" {
 		t.Errorf("Stop: %v", got)
 	}
+	hooks := decode(t, up)["hooks"].(map[string]any)
+	for _, ev := range []string{"UserPromptSubmit", "Notification"} {
+		if _, ok := hooks[ev]; ok {
+			t.Errorf("%s left behind empty", ev)
+		}
+	}
 	if _, again, err := Merge(up, "claude-code"); err != nil || again {
-		t.Errorf("a second merge changed the upgraded settings: %v %v", again, err)
+		t.Errorf("a second merge changed the settings: %v %v", again, err)
 	}
-	// An older installer run after this one adds the async form beside the
-	// sync one; the next install converges to one hook per event.
-	var doc map[string]any
-	if err := json.Unmarshal(up, &doc); err != nil {
-		t.Fatal(err)
+	gone, changed, err := Remove(legacyInstall(), "claude-code")
+	if err != nil || !changed || strings.Contains(string(gone), "agent event") {
+		t.Fatalf("remove left the agent event hooks: %v %v\n%s", err, changed, gone)
 	}
-	var legacy any
-	if err := json.Unmarshal([]byte(old), &legacy); err != nil {
-		t.Fatal(err)
-	}
-	hooks := doc["hooks"].(map[string]any)
-	for _, ev := range []string{"SessionStart", "SessionEnd"} {
-		hooks[ev] = append(hooks[ev].([]any), map[string]any{"hooks": []any{legacy}})
-	}
-	mixed, _ := json.Marshal(doc)
-	fixed, changed, err := Merge(mixed, "claude-code")
-	if err != nil || !changed {
-		t.Fatalf("merge of a mixed install: %v %v", err, changed)
-	}
-	for _, ev := range []string{"SessionStart", "SessionEnd"} {
-		got := entries(t, fixed, ev)
-		if len(got) != 1 {
-			t.Fatalf("%s did not converge to one hook: %v", ev, got)
-		}
-		if _, async := got[0]["async"]; async {
-			t.Errorf("%s kept the async form", ev)
-		}
-	}
-	gone, _, err := Remove(in, "claude-code")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range Events {
-		if got := entries(t, gone, ev); len(got) != 0 {
-			t.Errorf("%s: remove left the old install's hook: %v", ev, got)
-		}
+	if got := commands(t, gone, "Stop"); len(got) != 1 || got[0] != "./mine.sh" {
+		t.Errorf("remove touched the user's hook: %v", got)
 	}
 }
 
 func TestMergeKeepsEverythingElseAndIsIdempotent(t *testing.T) {
-	in := []byte(`{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./mine.sh"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard"}]}]}}`)
+	in := []byte(`{"permissions":{"allow":["Bash(ls)"]},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"./mine.sh"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard"}]}]}}`)
 	once, changed, err := Merge(in, "claude-code")
 	if err != nil || !changed {
 		t.Fatalf("merge: %v %v", err, changed)
 	}
-	if got := commands(t, once, "Stop"); len(got) != 2 || got[0] != "./mine.sh" {
-		t.Errorf("Stop lost or reordered the existing hook: %v", got)
+	if got := commands(t, once, "SessionStart"); len(got) != 2 || got[0] != "./mine.sh" {
+		t.Errorf("SessionStart lost or reordered the existing hook: %v", got)
 	}
 	if got := commands(t, once, "PreToolUse"); len(got) != 1 || got[0] != "guard" {
 		t.Errorf("an unrelated event changed: %v", got)
@@ -190,12 +177,8 @@ func TestRemoveUndoesMergeAndOnlyThat(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("remove: %v %v", err, changed)
 	}
-	for _, ev := range Events {
-		for _, c := range commands(t, removed, ev) {
-			if c == Command("claude-code") {
-				t.Errorf("%s still has the cilock hook", ev)
-			}
-		}
+	if strings.Contains(string(removed), "cilock session") {
+		t.Errorf("remove left a cilock hook:\n%s", removed)
 	}
 	if got := commands(t, removed, "Stop"); len(got) != 1 || got[0] != "./mine.sh" {
 		t.Errorf("remove touched the user's hook: %v", got)
@@ -323,22 +306,22 @@ func TestInstallRefusesARepositoryRootedAtHome(t *testing.T) {
 }
 
 func TestAUsersMatcherScopedCopyIsNotTheManagedHook(t *testing.T) {
-	user := `{"matcher":"permission_prompt","hooks":[{"type":"command","command":"` + Command("claude-code") + `"}]}`
-	in := []byte(`{"hooks":{"Notification":[` + user + `]}}`)
+	user := `{"matcher":"startup","hooks":[{"type":"command","command":"` + Command("claude-code", "SessionStart") + `","timeout":60}]}`
+	in := []byte(`{"hooks":{"SessionStart":[` + user + `]}}`)
 	merged, changed, err := Merge(in, "claude-code")
 	if err != nil || !changed {
 		t.Fatalf("merge: %v %v", err, changed)
 	}
-	groups := decode(t, merged)["hooks"].(map[string]any)["Notification"].([]any)
+	groups := decode(t, merged)["hooks"].(map[string]any)["SessionStart"].([]any)
 	if len(groups) != 2 {
-		t.Fatalf("install skipped the unconditional Notification hook: %v", groups)
+		t.Fatalf("install skipped the unconditional SessionStart hook: %v", groups)
 	}
 	removed, _, err := Remove(merged, "claude-code")
 	if err != nil {
 		t.Fatal(err)
 	}
-	left := decode(t, removed)["hooks"].(map[string]any)["Notification"].([]any)
-	if len(left) != 1 || left[0].(map[string]any)["matcher"] != "permission_prompt" {
+	left := decode(t, removed)["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(left) != 1 || left[0].(map[string]any)["matcher"] != "startup" {
 		t.Errorf("uninstall touched the user's matcher-scoped hook: %v", left)
 	}
 	again, changed, err := Remove(in, "claude-code")
@@ -348,20 +331,20 @@ func TestAUsersMatcherScopedCopyIsNotTheManagedHook(t *testing.T) {
 }
 
 func TestAUsersOwnCopyOfTheCommandIsNotTheManagedHook(t *testing.T) {
-	user := `{"hooks":[{"type":"command","command":"` + Command("claude-code") + `","timeout":5}]}`
-	in := []byte(`{"hooks":{"Stop":[` + user + `]}}`)
+	user := `{"hooks":[{"type":"command","command":"` + Command("claude-code", "SessionEnd") + `","timeout":5}]}`
+	in := []byte(`{"hooks":{"SessionEnd":[` + user + `]}}`)
 	merged, changed, err := Merge(in, "claude-code")
 	if err != nil || !changed {
 		t.Fatalf("merge: %v %v", err, changed)
 	}
-	if groups := decode(t, merged)["hooks"].(map[string]any)["Stop"].([]any); len(groups) != 2 {
-		t.Fatalf("install skipped the async Stop hook: %v", groups)
+	if groups := decode(t, merged)["hooks"].(map[string]any)["SessionEnd"].([]any); len(groups) != 2 {
+		t.Fatalf("install skipped the SessionEnd hook: %v", groups)
 	}
 	removed, _, err := Remove(merged, "claude-code")
 	if err != nil {
 		t.Fatal(err)
 	}
-	left := decode(t, removed)["hooks"].(map[string]any)["Stop"].([]any)
+	left := decode(t, removed)["hooks"].(map[string]any)["SessionEnd"].([]any)
 	entries := left[0].(map[string]any)["hooks"].([]any)
 	if len(left) != 1 || entries[0].(map[string]any)["timeout"] != float64(5) {
 		t.Errorf("uninstall touched the user's own hook: %v", left)
@@ -444,7 +427,7 @@ func TestInstallRefusesAClaudeConfigDirThatDoesNotExistYet(t *testing.T) {
 }
 
 func TestRemoveKeepsAnUnrelatedEmptyEvent(t *testing.T) {
-	own := `{"type":"command","command":"` + Command("claude-code") + `","async":true,"timeout":60}`
+	own := `{"type":"command","command":"cilock agent event --adapter claude-code","async":true,"timeout":60}`
 	in := []byte(`{"hooks":{"Notification":[],"Stop":[{"hooks":[` + own + `]}]}}`)
 	out, changed, err := Remove(in, "claude-code")
 	if err != nil || !changed {
@@ -501,5 +484,27 @@ func TestInstallFollowsASymlinkedWorkingDir(t *testing.T) {
 	}
 	if want, _ := filepath.EvalSymlinks(b); filepath.Dir(filepath.Dir(path)) != want {
 		t.Errorf("installed at %s, want under %s", path, want)
+	}
+}
+
+// TestUninstallKeepsAUsersAsyncSessionHook: Merge writes the session commands
+// synchronously only, so an async entry for one is the user's own and
+// uninstall keeps it, while the legacy async agent event entry beside it goes.
+func TestUninstallKeepsAUsersAsyncSessionHook(t *testing.T) {
+	mine := `{"type":"command","command":"cilock session start --hook --adapter claude-code","async":true,"timeout":60}`
+	legacy := `{"type":"command","command":"cilock agent event --adapter claude-code","async":true,"timeout":60}`
+	in := []byte(`{"hooks":{"SessionStart":[{"hooks":[` + mine + `,` + legacy + `]}]}}`)
+	out, changed, err := Remove(in, "claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("the legacy entry was not removed")
+	}
+	if !strings.Contains(string(out), "cilock session start") {
+		t.Errorf("uninstall removed the user's async session hook:\n%s", out)
+	}
+	if strings.Contains(string(out), "cilock agent event") {
+		t.Errorf("uninstall kept the legacy async entry:\n%s", out)
 	}
 }
