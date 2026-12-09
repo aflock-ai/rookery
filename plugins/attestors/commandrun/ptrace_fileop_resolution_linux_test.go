@@ -348,6 +348,10 @@ func serveOracle(dirfdPath string) {
 		}
 		fmt.Println(kernelPathOpTarget(fd, path))
 	}
+	if err := sc.Err(); err != nil {
+		fmt.Println("read stdin:", err)
+		os.Exit(9)
+	}
 }
 
 // kernelChmodObject opens path from dirfd as chmod walks it (dirfd itself for

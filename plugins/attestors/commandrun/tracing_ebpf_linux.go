@@ -1946,6 +1946,9 @@ func parsePseudoFSDevs(r io.Reader) pseudoFSDevs {
 		}
 		out[unix.Mkdev(uint32(a), uint32(b))] = tail[0]
 	}
+	if err := sc.Err(); err != nil {
+		log.Warnf("(ebpf) mount table read cut short, opens on unlisted proc/sysfs/cgroup mounts are judged by path: %v", err)
+	}
 	return out
 }
 

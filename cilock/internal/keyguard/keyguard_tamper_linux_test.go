@@ -130,6 +130,11 @@ func tryReadProcMem(pid int) (openable bool, found bool) {
 			}
 		}
 	}
+	if err := sc.Err(); err != nil {
+		// No VERDICT: a maps read cut short must not report secret_found=false.
+		fmt.Fprintf(os.Stderr, "reading /proc/%d/maps: %v\n", pid, err)
+		os.Exit(1)
+	}
 	return openable, false
 }
 

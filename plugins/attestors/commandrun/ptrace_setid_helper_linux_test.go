@@ -64,6 +64,9 @@ func subUIDStart(t *testing.T, user string, uid int) (int, bool) {
 			return start, true
 		}
 	}
+	if err := s.Err(); err != nil {
+		t.Fatalf("reading /etc/subuid: %v", err)
+	}
 	return 0, false
 }
 

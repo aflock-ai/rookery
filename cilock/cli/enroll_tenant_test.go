@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -108,6 +109,10 @@ func captureCeremonyURL(t *testing.T) <-chan string {
 					sent = true
 				}
 			}
+		}
+		// Not t.Errorf: this goroutine can outlive the test.
+		if err := sc.Err(); err != nil {
+			fmt.Fprintln(os.Stderr, "reading the enroll ceremony output:", err)
 		}
 	}()
 	return urls

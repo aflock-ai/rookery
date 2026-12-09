@@ -897,6 +897,9 @@ func TestBornReuseHelperProcess(t *testing.T) {
 		}
 		fmt.Println(bornReuseStep(f))
 	}
+	if err := in.Err(); err != nil {
+		t.Fatal(err)
+	}
 	os.Exit(0)
 }
 

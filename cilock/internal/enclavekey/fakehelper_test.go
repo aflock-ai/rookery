@@ -146,5 +146,9 @@ func runFakeHelper(mode string, in io.Reader, out io.Writer) int {
 			refuse("bad_request", "unknown op "+req.Op)
 		}
 	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "fake helper: reading requests:", err)
+		return 1
+	}
 	return 0
 }

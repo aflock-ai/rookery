@@ -645,6 +645,10 @@ func getModulePath(dir string) string {
 			return strings.TrimSpace(line[7:])
 		}
 	}
+	// A read cut short is not "no module line": fail the build instead.
+	if err := scanner.Err(); err != nil {
+		must(fmt.Errorf("reading %s: %w", goModPath, err))
+	}
 	return ""
 }
 

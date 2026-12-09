@@ -156,6 +156,9 @@ func osName(h nodeinstall.Host) string {
 			return name
 		}
 	}
+	// A read error ends the scan early. This display claim cannot fail the
+	// approval, so it falls back to "Linux", as for a missing os-release.
+	_ = s.Err()
 	return "Linux"
 }
 

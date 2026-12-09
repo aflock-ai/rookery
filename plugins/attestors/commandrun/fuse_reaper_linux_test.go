@@ -166,6 +166,7 @@ func TestAKilledRunLeavesNoFUSEMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	mounted := make(chan bool, 1)
+	var readErr error // set before the send on mounted
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
@@ -174,6 +175,7 @@ func TestAKilledRunLeavesNoFUSEMount(t *testing.T) {
 				return
 			}
 		}
+		readErr = sc.Err()
 		mounted <- false
 	}()
 	select {
@@ -181,7 +183,7 @@ func TestAKilledRunLeavesNoFUSEMount(t *testing.T) {
 		if !ok {
 			_ = child.Process.Kill()
 			_ = child.Wait()
-			t.Fatal("the child exited without mounting")
+			t.Fatalf("the child exited without mounting (read error: %v)", readErr)
 		}
 	case <-time.After(fuseDeadline):
 		_ = child.Process.Kill()

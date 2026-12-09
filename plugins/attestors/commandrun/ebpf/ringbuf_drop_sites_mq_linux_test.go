@@ -381,4 +381,7 @@ func TestDropSiteHelperProcess(t *testing.T) {
 		}
 		fmt.Println("ok")
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
 }

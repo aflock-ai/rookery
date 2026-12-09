@@ -69,7 +69,8 @@ func writeHookVerdict(h writeHook, n int, inBTF, attached bool) writeHookRow {
 
 // kallsymsHasText reports whether path lists sym as a core-kernel function
 // (a kprobe target).
-func kallsymsHasText(path, sym string) bool {
+func kallsymsHasText(t *testing.T, path, sym string) bool {
+	t.Helper()
 	f, err := os.Open(path) //nolint:gosec // G304: a fixed procfs path
 	if err != nil {
 		return false
@@ -81,6 +82,10 @@ func kallsymsHasText(path, sym string) bool {
 		if len(x) == 3 && x[2] == sym && (x[1] == "t" || x[1] == "T") {
 			return true
 		}
+	}
+	// A cut-short read would report a MISSING probe as a fallback.
+	if err := s.Err(); err != nil {
+		t.Fatalf("reading %s: %v", path, err)
 	}
 	return false
 }
@@ -178,7 +183,7 @@ func TestWriteHooksAttachWhereTheKernelHasThem(t *testing.T) {
 	switch {
 	case viaVM:
 		mm.status, mm.detail = "attached", "names the mapped struct file"
-	case !kallsymsHasText("/proc/kallsyms", "vm_mmap_pgoff"):
+	case !kallsymsHasText(t, "/proc/kallsyms", "vm_mmap_pgoff"):
 		mm.status, mm.detail = "fallback", "no vm_mmap_pgoff symbol: the sys_mmap entry probe names the file from the fd table"
 	default:
 		mm.status, mm.detail, mm.bad = "MISSING", "vm_mmap_pgoff is in kallsyms but the probe did not attach; fell back to the sys_mmap entry probe", true
