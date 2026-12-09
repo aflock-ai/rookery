@@ -56,16 +56,25 @@ const (
 // ErrReflect wraps every refusal of a reflector's answer.
 var ErrReflect = errors.New("quiclink: reflector answer")
 
-// bindingRequest is a Binding request with no attributes.
+// stunSoftware pads a Binding request with a SOFTWARE attribute (0x8022,
+// comprehension-optional, so any server ignores it) to 48 bytes. The
+// platform's reflector answers only a request at least as large as its answer
+// (44 bytes for IPv6) so it can never amplify (judge-api/pkg/computestun).
+const stunSoftware = "cilock-workspace-link   " // 24 bytes, a multiple of 4
+
+// bindingRequest is a Binding request carrying only the SOFTWARE padding.
 func bindingRequest() (req []byte, txid [12]byte, err error) {
 	if _, err = rand.Read(txid[:]); err != nil {
 		return nil, txid, err
 	}
-	req = make([]byte, stunHeaderLen)
+	req = make([]byte, stunHeaderLen, stunHeaderLen+4+len(stunSoftware))
 	binary.BigEndian.PutUint16(req[0:], stunBindingReq)
+	binary.BigEndian.PutUint16(req[2:], uint16(4+len(stunSoftware)))
 	binary.BigEndian.PutUint32(req[4:], stunMagic)
 	copy(req[8:], txid[:])
-	return req, txid, nil
+	req = binary.BigEndian.AppendUint16(req, 0x8022)
+	req = binary.BigEndian.AppendUint16(req, uint16(len(stunSoftware)))
+	return append(req, stunSoftware...), txid, nil
 }
 
 // ParseBindingResponse reads a Binding success response and returns the

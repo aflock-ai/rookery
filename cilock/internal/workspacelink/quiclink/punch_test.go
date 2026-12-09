@@ -72,7 +72,7 @@ func reflector(t *testing.T) net.Addr {
 			if err != nil {
 				return
 			}
-			if n == stunHeaderLen {
+			if n >= stunHeaderLen {
 				_, _ = pc.WriteTo(bindingAnswer(buf[:n], from.(*net.UDPAddr).AddrPort()), from)
 			}
 		}
@@ -144,6 +144,27 @@ func TestParseBindingResponseRefusals(t *testing.T) {
 	}
 	if _, err := ParseBindingResponse(good, other); err == nil {
 		t.Error("an answer to another request was accepted")
+	}
+}
+
+// The platform reflector answers only a request at least as large as its
+// answer (44 bytes for IPv6), so the request is padded past that and stays a
+// well-formed Binding request: length field equal to the attribute bytes, a
+// multiple of four, one comprehension-optional attribute.
+func TestBindingRequestIsPaddedPastTheLargestAnswer(t *testing.T) {
+	req, _, err := bindingRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req) < 44 {
+		t.Fatalf("%d-byte request; the reflector will not answer below 44", len(req))
+	}
+	n := int(binary.BigEndian.Uint16(req[2:]))
+	if n != len(req)-stunHeaderLen || n%4 != 0 {
+		t.Fatalf("length field %d for %d attribute bytes", n, len(req)-stunHeaderLen)
+	}
+	if typ, l := binary.BigEndian.Uint16(req[20:]), int(binary.BigEndian.Uint16(req[22:])); typ < 0x8000 || 4+l != n {
+		t.Fatalf("attribute %#x of %d bytes", typ, l)
 	}
 }
 
