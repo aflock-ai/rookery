@@ -15,14 +15,23 @@
 package cli
 
 import (
+	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/cilock/agentevent"
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	agentsession "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
 )
@@ -32,6 +41,12 @@ import (
 // action's collection carries an agent-session/v0.2 record of the session's
 // current tree head. Capture never stops an action: a failure is a warning
 // and the action is signed without the record.
+
+// pushSignerStep is the collection the push signer signs: push-metadata, the
+// metadata-only collection of pushgate-agent-policy-contract.md.
+const pushSignerStep = "push-metadata"
+
+const admittedHeadTimeout = 10 * time.Second
 
 // sessionSigner is the SPIFFE ID of the enrolled agent that signs ro, or
 // "" for any other signer. Tests that sign offline with a file key replace it.
@@ -88,14 +103,21 @@ func (p pendingCheckpoint) resolve(outcome collectionOutcome) {
 	}
 }
 
-// sessionCheckpoint is the agent-session record for the action ro signs, or
-// none when no session of the signing agent is live.
-func sessionCheckpoint(ro options.RunOptions) pendingCheckpoint {
+// sessionCheckpoint is the agent-session record for the action ro signs with
+// attestors, the resolved set (detection included), or none when no session
+// of the signing agent is live.
+func sessionCheckpoint(ctx context.Context, ro options.RunOptions, attestors []attestation.Attestor) pendingCheckpoint {
 	principal := sessionSigner(ro)
 	if principal == "" {
 		return pendingCheckpoint{} // only an enrolled agent's actions are checkpoints
 	}
-	p, err := buildSessionCheckpoint(principal, sessionActionFor(ro))
+	action := sessionActionFor(ro)
+	if action == actionPush && !isPushSignerSet(attestors) {
+		action = actionAttest
+	}
+	p, err := buildSessionCheckpoint(ctx, principal, action, func(ctx context.Context, id string, epoch int) (*agentevent.Head, uint64, error) {
+		return fetchAdmitted(ctx, ro.PlatformURL, id, epoch)
+	})
 	if err != nil {
 		if !errors.Is(err, agentevent.ErrNoLiveSession) && !errors.Is(err, agentevent.ErrSessionEnded) {
 			log.Warnf("agent-session: %v; this action carries no session checkpoint", err)
@@ -121,11 +143,11 @@ func withSessionCheckpoint(attestors []attestation.Attestor, cp attestation.Atte
 	return append(out, cp)
 }
 
-// The actions of agent-sessions.md 13.1 that cilock signs today. A push
-// checkpoint (previous = the platform's admitted head) is a later change.
+// The actions of agent-sessions.md 13.1 that cilock itself signs.
 const (
 	actionRun    = "run"
 	actionAttest = "attest"
+	actionPush   = "push"
 )
 
 // sessionActionFor is the action the signing command named: cilock run sets
@@ -137,11 +159,58 @@ func sessionActionFor(ro options.RunOptions) string {
 	return ro.SessionAction
 }
 
+// attestAction is cilock attest's action: the push signer's collection (the
+// metadata-only command of pushgate-agent-policy-contract.md, cilock attest
+// --step push-metadata -a git -a git-changes -a alps-evidence) is a push, any
+// other an attest. A push-metadata step naming any other set of attestors (one
+// missing, or one more, such as an SBOM) is not the push signer's collection.
+func attestAction(step string, attestors []string) string {
+	if step != pushSignerStep || len(attestors) != len(pushSignerAttestors) {
+		return actionAttest
+	}
+	for _, want := range pushSignerAttestors {
+		if !slices.Contains(attestors, want) {
+			return actionAttest
+		}
+	}
+	return actionPush
+}
+
+// isPushSignerSet reports a resolved attestor set that is exactly the push
+// signer's collection: its attestors and the foundation ones the command
+// carries (command-run, material, product), nothing a flag or detection added
+// and nothing --no-default-attestor removed.
+func isPushSignerSet(attestors []attestation.Attestor) bool {
+	want := append([]string{attestorCommandRun, attestorNameMaterial, attestorNameProduct}, pushSignerAttestors...)
+	var names []string
+	for _, a := range attestors {
+		if n := a.Name(); n != agentsession.Name {
+			names = append(names, n)
+		}
+	}
+	if len(names) != len(want) {
+		return false
+	}
+	for _, n := range want {
+		if !slices.Contains(names, n) {
+			return false
+		}
+	}
+	return true
+}
+
+// pushSignerAttestors are the attestors the push signer's collection names.
+var pushSignerAttestors = []string{attestorNameGit, "git-changes", "alps-evidence"}
+
 // ErrNoCaptureTier: a session with no recorded capture tier (started by
 // hand, or by a cilock that did not record one) carries no checkpoint.
 var ErrNoCaptureTier = errors.New("the session's capture tier is unknown (it was started by hand, or by an older cilock); start it again through the harness hook (cilock agent hook install) to resume checkpoints")
 
-func buildSessionCheckpoint(principal, action string) (pendingCheckpoint, error) {
+// admittedHeadFunc reads the head the platform last admitted for a session's
+// epoch: nil and revision 0 when it has none.
+type admittedHeadFunc func(ctx context.Context, session string, epoch int) (*agentevent.Head, uint64, error)
+
+func buildSessionCheckpoint(ctx context.Context, principal, action string, admitted admittedHeadFunc) (pendingCheckpoint, error) {
 	st, err := agentSessionStore(principal)
 	if err != nil {
 		return pendingCheckpoint{}, err
@@ -161,7 +230,7 @@ func buildSessionCheckpoint(principal, action string) (pendingCheckpoint, error)
 	if err != nil {
 		return pendingCheckpoint{}, err
 	}
-	cp, err := heldCheckpoint(st, h, adapter, action)
+	cp, err := heldCheckpoint(ctx, st, h, adapter, action, admitted)
 	if err != nil {
 		release()
 		return pendingCheckpoint{}, err
@@ -170,7 +239,7 @@ func buildSessionCheckpoint(principal, action string) (pendingCheckpoint, error)
 }
 
 // heldCheckpoint builds the record while the action holds the checkpoint.
-func heldCheckpoint(st agentevent.Store, h, adapter, action string) (*agentsession.Attestor, error) {
+func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action string, admitted admittedHeadFunc) (*agentsession.Attestor, error) {
 	synced, err := st.Checkpoint(h)
 	if err != nil {
 		return nil, err
@@ -182,7 +251,7 @@ func heldCheckpoint(st agentevent.Store, h, adapter, action string) (*agentsessi
 	if s.Tier == "" {
 		err = ErrNoCaptureTier
 	} else {
-		cp, err = checkpointRecord(h, adapter, s, action, synced)
+		cp, err = checkpointRecord(ctx, h, adapter, s, action, synced, admitted)
 	}
 	if err != nil {
 		// No collection carries this take: drop it.
@@ -192,9 +261,17 @@ func heldCheckpoint(st agentevent.Store, h, adapter, action string) (*agentsessi
 }
 
 // checkpointRecord is the record of synced for action: previous is the
-// session's last signed checkpoint.
-func checkpointRecord(h, adapter string, s agentevent.Session, action string, synced agentevent.Synced) (*agentsession.Attestor, error) {
+// session's last checkpoint, or for a push the platform's admitted head.
+func checkpointRecord(ctx context.Context, h, adapter string, s agentevent.Session, action string, synced agentevent.Synced, admitted admittedHeadFunc) (*agentsession.Attestor, error) {
 	prev := synced.Previous
+	var revision *uint64
+	if action == actionPush {
+		head, rev, err := admitted(ctx, s.ID, synced.State.Epoch)
+		if err != nil {
+			return nil, fmt.Errorf("reading the platform's admitted head: %w", err)
+		}
+		prev, revision = head, &rev
+	}
 	consistency, err := proveFrom(synced, prev)
 	if err != nil {
 		return nil, err
@@ -205,11 +282,12 @@ func checkpointRecord(h, adapter string, s agentevent.Session, action string, sy
 			ID: s.ID, Agent: s.Agent, Node: s.Node, StartedAt: s.StartedAt, Nonce: s.Nonce, Parent: s.Parent,
 			Harness: adapterName, HarnessSession: h,
 		},
-		Action:      action,
-		TreeHead:    agentsession.Head(synced.State.Head),
-		Consistency: consistency,
-		Epoch:       synced.State.Epoch,
-		Capture:     agentsession.Capture{Tier: s.Tier, Adapter: adapterName},
+		Action:           action,
+		TreeHead:         agentsession.Head(synced.State.Head),
+		AdmittedRevision: revision,
+		Consistency:      consistency,
+		Epoch:            synced.State.Epoch,
+		Capture:          agentsession.Capture{Tier: s.Tier, Adapter: adapterName},
 	}
 	if prev != nil {
 		p := agentsession.Head(*prev)
@@ -219,8 +297,9 @@ func checkpointRecord(h, adapter string, s agentevent.Session, action string, sy
 }
 
 // proveFrom is the consistency proof from prev to the synced head. prev must
-// be a prefix of the epoch's log: a head the log does not extend has no
-// proof, and the record is not signed.
+// be a prefix of the epoch's log: a head the log does not extend (another
+// epoch's, or a fork the platform admitted) has no proof, and the record is
+// not signed.
 func proveFrom(synced agentevent.Synced, prev *agentevent.Head) ([]string, error) {
 	if prev == nil {
 		return []string{}, nil
@@ -237,4 +316,89 @@ func proveFrom(synced agentevent.Synced, prev *agentevent.Head) ([]string, error
 		out[i] = hex.EncodeToString(p[i][:])
 	}
 	return out, nil
+}
+
+// fetchAdmitted is fetchAdmittedHead; tests replace it.
+var fetchAdmitted = fetchAdmittedHead
+
+// admittedHeadBearer and admittedHeadClient are the enrolled agent's bearer
+// and the HTTP client fetchAdmittedHead uses; tests replace them.
+var (
+	admittedHeadBearer = enrolledAgentBearer
+	admittedHeadClient = http.DefaultClient
+)
+
+// fetchAdmittedHead reads GET /api/agent-sessions/{session}/epochs/{epoch}/head
+// as the enrolled agent (agent-sessions.md 13.1): 404 is no admitted head.
+func fetchAdmittedHead(ctx context.Context, platform, session string, epoch int) (*agentevent.Head, uint64, error) {
+	if platform == "" {
+		platform = config.DefaultPlatformURL
+	}
+	if err := config.RequireSecurePlatformURL(platform); err != nil {
+		return nil, 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, admittedHeadTimeout)
+	defer cancel()
+	bearer, err := bearerWithin(ctx, platform)
+	if err != nil {
+		return nil, 0, err
+	}
+	u := strings.TrimSuffix(platform, "/") + "/api/agent-sessions/" + url.PathEscape(session) + fmt.Sprintf("/epochs/%d/head", epoch)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Accept", "application/json")
+	c := *admittedHeadClient
+	c.CheckRedirect = config.SameOriginRedirect
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
+	return parseAdmittedHead(resp.StatusCode, io.LimitReader(resp.Body, 4096))
+}
+
+// bearerWithin is admittedHeadBearer bounded by ctx: the exchange takes no
+// context, so a slow one is abandoned (it finishes in the background) rather
+// than holding the action past the deadline.
+func bearerWithin(ctx context.Context, platform string) (string, error) {
+	type result struct {
+		bearer string
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		b, err := admittedHeadBearer(platform)
+		done <- result{b, err}
+	}()
+	select {
+	case r := <-done:
+		return r.bearer, r.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("the agent credential exchange: %w", ctx.Err())
+	}
+}
+
+func parseAdmittedHead(status int, body io.Reader) (*agentevent.Head, uint64, error) {
+	switch status {
+	case http.StatusNotFound:
+		return nil, 0, nil
+	case http.StatusOK:
+	default:
+		return nil, 0, fmt.Errorf("the platform answered %d", status)
+	}
+	var got struct {
+		Size     *uint64 `json:"size"`
+		Root     string  `json:"root"`
+		Revision *uint64 `json:"revision"`
+	}
+	if err := json.NewDecoder(body).Decode(&got); err != nil || got.Size == nil || got.Revision == nil {
+		return nil, 0, errors.New("the platform's admitted head is not {size, root, revision}")
+	}
+	if b, err := hex.DecodeString(got.Root); err != nil || len(b) != 32 || hex.EncodeToString(b) != got.Root {
+		return nil, 0, errors.New("the platform's admitted root is not 64 lowercase hex")
+	}
+	return &agentevent.Head{Size: *got.Size, Root: got.Root}, *got.Revision, nil
 }

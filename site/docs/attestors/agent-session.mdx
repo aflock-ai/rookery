@@ -16,9 +16,8 @@ and where in that session's transcript it happened. `cilock session start`
 keeps a local, append-only log of the session: every line the harness (Claude
 Code, Codex) writes to its transcript is a record with a salted leaf hash, and
 the log has RFC 6962 tree heads. While the enrolled agent's session is live,
-`cilock run` and `cilock attest` add this record to the collection they
-already sign (the push signer's checkpoint, whose previous head is the one the
-platform admitted, is a later change), so the action, its commit and a position in the
+`cilock run`, `cilock attest` and the push signer add this record to the
+collection they already sign, so the action, its commit and a position in the
 transcript are bound by one signature, dated by the timestamp authority.
 
 <AttestorMeta data={meta} />

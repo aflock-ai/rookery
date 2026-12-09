@@ -18,15 +18,22 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/cilock/agentevent"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	_ "github.com/aflock-ai/rookery/plugins/signers/file"
@@ -133,10 +140,111 @@ func TestAttestedActionsCarryTheSessionHead(t *testing.T) {
 	require.Nil(t, signAction(t, key, "attest", "--step", "after"), "an ended session was checkpointed")
 }
 
+// TestAPushCheckpointProvesFromTheAdmittedHead: a push names the platform's
+// admitted head, never the local one, and is not built when the log does not
+// extend it or the platform cannot be read.
+func TestAPushCheckpointProvesFromTheAdmittedHead(t *testing.T) {
+	path := sessionEnv(t, sessionTestPrincipal)
+	_, _, err := startHooked(t)
+	require.NoError(t, err)
+	st, err := agentSessionStore(sessionTestPrincipal)
+	require.NoError(t, err)
+	s, _ := st.Lookup(sessionTestHarness)
+	salt := mustHex(t, s.Salt)
+	leaves, _, err := agentevent.ReadLeaves(path, salt)
+	require.NoError(t, err)
+	one := agentevent.HeadOf(leaves[:1])
+	fork := agentevent.HeadOf([]agentevent.Hash{{1}})
+
+	for name, c := range map[string]struct {
+		head     *agentevent.Head
+		rev      uint64
+		readErr  error
+		previous bool
+		fails    bool
+	}{
+		"no admitted head":           {nil, 0, nil, false, false},
+		"an admitted prefix":         {&one, 7, nil, true, false},
+		"an admitted fork":           {&fork, 3, nil, false, true},
+		"the platform cannot answer": {nil, 0, errors.New("503"), false, true},
+	} {
+		p, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, "push",
+			func(context.Context, string, int) (*agentevent.Head, uint64, error) { return c.head, c.rev, c.readErr })
+		if c.fails {
+			require.Error(t, err, name)
+			continue
+		}
+		require.NoError(t, err, name)
+		cp := p.cp
+		p.resolve(collectionUnwritten)
+		require.Equal(t, c.rev, *cp.AdmittedRevision, name)
+		require.Equal(t, c.previous, cp.Previous != nil, name)
+		if c.previous {
+			require.Equal(t, one.Root, cp.Previous.Root, name)
+		}
+	}
+}
+
+// TestFetchAdmittedHeadSpeaksTheHandlerContract: the head is read from
+// GET /api/agent-sessions/{session}/epochs/{epoch}/head with the agent's
+// bearer, and the revision comes back.
+func TestFetchAdmittedHeadSpeaksTheHandlerContract(t *testing.T) {
+	root := strings.Repeat("cd", 32)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/agent-sessions/sess-1/epochs/3/head" || r.Header.Get("Authorization") != "Bearer tok" {
+			http.Error(w, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"), http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"size":5,"root":"` + root + `","revision":9}`))
+	}))
+	t.Cleanup(srv.Close)
+	prevBearer, prevClient := admittedHeadBearer, admittedHeadClient
+	admittedHeadBearer = func(string) (string, error) { return "tok", nil }
+	admittedHeadClient = srv.Client()
+	t.Cleanup(func() { admittedHeadBearer, admittedHeadClient = prevBearer, prevClient })
+	head, rev, err := fetchAdmittedHead(context.Background(), srv.URL, "sess-1", 3)
+	require.NoError(t, err)
+	require.NotNil(t, head, "the request missed the handler (a 404 reads as no head)")
+	require.Equal(t, agentevent.Head{Size: 5, Root: root}, *head)
+	require.Equal(t, uint64(9), rev)
+}
+
+func TestParseAdmittedHead(t *testing.T) {
+	root := strings.Repeat("ab", 32)
+	h, rev, err := parseAdmittedHead(404, strings.NewReader(""))
+	require.NoError(t, err)
+	require.Nil(t, h)
+	require.Zero(t, rev)
+	h, rev, err = parseAdmittedHead(200, strings.NewReader(`{"size":5,"root":"`+root+`","revision":9}`))
+	require.NoError(t, err)
+	require.Equal(t, agentevent.Head{Size: 5, Root: root}, *h)
+	require.Equal(t, uint64(9), rev)
+	for name, c := range map[string]struct {
+		status int
+		body   string
+	}{
+		"a server error":     {500, ""},
+		"an auth refusal":    {403, ""},
+		"no revision":        {200, `{"size":5,"root":"` + root + `"}`},
+		"no size":            {200, `{"root":"` + root + `","revision":1}`},
+		"an uppercase root":  {200, `{"size":5,"root":"` + strings.ToUpper(root) + `","revision":1}`},
+		"a short root":       {200, `{"size":5,"root":"abcd","revision":1}`},
+		"a body that is not": {200, `not json`},
+	} {
+		_, _, err := parseAdmittedHead(c.status, strings.NewReader(c.body))
+		require.Error(t, err, name)
+	}
+}
+
 func TestSessionActionFor(t *testing.T) {
-	require.Equal(t, "attest", sessionActionFor(options.RunOptions{StepName: "push-tests", SessionAction: actionAttest}))
+	signer := []string{"git", "git-changes", "alps-evidence"}
+	require.Equal(t, "push", attestAction(pushSignerStep, signer))
+	require.Equal(t, "attest", attestAction("push-tests", signer))
+	require.Equal(t, "attest", attestAction(pushSignerStep, []string{"git", "environment"}), "a push-metadata step without the push signer's attestors was taken for a push")
+	require.Equal(t, "attest", attestAction(pushSignerStep, []string{"git", "git-changes", "alps-evidence", "sbom"}), "a push-metadata step with another attestor was taken for a push")
+	require.Equal(t, "attest", attestAction(pushSignerStep, []string{"git", "git", "git"}), "a repeated attestor was taken for the push signer's set")
 	require.Equal(t, "run", sessionActionFor(options.RunOptions{StepName: "local-ring"}))
-	require.Equal(t, "run", sessionActionFor(options.RunOptions{StepName: "push-metadata"}), "a run named for the push signer is a run")
+	require.Equal(t, "run", sessionActionFor(options.RunOptions{StepName: pushSignerStep}), "a run named for the push signer is a run")
 }
 
 // startHooked starts the session as the SessionStart hook does.
@@ -171,7 +279,7 @@ func TestVEXAuthoringIsAnAttest(t *testing.T) {
 	_, _, err := startHooked(t)
 	require.NoError(t, err)
 	out := filepath.Join(t.TempDir(), "vex.json")
-	got := signAction(t, key, "attest", "vex", "--step", "push-metadata", "--vex-out", out,
+	got := signAction(t, key, "attest", "vex", "--step", pushSignerStep, "--vex-out", out,
 		"--product", "pkg:golang/example.com/mod@v1.2.3", "--vuln", "CVE-2024-12345", "--status", "fixed")
 	require.NotNil(t, got)
 	require.Equal(t, "attest", got["action"])
@@ -186,6 +294,28 @@ func TestARunOfTrueIsARun(t *testing.T) {
 	got := signAction(t, key, "run", "--step", "smoke", "--", noopCommand)
 	require.NotNil(t, got)
 	require.Equal(t, "run", got["action"])
+}
+
+// TestAnUnsignedCheckpointIsNoOnesPrevious: a push whose admitted head could
+// not be read signs nothing, so the next action proves from the last signed
+// checkpoint, not from the head the failed push read.
+func TestAnUnsignedCheckpointIsNoOnesPrevious(t *testing.T) {
+	path := sessionEnv(t, sessionTestPrincipal)
+	key := generateTestKey(t, t.TempDir())
+	_, _, err := startHooked(t)
+	require.NoError(t, err)
+	first := signAction(t, key, "attest", "--step", "first")
+	require.NotNil(t, first)
+
+	appendLine(t, path, "{\"c\":3}\n")
+	_, err = buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionPush,
+		func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, errors.New("503") })
+	require.Error(t, err)
+
+	appendLine(t, path, "{\"d\":4}\n")
+	next := signAction(t, key, "attest", "--step", "next")
+	require.NotNil(t, next)
+	require.Equal(t, first["treeHead"], next["previous"], "the next action does not link to the last signed one")
 }
 
 // TestAFailedRunIsStillSomeonesPrevious: a run whose wrapped command fails
@@ -205,6 +335,52 @@ func TestAFailedRunIsStillSomeonesPrevious(t *testing.T) {
 	require.Equal(t, failed["treeHead"], next["previous"], "the next action does not link to the failed run's signed head")
 }
 
+// TestOnlyThePushSignersExactSetIsAPush: cilock attest --step push-metadata
+// with the push signer's attestors signs a push, and a resolved set that a
+// flag or detection widened or narrowed is not the push signer's.
+func TestOnlyThePushSignersExactSetIsAPush(t *testing.T) {
+	sessionEnv(t, sessionTestPrincipal)
+	key := generateTestKey(t, t.TempDir())
+	_, _, err := startHooked(t)
+	require.NoError(t, err)
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"}} {
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput() // #nosec G204 -- fixed test argv
+		require.NoError(t, err, string(out))
+	}
+	prev, prevFetch := signAttestors, fetchAdmitted
+	t.Cleanup(func() { signAttestors, fetchAdmitted = prev, prevFetch })
+	fetchAdmitted = func(context.Context, string, string, int) (*agentevent.Head, uint64, error) { return nil, 0, nil }
+	signAttestors = []string{"-a", "git", "-a", "git-changes", "-a", "alps-evidence", "--workingdir", repo}
+	push := signAction(t, key, "attest", "--step", pushSignerStep)
+	require.NotNil(t, push)
+	require.Equal(t, "push", push["action"])
+	base := signAttestors
+	for _, dropped := range []string{"product", "material"} {
+		signAttestors = append(append([]string{}, base...), "--no-default-attestor", dropped)
+		narrowed := signAction(t, key, "attest", "--step", pushSignerStep)
+		require.NotNil(t, narrowed)
+		require.Equal(t, "attest", narrowed["action"], "a push-metadata collection without %s signed a push", dropped)
+	}
+
+	// cilock attest runs no detection; the guard on the resolved set holds
+	// whatever widens it (a flag, or detection on another path).
+	resolved := func(names ...string) []attestation.Attestor {
+		out := make([]attestation.Attestor, 0, len(names))
+		for _, n := range names {
+			a, err := attestation.GetAttestor(n)
+			require.NoError(t, err, n)
+			out = append(out, a)
+		}
+		return out
+	}
+
+	require.True(t, isPushSignerSet(resolved("git", "git-changes", "alps-evidence", "product", "material", "command-run")))
+	require.False(t, isPushSignerSet(resolved("git", "git-changes", "alps-evidence", "product", "material", "command-run", "go-build")), "a set widened by detection was taken for the push signer")
+	require.False(t, isPushSignerSet(resolved("git", "alps-evidence", "product")), "a narrower set was taken for the push signer")
+	require.False(t, isPushSignerSet(resolved("git", "git-changes", "alps-evidence", "material", "command-run")), "a set without product was taken for the push signer")
+}
+
 // TestAnUnknownOutcomeStartsANewEpoch: a write that failed may still have
 // published the collection, so the next action names no previous and starts
 // the next epoch.
@@ -212,16 +388,17 @@ func TestAnUnknownOutcomeStartsANewEpoch(t *testing.T) {
 	path := sessionEnv(t, sessionTestPrincipal)
 	_, _, err := startHooked(t)
 	require.NoError(t, err)
-	one, err := buildSessionCheckpoint(sessionTestPrincipal, actionRun)
+	none := func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, nil }
+	one, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
 	require.NoError(t, err)
 	one.resolve(collectionWritten)
 	appendLine(t, path, "{\"c\":3}\n")
-	two, err := buildSessionCheckpoint(sessionTestPrincipal, actionRun)
+	two, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
 	require.NoError(t, err)
 	require.NotNil(t, two.cp.Previous)
 	two.resolve(collectionUnknown)
 	appendLine(t, path, "{\"d\":4}\n")
-	three, err := buildSessionCheckpoint(sessionTestPrincipal, actionRun)
+	three, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
 	require.NoError(t, err)
 	defer three.resolve(collectionUnwritten)
 	require.Nil(t, three.cp.Previous, "a previous was named across an unknown outcome")
@@ -235,8 +412,9 @@ func TestOverlappingActionsAreCheckpointedOneAtATime(t *testing.T) {
 	path := sessionEnv(t, sessionTestPrincipal)
 	_, _, err := startHooked(t)
 	require.NoError(t, err)
+	none := func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, nil }
 	build := func() (pendingCheckpoint, error) {
-		return buildSessionCheckpoint(sessionTestPrincipal, actionRun)
+		return buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
 	}
 	one, err := build()
 	require.NoError(t, err)
@@ -290,4 +468,11 @@ func appendLine(t *testing.T, path, line string) {
 	_, err = f.WriteString(line)
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	require.NoError(t, err)
+	return b
 }

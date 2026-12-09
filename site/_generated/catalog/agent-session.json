@@ -30,7 +30,7 @@
     {
       "slug": "overview",
       "title": "Overview",
-      "markdown": "`agent-session` records which coding-agent session an attested action ran in,\nand where in that session's transcript it happened. `cilock session start`\nkeeps a local, append-only log of the session: every line the harness (Claude\nCode, Codex) writes to its transcript is a record with a salted leaf hash, and\nthe log has RFC 6962 tree heads. While the enrolled agent's session is live,\n`cilock run` and `cilock attest` add this record to the collection they\nalready sign (the push signer's checkpoint, whose previous head is the one the\nplatform admitted, is a later change), so the action, its commit and a position in the\ntranscript are bound by one signature, dated by the timestamp authority."
+      "markdown": "`agent-session` records which coding-agent session an attested action ran in,\nand where in that session's transcript it happened. `cilock session start`\nkeeps a local, append-only log of the session: every line the harness (Claude\nCode, Codex) writes to its transcript is a record with a salted leaf hash, and\nthe log has RFC 6962 tree heads. While the enrolled agent's session is live,\n`cilock run`, `cilock attest` and the push signer add this record to the\ncollection they already sign, so the action, its commit and a position in the\ntranscript are bound by one signature, dated by the timestamp authority."
     },
     {
       "slug": "validated-invocation",
