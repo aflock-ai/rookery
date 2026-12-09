@@ -1,6 +1,6 @@
 module github.com/aflock-ai/rookery/plugins/attestors/jenkins
 
-go 1.27.4
+go 1.27.5
 
 replace github.com/aflock-ai/rookery/attestation => ../../../attestation
 

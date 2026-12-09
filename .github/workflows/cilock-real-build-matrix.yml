@@ -72,7 +72,7 @@ jobs:
         if: inputs.use_release == ''
         uses: actions/setup-go@v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
 
       # rookery now auto-rebuilds the .bpf.o at runtime when the
       # embedded one fails CO-RE (rebuild_linux.go in
