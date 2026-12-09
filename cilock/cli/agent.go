@@ -156,10 +156,10 @@ func EnrollAgentCmd() *cobra.Command {
 		Use:   agentCommandName,
 		Short: "Enroll this machine's agent identity — a human approves in the browser",
 		Long:  enrollAgentLong,
-		Example: "  # Enroll for a working day, approved by a person in the browser\n" +
-			"  cilock enroll agent\n\n" +
+		Example: "  # Enroll for a working day, bound to your organization, approved in the browser\n" +
+			"  cilock enroll agent --tenant <tenant-uuid>\n\n" +
 			"  # Pre-fill the label, repository scope and lifetime shown on the approve page\n" +
-			"  cilock enroll agent --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h\n\n" +
+			"  cilock enroll agent --tenant <tenant-uuid> --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h\n\n" +
 			"  # On a headless or SSH-reached mint worker: print a code, approve on your laptop\n" +
 			"  cilock enroll agent --device --tenant <tenant-uuid> --repo testifysec/judge\n\n" +
 			"  # Only this person may approve, even among the organization's members\n" +

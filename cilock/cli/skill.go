@@ -120,7 +120,7 @@ skill directory and never through a symbolic link.`,
 			for _, also := range target.AlsoReadBy {
 				_, _ = fmt.Fprintf(out, "%s also reads this directory; do not install a second copy for it.\n", also.DisplayName())
 			}
-			_, _ = fmt.Fprintf(out, "\nNext: start a new %s session so it loads the skill, then ask it to push through Pushgate.\nThe loop starts with `cilock enroll agent --repo <owner/name>`, which your human approves in the browser.\n", sessionName(target.Agent))
+			_, _ = fmt.Fprintf(out, "\nNext: start a new %s session so it loads the skill, then ask it to push through Pushgate.\nThe loop starts with `cilock enroll agent --repo <owner/name> --tenant <tenant-uuid>`, which your human approves in the browser.\n", sessionName(target.Agent))
 			return nil
 		},
 	}

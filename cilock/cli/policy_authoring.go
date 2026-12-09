@@ -276,7 +276,7 @@ func lookupEnrolledIdentity(platformURL string) (enrolledIdentity, error) {
 	}
 	if cred == nil || cred.TrustDomain == "" || cred.TenantID == "" {
 		return enrolledIdentity{}, fmt.Errorf("%w for %s: the functionary pins the tenant of the agent that signs your evidence. "+
-			"Next: run `cilock enroll agent --repo <owner/repo>` and have your human approve it in the browser, "+
+			"Next: run `cilock enroll agent --repo <owner/repo> --tenant <tenant-uuid>` and have your human approve it in the browser, "+
 			"then check `cilock agent status`", errNotEnrolled, auth.NormalizeURL(url))
 	}
 	return enrolledIdentity{

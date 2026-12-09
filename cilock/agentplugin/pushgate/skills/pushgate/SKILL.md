@@ -47,7 +47,8 @@ Before you start, run `cilock version`. If a command below is missing, your
 cilock is older than this skill. Tell the human; do not improvise a substitute.
 
 1. **Enroll this agent** (once per lifetime):
-   `cilock enroll agent --repo <owner/name>`. A browser opens and **the human**
+   `cilock enroll agent --repo <owner/name> --tenant <tenant-uuid>`, with the
+   tenant your setup document names. A browser opens and **the human**
    approves it with a passkey. You can start the ceremony, but you cannot
    finish it. Then run `cilock agent status`. It must name a principal and an
    expiry. Exit 0 alone proves nothing, because it also exits 0 when nothing
