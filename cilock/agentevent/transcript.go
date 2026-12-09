@@ -27,6 +27,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 )
 
 // A session's log is the harness transcript read as records: each line the
@@ -52,8 +54,11 @@ type LogState struct {
 	Head       Head   `json:"head"`
 	// Offset is the transcript bytes Head covers, newlines included.
 	Offset int64 `json:"offset"`
-	// Checkpoint is the head the last checkpoint of this epoch carried.
+	// Checkpoint is the head of the epoch's last signed checkpoint.
 	Checkpoint *Head `json:"checkpoint,omitempty"`
+	// Pending is the head of the checkpoint an action took, written before
+	// its collection is, until the action resolves it (ResolveCheckpoint).
+	Pending *Head `json:"pending,omitempty"`
 }
 
 // Synced is one sync of a session's log.
@@ -64,9 +69,11 @@ type Synced struct {
 	Rewrote bool
 	// Leaves are every leaf of the epoch, in order.
 	Leaves []Hash
-	// Previous is, for Checkpoint, the head the epoch's last checkpoint
-	// carried, or nil when this is the epoch's first.
+	// Previous is, for Checkpoint, the epoch's last signed checkpoint, or nil
+	// when none was signed in this epoch.
 	Previous *Head
+	// Session is the session as this sync read it, under the same lock.
+	Session Session
 }
 
 // ErrTranscriptBound is returned by Begin for a session already reading
@@ -121,6 +128,7 @@ func (st Store) Begin(harness, inherited, path string) (got Begun, err error) {
 // the first message, after SessionStart) binds with an empty head; every
 // later sync checks the file in full.
 func (st Store) bind(harness string, s *Session, path string) (Synced, error) {
+	s.Tier = st.Tier
 	err := CheckTranscript(adapterOf(st, *s), harness, path)
 	if errors.Is(err, os.ErrNotExist) && CheckTranscriptPath(adapterOf(st, *s), harness, path) == nil {
 		first := Synced{State: LogState{Transcript: path, Head: HeadOf(nil)}}
@@ -178,6 +186,7 @@ func (st Store) resumeLocked(rec, harness, path string, began time.Time) (Sessio
 	// never makes an end meant for that opening look stale.
 	s.Ended, s.EndSigned = false, false
 	s.OpenedAt = laterStamp(opened(s), began)
+	s.Tier = st.Tier
 	if err := writeRecord(st, rec, s); err != nil {
 		return Session{}, Synced{}, err
 	}
@@ -242,8 +251,14 @@ var writeRecord = func(st Store, path string, s Session) error { return st.write
 // for a session after its end.
 func (st Store) Sync(harness string) (Synced, error) { return st.sync(harness, false) }
 
-// Checkpoint is Sync that also records the new head as the epoch's last
-// checkpoint, in the same write, and returns the one it replaces.
+// Checkpoint is Sync that also takes the new head as the epoch's pending
+// checkpoint, in the same write, and returns the last signed one as Previous.
+// The caller holds the session's checkpoint (HoldCheckpoint) and resolves the
+// take (ResolveCheckpoint) once it knows whether its collection was written,
+// so previous is always a head a written collection carries. A take an
+// earlier action never resolved (it died, or the state write failed after its
+// collection was written) may or may not be carried by a written collection:
+// no previous can be named across it, so the take starts the next epoch.
 func (st Store) Checkpoint(harness string) (Synced, error) { return st.sync(harness, true) }
 
 func (st Store) sync(harness string, checkpoint bool) (Synced, error) {
@@ -271,6 +286,7 @@ func (st Store) sync(harness string, checkpoint bool) (Synced, error) {
 		if out, err = st.advance(harness, &s, checkpoint); err != nil {
 			return err
 		}
+		out.Session = s
 		return writeRecord(st, rec, s)
 	})
 	return out, err
@@ -283,30 +299,98 @@ func (st Store) advance(harness string, s *Session, checkpoint bool) (Synced, er
 	if prev == nil {
 		return Synced{}, ErrNoTranscript
 	}
-	if err := CheckTranscript(adapterOf(st, *s), harness, prev.Transcript); errors.Is(err, os.ErrNotExist) && prev.Head.Size == 0 {
-		return Synced{State: *prev}, nil // the harness has not written it yet
-	} else if err != nil {
-		return Synced{}, err
-	}
-	salt, _ := hex.DecodeString(s.Salt) // readSession checked it
-	leaves, offset, err := ReadLeaves(prev.Transcript, salt)
-	if err != nil {
-		return Synced{}, err
-	}
 	var out Synced
-	next := LogState{Transcript: prev.Transcript, Epoch: prev.Epoch, Head: HeadOf(leaves), Offset: offset, Checkpoint: prev.Checkpoint}
-	if !extendsHead(prev.Head, leaves) {
-		next.Epoch++
-		next.Checkpoint = nil
-		out.Rewrote = true
+	next := *prev
+	err := CheckTranscript(adapterOf(st, *s), harness, prev.Transcript)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && prev.Head.Size == 0:
+		// The harness has not written it yet: the head stays empty.
+	case err != nil:
+		return Synced{}, err
+	default:
+		salt, _ := hex.DecodeString(s.Salt) // readSession checked it
+		leaves, offset, err := ReadLeaves(prev.Transcript, salt)
+		if err != nil {
+			return Synced{}, err
+		}
+		next.Head, next.Offset, out.Leaves = HeadOf(leaves), offset, leaves
+		if !extendsHead(prev.Head, leaves) {
+			next.Epoch++
+			next.Checkpoint, next.Pending = nil, nil
+			out.Rewrote = true
+		}
 	}
 	if checkpoint {
-		out.Previous = next.Checkpoint
-		next.Checkpoint = &next.Head
+		if next.Pending != nil {
+			next.Epoch++
+			next.Checkpoint = nil
+			out.Rewrote = true
+		}
+		if next.Checkpoint != nil {
+			c := *next.Checkpoint
+			out.Previous = &c
+		}
+		h := next.Head
+		next.Pending = &h
 	}
-	out.State, out.Leaves = next, leaves
+	out.State = next
 	s.Log = &next
 	return out, nil
+}
+
+// ErrCheckpointBusy is returned by HoldCheckpoint while another action of the
+// session holds its checkpoint.
+var ErrCheckpointBusy = errors.New("another action of this session is being signed with its checkpoint")
+
+// HoldCheckpoint takes the session's checkpoint for one action until release:
+// actions of a session are checkpointed one at a time, so each names the one
+// before it. It never waits: while another action holds it (an overlapping
+// action, or a cilock run inside one) it returns ErrCheckpointBusy. The kernel
+// drops the hold when the process exits, however it exits.
+func (st Store) HoldCheckpoint(harness string) (release func(), err error) {
+	rec, err := st.path(harness)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(marker(rec, "checkpoint"), os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- <store dir>/<validated UUID>.checkpoint
+	if err != nil {
+		return nil, err
+	}
+	got, err := auth.TryLockFile(f)
+	if err != nil || !got {
+		_ = f.Close()
+		return nil, errors.Join(err, ErrCheckpointBusy)
+	}
+	return func() { auth.UnlockFile(f); _ = f.Close() }, nil
+}
+
+// ResolveCheckpoint resolves the pending take of head in epoch: written, its
+// collection was written and head becomes the epoch's signed checkpoint;
+// otherwise it is dropped. A take the log has left (another epoch, another
+// head) resolves nothing.
+func (st Store) ResolveCheckpoint(harness string, epoch int, head Head, written bool) error {
+	rec, err := st.path(harness)
+	if err != nil {
+		return err
+	}
+	return st.locked(func() error {
+		s, err := readSession(rec)
+		if err == nil {
+			s, err = st.mine(s)
+		}
+		if err != nil {
+			return err
+		}
+		l := s.Log
+		if l == nil || l.Epoch != epoch || l.Pending == nil || *l.Pending != head {
+			return nil
+		}
+		if written {
+			l.Checkpoint = &head
+		}
+		l.Pending = nil
+		return writeRecord(st, rec, s)
+	})
 }
 
 // adapterOf is the adapter that minted s, else the store's.

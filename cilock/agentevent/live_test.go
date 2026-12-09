@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -160,7 +161,7 @@ func TestAResumeThatCannotReopenKeepsTheLogItHad(t *testing.T) {
 	if err == nil {
 		t.Fatal("a resume whose record write failed succeeded")
 	}
-	if after := logOf(t, f.st, f.harness); after != before {
+	if after := logOf(t, f.st, f.harness); !reflect.DeepEqual(after, before) {
 		t.Errorf("the log moved for a resume that failed: %+v, was %+v", after, before)
 	}
 	if s, _ := f.st.Lookup(f.harness); !s.Ended {

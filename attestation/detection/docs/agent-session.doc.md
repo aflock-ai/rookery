@@ -1,78 +1,103 @@
 ---
 title: agent-session
-description: Record one checkpoint of a coding-agent session, from the agent's own harness hook, as agent-written attribution that satisfies no policy requirement by itself.
+description: Bind an attested action to the coding-agent session it ran in, by the RFC 6962 head of the session's transcript log and a consistency proof from the previous checkpoint. No transcript text; satisfies no policy requirement by itself.
 sidebar_position: 5
 examples_repo: agent-session
 ---
 
-`agent-session` records one checkpoint of a coding-agent session: it started,
-named its ticket, waited, dispatched work to another machine, got the result
-back, claimed it was done, or ended. A harness hook (Claude Code, Codex and
-others) calls cilock at each checkpoint, and the agent's principal signs the
-record. The timestamp authority dates it.
+`agent-session` records which coding-agent session an attested action ran in,
+and where in that session's transcript it happened. `cilock session start`
+keeps a local, append-only log of the session: every line the harness (Claude
+Code, Codex) writes to its transcript is a record with a salted leaf hash, and
+the log has RFC 6962 tree heads. While the enrolled agent's session is live,
+`cilock run` and `cilock attest` add this record to the collection they
+already sign (the push signer's checkpoint, whose previous head is the one the
+platform admitted, is a later change), so the action, its commit and a position in the
+transcript are bound by one signature, dated by the timestamp authority.
 
 ## Validated invocation
 
+It is never selected with `-a` and takes no options; cilock adds it.
+
 ```bash
-cilock attest --step agent-session -a agent-session \
-  --attestor-agent-session-checkpoint input-bound \
-  --attestor-agent-session-session 0193b2c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f \
-  --attestor-agent-session-tier hooks \
-  --attestor-agent-session-adapter claude-code \
-  --attestor-agent-session-input prompt=github:testifysec/judge#22919
+cilock session start --hook --adapter claude-code < session-start-payload.json
+cilock run --step test -- go test ./...      # carries agent-session/v0.2
 ```
 
 ## What gets captured
 
-- `checkpoint`: one of `start`, `input-bound`, `waiting`, `resumed`, `dispatch`, `joined`, `done-claimed`, `end`.
-- `session`: cilock's session id, the harness's session id, and the parent session for a spawned one. Each is a lowercase UUID.
-- `capture`: the tier (`hooks`, `plugin`, `proxy`, `launcher`, `remote-node`, `vendor-api`, `mcp`) and the adapter name.
-- `inputs`: tickets or design docs the session named, each as a reference (`github:owner/repo#N`, `linear:KEY-N`, `jira:KEY-N`, `design:<path>@<blob sha>`) with where it was read (`prompt`, `explicit`, `branch`).
-- `waitingOn` (for `waiting`) and `job` (for `dispatch` and `joined`).
-- `promptDigests`: salted SHA-256 digests of human prompts. Never the text.
-- `observedAt` and a fixed `caveat`.
+- `session`: the session id, a UUIDv5 of the agent's SPIFFE ID, the node
+  (`none` when no node vouches), the start time and a nonce, with those inputs,
+  so a verifier recomputes the id and compares the agent with the signer;
+  the parent session of a child; the harness (`claude-code`, `codex`,
+  `opencode`, `git`) and the harness's own session id.
+- `action`: `run`, `attest`, `review`, `mint` or `push`.
+- `treeHead`: the log's size and RFC 6962 root when the action started.
+- `previous` and `consistency`: the head of the session's previous checkpoint
+  (for a push, the head the platform last admitted, and `admittedRevision`)
+  and the RFC 6962 consistency proof from it to `treeHead`. A session's first
+  checkpoint omits `previous` and carries `"consistency": []`.
+- `segment`: the digest and range of the uploaded records, when a segment was
+  uploaded.
+- `epoch`: increases when the harness rewrote its transcript.
+- `capture`: the tier (`hooks`, `plugin`, `launcher`, `git`) and the adapter.
 
 ## Why this shape
 
-Every field comes from the agent's own harness, so the record can say what
-the session claimed about itself and nothing stronger. It has no subjects,
-materials, products, backrefs or exports, because any of them would let an
-agent-chosen string shape what a policy resolves. It refuses malformed input
-instead of recording it: a wrong checkpoint is better unsigned than signed.
+The heads commit to the transcript without carrying it: a leaf is
+SHA-256(salt || 0x00 || line) with a per-session salt kept on the machine, so
+no line can be guessed from the record. The record has no subjects, materials,
+products, backrefs or exports, because any of them would let agent-written
+data shape what a policy resolves. cilock refuses to sign a record whose id
+does not recompute, whose roots are not 64 lowercase hex, or whose consistency
+proof does not verify.
 
 ## Validate it locally
 
-Run the invocation above with any valid UUID. Each of these is refused: an
-unknown checkpoint, an uppercase or path-shaped session id, a ticket written as
-a URL or prose, prompt text where a digest belongs, `--waiting-on` on anything
-but `waiting`, and `--job` on anything but `dispatch` or `joined`.
+Start a session, run two attested actions, and read the second collection:
+its `previous` is the first's `treeHead`, and the RFC 6962 proof in
+`consistency` verifies from one to the other. Rewrite a line of the transcript
+and run a third: its `epoch` is one higher and it has no `previous`.
 
 ## How a verifier consumes this
 
-It satisfies no policy requirement by itself. The platform's `work-trace`
-verdict may read one fact from it, whether a captured prompt named the ticket,
-and carries that in its own signed verdict labelled Observed (harness). A repo
-that must hold against a lying agent requires the `assignment` basis, which
-this record cannot supply.
+It satisfies no policy requirement by itself and is never an identity. The
+Pushgate session built-in may require it present on an agent push, checks
+that it names the commit's `Agent-Session:` trailer and the pushing agent,
+and checks continuity from heads alone (O(log n) hashes); it never reads the
+transcript.
 
 ## Notes
 
-- The session id joins this record to `alps-evidence` on the push.
-- A `dispatch` and a node's launch receipt naming the same `job` make a
-  two-sided record of work that moved to another machine.
+- The commit carries `Agent-Session: <session id>` from a
+  `prepare-commit-msg` hook.
+- A transcript is Observed (harness) at best: the harness wrote it.
 
 ## Gotchas
 
-- The checkpoint set is closed. An adapter maps vendor events onto it and drops
-  an event with no mapping, rather than inventing a kind.
-- Prompt digests must be salted per session by the caller. A plain hash of a
-  short prompt can be guessed.
+- The record is added only for an enrolled agent principal's signature; a
+  human's `cilock login` never carries a session.
+- With both `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID` set, cilock guesses
+  neither: the action carries no checkpoint, and `CILOCK_SESSION_ID` does not
+  select one (it would name the outer harness's session for the inner one's
+  action).
+- `previous` of a run or attest is the head of the last collection of the
+  session that was written, so the chain is one line. A session's actions are
+  checkpointed one at a time: an action that overlaps one being signed (a
+  parallel run, or a `cilock run` inside another) carries no record, and
+  cilock warns. When an action's outcome was never recorded (it was killed,
+  or the state write failed after its collection was written), the next
+  checkpoint starts a new `epoch` rather than name a `previous` that may not
+  be signed.
+- `capture.tier` is `hooks` only for a session a harness hook started
+  (`cilock session start --hook`). A session started by hand is named by no
+  tier, so its actions carry no checkpoint.
 
 ## FAQ
 
-**Does this prove the agent worked on the ticket?** No. It proves the session
-said so, signed by the agent's principal. Proof that a person authorized the
-work comes from the ticket system (an assignment) or the AAL2 ceremony.
+**Does this prove what the agent did?** No. It proves which transcript position
+the agent's signed action names. What the transcript says is what the harness
+wrote.
 
 ## See also
 

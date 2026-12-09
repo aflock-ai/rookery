@@ -263,6 +263,7 @@ func (vo *vexAuthorOptions) run(cmd *cobra.Command, o *options.RunOptions) error
 	userSetFlags := map[string]bool{
 		flagAttestorProductIncludeGlob: cmd.Flags().Changed(flagAttestorProductIncludeGlob),
 	}
+	o.SessionAction = actionAttest
 	return runRun(cmd.Context(), *o, []string{noopCommand}, userSetFlags, signerProviders, signers...)
 }
 

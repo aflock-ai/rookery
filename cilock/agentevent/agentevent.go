@@ -273,6 +273,9 @@ type Session struct {
 	// signed by an ancestor's hook names the child's own harness. It is not in
 	// the id; a record kept before it has none.
 	Adapter string `json:"adapter,omitempty"`
+	// Tier is how the current opening was started: TierHooks, or "" for a
+	// start made by hand.
+	Tier string `json:"tier,omitempty"`
 	// EndedAt is when the end that closed the session began, RFC 3339 UTC
 	// with nanoseconds: a start that began before it is for the opening that
 	// end closed and reopens nothing.
@@ -299,9 +302,16 @@ type Store struct {
 	Dir         string
 	Agent, Node string
 	Adapter     string
-	Now         func() time.Time
-	Rand        io.Reader
+	// Tier is how a start was observed (agent-sessions.md 13.1 capture.tier):
+	// TierHooks for a harness hook, "" for a start made by hand, which no
+	// tier names. Begin records it on the session.
+	Tier string
+	Now  func() time.Time
+	Rand io.Reader
 }
+
+// TierHooks is the capture tier of a session a harness hook started.
+const TierHooks = "hooks"
 
 // ErrCapped is returned by Session for a harness capped at the depth limit:
 // it owns no session, so nothing may be signed under its id.

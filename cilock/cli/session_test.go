@@ -29,7 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const sessionTestHarness = "00000000-0000-4000-8000-0000000000c1"
+const (
+	sessionTestHarness   = "00000000-0000-4000-8000-0000000000c1"
+	sessionTestPrincipal = "spiffe://cilock.test/tenant/00000000-0000-4000-8000-000000000001/agent/00000000-0000-4000-8000-000000000002"
+)
 
 // sessionEnv isolates the session store and Claude Code's directory, enrolls
 // principal (or none), and returns the transcript path.
@@ -72,10 +75,10 @@ func runSession(t *testing.T, stdin string, args ...string) (sessionReport, stri
 }
 
 func TestSessionStartCurrentEnd(t *testing.T) {
-	path := sessionEnv(t, agentEventTestPrincipal)
+	path := sessionEnv(t, sessionTestPrincipal)
 	started, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
-	require.Equal(t, agentEventTestPrincipal, started.Agent)
+	require.Equal(t, sessionTestPrincipal, started.Agent)
 	require.Equal(t, "claude-code", started.Harness)
 	require.Equal(t, sessionTestHarness, started.HarnessSession)
 	require.Equal(t, uint64(2), started.TreeHead.Size)
@@ -109,7 +112,7 @@ func TestSessionStartCurrentEnd(t *testing.T) {
 }
 
 func TestSessionStartFromAHookPayload(t *testing.T) {
-	path := sessionEnv(t, agentEventTestPrincipal)
+	path := sessionEnv(t, sessionTestPrincipal)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	payload := `{"session_id":"` + sessionTestHarness + `","transcript_path":"` + path + `","hook_event_name":"SessionStart","source":"startup"}`
 	r, stderr, err := runSession(t, payload, "start", "--hook", "--adapter", "claude-code")
@@ -142,7 +145,7 @@ func TestASessionHookNeverStopsTheAgent(t *testing.T) {
 // payload names a transcript outside the harness's directory starts nothing
 // and says why.
 func TestAHookNamingAnotherFileStartsNothing(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	payload := `{"session_id":"` + sessionTestHarness + `","transcript_path":"/etc/passwd"}`
 	_, stderr, err := runSession(t, payload, "start", "--hook", "--adapter", "claude-code")
 	require.NoError(t, err)
@@ -156,7 +159,7 @@ func TestAHookNamingAnotherFileStartsNothing(t *testing.T) {
 // a Claude Code one inherits the parent's CILOCK_SESSION_ID and both harness
 // ids; current names neither session rather than the parent's.
 func TestSessionCurrentRefusesAnAmbiguousHarness(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	parent, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
 	t.Setenv("CILOCK_SESSION_ID", parent.Session)
@@ -166,7 +169,7 @@ func TestSessionCurrentRefusesAnAmbiguousHarness(t *testing.T) {
 }
 
 func TestAnAdapterTheEnvironmentDoesNotNameIsRefused(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	_, _, err := runSession(t, "", "start", "--adapter", "codex")
 	require.Error(t, err, "a Claude Code session id was taken for Codex")
 	require.Equal(t, exitUsage, exitCodeFor(err))
@@ -175,7 +178,7 @@ func TestAnAdapterTheEnvironmentDoesNotNameIsRefused(t *testing.T) {
 // TestALateEndDoesNotCloseAResumedSession: an end that began before a resume
 // opened the session again closes nothing; a later end closes it.
 func TestALateEndDoesNotCloseAResumedSession(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	_, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
 	_, _, err = runSession(t, "", "end")
@@ -218,7 +221,7 @@ func (r *resumingReader) Read(p []byte) (int, error) {
 // TestAnEndWhosePayloadArrivesAfterAResumeIsStale: the end's time is taken
 // before its payload is read, so a resume during the read makes it stale.
 func TestAnEndWhosePayloadArrivesAfterAResumeIsStale(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	_, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
 	// The session is still open when the end begins: the resume lands while
@@ -237,7 +240,7 @@ func TestAnEndWhosePayloadArrivesAfterAResumeIsStale(t *testing.T) {
 }
 
 func TestAnEndNamingAnotherAdapterClosesNothing(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	_, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
 	_, _, err = runSession(t, "", "end", "--adapter", "codex", "--harness-session", sessionTestHarness)
@@ -250,7 +253,7 @@ func TestAnEndNamingAnotherAdapterClosesNothing(t *testing.T) {
 // began (while the start was still reading the transcript) is for that
 // opening, and closes it.
 func TestAnEndThatBeganDuringAResumeCloses(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	t0 := time.Now()
 	prev := sessionNow
 	t.Cleanup(func() { sessionNow = prev })
@@ -268,7 +271,7 @@ func TestAnEndThatBeganDuringAResumeCloses(t *testing.T) {
 // TestAStartThatBeganBeforeAnEndReopensNothing: a start hook that began
 // before an end closed the session (its payload was late) leaves it ended.
 func TestAStartThatBeganBeforeAnEndReopensNothing(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	t0 := time.Now()
 	prev := sessionNow
 	t.Cleanup(func() { sessionNow = prev })
@@ -289,7 +292,7 @@ func TestAStartThatBeganBeforeAnEndReopensNothing(t *testing.T) {
 }
 
 func TestCurrentRefusesAnAdapterTheSessionIsNot(t *testing.T) {
-	sessionEnv(t, agentEventTestPrincipal)
+	sessionEnv(t, sessionTestPrincipal)
 	_, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
 	_, _, err = runSession(t, "", "current", "--adapter", "codex", "--harness-session", sessionTestHarness)
@@ -300,7 +303,7 @@ func TestCurrentRefusesAnAdapterTheSessionIsNot(t *testing.T) {
 // it writes the transcript; the session starts with an empty head and current
 // reads the transcript once it is written.
 func TestAStartBeforeTheTranscriptExists(t *testing.T) {
-	path := sessionEnv(t, agentEventTestPrincipal)
+	path := sessionEnv(t, sessionTestPrincipal)
 	require.NoError(t, os.Remove(path))
 	payload := `{"session_id":"` + sessionTestHarness + `","transcript_path":"` + path + `"}`
 	r, stderr, err := runSession(t, payload, "start", "--hook", "--adapter", "claude-code")
@@ -320,7 +323,7 @@ func TestAStartBeforeTheTranscriptExists(t *testing.T) {
 // refused, or whose head cannot be recorded, reopens nothing, and a start that
 // fails on its transcript mints nothing.
 func TestAFailedResumeLeavesTheSessionEnded(t *testing.T) {
-	path := sessionEnv(t, agentEventTestPrincipal)
+	path := sessionEnv(t, sessionTestPrincipal)
 	_, _, err := runSession(t, "", "start")
 	require.NoError(t, err)
 	_, _, err = runSession(t, "", "end")

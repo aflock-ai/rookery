@@ -1,0 +1,31 @@
+{
+  "action": "run",
+  "capture": {
+    "adapter": "claude-code",
+    "tier": "hooks"
+  },
+  "consistency": [
+    "fcf0a6c700dd13e274b6fba8deea8dd9b26e4eedde3495717cac8408c9c5177f",
+    "583c7dfb7b3055d99465544032a571e10a134b1b6f769422bbb71fd7fa167a5d",
+    "a20bf9a7cc2dc8a08f5f415a71b19f6ac427bab54d24eec868b5d3103449953a",
+    "89c929834ed1459b07f65b5e1a2143a8cf5d8efdf30f49ffffa328bb1d9133bb"
+  ],
+  "epoch": 0,
+  "previous": {
+    "root": "3b6cccd7e3e023ff393006f030315ee7ad9eb111b022b41fba7e5b7a3973f688",
+    "size": 3
+  },
+  "session": {
+    "agent": "spiffe://acme.example/tenant/9a1b2c3d-0000-4000-8000-000000000001/agent/9a1b2c3d-0000-4000-8000-00000000000a",
+    "harness": "claude-code",
+    "harnessSession": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+    "id": "c7d74a43-a7b3-51b8-9711-cea6dc0255e2",
+    "node": "none",
+    "nonce": "00112233445566778899aabbccddeeff",
+    "startedAt": "2026-12-05T10:00:00.123456789Z"
+  },
+  "treeHead": {
+    "root": "3560191803028444b232018ac047fdb561c09c23a7a6876c85e08b5e4d48e9f3",
+    "size": 7
+  }
+}

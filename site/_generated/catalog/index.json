@@ -63,9 +63,9 @@
         "ci-context"
       ],
       "primaryCategory": "ci-context",
-      "description": "Record one checkpoint of a coding-agent session, from the agent's own harness hook, as agent-written attribution that satisfies no policy requirement by itself.",
+      "description": "Bind an attested action to the coding-agent session it ran in, by the RFC 6962 head of the session's transcript log and a consistency proof from the previous checkpoint. No transcript text; satisfies no policy requirement by itself.",
       "emitsFormats": [],
-      "predicateType": "https://aflock.ai/attestations/agent-session/v0.1",
+      "predicateType": "https://aflock.ai/attestations/agent-session/v0.2",
       "runType": "prematerial",
       "hasDoc": true
     },

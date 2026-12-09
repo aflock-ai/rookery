@@ -1140,6 +1140,10 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		}
 		attestors[i] = updated
 	}
+	checkpoint := sessionCheckpoint(ro)
+	attestors = withSessionCheckpoint(attestors, checkpoint.attestor())
+	outcome := collectionUnwritten // no write of the collection carrying the checkpoint was tried
+	defer func() { checkpoint.resolve(outcome) }()
 	if ro.MaxProductsFromEnv != nil {
 		for _, a := range attestors {
 			if p, ok := a.(*product.Attestor); ok {
@@ -1356,7 +1360,16 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	warnCaptureGaps(captureReport)
 
 	summary := buildRunSummary(ro, args, attestors, results, signerProviders, "", runErr)
+	// From here a write is tried: a panic inside it leaves the outcome unknown.
+	outcome = collectionUnknown
 	storageErr := persistRunResults(ctx, &ro, results, summary, compact)
+	// A written collection (whether or not the wrapped command succeeded)
+	// makes its head the next action's previous. A failed write may still
+	// have published it (an upload stored but unacknowledged): unknown.
+	outcome = collectionWritten
+	if storageErr != nil {
+		outcome = collectionUnknown
+	}
 	if storageErr == nil && ro.OutFilePath != "" {
 		// Shadow-mode detection: emit <outfile>.detection.json with the
 		// pre-gate plan. This is informational only — it does NOT change

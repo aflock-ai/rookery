@@ -91,6 +91,7 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 				return err
 			}
 			o.ResolvePlatformDefaults(cmd)
+			o.SessionAction = actionAttest
 			// The enrolled-agent signing path fails closed: a refused credential
 			// exchange must end the command, never continue on the human session.
 			if err := o.AgentIdentityError(); err != nil {

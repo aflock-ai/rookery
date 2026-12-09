@@ -12,63 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package agentsession records one checkpoint of a coding-agent session: it
-// started, named its ticket, waited, dispatched work to another machine, got
-// it back, claimed done, or ended.
+// Package agentsession records a checkpoint of a coding-agent session on an
+// attested action (docs/design/planned/agent-sessions.md 13.1): which session
+// the action ran in, and the RFC 6962 head of the session's transcript log at
+// that moment, with the consistency proof from the previous checkpoint. It
+// carries no transcript text.
 //
 // # What it is worth
 //
-// Every field is supplied by the agent's own harness hook and signed by the
-// agent's principal, so the record is Observed (harness) at best and
-// Declared at worst. It is evidence of what the session said about itself,
-// dated by the timestamp authority. It is not proof that the session did any
-// of it. The platform's work-trace verdict may read exactly one fact from it,
-// whether a captured prompt named the ticket, and labels that fact
-// Observed (harness) (docs/design/planned/agent-work-provenance.md, D-12).
+// The head commits to the transcript as the harness wrote it, so the record
+// is Observed (harness) at best. Its signature time dates the checkpoint.
+// It is in the "satisfies nothing" family (judge-api/pkg/pushpolicy
+// agentObservationKeys and the edge twin): no policy assertion can be met by
+// it, and the session is never an identity.
 //
 // # What it deliberately does not do
 //
 // It implements attestation.Attestor and nothing else: no Subjecter,
-// Materialer, Producer, BackReffer or Exporter. A subject would let an
-// agent-chosen string decide which artifact the collection appears to be
-// about, the hazard alps-evidence names. The type is in the "satisfies
-// nothing" family (judge-api/pkg/pushpolicy agentObservationKeys and the edge
-// twin), so no policy assertion can be met by it.
-//
-// It never records text: no prompt, no ticket body, no path. A prompt is a
-// salted digest the caller computed; a ticket is a reference in the
-// work-intent grammar.
-//
-// Unlike alps-evidence it refuses malformed input. A checkpoint is a
-// deliberate call with required inputs, and a wrong one is better unsigned
-// than signed. The hook that calls cilock fails open on the refusal.
+// Materialer, Producer, BackReffer or Exporter. It takes no options: cilock
+// adds it, filled, to the collection of an action it signs while the agent's
+// session is live, and refuses to sign a record that is malformed, whose id
+// does not recompute, or whose proof does not verify.
 package agentsession
 
 import (
+	"crypto/sha1" //nolint:gosec // UUIDv5 is defined over SHA-1 (RFC 9562 5.5); it names, it does not protect
 	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"regexp"
+	"slices"
+	"strings"
+	"testing"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/detection"
-	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/invopop/jsonschema"
+	"github.com/transparency-dev/merkle/proof"
+	"github.com/transparency-dev/merkle/rfc6962"
 )
 
 const (
 	Name    = "agent-session"
-	Type    = "https://aflock.ai/attestations/agent-session/v0.1"
+	Type    = "https://aflock.ai/attestations/agent-session/v0.2"
 	RunType = attestation.PreMaterialRunType
 
-	// Caveat is emitted on every record.
-	Caveat = "Supplied by the agent's own harness and signed by the agent's principal. " +
-		"A record of what the session said about itself; observedAt is the local capture time, " +
-		"and only a verified signature timestamp dates the record. Not proof that the session did any of it. " +
-		"It satisfies no policy requirement by itself."
-
-	maxInputs  = 16
-	maxPrompts = 64
+	// nsAgentSession is the UUIDv5 namespace of every session id
+	// (cilock/agentevent/session.go NSAgentSession).
+	nsAgentSession = "ae3d75b7-c1b4-4926-9dd6-e41fe5ea6dc4"
+	noNode         = "none"
+	maxProof       = 64
 )
 
 //go:embed detector.yaml
@@ -77,72 +74,85 @@ var detectorYAML []byte
 // Attestor only. The assertion below is load-bearing and pinned by a test.
 var _ attestation.Attestor = (*Attestor)(nil)
 
-// Checkpoints is the closed set (design §5.1). An adapter maps vendor events
-// onto these and never adds kinds.
-var Checkpoints = []string{"start", "input-bound", "waiting", "resumed", "dispatch", "joined", "done-claimed", "end"}
-
-// Tiers is how the session was captured (design §6a).
-var Tiers = []string{"hooks", "plugin", "proxy", "launcher", "remote-node", "vendor-api", "mcp"}
-
-// WaitingOn is what a waiting checkpoint waits for.
-var WaitingOn = []string{"human", "ci", "parked", "machine"}
-
-// Vias is where an input reference was read.
-var Vias = []string{"prompt", "explicit", "branch"}
-
+// Closed sets of the contract.
 var (
-	uuidRE   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	hex64RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	adapterR = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	// The work-intent reference grammar (docs/design/planned/work-intent.md §3):
-	// github:owner/repo#N, linear:KEY-N, jira:KEY-N, design:<repo path>@<blob sha>.
-	refRE = regexp.MustCompile(`^(github:[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}#[1-9][0-9]{0,9}` +
-		`|linear:[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,9}` +
-		`|jira:[A-Z][A-Z0-9_]{0,19}-[1-9][0-9]{0,9}` +
-		`|design:docs/design/[A-Za-z0-9_./-]{1,200}\.md@[0-9a-f]{40})$`)
-	jobRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	Actions   = []string{"run", "attest", "review", "mint", "push"}
+	Harnesses = []string{"claude-code", "codex", "opencode", "git"}
+	Tiers     = []string{"hooks", "plugin", "launcher", "git"}
 )
 
-// Input is one ticket or design doc the session named, and where.
-type Input struct {
-	Ref string `json:"ref"`
-	Via string `json:"via" jsonschema:"enum=prompt,enum=explicit,enum=branch"`
-}
+var (
+	uuidRE    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hex64RE   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex32RE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	adapterRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]{1,64})?$`)
+)
 
-// Session identifies the session. ID is cilock's own; Harness is the
-// harness's session id exactly as alps-evidence records it; Parent is the
-// session that spawned this one.
+// Session names the session; every input of its id is here, so a verifier
+// recomputes the id and compares Agent with the signer.
 type Session struct {
-	ID      string `json:"id"`
-	Harness string `json:"harness,omitempty"`
-	Parent  string `json:"parent,omitempty"`
+	ID             string `json:"id"`
+	Agent          string `json:"agent"`
+	Node           string `json:"node"`
+	StartedAt      string `json:"startedAt"`
+	Nonce          string `json:"nonce"`
+	Parent         string `json:"parent,omitempty"`
+	Harness        string `json:"harness" jsonschema:"enum=claude-code,enum=codex,enum=opencode,enum=git"`
+	HarnessSession string `json:"harnessSession,omitempty"`
 }
 
-// Capture is how the record was produced.
+// Head is an RFC 6962 tree head of the session log.
+type Head struct {
+	Size uint64 `json:"size"`
+	Root string `json:"root"`
+}
+
+// Segment is the uploaded object holding records [From, To).
+type Segment struct {
+	SHA256 string `json:"sha256"`
+	From   uint64 `json:"from"`
+	To     uint64 `json:"to"`
+	Bytes  int64  `json:"bytes"`
+}
+
+// Capture is how the log was kept.
 type Capture struct {
-	Tier    string `json:"tier" jsonschema:"enum=hooks,enum=plugin,enum=proxy,enum=launcher,enum=remote-node,enum=vendor-api,enum=mcp"`
-	Adapter string `json:"adapter"`
+	Tier           string `json:"tier" jsonschema:"enum=hooks,enum=plugin,enum=launcher,enum=git"`
+	Adapter        string `json:"adapter"`
+	AdapterVersion string `json:"adapterVersion,omitempty"`
 }
 
 // Attestor's exported fields are the predicate.
 type Attestor struct {
-	Checkpoint    string    `json:"checkpoint" jsonschema:"enum=start,enum=input-bound,enum=waiting,enum=resumed,enum=dispatch,enum=joined,enum=done-claimed,enum=end"`
-	Session       Session   `json:"session"`
-	Capture       Capture   `json:"capture"`
-	Inputs        []Input   `json:"inputs"`
-	WaitingOn     string    `json:"waitingOn,omitempty" jsonschema:"enum=human,enum=ci,enum=parked,enum=machine"`
-	Job           string    `json:"job,omitempty"`
-	PromptDigests []string  `json:"promptDigests"`
-	ObservedAt    time.Time `json:"observedAt"`
-	Caveat        string    `json:"caveat"`
+	Session          Session  `json:"session"`
+	Action           string   `json:"action" jsonschema:"enum=run,enum=attest,enum=review,enum=mint,enum=push"`
+	TreeHead         Head     `json:"treeHead"`
+	Previous         *Head    `json:"previous,omitempty"`
+	AdmittedRevision *uint64  `json:"admittedRevision,omitempty"`
+	Consistency      []string `json:"consistency"`
+	Segment          *Segment `json:"segment,omitempty"`
+	Epoch            int      `json:"epoch"`
+	Capture          Capture  `json:"capture"`
 
-	cfgInputs  []string
-	cfgPrompts []string
-	now        func() time.Time
+	filled bool
 }
 
-func New() *Attestor {
-	return &Attestor{Inputs: []Input{}, PromptDigests: []string{}, Caveat: Caveat, now: time.Now}
+// New is the registry's empty attestor; it refuses to attest, since only
+// cilock fills one (NewCheckpoint).
+func New() *Attestor { return &Attestor{Consistency: []string{}} }
+
+// NewCheckpoint returns a filled attestor, or why the record would be
+// malformed. Consistency nil is recorded as [].
+func NewCheckpoint(a Attestor) (*Attestor, error) {
+	if a.Consistency == nil {
+		a.Consistency = []string{}
+	}
+	if err := a.check(); err != nil {
+		return nil, fmt.Errorf("agent-session: %w", err)
+	}
+	a.filled = true
+	return &a, nil
 }
 
 func (a *Attestor) Name() string                 { return Name }
@@ -150,174 +160,211 @@ func (a *Attestor) Type() string                 { return Type }
 func (a *Attestor) RunType() attestation.RunType { return RunType }
 func (a *Attestor) Schema() *jsonschema.Schema   { return jsonschema.Reflect(a) }
 
-func str(name, desc string, set func(*Attestor, string)) *registry.ConfigOption[attestation.Attestor, string] {
-	return registry.StringConfigOption(name, desc, "",
-		func(a attestation.Attestor, v string) (attestation.Attestor, error) {
-			att, ok := a.(*Attestor)
-			if !ok {
-				return a, fmt.Errorf("unexpected attestor type: %T is not an agent-session attestor", a)
-			}
-			set(att, v)
-			return att, nil
-		})
-}
-
-func list(name, desc string, set func(*Attestor, []string)) *registry.ConfigOption[attestation.Attestor, []string] {
-	return registry.StringArrayConfigOption(name, desc, nil,
-		func(a attestation.Attestor, v []string) (attestation.Attestor, error) {
-			att, ok := a.(*Attestor)
-			if !ok {
-				return a, fmt.Errorf("unexpected attestor type: %T is not an agent-session attestor", a)
-			}
-			set(att, v)
-			return att, nil
-		})
-}
-
 func init() {
-	attestation.RegisterAttestation(Name, Type, RunType,
-		func() attestation.Attestor { return New() },
-		str("checkpoint", "One of start, input-bound, waiting, resumed, dispatch, joined, done-claimed, end. Required.",
-			func(a *Attestor, v string) { a.Checkpoint = v }),
-		str("session", "cilock's session id, a lowercase UUID. Required.", func(a *Attestor, v string) { a.Session.ID = v }),
-		str("harness-session", "The harness's session id, a lowercase UUID.", func(a *Attestor, v string) { a.Session.Harness = v }),
-		str("parent-session", "The spawning session's cilock id, a lowercase UUID.", func(a *Attestor, v string) { a.Session.Parent = v }),
-		str("tier", "Capture tier: hooks, plugin, proxy, launcher, remote-node, vendor-api or mcp. Required.",
-			func(a *Attestor, v string) { a.Capture.Tier = v }),
-		str("adapter", "The adapter that produced the record, e.g. claude-code or codex. Required.",
-			func(a *Attestor, v string) { a.Capture.Adapter = v }),
-		list("input", "A named input as <via>=<ref>, via prompt, explicit or branch; ref github:o/r#N, linear:KEY-N, jira:KEY-N or design:<path>@<blob>. Repeatable.",
-			func(a *Attestor, v []string) { a.cfgInputs = v }),
-		str("waiting-on", "For a waiting checkpoint: human, ci, parked or machine.", func(a *Attestor, v string) { a.WaitingOn = v }),
-		str("job", "For dispatch and joined: the dispatch id the node's launch receipt names.", func(a *Attestor, v string) { a.Job = v }),
-		list("prompt-digest", "A salted SHA-256 of one human prompt, 64 lowercase hex. Never the text. Repeatable.",
-			func(a *Attestor, v []string) { a.cfgPrompts = v }),
-	)
+	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor { return New() })
 	detection.Register(Name, detectorYAML)
 }
 
-func oneOf(v string, set []string) bool {
-	for _, s := range set {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
+// ErrNotFilled is returned by Attest for an attestor cilock did not fill.
+var ErrNotFilled = errors.New("agent-session takes no options: cilock adds it to an attested action while the agent's session is live (cilock session start)")
 
-// Attest validates the configured checkpoint and records it. It reads nothing
-// from the machine: every value came from the caller.
+// Attest records the checkpoint cilock filled. It reads nothing from the
+// machine. The one exception is the catalog's hermetic fixture: inside a test
+// binary only, an unfilled attestor replays the recorded record in ReplayEnv
+// through NewCheckpoint, so the replay is held to every check a filled record
+// is. A cilock binary never takes a record from its environment.
 func (a *Attestor) Attest(_ *attestation.AttestationContext) error {
-	if err := a.build(); err != nil {
-		return fmt.Errorf("agent-session: %w", err)
+	if !a.filled {
+		return a.replay()
 	}
-	return nil
+	return a.check()
 }
 
-func (a *Attestor) build() error {
-	if !oneOf(a.Checkpoint, Checkpoints) {
-		return fmt.Errorf("checkpoint %q is not one of %v", a.Checkpoint, Checkpoints)
+// ReplayEnv holds a recorded agent-session record (its predicate JSON) that a
+// test binary replays; see Attest.
+const ReplayEnv = "AGENT_SESSION_TESTKIT_REPLAY"
+
+func (a *Attestor) replay() error {
+	raw := os.Getenv(ReplayEnv)
+	if raw == "" || !testing.Testing() {
+		return ErrNotFilled
 	}
-	if !uuidRE.MatchString(a.Session.ID) {
-		return fmt.Errorf("session id must be a lowercase UUID")
+	var rec Attestor
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil {
+		return fmt.Errorf("the replayed agent-session record: %w", err)
 	}
-	for name, id := range map[string]string{"harness-session": a.Session.Harness, "parent-session": a.Session.Parent} {
-		if id != "" && !uuidRE.MatchString(id) {
-			return fmt.Errorf("%s must be a lowercase UUID", name)
-		}
-	}
-	if a.Session.Parent != "" && a.Session.Parent == a.Session.ID {
-		return fmt.Errorf("a session cannot be its own parent")
-	}
-	if !oneOf(a.Capture.Tier, Tiers) {
-		return fmt.Errorf("tier %q is not one of %v", a.Capture.Tier, Tiers)
-	}
-	if !adapterR.MatchString(a.Capture.Adapter) {
-		return fmt.Errorf("adapter must match %s", adapterR)
-	}
-	if err := a.buildInputs(); err != nil {
+	cp, err := NewCheckpoint(rec)
+	if err != nil {
 		return err
 	}
-	switch {
-	case a.Checkpoint == "waiting" && !oneOf(a.WaitingOn, WaitingOn):
-		return fmt.Errorf("a waiting checkpoint needs --%s, one of %v", flag("waiting-on"), WaitingOn)
-	case a.Checkpoint != "waiting" && a.WaitingOn != "":
-		return fmt.Errorf("--%s is only for a waiting checkpoint", flag("waiting-on"))
-	}
-	hop := a.Checkpoint == "dispatch" || a.Checkpoint == "joined"
-	switch {
-	case hop && !jobRE.MatchString(a.Job):
-		return fmt.Errorf("a %s checkpoint needs --%s matching %s", a.Checkpoint, flag("job"), jobRE)
-	case !hop && a.Job != "":
-		return fmt.Errorf("--%s is only for dispatch and joined", flag("job"))
-	}
-	if len(a.cfgPrompts) > maxPrompts {
-		return fmt.Errorf("at most %d prompt digests, got %d", maxPrompts, len(a.cfgPrompts))
-	}
-	a.PromptDigests = []string{}
-	for _, d := range a.cfgPrompts {
-		if !hex64RE.MatchString(d) {
-			return fmt.Errorf("a prompt digest must be 64 lowercase hex; prompt text is never recorded")
-		}
-		a.PromptDigests = append(a.PromptDigests, d)
-	}
-	a.Caveat = Caveat
-	a.ObservedAt = a.now().UTC()
+	*a = *cp
 	return nil
 }
 
-func (a *Attestor) buildInputs() error {
-	if len(a.cfgInputs) > maxInputs {
-		return fmt.Errorf("at most %d inputs, got %d", maxInputs, len(a.cfgInputs))
+// SessionID is UUIDv5(namespace, agent "\n" node "\n" startedAt "\n" nonce).
+func SessionID(agent, node, startedAt, nonce string) string {
+	ns, _ := hex.DecodeString(strings.ReplaceAll(nsAgentSession, "-", ""))
+	h := sha1.New() //nolint:gosec // see the import
+	h.Write(ns)
+	h.Write([]byte(agent + "\n" + node + "\n" + startedAt + "\n" + nonce))
+	b := h.Sum(nil)[:16]
+	b[6] = 0x50 | (b[6] & 0x0f)
+	b[8] = 0x80 | (b[8] & 0x3f)
+	s := hex.EncodeToString(b)
+	return s[0:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:32]
+}
+
+func (a *Attestor) check() error {
+	if err := a.Session.check(); err != nil {
+		return err
 	}
-	a.Inputs = []Input{}
-	seen := map[Input]bool{}
-	for _, raw := range a.cfgInputs {
-		via, ref, ok := cut(raw)
-		if !ok || !oneOf(via, Vias) {
-			return fmt.Errorf("an input is <via>=<ref> with via one of %v", Vias)
-		}
-		if !refRE.MatchString(ref) || hasDotDot(ref) {
-			return fmt.Errorf("input ref is not a github, linear, jira or design reference in the work-intent grammar")
-		}
-		in := Input{Ref: ref, Via: via}
-		if seen[in] {
-			return fmt.Errorf("input %s=%s named twice", via, ref)
-		}
-		seen[in] = true
-		a.Inputs = append(a.Inputs, in)
+	if !slices.Contains(Actions, a.Action) {
+		return fmt.Errorf("action %q is not one of %v", a.Action, Actions)
 	}
-	if a.Checkpoint == "input-bound" && len(a.Inputs) == 0 {
-		return fmt.Errorf("an input-bound checkpoint names at least one --%s", flag("input"))
+	if a.Epoch < 0 {
+		return errors.New("epoch is negative")
+	}
+	if err := a.Capture.check(); err != nil {
+		return err
+	}
+	if (a.AdmittedRevision != nil) != (a.Action == "push") {
+		return errors.New("admittedRevision is carried by a push checkpoint, and only by one")
+	}
+	if err := a.checkProof(); err != nil {
+		return err
+	}
+	return a.checkSegment()
+}
+
+// isSPIFFEID reports a SPIFFE ID as the SPIFFE ID standard (section 2)
+// defines it: spiffe://, a non-empty trust domain of lowercase letters,
+// digits, dots, dashes and underscores, and a path of non-empty segments of
+// letters, digits, dots, dashes and underscores, none of them "." or "..";
+// no port, user, query or fragment.
+func isSPIFFEID(id string) bool {
+	rest, ok := strings.CutPrefix(id, "spiffe://")
+	if !ok {
+		return false
+	}
+	td, path, _ := strings.Cut(rest, "/")
+	if !spiffeTrustDomainRE.MatchString(td) {
+		return false
+	}
+	if path == "" {
+		return !strings.HasSuffix(rest, "/")
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "." || seg == ".." || !spiffeSegmentRE.MatchString(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	spiffeTrustDomainRE = regexp.MustCompile(`^[a-z0-9._-]+$`)
+	spiffeSegmentRE     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
+func (s Session) check() error {
+	if _, err := time.Parse(time.RFC3339Nano, s.StartedAt); err != nil || !strings.HasSuffix(s.StartedAt, "Z") {
+		return errors.New("session startedAt is not RFC 3339 UTC")
+	}
+	switch {
+	case !isSPIFFEID(s.Agent):
+		return errors.New("session agent is not a SPIFFE ID")
+	case s.Node != noNode && !isSPIFFEID(s.Node):
+		return errors.New(`session node is neither a SPIFFE ID nor "none"`)
+	case !hex32RE.MatchString(s.Nonce):
+		return errors.New("session nonce is not 32 lowercase hex")
+	case !uuidRE.MatchString(s.ID) || SessionID(s.Agent, s.Node, s.StartedAt, s.Nonce) != s.ID:
+		return errors.New("session id does not recompute from its agent, node, start and nonce")
+	case s.Parent != "" && (!uuidRE.MatchString(s.Parent) || s.Parent == s.ID):
+		return errors.New("session parent is not another session's lowercase UUID")
+	case !slices.Contains(Harnesses, s.Harness):
+		return fmt.Errorf("session harness %q is not one of %v", s.Harness, Harnesses)
+	case s.HarnessSession != "" && !uuidRE.MatchString(s.HarnessSession):
+		return errors.New("session harnessSession is not a lowercase UUID")
 	}
 	return nil
 }
 
-// hasDotDot reports a ".." path segment, which the grammar's character class
-// would otherwise admit in a design path.
-func hasDotDot(ref string) bool {
-	seg := ""
-	for i := 0; i <= len(ref); i++ {
-		if i == len(ref) || ref[i] == '/' || ref[i] == ':' || ref[i] == '@' {
-			if seg == ".." {
-				return true
-			}
-			seg = ""
-			continue
-		}
-		seg += string(ref[i])
+func (c Capture) check() error {
+	switch {
+	case !slices.Contains(Tiers, c.Tier):
+		return fmt.Errorf("capture tier %q is not one of %v", c.Tier, Tiers)
+	case !adapterRE.MatchString(c.Adapter):
+		return fmt.Errorf("capture adapter must match %s", adapterRE)
+	case c.AdapterVersion != "" && !versionRE.MatchString(c.AdapterVersion):
+		return errors.New("capture adapterVersion is not a semantic version")
 	}
-	return false
+	return nil
 }
 
-// flag is the CLI spelling of one of this attestor's options.
-func flag(option string) string { return registry.AttestorFlagName(Name, option) }
-
-func cut(s string) (string, string, bool) {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '=' {
-			return s[:i], s[i+1:], true
+// checkProof verifies Consistency from Previous to TreeHead, so a record that
+// does not prove its own continuity is never signed.
+func (a *Attestor) checkProof() error {
+	cur, err := decode(a.TreeHead.Root)
+	if err != nil {
+		return fmt.Errorf("treeHead: %w", err)
+	}
+	if len(a.Consistency) > maxProof {
+		return fmt.Errorf("consistency has %d hashes, more than %d", len(a.Consistency), maxProof)
+	}
+	raw := make([][]byte, len(a.Consistency))
+	for i, h := range a.Consistency {
+		if raw[i], err = decode(h); err != nil {
+			return fmt.Errorf("consistency[%d]: %w", i, err)
 		}
 	}
-	return "", "", false
+	empty := rfc6962.DefaultHasher.EmptyRoot()
+	if a.TreeHead.Size == 0 && string(cur) != string(empty) {
+		return errors.New("a size-0 treeHead must carry the empty root")
+	}
+	if a.Previous == nil {
+		if len(a.Consistency) != 0 {
+			return errors.New("consistency without a previous head")
+		}
+		return nil
+	}
+	prev, err := decode(a.Previous.Root)
+	if err != nil {
+		return fmt.Errorf("previous: %w", err)
+	}
+	if a.Previous.Size == 0 && string(prev) != string(empty) {
+		return errors.New("a size-0 previous head must carry the empty root")
+	}
+	if err := proof.VerifyConsistency(rfc6962.DefaultHasher, a.Previous.Size, a.TreeHead.Size, raw, prev, cur); err != nil {
+		return fmt.Errorf("consistency from previous to treeHead does not verify: %w", err)
+	}
+	return nil
+}
+
+func (a *Attestor) checkSegment() error {
+	g := a.Segment
+	if g == nil {
+		return nil
+	}
+	from := uint64(0)
+	if a.Previous != nil {
+		from = a.Previous.Size
+	}
+	switch {
+	case !hex64RE.MatchString(g.SHA256):
+		return errors.New("segment sha256 is not 64 lowercase hex")
+	case g.From != from || g.To != a.TreeHead.Size || g.From >= g.To:
+		return fmt.Errorf("segment [%d, %d) is not the records from previous to treeHead [%d, %d)", g.From, g.To, from, a.TreeHead.Size)
+	case g.Bytes <= 0:
+		return errors.New("segment bytes is not positive")
+	}
+	return nil
+}
+
+func decode(s string) ([]byte, error) {
+	if !hex64RE.MatchString(s) {
+		return nil, fmt.Errorf("%q is not 64 lowercase hex", s)
+	}
+	return hex.DecodeString(s)
 }

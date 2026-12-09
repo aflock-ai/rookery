@@ -304,15 +304,26 @@ func TestBeginBindsOneTranscriptForever(t *testing.T) {
 }
 
 // TestCheckpointReturnsTheEpochsLastCheckpoint: the first checkpoint has no
-// predecessor, a later one returns the head the last checkpoint carried even
-// after a plain sync moved the log, and a rewrite forgets the old epoch's.
+// predecessor, one resolved unwritten is no one's predecessor, a later one
+// returns the last written head even after a plain sync moved the log, and a
+// rewrite forgets the old epoch's.
 func TestCheckpointReturnsTheEpochsLastCheckpoint(t *testing.T) {
 	f := newLogFixture(t, "a\n")
 	first, err := f.st.Checkpoint(f.harness)
 	if err != nil || first.Previous != nil {
 		t.Fatalf("first checkpoint: previous %+v, %v", first.Previous, err)
 	}
+	if err := f.st.ResolveCheckpoint(f.harness, first.State.Epoch, first.State.Head, true); err != nil {
+		t.Fatal(err)
+	}
 	f.append(t, "b\n")
+	unsigned, err := f.st.Checkpoint(f.harness)
+	if err != nil || unsigned.Previous == nil || *unsigned.Previous != first.State.Head {
+		t.Fatalf("unsigned checkpoint: previous %+v, %v", unsigned.Previous, err)
+	}
+	if err := f.st.ResolveCheckpoint(f.harness, unsigned.State.Epoch, unsigned.State.Head, false); err != nil {
+		t.Fatal(err)
+	}
 	f.sync(t)
 	f.append(t, "c\n")
 	second, err := f.st.Checkpoint(f.harness)
@@ -323,6 +334,72 @@ func TestCheckpointReturnsTheEpochsLastCheckpoint(t *testing.T) {
 	third, err := f.st.Checkpoint(f.harness)
 	if err != nil || !third.Rewrote || third.Previous != nil || third.State.Epoch != 1 {
 		t.Fatalf("checkpoint after a rewrite: %+v previous %+v, %v", third.State, third.Previous, err)
+	}
+}
+
+// TestTheCheckpointIsHeldByOneActionAtATime: a second hold while the first
+// is held is refused without waiting, and succeeds once it is released.
+func TestTheCheckpointIsHeldByOneActionAtATime(t *testing.T) {
+	f := newLogFixture(t, "a\n")
+	release, err := f.st.HoldCheckpoint(f.harness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.HoldCheckpoint(f.harness); !errors.Is(err, ErrCheckpointBusy) {
+		t.Fatalf("a second hold: %v", err)
+	}
+	release()
+	again, err := f.st.HoldCheckpoint(f.harness)
+	if err != nil {
+		t.Fatalf("a hold after the release: %v", err)
+	}
+	again()
+}
+
+// TestResolveCheckpointResolvesOnlyItsOwnTake: a resolve naming another
+// epoch or another head changes nothing; the take's own resolve records it.
+func TestResolveCheckpointResolvesOnlyItsOwnTake(t *testing.T) {
+	f := newLogFixture(t, "a\n")
+	one, _ := f.st.Checkpoint(f.harness)
+	for _, c := range []struct {
+		epoch int
+		head  Head
+	}{
+		{one.State.Epoch + 7, one.State.Head},
+		{one.State.Epoch, HeadOf([]Hash{{9}})},
+	} {
+		if err := f.st.ResolveCheckpoint(f.harness, c.epoch, c.head, true); err != nil {
+			t.Fatal(err)
+		}
+		if l := logOf(t, f.st, f.harness); l.Checkpoint != nil || l.Pending == nil {
+			t.Fatalf("a resolve of epoch %d head %+v moved the log: %+v", c.epoch, c.head, l)
+		}
+	}
+	if err := f.st.ResolveCheckpoint(f.harness, one.State.Epoch, one.State.Head, true); err != nil {
+		t.Fatal(err)
+	}
+	f.append(t, "b\n")
+	two, _ := f.st.Checkpoint(f.harness)
+	if two.Previous == nil || *two.Previous != one.State.Head || two.State.Epoch != one.State.Epoch {
+		t.Fatalf("previous %+v epoch %d, want %+v in %d", two.Previous, two.State.Epoch, one.State.Head, one.State.Epoch)
+	}
+}
+
+// TestAnUnresolvedTakeStartsTheNextEpoch: an action that died after its take,
+// or whose resolve was never written, may or may not have written its
+// collection, so the next take names no previous and starts the next epoch.
+func TestAnUnresolvedTakeStartsTheNextEpoch(t *testing.T) {
+	f := newLogFixture(t, "a\n")
+	one, _ := f.st.Checkpoint(f.harness)
+	if err := f.st.ResolveCheckpoint(f.harness, one.State.Epoch, one.State.Head, true); err != nil {
+		t.Fatal(err)
+	}
+	f.append(t, "b\n")
+	lost, _ := f.st.Checkpoint(f.harness) // never resolved
+	f.append(t, "c\n")
+	next, err := f.st.Checkpoint(f.harness)
+	if err != nil || next.Previous != nil || next.State.Epoch != lost.State.Epoch+1 {
+		t.Fatalf("after an unresolved take: previous %+v epoch %d (was %d), %v", next.Previous, next.State.Epoch, lost.State.Epoch, err)
 	}
 }
 

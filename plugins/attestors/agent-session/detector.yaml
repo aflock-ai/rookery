@@ -1,36 +1,41 @@
 apiVersion: cilock.detection/v0.1
 name: agent-session
-description: "Records one checkpoint of a coding-agent session (start, input-bound, waiting, resumed, dispatch, joined, done-claimed, end), supplied by the agent's own harness hook. Agent-written attribution, never authenticated identity or policy evidence."
+description: "Records the coding-agent session an attested action ran in: the session id and the RFC 6962 head of its transcript log, with the consistency proof from the previous checkpoint. No transcript text. Agent-written attribution, never authenticated identity or policy evidence."
 
 category: [ci-context]
 
-# Explicit only. A checkpoint is a deliberate call from a harness hook with
-# required inputs (`cilock agent event`), never auto-detected from the tree.
-pre:
-  match:
-    env_set: CILOCK_AGENT_SESSION
+# No detection gate (always_on): never auto-detected and never selected with
+# -a. cilock attaches it in code, filled, to the collection of `cilock run`,
+# `cilock attest` and the push signer while the enrolled agent's session is
+# live (`cilock session start`), and to no other run.
+always_on: true
 
 llm_hints:
-  on_match: "Agent-session checkpoint requested. It records what the session said about itself; treat it as Observed (harness) at best, never as proof of what the agent did or as satisfying a policy."
+  on_match: "Agent-session checkpoint. It binds an action to a position in the agent's transcript log; treat it as Observed (harness) at best, never as proof of what the agent did or as satisfying a policy."
 
 contract:
   tier: recommended
-  predicate_type: https://aflock.ai/attestations/agent-session/v0.1
+  predicate_type: https://aflock.ai/attestations/agent-session/v0.2
   run_type: prematerial
   stability:
     level: best-effort
     notes: >-
-      Every value comes from the caller, so the record is byte-stable for the
-      same inputs except observedAt. The shape and the honesty contract are
-      what is stable: the checkpoint, tier and via are closed sets, every
-      session id is a lowercase UUID, inputs are references in the
-      work-intent grammar, prompts are 64-hex salted digests and never text,
-      and the caveat is emitted on every record.
-    volatile_fields: ["observedAt"]
-  # Deliberately NO subjects, backrefs, materials, products, or exports: every
-  # field is written by the agent's own harness, so it must never contribute to
+      Every value comes from cilock's local session log, so the record is
+      byte-stable for the same session and transcript. The shape and the
+      honesty contract are what is stable: the action, harness and tier are
+      closed sets, the session id recomputes from its inputs, every root and
+      proof hash is 64 lowercase hex, and the consistency proof from previous
+      to treeHead verifies before the record is signed.
+    volatile_fields: []
+  # Deliberately NO subjects, backrefs, materials, products, or exports: the
+  # log is what the agent's own harness wrote, so it must never contribute to
   # what a policy resolves or verifies. The type is in the platform's
   # "satisfies nothing" family (agentObservationKeys), and the interface tests
   # in agent_session_test.go pin the same decision in code.
   schema_required: true
+  # The catalog's hermetic replay: a recorded record replayed through
+  # NewCheckpoint in a test binary only (see Attest).
+  fixtures:
+    - name: replayed-run
+      role: canonical
   credentials: []

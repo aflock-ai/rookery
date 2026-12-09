@@ -1,7 +1,7 @@
 {
   "name": "agent-session",
   "source": "attestor-backed",
-  "description": "Record one checkpoint of a coding-agent session, from the agent's own harness hook, as agent-written attribution that satisfies no policy requirement by itself.",
+  "description": "Bind an attested action to the coding-agent session it ran in, by the RFC 6962 head of the session's transcript log and a consistency proof from the previous checkpoint. No transcript text; satisfies no policy requirement by itself.",
   "title": "agent-session",
   "sidebarPosition": 5,
   "examplesRepo": "agent-session",
@@ -10,75 +10,67 @@
   ],
   "primaryCategory": "ci-context",
   "upstream": null,
-  "gates": [
-    "pre"
-  ],
+  "gates": [],
   "recommendedTrace": "off",
-  "triggers": [
-    {
-      "gate": "pre",
-      "kind": "env_set",
-      "value": "CILOCK_AGENT_SESSION"
-    }
-  ],
+  "triggers": [],
   "emitsFormats": [],
   "emittedBy": [],
   "warnings": [],
   "llmHints": {
-    "on_match": "Agent-session checkpoint requested. It records what the session said about itself; treat it as Observed (harness) at best, never as proof of what the agent did or as satisfying a policy."
+    "on_match": "Agent-session checkpoint. It binds an action to a position in the agent's transcript log; treat it as Observed (harness) at best, never as proof of what the agent did or as satisfying a policy."
   },
-  "predicateType": "https://aflock.ai/attestations/agent-session/v0.1",
+  "predicateType": "https://aflock.ai/attestations/agent-session/v0.2",
   "runType": "prematerial",
   "defaultOn": false,
   "runExample": null,
-  "detectionCommand": "CILOCK_AGENT_SESSION=1 cilock plan --format=json -- echo hi",
-  "positiveSetup": "Set env var CILOCK_AGENT_SESSION (any value)",
-  "negativeSetup": "Run with env var CILOCK_AGENT_SESSION UNSET",
+  "detectionCommand": null,
+  "positiveSetup": "no detector.yaml; this attestor is always-on or user-driven",
+  "negativeSetup": null,
   "docSections": [
     {
       "slug": "overview",
       "title": "Overview",
-      "markdown": "`agent-session` records one checkpoint of a coding-agent session: it started,\nnamed its ticket, waited, dispatched work to another machine, got the result\nback, claimed it was done, or ended. A harness hook (Claude Code, Codex and\nothers) calls cilock at each checkpoint, and the agent's principal signs the\nrecord. The timestamp authority dates it."
+      "markdown": "`agent-session` records which coding-agent session an attested action ran in,\nand where in that session's transcript it happened. `cilock session start`\nkeeps a local, append-only log of the session: every line the harness (Claude\nCode, Codex) writes to its transcript is a record with a salted leaf hash, and\nthe log has RFC 6962 tree heads. While the enrolled agent's session is live,\n`cilock run` and `cilock attest` add this record to the collection they\nalready sign (the push signer's checkpoint, whose previous head is the one the\nplatform admitted, is a later change), so the action, its commit and a position in the\ntranscript are bound by one signature, dated by the timestamp authority."
     },
     {
       "slug": "validated-invocation",
       "title": "Validated invocation",
-      "markdown": "## Validated invocation\n\n```bash\ncilock attest --step agent-session -a agent-session \\\n  --attestor-agent-session-checkpoint input-bound \\\n  --attestor-agent-session-session 0193b2c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f \\\n  --attestor-agent-session-tier hooks \\\n  --attestor-agent-session-adapter claude-code \\\n  --attestor-agent-session-input prompt=github:testifysec/judge#22919\n```"
+      "markdown": "## Validated invocation\n\nIt is never selected with `-a` and takes no options; cilock adds it.\n\n```bash\ncilock session start --hook --adapter claude-code < session-start-payload.json\ncilock run --step test -- go test ./...      # carries agent-session/v0.2\n```"
     },
     {
       "slug": "what-gets-captured",
       "title": "What gets captured",
-      "markdown": "## What gets captured\n\n- `checkpoint`: one of `start`, `input-bound`, `waiting`, `resumed`, `dispatch`, `joined`, `done-claimed`, `end`.\n- `session`: cilock's session id, the harness's session id, and the parent session for a spawned one. Each is a lowercase UUID.\n- `capture`: the tier (`hooks`, `plugin`, `proxy`, `launcher`, `remote-node`, `vendor-api`, `mcp`) and the adapter name.\n- `inputs`: tickets or design docs the session named, each as a reference (`github:owner/repo#N`, `linear:KEY-N`, `jira:KEY-N`, `design:<path>@<blob sha>`) with where it was read (`prompt`, `explicit`, `branch`).\n- `waitingOn` (for `waiting`) and `job` (for `dispatch` and `joined`).\n- `promptDigests`: salted SHA-256 digests of human prompts. Never the text.\n- `observedAt` and a fixed `caveat`."
+      "markdown": "## What gets captured\n\n- `session`: the session id, a UUIDv5 of the agent's SPIFFE ID, the node\n  (`none` when no node vouches), the start time and a nonce, with those inputs,\n  so a verifier recomputes the id and compares the agent with the signer;\n  the parent session of a child; the harness (`claude-code`, `codex`,\n  `opencode`, `git`) and the harness's own session id.\n- `action`: `run`, `attest`, `review`, `mint` or `push`.\n- `treeHead`: the log's size and RFC 6962 root when the action started.\n- `previous` and `consistency`: the head of the session's previous checkpoint\n  (for a push, the head the platform last admitted, and `admittedRevision`)\n  and the RFC 6962 consistency proof from it to `treeHead`. A session's first\n  checkpoint omits `previous` and carries `\"consistency\": []`.\n- `segment`: the digest and range of the uploaded records, when a segment was\n  uploaded.\n- `epoch`: increases when the harness rewrote its transcript.\n- `capture`: the tier (`hooks`, `plugin`, `launcher`, `git`) and the adapter."
     },
     {
       "slug": "why-this-shape",
       "title": "Why this shape",
-      "markdown": "## Why this shape\n\nEvery field comes from the agent's own harness, so the record can say what\nthe session claimed about itself and nothing stronger. It has no subjects,\nmaterials, products, backrefs or exports, because any of them would let an\nagent-chosen string shape what a policy resolves. It refuses malformed input\ninstead of recording it: a wrong checkpoint is better unsigned than signed."
+      "markdown": "## Why this shape\n\nThe heads commit to the transcript without carrying it: a leaf is\nSHA-256(salt || 0x00 || line) with a per-session salt kept on the machine, so\nno line can be guessed from the record. The record has no subjects, materials,\nproducts, backrefs or exports, because any of them would let agent-written\ndata shape what a policy resolves. cilock refuses to sign a record whose id\ndoes not recompute, whose roots are not 64 lowercase hex, or whose consistency\nproof does not verify."
     },
     {
       "slug": "validate-it-locally",
       "title": "Validate it locally",
-      "markdown": "## Validate it locally\n\nRun the invocation above with any valid UUID. Each of these is refused: an\nunknown checkpoint, an uppercase or path-shaped session id, a ticket written as\na URL or prose, prompt text where a digest belongs, `--waiting-on` on anything\nbut `waiting`, and `--job` on anything but `dispatch` or `joined`."
+      "markdown": "## Validate it locally\n\nStart a session, run two attested actions, and read the second collection:\nits `previous` is the first's `treeHead`, and the RFC 6962 proof in\n`consistency` verifies from one to the other. Rewrite a line of the transcript\nand run a third: its `epoch` is one higher and it has no `previous`."
     },
     {
       "slug": "how-a-verifier-consumes-this",
       "title": "How a verifier consumes this",
-      "markdown": "## How a verifier consumes this\n\nIt satisfies no policy requirement by itself. The platform's `work-trace`\nverdict may read one fact from it, whether a captured prompt named the ticket,\nand carries that in its own signed verdict labelled Observed (harness). A repo\nthat must hold against a lying agent requires the `assignment` basis, which\nthis record cannot supply."
+      "markdown": "## How a verifier consumes this\n\nIt satisfies no policy requirement by itself and is never an identity. The\nPushgate session built-in may require it present on an agent push, checks\nthat it names the commit's `Agent-Session:` trailer and the pushing agent,\nand checks continuity from heads alone (O(log n) hashes); it never reads the\ntranscript."
     },
     {
       "slug": "notes",
       "title": "Notes",
-      "markdown": "## Notes\n\n- The session id joins this record to `alps-evidence` on the push.\n- A `dispatch` and a node's launch receipt naming the same `job` make a\n  two-sided record of work that moved to another machine."
+      "markdown": "## Notes\n\n- The commit carries `Agent-Session: <session id>` from a\n  `prepare-commit-msg` hook.\n- A transcript is Observed (harness) at best: the harness wrote it."
     },
     {
       "slug": "gotchas",
       "title": "Gotchas",
-      "markdown": "## Gotchas\n\n- The checkpoint set is closed. An adapter maps vendor events onto it and drops\n  an event with no mapping, rather than inventing a kind.\n- Prompt digests must be salted per session by the caller. A plain hash of a\n  short prompt can be guessed."
+      "markdown": "## Gotchas\n\n- The record is added only for an enrolled agent principal's signature; a\n  human's `cilock login` never carries a session.\n- With both `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID` set, cilock guesses\n  neither: the action carries no checkpoint, and `CILOCK_SESSION_ID` does not\n  select one (it would name the outer harness's session for the inner one's\n  action).\n- `previous` of a run or attest is the head of the last collection of the\n  session that was written, so the chain is one line. A session's actions are\n  checkpointed one at a time: an action that overlaps one being signed (a\n  parallel run, or a `cilock run` inside another) carries no record, and\n  cilock warns. When an action's outcome was never recorded (it was killed,\n  or the state write failed after its collection was written), the next\n  checkpoint starts a new `epoch` rather than name a `previous` that may not\n  be signed.\n- `capture.tier` is `hooks` only for a session a harness hook started\n  (`cilock session start --hook`). A session started by hand is named by no\n  tier, so its actions carry no checkpoint."
     },
     {
       "slug": "faq",
       "title": "FAQ",
-      "markdown": "## FAQ\n\n**Does this prove the agent worked on the ticket?** No. It proves the session\nsaid so, signed by the agent's principal. Proof that a person authorized the\nwork comes from the ticket system (an assignment) or the AAL2 ceremony."
+      "markdown": "## FAQ\n\n**Does this prove what the agent did?** No. It proves which transcript position\nthe agent's signed action names. What the transcript says is what the harness\nwrote."
     },
     {
       "slug": "see-also",

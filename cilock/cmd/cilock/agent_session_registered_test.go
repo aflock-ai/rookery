@@ -23,7 +23,7 @@ import (
 )
 
 // TestTheReleaseLinksTheAgentSessionAttestor: package main links what the
-// release links, so `cilock agent event` has the attestor it signs with. The
+// release links, so `cilock run` has the agent-session attestor it adds. The
 // cli package's own signing test imports the plugin itself and cannot see a
 // release that leaves it out.
 func TestTheReleaseLinksTheAgentSessionAttestor(t *testing.T) {

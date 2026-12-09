@@ -376,21 +376,6 @@ The same command as `cilock token --agent-only`. Exchange this machine's enrolle
 cilock agent bearer --platform-url https://platform.example.com | program-that-reads-it
 ```
 
-### `cilock agent event`
-
-> New; not yet in a released CI/lock.
-
-Read one coding-agent hook payload (Claude Code or Codex) on stdin, map the event to an `agent-session` checkpoint, and sign it as the enrolled agent, never as a human login or a key. A `SessionStart` from startup or `/clear` signs `start` (one from resume or compaction continues a session and signs nothing); a `UserPromptSubmit` that names a GitHub issue signs `input-bound` with the references and a salted digest of the prompt, never its text; a permission or idle `Notification` signs `waiting` on a human; `Stop` signs `done-claimed`; `SessionEnd` signs `end`. Any other event, and a prompt that names no issue, signs nothing. Per-session ids and salts live under `$CILOCK_STATE_DIR/agent-sessions` (else the user config directory). The command **always exits 0** and reports a failure as one line on stderr, so a provenance hook never blocks or fails the agent it observes.
-
-| Flag | Default | Description |
-|---|---|---|
-| `--adapter <name>` | `claude-code` | The harness that sent the payload: `claude-code` or `codex`. |
-| `--platform-url <url>` | `cilock attest`'s platform | Platform to sign against. It signs with the same identity, timestamp authority and evidence store as `cilock attest`. |
-
-```bash
-cilock agent event --adapter claude-code < payload.json
-```
-
 ### `cilock agent hook install`
 
 > New; not yet in a released CI/lock.

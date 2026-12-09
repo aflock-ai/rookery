@@ -3,10 +3,6 @@
     "class": "deferred",
     "reason": "redeems the agent credential and prints a bearer (cli/agent_bearer.go enrolledAgentBearer)"
   },
-  "agent event": {
-    "class": "deferred",
-    "reason": "reads a coding-agent hook payload on stdin and signs an agent-session checkpoint as the enrolled agent (cli/agent_event.go)"
-  },
   "agent hook install": {
     "class": "deferred",
     "reason": "writes the repository's .claude/settings.json (cli/agent_hook.go)"

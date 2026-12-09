@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -213,6 +214,9 @@ func startSession(cmd *cobra.Command, f *sessionFlags) error {
 	// The opening is dated when this start began, before any transcript I/O,
 	// so an end hook that began after it is never taken for an earlier one.
 	st.Now = func() time.Time { return f.began }
+	if f.hook {
+		st.Tier = agentevent.TierHooks
+	}
 	got, err := st.Begin(f.harness, os.Getenv("CILOCK_SESSION_ID"), f.transcript)
 	if err != nil {
 		return err
@@ -312,4 +316,29 @@ func printSessionReport(cmd *cobra.Command, st agentevent.Store, harness string,
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 	return err
+}
+
+// agentSessionStore is the session store, minting for agent. The node is
+// agentevent.NoNode: no unprivileged process can read the node's
+// registration.
+func agentSessionStore(agent string) (agentevent.Store, error) {
+	dir, err := agentSessionDir()
+	if err != nil {
+		return agentevent.Store{}, err
+	}
+	return agentevent.Store{Dir: dir, Agent: agent, Node: agentevent.NoNode}, nil
+}
+
+// agentSessionDir is where per-session records live: $CILOCK_STATE_DIR, else
+// the user config dir, under agent-sessions. Never a working tree.
+func agentSessionDir() (string, error) {
+	base := os.Getenv("CILOCK_STATE_DIR")
+	if base == "" {
+		cfg, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(cfg, "cilock")
+	}
+	return filepath.Join(base, "agent-sessions"), nil
 }

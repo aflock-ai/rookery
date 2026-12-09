@@ -343,7 +343,10 @@ type RunOptions struct {
 	Hashes                []string
 	OutFilePath           string
 	StepName              string
-	Tracing               bool
+	// SessionAction is the agent-session action (agent-sessions.md 13.1) of
+	// the command that signs: "" is a run. Set by the command, not a flag.
+	SessionAction string
+	Tracing       bool
 	// TestCache is the test cache's mode: "" (off) or "shadow", which records
 	// the read set and says what a cache would have done, and never skips.
 	TestCache    string
