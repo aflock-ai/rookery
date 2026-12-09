@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,6 +42,10 @@ type Grant struct {
 	Sha            string    // the commit the step runs at
 	Step           string    // the step name the agent may run
 	ExpiresAt      time.Time // short-lived (5 minutes)
+	// AgentEndpoint is the agent's reflected public IP:port, signed by the
+	// platform. The node punches toward it and toward nothing else
+	// (CheckPulled); the link itself does not read it.
+	AgentEndpoint string
 }
 
 // Verifier checks the token's signature and returns its claims. The real one
@@ -102,6 +107,25 @@ func (n *Node) checkGrant(g Grant, peer string) error {
 		return grantErr("grant expired at %s (now %s)", g.ExpiresAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
 	return nil
+}
+
+// CheckPulled is the check a node runs on a grant its long-poll returned,
+// before it sends a packet anywhere: the grant must pass checkGrant for the
+// agent key it names (so it names one), and carry a public agent endpoint.
+// It returns that endpoint, the only address the node may punch toward. It
+// does not use the grant: Offer on the link still claims the ID once.
+func (n *Node) CheckPulled(g Grant) (netip.AddrPort, error) {
+	if !hexRE.MatchString(g.AgentKeyDigest) {
+		return netip.AddrPort{}, grantErr("a pulled grant must name the agent's key")
+	}
+	if err := n.checkGrant(g, g.AgentKeyDigest); err != nil {
+		return netip.AddrPort{}, err
+	}
+	ep, err := PublicEndpoint(g.AgentEndpoint)
+	if err != nil {
+		return netip.AddrPort{}, grantErr("agent endpoint: %v", err)
+	}
+	return ep, nil
 }
 
 // usedGrants remembers accepted grant IDs until they expire, so a captured

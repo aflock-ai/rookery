@@ -90,6 +90,7 @@ type claims struct {
 	AgentKeyDigest string   `json:"agent_key_digest"`
 	Sha            string   `json:"sha"`
 	Step           string   `json:"step"`
+	AgentEndpoint  string   `json:"agent_endpoint"`
 	Exp            *float64 `json:"exp"`
 }
 
@@ -130,7 +131,7 @@ func (v JWSVerifier) Verify(_ context.Context, token string) (Grant, error) {
 	}
 	return Grant{
 		ID: c.ID, WorkspaceID: c.WorkspaceID, NodeKeyDigest: c.NodeKeyDigest, AgentKeyDigest: c.AgentKeyDigest,
-		Sha: c.Sha, Step: c.Step, ExpiresAt: exp,
+		Sha: c.Sha, Step: c.Step, ExpiresAt: exp, AgentEndpoint: c.AgentEndpoint,
 	}, nil
 }
 

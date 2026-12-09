@@ -81,6 +81,12 @@ func tlsConfig(id *Identity, verify func(digest string) error) *tls.Config {
 // steady state: pc is a socket the node has punched outward from (see the
 // design, 4.6), never an open inbound port.
 func Serve(ctx context.Context, pc net.PacketConn, id *Identity, n *workspacelink.Node) error {
+	return serve(ctx, pc, id, n, nil)
+}
+
+// serve is Serve, calling accepted, when set, with the address of each
+// connection whose handshake completed.
+func serve(ctx context.Context, pc net.PacketConn, id *Identity, n *workspacelink.Node, accepted func(net.Addr)) error {
 	if n.GrantLog == "" {
 		return errors.New("quiclink: node has no GrantLog; a restart would forget used grants")
 	}
@@ -121,6 +127,9 @@ func Serve(ctx context.Context, pc net.PacketConn, id *Identity, n *workspacelin
 				return nil
 			}
 			return err
+		}
+		if accepted != nil {
+			accepted(c.RemoteAddr())
 		}
 		go handle(ctx, c, n)
 	}

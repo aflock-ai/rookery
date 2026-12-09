@@ -58,6 +58,7 @@ func goodClaims() map[string]any {
 	return map[string]any{
 		"jti": "g1", "workspace_id": testWorkspace, "node_key_digest": testKey, "agent_key_digest": strings.Repeat("c", 64),
 		"sha": strings.Repeat("a", 40), "step": "test", "exp": float64(testNow.Add(5 * time.Minute).Unix()),
+		"agent_endpoint": "198.28.156.20:58461",
 	}
 }
 
@@ -74,7 +75,7 @@ func TestJWSVerifierAcceptsAPlatformGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Grant{ID: "g1", WorkspaceID: testWorkspace, NodeKeyDigest: testKey, AgentKeyDigest: strings.Repeat("c", 64),
-		Sha: strings.Repeat("a", 40), Step: "test", ExpiresAt: testNow.Add(5 * time.Minute)}
+		Sha: strings.Repeat("a", 40), Step: "test", ExpiresAt: testNow.Add(5 * time.Minute), AgentEndpoint: "198.28.156.20:58461"}
 	if g != want {
 		t.Fatalf("grant %+v, want %+v", g, want)
 	}
