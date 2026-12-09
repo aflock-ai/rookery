@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func runMCPConfig(t *testing.T, args ...string) (string, string, error) {
@@ -139,9 +140,10 @@ func TestAgentMCPTokenSourceWithNoEnrolledAgent(t *testing.T) {
 	}
 }
 
-// On Windows the printed line is for PowerShell and cmd.exe: a value that needs
-// quoting gets double quotes, never the POSIX single quotes, and the line says
-// what the vendors' add commands were and were not run on.
+// On Windows the printed line is for PowerShell, the one shell it names: a
+// value that needs quoting gets PowerShell's single quotes, and stderr says to
+// run it in PowerShell and what the vendors' add commands were and were not
+// run on (#25477).
 func TestMCPConfigPrintsWindowsLines(t *testing.T) {
 	old := mcpConfigGOOS
 	t.Cleanup(func() { mcpConfigGOOS = old })
@@ -157,7 +159,7 @@ func TestMCPConfigPrintsWindowsLines(t *testing.T) {
 			}
 			continue
 		}
-		if !strings.Contains(unix, "'https://plat form.example'") || !strings.Contains(win, `"https://plat form.example"`) || strings.Contains(win, "'") {
+		if !strings.Contains(unix, "'https://plat form.example'") || !strings.Contains(win, "'https://plat form.example'") || strings.Contains(win, `"`) {
 			t.Errorf("%s: unix %q, windows %q", c.ID, unix, win)
 		}
 		if !strings.Contains(win, " cilock mcp --platform-url ") || !strings.HasPrefix(win, c.ID+" mcp add ") {
@@ -165,9 +167,6 @@ func TestMCPConfigPrintsWindowsLines(t *testing.T) {
 		}
 	}
 	mcpConfigGOOS = goosWindows
-	if got := shellArg(`C:\$metadata\it's`); got != `'C:\$metadata\it''s'` {
-		t.Errorf("a value PowerShell would expand: %s", got)
-	}
 	cmd := MCPCmd()
 	var out, errb strings.Builder
 	cmd.SetOut(&out)
@@ -176,12 +175,88 @@ func TestMCPConfigPrintsWindowsLines(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(out.String()); got != "claude mcp add --scope project cilockd -- cilock mcp" {
+	if got := strings.TrimSpace(out.String()); got != "claude mcp add --scope project cilockd '--' cilock mcp" {
 		t.Errorf("claude on Windows: %q", got)
 	}
-	for _, must := range []string{"macOS and Linux only", "administrator prompt", "daemon install"} {
+	for _, must := range []string{"in PowerShell, not cmd.exe", "macOS and Linux only", "administrator prompt", "daemon install"} {
 		if !strings.Contains(errb.String(), must) {
 			t.Errorf("the Windows note %q lacks %q", errb.String(), must)
 		}
+	}
+}
+
+// psHostile are values that change meaning in PowerShell or cmd.exe when
+// written bare or in the wrong quotes.
+var psHostile = []string{
+	"https://plat form.example", "https://x.example/%CD%80", "$env:PATH", "a`b", "%CD%", "a'b",
+	"a\u2019b", "\u2018q\u2019", "@x", "a,b", "--", "-foo.bar", "-a:b", "a;b", "a|b", "(x)", "{x}",
+	"#x", `a"b`, "1e5", "0x10", "./x", `C:\$metadata\it's`, "", "x&y", "<x>", "plain", "--scope", "https://p.example",
+}
+
+// psReadArgs is how PowerShell reads the arguments of a command line made of
+// bare words and single-quoted strings, the two forms powerShellArg writes:
+// a quote character opens a literal that a lone quote closes and a doubled
+// one escapes; a bare word ends at a space.
+func psReadArgs(t *testing.T, line string) []string {
+	t.Helper()
+	var args []string
+	rs := []rune(line)
+	isQ := func(r rune) bool { return strings.ContainsRune(psSingleQuotes, r) }
+	for i := 0; i < len(rs); {
+		switch {
+		case rs[i] == ' ':
+			i++
+		case isQ(rs[i]):
+			var b strings.Builder
+			i++
+			for ; ; i++ {
+				if i >= len(rs) {
+					t.Fatalf("unterminated quote in %q", line)
+				}
+				if isQ(rs[i]) {
+					if i+1 < len(rs) && isQ(rs[i+1]) {
+						b.WriteRune(rs[i])
+						i++
+						continue
+					}
+					i++
+					break
+				}
+				b.WriteRune(rs[i])
+			}
+			args = append(args, b.String())
+		default:
+			j := i
+			for j < len(rs) && rs[j] != ' ' {
+				j++
+			}
+			args = append(args, string(rs[i:j]))
+			i = j
+		}
+	}
+	return args
+}
+
+// Every hostile value comes back as itself when PowerShell reads the line,
+// and a bare one holds no character PowerShell or cmd.exe would read as
+// syntax.
+func TestPowerShellArgPreservesEveryValue(t *testing.T) {
+	for _, v := range psHostile {
+		q := powerShellArg(v)
+		got := psReadArgs(t, q)
+		if len(got) != 1 || got[0] != v {
+			t.Errorf("%q written %s reads back %q", v, q, got)
+		}
+		first := []rune(q + " ")[0]
+		if !strings.ContainsRune(psSingleQuotes, first) && (strings.ContainsAny(q, "$@%`,;|&(){}#<>\"'") || q == "--" ||
+			(first != '-' && !unicode.IsLetter(first)) || (first == '-' && strings.ContainsAny(q, ".:"))) {
+			t.Errorf("%q is written bare as %s", v, q)
+		}
+	}
+	old := mcpConfigGOOS
+	t.Cleanup(func() { mcpConfigGOOS = old })
+	mcpConfigGOOS = goosWindows
+	if got := psReadArgs(t, shellJoin(psHostile...)); strings.Join(got, "\x00") != strings.Join(psHostile, "\x00") {
+		t.Errorf("the joined line reads back %q", got)
 	}
 }

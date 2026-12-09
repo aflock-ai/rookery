@@ -72,21 +72,54 @@ type mcpClient struct {
 // print the other spelling.
 var mcpConfigGOOS = runtime.GOOS
 
+// shellArg is s as one argument of the line, for the shell it is pasted into:
+// a POSIX shell, or on Windows PowerShell alone. No one spelling serves
+// PowerShell and cmd.exe both (cmd.exe expands %VAR% inside any quotes and
+// does not read single quotes; PowerShell does not read a backslash before a
+// double quote), so a Windows line names PowerShell (#25477).
 func shellArg(s string) string {
+	if mcpConfigGOOS == goosWindows {
+		return powerShellArg(s)
+	}
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./-_") == "" {
 		return s
 	}
-	if mcpConfigGOOS == goosWindows {
-		// PowerShell and cmd.exe both take double quotes; neither reads single
-		// quotes the way a POSIX shell does (cmd.exe passes them through).
-		// A value holding $, % or a backtick would be expanded by one of the
-		// two; a platform URL holds none.
-		if strings.ContainsAny(s, "$`") {
-			return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-		}
-		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
-	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// psSingleQuotes are the characters PowerShell reads as a single quote: the
+// ASCII one and the four typographic ones.
+const psSingleQuotes = "'\u2018\u2019\u201a\u201b"
+
+// powerShellArg is s as one PowerShell argument. Bare only when PowerShell
+// reads it as itself: no sigil ($ @ % `), no array comma, not its own `--`
+// end-of-parameters token, a letter first (a leading digit can read as a
+// number, `1e5` or `0x10`), and a leading dash only before letters, digits and
+// dashes (Windows PowerShell splits `-a.b` and `-a:b` for a program).
+// Otherwise single quotes, inside which PowerShell expands nothing, with every
+// quote character doubled.
+func powerShellArg(s string) string {
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	bare := s != "" && s != "--" && strings.Trim(s, letters+"0123456789+=:./-_") == ""
+	switch {
+	case bare && s[0] == '-':
+		bare = strings.Trim(s, letters+"0123456789-") == ""
+	case bare:
+		bare = strings.ContainsRune(letters, rune(s[0]))
+	}
+	if bare {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		if strings.ContainsRune(psSingleQuotes, r) {
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 func shellJoin(parts ...string) string {
@@ -232,8 +265,8 @@ func printMCPClient(cmd *cobra.Command, id string, argv []string, rows []mcpConf
 	if strings.HasPrefix(c.Ran, "NOT RUN") {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "not run as written: "+c.Ran)
 	}
-	if mcpConfigGOOS == goosWindows && strings.Contains(c.Render(argv), "'") && c.File == "" {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "this line quotes a value with single quotes, which PowerShell reads and cmd.exe does not: run it in PowerShell")
+	if mcpConfigGOOS == goosWindows && c.File == "" {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "run this line in PowerShell, not cmd.exe: it is quoted for PowerShell")
 	}
 	if mcpConfigGOOS == goosWindows {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Windows: the vendors' add commands were run on macOS and Linux only; the entry each writes launches `cilock mcp`, which must be on PATH. Install the cilockd service once (one administrator prompt) so it has something to reach: `"+cilockd.WindowsInstallCommand+"`")
