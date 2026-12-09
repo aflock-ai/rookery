@@ -84,15 +84,36 @@ func daemonListenerState(cmd *cobra.Command) cilockd.ListenerState {
 		return cilockd.ListenerState{Status: doctorPass, State: "listening", URL: servedListenerURL(),
 			Detail: "answered by cilockd itself"}
 	}
-	// The owner-only socket is where cilockd serves unless asked for TCP, so
-	// it is asked first; loopback is the answer when there is no socket.
+	return ownerThenLoopback(cmd.Context(), cilockd.ListenAddr)
+}
+
+// ownerThenLoopback asks the owner-only socket first, since cilockd serves it
+// unless asked for TCP, and addr when there is no socket. A cilockd that
+// answers only on addr is running, so it passes, but `cilock mcp` dials only
+// the socket and will not reach it: the detail says so (#25388).
+func ownerThenLoopback(ctx context.Context, addr string) cilockd.ListenerState {
 	uid := os.Geteuid()
-	if s, err := cilockd.DefaultOwnerSocket(os.Getenv, uid); err == nil {
-		if st, ok := cilockd.ProbeOwnerSocket(cmd.Context(), s, uid); ok {
+	s, serr := cilockd.DefaultOwnerSocket(os.Getenv, uid)
+	if serr == nil {
+		if st, ok := cilockd.ProbeOwnerSocket(ctx, s, uid); ok {
 			return st
 		}
 	}
-	return cilockd.ProbeListener(cmd.Context(), cilockd.ListenAddr)
+	st := cilockd.ProbeListener(ctx, addr)
+	if st.Status == doctorPass && serr == nil {
+		st.Detail = loopbackOnlyNote(s.Path)
+	}
+	return st
+}
+
+// loopbackOnlyNote is what a status or doctor report adds when cilockd
+// answered on loopback TCP and not on sock, the socket `cilock mcp` dials. It
+// is said only where this user has a socket path; elsewhere (Windows, macOS
+// without TMPDIR) `cilock mcp` reaches cilockd some other way or not at all,
+// and says why itself.
+func loopbackOnlyNote(sock string) string {
+	return "loopback TCP only: `cilock mcp` connects only to the owner-only socket " + sock +
+		", which no cilockd serves, so an agent's `cilock mcp` will not reach this daemon; for that, run `cilock -d` as this user"
 }
 
 func daemonStatusCmd() *cobra.Command {

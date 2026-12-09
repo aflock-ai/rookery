@@ -130,10 +130,24 @@ func probeDaemonOwnerFirst(ctx context.Context, addr string) (DoctorCheck, portS
 	if addr != cilockd.ListenAddr {
 		return probeDaemon(ctx, addr)
 	}
+	return ownerThenPort(ctx, addr)
+}
+
+// ownerThenPort is the owner-only socket's row, or addr's when there is no
+// socket to ask. A cilockd that answers only on addr passes with a note that
+// `cilock mcp` will not reach it (#25388).
+func ownerThenPort(ctx context.Context, addr string) (DoctorCheck, portState) {
 	if c, port, ok := probeOwnerSocketCheck(ctx); ok {
 		return c, port
 	}
-	return probeDaemon(ctx, addr)
+	c, port := probeDaemon(ctx, addr)
+	if c.Status == doctorPass {
+		if s, err := cilockd.DefaultOwnerSocket(os.Getenv, os.Geteuid()); err == nil {
+			c.Detail += "; " + loopbackOnlyNote(s.Path)
+			c.Hint = "for an agent's `cilock mcp`, run `cilock -d` as this user; keep the loopback daemon only if it was started with `--listen` or `CILOCKD_LISTEN` on purpose"
+		}
+	}
+	return c, port
 }
 
 // probeOwnerSocketCheck is the owner-only socket's answer as a doctor row; ok
