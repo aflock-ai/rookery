@@ -302,6 +302,14 @@ func TestWaitSendsTheNodeClientContract(t *testing.T) {
 	_, err = r.wait(context.Background())
 	require.NoError(t, err)
 	require.NotContains(t, r.f.lastCode["approval"], "ek_cert_der_b64", "no certificate, no field")
+	require.NotContains(t, r.f.lastCode["approval"], "aws_instance_id", "no workspace claim, no field")
+
+	// A workspace sends its instance id for the platform to verify.
+	r = newRig(t, approved)
+	r.ev.AWSInstanceID = "i-053c359ab31c43198"
+	_, err = r.wait(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "i-053c359ab31c43198", r.f.lastCode["approval"].(map[string]any)["aws_instance_id"])
 }
 
 // Approval arrives mid-wait: the answer is returned, bound to this EK and

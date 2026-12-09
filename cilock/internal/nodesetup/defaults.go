@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/config"
+	"github.com/aflock-ai/rookery/cilock/internal/ec2imds"
 )
 
 // DefaultPlatformURL is used when no flag and no login name a platform.
@@ -44,6 +45,7 @@ const (
 	FromLogin      = "login"
 	FromPicked     = "picked"
 	FromDefault    = "default"
+	FromEC2Tag     = "this instance's pushgate:tenant tag"
 )
 
 // ErrNoTenant is every refusal to choose a tenant. Setup never guesses one.
@@ -75,6 +77,10 @@ type Inputs struct {
 	Tenants func() ([]Tenant, error)
 
 	Configured Configured
+	// EC2 is what --tenant-from-ec2-tag read over IMDSv2: a Pushgate compute
+	// workspace's tenant tag and instance id (pushgate-compute/c6c.md). Nil
+	// when the flag is off.
+	EC2 *ec2imds.Identity
 	// TTY says a person can answer a pick list on this terminal.
 	TTY  bool
 	Pick func([]Tenant) (Tenant, error)
@@ -94,6 +100,10 @@ type Defaults struct {
 	// presents is the one root read for approval; "" lets both choose
 	// from the same TPM's certificates.
 	EKType string
+	// AWSInstanceID is a workspace's own instance id, sent with the approval
+	// request so the platform verifies the EK through the tagged tenant's
+	// role before the approval can open. "" for any other node.
+	AWSInstanceID string
 }
 
 // Resolve decides the defaults or refuses with the exact next command. The
@@ -111,6 +121,9 @@ func Resolve(in Inputs) (Defaults, error) {
 	}
 	d.Tenant, d.TenantName = tenant, name
 	d.EKType = in.EKType
+	if in.EC2 != nil {
+		d.AWSInstanceID = in.EC2.InstanceID
+	}
 
 	d.Agent = pick(in.Agent, in.Configured.Agent, "", DefaultAgent)
 	if err := checkAgent(d.Agent.Value, in.SudoUser); err != nil {
@@ -149,6 +162,9 @@ func resolveTenant(in Inputs) (Choice, string, error) {
 		who = "the user who ran sudo"
 	}
 	configured := in.Configured.TenantID
+	if in.EC2 != nil {
+		return tenantFromTag(in, configured)
+	}
 	if in.Tenant != "" && configured != "" && in.Tenant != configured {
 		return Choice{}, "", fmt.Errorf("this node is already registered in tenant %s; --tenant %s would need a new registration: "+
 			"moving a node between tenants needs cilock node uninstall --purge first", configured, in.Tenant)
@@ -164,6 +180,23 @@ func resolveTenant(in Inputs) (Choice, string, error) {
 			"  sudo cilock node setup --tenant <tenant-id>", ErrNoTenant, who, who)
 	}
 	return chooseFromLogin(in, who)
+}
+
+// tenantFromTag is the tenant a workspace's tag names. It never mixes with
+// another source: --tenant beside it, or a node already registered in another
+// tenant, is refused.
+func tenantFromTag(in Inputs, configured string) (Choice, string, error) {
+	tag := in.EC2.TenantID
+	switch {
+	case in.Tenant != "":
+		return Choice{}, "", fmt.Errorf("%w: --tenant and --tenant-from-ec2-tag name the tenant twice; use one", ErrNoTenant)
+	case tag == "" || in.EC2.InstanceID == "":
+		return Choice{}, "", fmt.Errorf("%w: the instance metadata named no tenant or no instance", ErrNoTenant)
+	case configured != "" && configured != tag:
+		return Choice{}, "", fmt.Errorf("this node is already registered in tenant %s, and its tag names %s: "+
+			"moving a node between tenants needs cilock node uninstall --purge first", configured, tag)
+	}
+	return Choice{tag, FromEC2Tag}, nameOf(in, tag), nil
 }
 
 // chooseFromLogin picks the tenant from the ones the invoking user's login

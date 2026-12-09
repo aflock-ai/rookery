@@ -78,7 +78,7 @@ func approve(ctx context.Context, env Env, d Defaults) (*nodeapprove.Approval, e
 	say(w, "  Compare     first %s, last %s, with the approval page\n", fp[:8], fp[len(fp)-8:])
 	ev := nodeapprove.Evidence{
 		TenantID: d.Tenant.Value, EKPublicDER: ek.PublicDER, EKCertDER: ek.CertDER,
-		Host: hostName(h), OS: osName(h),
+		Host: hostName(h), OS: osName(h), AWSInstanceID: d.AWSInstanceID,
 	}
 	ev.Agent = nodeapprove.AgentRequest{Name: "node " + ev.Host, TTLSeconds: int64(principalTTL / time.Second)}
 	a, err := env.Approve(ctx, filepath.Join(h.Root, SetupStateDir), ev, func(p nodeapprove.Pending) {

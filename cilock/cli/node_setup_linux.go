@@ -29,6 +29,7 @@ import (
 	"syscall"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/ec2imds"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeapprove"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
@@ -45,6 +46,7 @@ import (
 // TPM approval; enrollment and serving run as the node account.
 func nodeSetupCmd() *cobra.Command {
 	var in nodesetup.Inputs
+	var fromTag bool
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Make this host an ALPS 2 node: install, add the agent, and print what the approver needs (root)",
@@ -76,6 +78,13 @@ func nodeSetupCmd() *cobra.Command {
 				in.Session, in.Tenants = nodesetup.SessionFrom(records, current, in.Platform)
 			}
 			in.Configured = configuredNode(h.Root)
+			if fromTag {
+				id, rerr := ec2imds.Client{}.Read(cmd.Context())
+				if rerr != nil {
+					return rerr
+				}
+				in.EC2 = &id
+			}
 			in.TTY = term.IsTerminal(int(os.Stdin.Fd())) // #nosec G115 -- a file descriptor fits in int
 			d, err := nodesetup.Resolve(in)
 			if err != nil {
@@ -94,6 +103,7 @@ func nodeSetupCmd() *cobra.Command {
 	f.StringVar(&in.Agent, "agent", "", "dedicated agent account, created if absent (default: "+nodesetup.DefaultAgent+")")
 	f.StringVar(&in.Workspace, "workspace", "", "the agent's workspace (default: /srv/<agent>)")
 	f.StringVar(&in.EKType, "ek-type", "", ekTypeUsage)
+	f.BoolVar(&fromTag, "tenant-from-ec2-tag", false, "a Pushgate compute workspace: read the tenant from this instance's pushgate:tenant tag over IMDSv2 and send the instance id, so the platform verifies the EK through that tenant's AWS role")
 	return cmd
 }
 

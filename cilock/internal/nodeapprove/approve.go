@@ -73,6 +73,9 @@ type Evidence struct {
 	Host        string
 	OS          string
 	Agent       AgentRequest
+	// AWSInstanceID is a Pushgate compute workspace's own instance id, read
+	// over IMDSv2 (ec2imds). It is sent as aws_instance_id only when set.
+	AWSInstanceID string
 }
 
 // AgentRequest is the agent principal asked for beside the EK, with the
@@ -292,6 +295,9 @@ func (c *Client) request(ctx context.Context, ev Evidence, ekSum string, seal *a
 		"state":             seal.State(),
 		"name":              ev.Agent.Name,
 		"ttl_seconds":       ev.Agent.TTLSeconds,
+	}
+	if ev.AWSInstanceID != "" {
+		approval["aws_instance_id"] = ev.AWSInstanceID
 	}
 	// The hybrid seal (#24618) only where discovery lists it: an older door
 	// decodes the approval strictly and refuses seal_kem. A discovery that

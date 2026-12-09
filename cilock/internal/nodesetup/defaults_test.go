@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/aflock-ai/rookery/cilock/internal/ec2imds"
 )
 
 var (
@@ -150,4 +152,34 @@ func TestResolveRefusesAHumanOrPrivilegedAgent(t *testing.T) {
 	in.Workspace = "relative/path"
 	_, err := Resolve(in)
 	require.ErrorContains(t, err, "absolute")
+}
+
+// A workspace's tenant is its tag's, and the instance id rides along for the
+// platform to verify. The tag never mixes with another source.
+func TestResolveTakesAWorkspacesTenantFromItsTag(t *testing.T) {
+	tag := &ec2imds.Identity{TenantID: acme.ID, InstanceID: "i-053c359ab31c43198"}
+	d, err := Resolve(Inputs{EC2: tag})
+	require.NoError(t, err)
+	require.Equal(t, Choice{acme.ID, FromEC2Tag}, d.Tenant)
+	require.Equal(t, "i-053c359ab31c43198", d.AWSInstanceID)
+
+	// It wins over a login's single tenant: the tag is what the platform checks.
+	in := session(staging)
+	in.EC2 = tag
+	d, err = Resolve(in)
+	require.NoError(t, err)
+	require.Equal(t, acme.ID, d.Tenant.Value)
+
+	_, err = Resolve(Inputs{EC2: tag, Tenant: staging.ID})
+	require.ErrorIs(t, err, ErrNoTenant, "--tenant beside the tag names the tenant twice")
+
+	_, err = Resolve(Inputs{EC2: tag, Configured: Configured{TenantID: staging.ID}})
+	require.ErrorContains(t, err, "already registered in tenant "+staging.ID)
+
+	_, err = Resolve(Inputs{EC2: &ec2imds.Identity{TenantID: acme.ID}})
+	require.ErrorIs(t, err, ErrNoTenant, "a tag read with no instance id is refused")
+
+	d, err = Resolve(Inputs{Tenant: acme.ID})
+	require.NoError(t, err)
+	require.Empty(t, d.AWSInstanceID, "a node that is not a workspace claims no instance")
 }
