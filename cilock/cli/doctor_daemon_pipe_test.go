@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -137,5 +138,26 @@ func TestDaemonStateComposesEveryCombination(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// "no cilockd runs here" needs the service confirmed absent; a denied or
+// unreadable query says the state is unknown.
+func TestServiceAbsenceDetailClaimsAbsenceOnlyWhenConfirmed(t *testing.T) {
+	denied := errors.New("the cilockd service is not installed or cannot be queried: Access is denied.")
+	mk := func(found bool) cilockd.OwnerChannel {
+		return cilockd.OwnerChannel{Noun: cilockd.NounPipe, Check: func() error { return denied },
+			Probe: func(context.Context) (cilockd.ListenerState, bool) { return cilockd.ListenerState{}, found }}
+	}
+	if got := serviceAbsenceDetail(t.Context(), mk(false), "127.0.0.1:7717"); !strings.Contains(got, "no cilockd runs here") {
+		t.Errorf("a confirmed absence: %q", got)
+	}
+	got := serviceAbsenceDetail(t.Context(), mk(true), "127.0.0.1:7717")
+	if strings.Contains(got, "no cilockd runs here") || !strings.Contains(got, "could not be read") || !strings.Contains(got, "Access is denied") {
+		t.Errorf("a denied query claimed absence: %q", got)
+	}
+	sock := cilockd.OwnerChannel{Noun: cilockd.NounSocket, Check: func() error { return denied }}
+	if got := serviceAbsenceDetail(t.Context(), sock, "x"); got != "" {
+		t.Errorf("a socket channel: %q", got)
 	}
 }

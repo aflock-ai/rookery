@@ -76,7 +76,10 @@ func TestDialVerifiedChecksTheServerPid(t *testing.T) {
 	if c, err := dialVerified(ctx, name, func() (uint32, error) { return 0, errors.New("access is denied") }); err == nil {
 		_ = c.Close()
 		t.Fatal("an unqueryable service was accepted")
-	} else if !strings.Contains(err.Error(), "is not running") {
+	} else if !strings.Contains(err.Error(), "access is denied") || strings.Contains(err.Error(), "not the cilockd service") {
+		// dialVerified hands the service query's own error up unchanged
+		// (pipeNotRunning and serviceDownKind classify it), so a denied query
+		// is not reported as a stopped or absent service.
 		t.Fatalf("refused for the wrong reason: %v", err)
 	}
 }

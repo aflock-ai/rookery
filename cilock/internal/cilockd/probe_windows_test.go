@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,15 +51,37 @@ func TestOwnerPipeProbe(t *testing.T) {
 			t.Fatalf("squat FAIL: %v", err)
 		}
 		defer func() { _ = ln.Close() }()
+		// Every byte a client sends the squatter is counted; a client that
+		// verifies the server first sends none. The count goes to the file
+		// named by CILOCKD_PROBE_BYTES when the squat ends.
+		var heard, conns atomic.Int64
 		go func() {
 			for {
 				c, err := ln.Accept()
 				if err != nil {
 					return
 				}
-				_ = c.Close()
+				conns.Add(1)
+				go func() {
+					defer func() { _ = c.Close() }()
+					_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+					var b [4096]byte
+					for {
+						n, err := c.Read(b[:])
+						heard.Add(int64(n))
+						if err != nil {
+							return
+						}
+					}
+				}()
 			}
 		}()
+		report := func() {
+			if f := os.Getenv("CILOCKD_PROBE_BYTES"); f != "" {
+				_ = os.WriteFile(f, []byte(fmt.Sprintf("squat-heard bytes=%d connections=%d\n", heard.Load(), conns.Load())), 0o644)
+			}
+		}
+		defer report()
 		fmt.Println("squat-held")
 		for i := 0; i < 90; i++ {
 			if _, err := os.Stat(os.Getenv("CILOCKD_PROBE_STOP")); err == nil {

@@ -147,12 +147,28 @@ func ownerThenPort(ctx context.Context, addr string) (DoctorCheck, portState) {
 			c.Detail += "; " + loopbackOnlyNote(ch.Where)
 			c.Hint = "for an agent's `cilock mcp`, run `cilock -d` as this user; keep the loopback daemon only if it was started with `--listen` or `CILOCKD_LISTEN` on purpose"
 		case port == portRefused:
-			if why := pipeAbsence(ch); why != "" {
-				c.Detail = why + ", and nothing answers " + addr + "; no cilockd runs here, and `cilock run` signs in-process as it does without one"
+			if d := serviceAbsenceDetail(ctx, ch, addr); d != "" {
+				c.Detail = d
 			}
 		}
 	}
 	return c, port
+}
+
+// serviceAbsenceDetail is what the row says when the port refused and the
+// channel is a pipe. "No cilockd runs here" is said only when the service is
+// confirmed absent (the pipe probe finds no door); a service that could not be
+// queried, or whose state could not be read, may be running and serving only its
+// pipe, so the row says it does not know.
+func serviceAbsenceDetail(ctx context.Context, ch cilockd.OwnerChannel, addr string) string {
+	why := pipeAbsence(ch)
+	if why == "" {
+		return ""
+	}
+	if _, found := ch.Probe(ctx); !found {
+		return why + ", and nothing answers " + addr + "; no cilockd runs here, and `cilock run` signs in-process as it does without one"
+	}
+	return "the cilockd service state could not be read (" + why + "), and nothing answers " + addr + "; a service that serves only its pipe would look the same"
 }
 
 // probeOwnerSocketCheck is the owner-only socket's answer as a doctor row; ok

@@ -60,7 +60,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock attestors schema <name>` | Print the JSON schema of a specific attestor's predicate. |
 | `cilock tools list` / `show` / `test-plan` | List supported detectors, show one, or emit per-tool test plans. |
 | `cilock skill install` / `path` / `show` | Install, locate or print the Pushgate skill embedded in this binary for a coding agent. |
-| `cilock mcp [config [client]]` | Run the stdio MCP server an agent launches, relayed to cilockd's owner-only socket; or print the line that registers it with a coding agent. |
+| `cilock mcp [config [client]]` | Run the stdio MCP server an agent launches, relayed to cilockd's owner-only socket (Linux, macOS) or pipe (Windows); or print the line that registers it with a coding agent. |
 | `cilock get <tool>` | Install a trusted tool only if its release artifact matches the SHA-256 pin embedded in this binary. |
 | `cilock completion <shell>` | Emit shell completion script (bash, zsh, fish, powershell). |
 | `cilock version` | Print the `cilock` version (`--json` for `version`, `commit`, `built`, `embedded_trust`). |
@@ -1629,7 +1629,7 @@ Prints the skill embedded in this cilock to stdout: `SKILL.md` by default, or a 
 
 ### `cilock mcp`
 
-The stdio MCP server a coding agent launches as a command. Each message on stdin goes to the cilockd you started with `cilock -d`, over a Unix socket only you can open (`$XDG_RUNTIME_DIR/cilockd/mcp.sock` on Linux, `$TMPDIR/cilockd/mcp.sock` on macOS), and each answer comes back on stdout. The socket is verified (owner, a 0700 directory, a 0600 socket, no symbolic link) before anything is sent. Your enrolled agent's MCP token for the platform is added to the calls cilockd relays to the platform's hosted MCP; nothing else is read or sent. Without a reachable cilockd it still completes the handshake: its `instructions` say how to start cilockd, and its one read-only tool, `cilockd_status`, says what was tried. It never falls back to loopback TCP. Not built for Windows yet (it refuses and says so).
+The stdio MCP server a coding agent launches as a command. Each message on stdin goes to cilockd over a channel only you can open, and each answer comes back on stdout. On Linux and macOS that is a Unix socket for the cilockd you started with `cilock -d` (`$XDG_RUNTIME_DIR/cilockd/mcp.sock` on Linux, `$TMPDIR/cilockd/mcp.sock` on macOS), verified (owner, a 0700 directory, a 0600 socket, no symbolic link) before anything is sent. On Windows it is the named pipe `\\.\pipe\cilockd-mcp` of the cilockd service (`cilock daemon install`, once, one administrator prompt): the pipe's access list names the service and the one account that installed it, and before anything is sent `cilock mcp` checks that the process serving the pipe is the running cilockd service, so a process that took the pipe name first receives nothing. Your enrolled agent's MCP token for the platform is added to the calls cilockd relays to the platform's hosted MCP; nothing else is read or sent. Without a reachable cilockd it still completes the handshake: its `instructions` say how to start it (on Windows, how to install the service and why that takes an administrator prompt), and its one read-only tool, `cilockd_status`, says what was tried. It never falls back to loopback TCP.
 
 | Flag | Default | Description |
 |---|---|---|
