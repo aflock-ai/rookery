@@ -154,8 +154,6 @@ func TestSkipUpdateCheckForArgs(t *testing.T) {
 		{"run wrapping completion", []string{"run", "-s", "build", "--", "make", "completion"}, false},
 		// `cilock skill` promises no network I/O.
 		{"skill is local", []string{"skill", "install", "--agent", "codex"}, true},
-		{"git stamp runs on every commit", []string{"git", "stamp", ".git/COMMIT_EDITMSG", "message"}, true},
-		{"work is local", []string{"work", "declare", "ENG-1"}, true},
 		{"skill after flags", []string{"--log-level", "debug", "skill", "show"}, true},
 		{"run wrapping skill", []string{"run", "--", "skill"}, false},
 	}

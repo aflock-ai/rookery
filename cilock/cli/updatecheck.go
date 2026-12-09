@@ -132,11 +132,9 @@ func skipUpdateCheckForArgs(args []string) bool {
 		switch a {
 		case "completion", cobraCompleteCmd, cobraCompleteNoDescCmd, "help":
 			return true
-		case "skill", workCommandName, gitStampCommandName:
+		case "skill":
 			// `cilock skill` only reads its embedded files and writes local
-			// ones, and `cilock work` reads and writes one local file; they
-			// promise no network I/O, so no release check either. `cilock git
-			// stamp` runs from the prepare-commit-msg hook on every commit.
+			// ones; it promises no network I/O, so no release check either.
 			return true
 		case agentEventCommandName:
 			// `cilock agent event` runs from a coding agent's hook on every

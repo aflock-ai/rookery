@@ -473,7 +473,7 @@
       "archivista-upload-retry-budget": "uploads to Archivista",
       "archivista-upload-timeout": "uploads to Archivista",
       "oci": "reads a registry with the daemon's docker keychain, a credential the caller does not hold (cli/attach.go ociRegistryCtx)",
-  "output-bundle": "writes the caller's filesystem (cli/verify.go:999)",
+      "output-bundle": "writes the caller's filesystem (cli/verify.go:999)",
       "unverified-changed-paths": "a caller-supplied change list decides nothing the caller cannot forge; a tool call derives it with changed-paths (cli/verify_classscope.go)",
       "signer-debug-enabled": "signs the verification summary with a caller key (cli/verify.go:132)",
       "signer-file-cert-path": "signs the verification summary with a caller key (cli/verify.go:132)",
@@ -524,32 +524,8 @@
       "platform-url"
     ]
   },
-  "git stamp": {
-    "class": "deferred",
-    "reason": "rewrites the commit message file git passes to the caller's prepare-commit-msg hook (cli/work.go)"
-  },
-  "work clear": {
-    "class": "deferred",
-    "reason": "removes the declaration in the caller's worktree git dir, which the daemon does not share (cli/work.go)"
-  },
-  "work declare": {
-    "class": "deferred",
-    "reason": "writes the declaration in the caller's worktree git dir, which the daemon does not share (cli/work.go)"
-  },
-  "work show": {
-    "class": "deferred",
-    "reason": "reads the caller's worktree git dir, which the daemon does not share (cli/work.go)"
-  },
   "workspace init": {
     "class": "deferred",
     "reason": "reads the pin files of, and writes .cilock/flake.nix into, the caller's working directory, which the daemon does not share (cli/workspace.go)"
-  },
-  "git hooks install": {
-    "class": "deferred",
-    "reason": "writes the prepare-commit-msg hook into the caller's repository hooks directory, which the daemon does not share (cli/git_hooks.go)"
-  },
-  "git hooks uninstall": {
-    "class": "deferred",
-    "reason": "removes the prepare-commit-msg hook from the caller's repository hooks directory, which the daemon does not share (cli/git_hooks.go)"
   }
 }

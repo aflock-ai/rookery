@@ -26,10 +26,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock trust [provider] [owner/repo]` | Register an OIDC identity the platform trusts for keyless upload (CI). |
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
-| `cilock work declare` / `show` / `clear` | Record which issue or task this worktree's commits belong to. |
 | `cilock workspace init` | Write `.cilock/flake.nix` (a Nix flake naming the toolchain and the test and lint steps) from the versions the repository already pins. |
-| `cilock git hooks install` / `uninstall` | Add or remove the prepare-commit-msg hook that runs `cilock git stamp`. |
-| `cilock git stamp` | Add the declared work to a commit message as a `Work:` trailer; run by the prepare-commit-msg hook. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. Not in 4.6.2 or earlier; first in 4.7.0. |
@@ -67,6 +64,16 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock completion <shell>` | Emit shell completion script (bash, zsh, fish, powershell). |
 | `cilock version` | Print the `cilock` version (`--json` for `version`, `commit`, `built`, `embedded_trust`). |
 | `cilock --version` | Print `cilock <version>`, the first line of `cilock version`, and exit. No shorthand: `-v` is `plan --verbose`. |
+
+**Removed after v4.14.0:** `cilock work`, `cilock git stamp` and `cilock git hooks`. They only wrote a `Work:` commit
+trailer that nothing read. Before upgrading past v4.14.0, run `cilock git hooks uninstall` in each repository where
+you installed the hook: it removes the script only if it is still exactly the one cilock wrote. After upgrading, find
+the hook git actually runs (it honours
+`core.hooksPath` and may be shared by linked worktrees) with
+`git rev-parse --path-format=absolute --git-path hooks/prepare-commit-msg`. Delete that file only if it is still the
+script cilock wrote (its second line reads `# Written by cilock git hooks install`); in a hook of your own, remove only
+the line that runs `cilock git stamp`. Until you do, the hook cilock wrote prints an unknown-command line on each
+commit and lets the commit through; a hook of your own that calls `cilock git stamp` under `set -e` stops the commit.
 
 ## Global flags
 
@@ -523,30 +530,6 @@ git verify-commit HEAD
 cilock git configure --global
 ```
 
-## `cilock work declare`
-
-Record which issue or task the commits in this worktree belong to. Once the
-commit hook runs `cilock git stamp`, every commit made here gets a trailer
-naming it, for example `Work: ENG-123`. The declaration is per worktree: each
-linked worktree of a clone declares on its own. A key is an issue key
-(`ENG-123`), a GitHub issue (`#42` or `owner/repo#42`), an agent's own task
-(`task:<id>`), or `none` for work with no ticket. No flags.
-
-```bash
-cilock work declare ENG-123
-cilock work declare '#42'
-cilock work declare none
-```
-
-### `cilock work show`
-
-Print the work declared for this worktree, or say that none is declared. No flags.
-
-### `cilock work clear`
-
-Remove the declaration for this worktree. Commits made afterwards carry no
-`Work:` trailer. No flags.
-
 ## `cilock workspace init`
 
 Write `.cilock/flake.nix` for the repository in the current directory, from the
@@ -573,44 +556,6 @@ lock that pins each output by hash is not written yet.
 cilock workspace init --dry-run
 cilock workspace init
 ```
-
-## `cilock git stamp`
-
-Add `Work: <key>` to the commit message file git passes to the
-prepare-commit-msg hook, from the work declared with `cilock work declare`.
-git runs prepare-commit-msg even for `git commit --no-verify`. A message that
-already has a `Work:` trailer is left alone, so a rebased or amended commit
-keeps its original stamp. A commit that opens the editor (no `-m` or `-F`, or
-`--edit`) is not stamped, so leaving the editor empty still aborts it, and a
-message git would find empty (blank, or only a sign-off) stays empty. A message
-made only of comment lines, such as a lone `#42 Fix login`, is committed
-unstamped, because whether git keeps it depends on a cleanup mode the hook
-cannot see. The author's own lines are never rewritten. The command
-always exits 0 and never stops a commit. No flags.
-
-```bash
-# What the hook runs: git passes the message file, the source and, for --amend, the commit
-cilock git stamp "$@"
-```
-
-## `cilock git hooks install`
-
-Write the prepare-commit-msg hook that runs `cilock git stamp` into this
-repository's hooks directory (`core.hooksPath` when set). git runs it even for
-`git commit --no-verify`, and it never stops a commit. If a hook is already
-there and cilock did not write it, install changes nothing and prints the one
-line to add near the top of that hook, before your hook manager's own line.
-Running it again changes nothing. No flags.
-
-```bash
-cilock git hooks install
-cilock work declare ENG-123
-git commit -m "fix: login"   # the commit message ends with "Work: ENG-123"
-```
-
-### `cilock git hooks uninstall`
-
-Remove the hook, only if it is exactly the one cilock wrote. No flags.
 
 ## `cilock pushgate status`
 
