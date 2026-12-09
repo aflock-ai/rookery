@@ -71,6 +71,9 @@ type initGrant struct {
 	CI              string `json:"ci,omitempty"`
 	Scope           string `json:"scope,omitempty"`
 	AdmissionSHA256 string `json:"admission_sha256,omitempty"`
+	// Presets is the connect item's required checks, sorted and comma-joined so
+	// the struct stays comparable with ==. The edge fixes it, not init.
+	Presets string `json:"presets,omitempty"`
 }
 
 // initSetup is the validated input to setupBundle.

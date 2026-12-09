@@ -328,3 +328,25 @@ func TestPushgateInitPlanWriteFailureFails(t *testing.T) {
 		}
 	}
 }
+
+// The connect item's required checks travel as one comma-joined string so the
+// grant stays comparable with == (pendingGrants relies on it), and they are
+// shown, not implied: an item that differs in them is a different grant.
+func TestInitGrantConnectCarriesItsChecksAndStaysComparable(t *testing.T) {
+	a := initGrant{Kind: initGrantConnect, Repo: "github.com/acme/api", Mode: "warn", Presets: "agent-metadata,git-metadata,signed"}
+	b := a
+	if a != b {
+		t.Fatal("equal grants compare unequal")
+	}
+	b.Presets = "signed"
+	if a == b {
+		t.Fatal("grants that differ in required checks compare equal")
+	}
+	raw, err := json.Marshal(a)
+	if err != nil || !strings.Contains(string(raw), `"presets":"agent-metadata,git-metadata,signed"`) {
+		t.Fatalf("json %s, err %v", raw, err)
+	}
+	if got := pendingGrants([]initGrant{a}, []initGrant{b}); len(got) != 1 {
+		t.Fatalf("a granted connect with other checks must stay pending, got %v", got)
+	}
+}
