@@ -450,6 +450,58 @@ Read one JSON line from [`cilock node vouch-agent`](#cilock-node-vouch-agent) on
 sudo cilock node vouch-agent --agent <agent-id> | cilock agent bind-node
 ```
 
+### `cilock session start`
+
+> New; not yet in a released CI/lock.
+
+Start, or find, the log of the coding-agent session this process runs in. The harness session comes from `CLAUDE_CODE_SESSION_ID` (Claude Code) or `CODEX_THREAD_ID` (Codex), or from a hook payload on stdin with `--hook`; with both variables set it guesses neither. On first sight it mints a session for the enrolled agent (a redeemed agent principal; never a human login), binds it once to the harness's own transcript file (Claude Code `projects/<slug>/<id>.jsonl`, Codex `sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl`; never a symlink or another session's file), reads the transcript and prints the session as `cilock session current` does. Each complete transcript line is a record with a salted leaf hash, and the log has RFC 6962 tree heads. A start for a session that ended (a resume) opens it again. A process that inherited `CILOCK_SESSION_ID` from an open session of the same agent starts a child of it. With `--hook` a failure is one line on stderr and the exit is 0. Records live under `$CILOCK_STATE_DIR/agent-sessions` (else the user config directory).
+
+| Flag | Default | Description |
+|---|---|---|
+| `--adapter <name>` | from the environment | The harness: `claude-code` or `codex`. |
+| `--harness-session <id>` | from the environment | The harness's own session id. |
+| `--transcript <path>` | found under the harness's directory | The harness's transcript file. |
+| `--hook` | off | Read a Claude Code or Codex hook payload on stdin and always exit 0. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform the enrolled agent signs for. |
+
+```bash
+cilock session start --hook --adapter claude-code < payload.json
+```
+
+### `cilock session current`
+
+> New; not yet in a released CI/lock.
+
+Read the transcript of the live session this process runs in, advance its log, and print one JSON object: `session`, `agent`, `parent`, `harness`, `harnessSession`, `epoch` and `treeHead` (`size`, `root`). A transcript whose already-read lines no longer hash to the last head (rewritten, truncated or replaced) starts the next epoch and prints `"rewrote": true`; a head is never replaced inside an epoch. It exits non-zero when no live session of the enrolled agent is named.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--adapter <name>` | from the environment | The harness: `claude-code` or `codex`. |
+| `--harness-session <id>` | from the environment | The harness's own session id. |
+| `--hook` | off | Read a hook payload on stdin and always exit 0. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform the enrolled agent signs for. |
+
+```bash
+cilock session current
+```
+
+### `cilock session end`
+
+> New; not yet in a released CI/lock.
+
+End the session of this harness session: no child starts under it, and no action is checkpointed in it, until the harness resumes it. Sessions are independent, so a child session ends with its own harness. An end that began before the session's current opening (a resume landed while it waited) closes nothing. The end reads no transcript: the log stays at the last head a start, `cilock session current` or an attested action recorded, so lines the harness wrote after that are not in it unless the session resumes.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--adapter <name>` | from the environment | The harness: `claude-code` or `codex`. |
+| `--harness-session <id>` | from the environment | The harness's own session id. |
+| `--hook` | off | Read a hook payload on stdin and always exit 0. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform the enrolled agent signs for. |
+
+```bash
+cilock session end --hook --adapter claude-code < payload.json
+```
+
 ### `cilock trust`
 
 Register an OIDC **federated** identity the platform will trust for keyless attestation upload — the CI complement to [`cilock run`](#cilock-run-cmd). It creates an OIDC credential only; cilock never mints a long-lived API-token secret. Run it as a tenant admin after `cilock login --allow-trust` (the `oidc:write` scope is opt-in). The audience defaults to the same `${platform}/archivista` that `cilock run` uploads to, and the subject is templated from the provider's claim convention, so trust and run can't drift. Providers: `github`, `gitlab` (or `--issuer` + `--subject` for any other); on-prem GHES / self-hosted GitLab add `--host`.

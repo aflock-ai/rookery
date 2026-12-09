@@ -62,6 +62,8 @@ type Payload struct {
 	NotificationType string `json:"notification_type"`
 	// Source is why SessionStart fired: startup, resume, clear or compact.
 	Source string `json:"source"`
+	// TranscriptPath is the harness's transcript file of the session.
+	TranscriptPath string `json:"transcript_path"`
 }
 
 // ParseWithin is Parse bounded by ctx: a producer that never closes r cannot
@@ -271,6 +273,13 @@ type Session struct {
 	// signed by an ancestor's hook names the child's own harness. It is not in
 	// the id; a record kept before it has none.
 	Adapter string `json:"adapter,omitempty"`
+	// EndedAt is when the end that closed the session began, RFC 3339 UTC
+	// with nanoseconds: a start that began before it is for the opening that
+	// end closed and reopens nothing.
+	EndedAt string `json:"ended_at,omitempty"`
+	// Log is the session's transcript log: nil until its first start binds a
+	// transcript. A session without one is not live.
+	Log *LogState `json:"log,omitempty"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -311,7 +320,9 @@ func (st Store) Session(harness string) (Session, error) {
 // findOrMint reads path, or mints a session under parent (nil: a root) and
 // links it there. minted is true only for the caller whose link won: two
 // hooks racing on a new session agree, the loser reading the winner's file.
-func (st Store) findOrMint(path string, parent *Session) (Session, bool, error) {
+// bind, when set, runs on the new session before its record is published; if
+// it fails nothing is published.
+func (st Store) findOrMint(path string, parent *Session, bind func(*Session) error) (Session, bool, error) {
 	if s, err := readSession(path); err == nil {
 		s, err := st.mine(s)
 		return s, false, err
@@ -321,6 +332,11 @@ func (st Store) findOrMint(path string, parent *Session) (Session, bool, error) 
 	s, err := st.mint(parent)
 	if err != nil {
 		return Session{}, false, err
+	}
+	if bind != nil {
+		if err := bind(&s); err != nil {
+			return Session{}, false, err
+		}
 	}
 	b, _ := json.Marshal(s)
 	// Write the whole record to a private temp file, then link it into place:
@@ -381,6 +397,9 @@ func readSession(path string) (Session, error) {
 	}
 	if err := checkMinted(s); err != nil {
 		return Session{}, fmt.Errorf("session file %s: %w: %w", path, ErrMalformed, err)
+	}
+	if err := checkLog(s.Log); err != nil {
+		return Session{}, fmt.Errorf("session file %s: its log: %w", path, err)
 	}
 	return s, nil
 }

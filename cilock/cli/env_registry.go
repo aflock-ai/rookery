@@ -77,6 +77,7 @@ var envRegistry = []envVar{
 	{"CILOCK_PTRACE_ASYNC_HASH", "Retired: no effect. The ptrace tracer hashes off its own thread, with the process held."},
 	{"CILOCK_PTRACE_STATS", "Development only (Linux): file the ptrace tracer writes a JSON profile of its own work to."},
 	{"CILOCK_REGO_MEMORY_BUDGET", "Tuning: how far the live heap may grow during one policy Rego evaluation before it is cancelled (default 1 GiB). A byte count with an optional k, m or g suffix; zero or anything unparsable keeps the default."},
+	{"CILOCK_SESSION_ID", "The id of an open coding-agent session of the enrolled agent: cilock session start makes a harness started under it a child of that session, and cilock session current uses it only when no harness session id (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID) is set."},
 	{"CILOCK_SESSION_KEY_FILE", "Path to an ALPS 2 session key used as the Fulcio signing key instead of an ephemeral one."},
 	{"CILOCK_SESSION_TTL", "Lifetime (a Go duration) for a stored session whose token has no expiry; default 720h."},
 	{"CILOCK_SETTLE_PROBE", "Retired: no effect. The settle window is measured on each filesystem."},

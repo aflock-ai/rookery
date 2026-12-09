@@ -63,15 +63,16 @@ func (st Store) Start(harness, inherited string) (got Started, err error) {
 	if err != nil {
 		return Started{}, err
 	}
+	began := st.now() // before waiting for the lock
 	err = st.locked(func() error {
-		got, err = st.start(path, inherited)
+		got, err = st.start(path, inherited, began, nil)
 		return err
 	})
 	return got, err
 }
 
-func (st Store) start(path, inherited string) (Started, error) {
-	if got, ok, err := st.known(path); ok || err != nil {
+func (st Store) start(path, inherited string, began time.Time, bind func(*Session) error) (Started, error) {
+	if got, ok, err := st.known(path, began); ok || err != nil {
 		return got, err
 	}
 	var parent *Session
@@ -92,20 +93,26 @@ func (st Store) start(path, inherited string) (Started, error) {
 			parent = &p
 		}
 	}
-	s, minted, err := st.findOrMint(path, parent)
+	s, minted, err := st.findOrMint(path, parent, bind)
 	return Started{Session: s, Minted: minted, Refused: refused}, err
 }
 
 // known answers for a harness seen before: its own record, its end that came
 // before any start, or its cap. ok is false when the harness is new.
-func (st Store) known(path string) (Started, bool, error) {
+func (st Store) known(path string, began time.Time) (Started, bool, error) {
 	if s, err := readSession(path); err == nil {
 		s, err := st.mine(s)
 		return Started{Session: s}, true, err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Started{}, true, err
 	}
-	if _, err := os.Lstat(marker(path, "ended")); err == nil {
+	// An end that came before any start left the time it began: a start
+	// that began before it is the late start of that ended harness session
+	// and mints nothing; a later start (the harness resumed) begins afresh.
+	// The marker stays: every later start is compared against it.
+	if ended, ok, err := endedMarker(path); err != nil {
+		return Started{}, true, err
+	} else if ok && !began.After(ended) {
 		return Started{}, true, ErrHarnessEnded
 	}
 	b, err := os.ReadFile(marker(path, "capped")) // #nosec G304 -- <store dir>/<validated UUID>.capped; Find checks its content
@@ -249,16 +256,21 @@ func (st Store) Close(harness, openedAt string) (pending []Owned, err error) {
 		return nil, err
 	}
 	err = st.locked(func() error {
-		pending, err = st.close(path, harness, openedAt)
+		pending, err = st.close(path, harness, openedAt, st.now())
 		return err
 	})
 	return pending, err
 }
 
-func (st Store) close(path, harness, openedAt string) ([]Owned, error) {
+func (st Store) close(path, harness, openedAt string, endedAt time.Time) ([]Owned, error) {
+	return st.closeAt(path, harness, openedAt, endedAt)
+}
+
+// closeAt closes harness's session and its subtree at endedAt.
+func (st Store) closeAt(path, harness, openedAt string, endedAt time.Time) (pending []Owned, err error) {
 	self, err := readSession(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, st.closeUnminted(path)
+		return nil, st.closeUnminted(path, endedAt)
 	} else if err != nil {
 		return nil, err
 	}
@@ -272,14 +284,9 @@ func (st Store) close(path, harness, openedAt string) ([]Owned, error) {
 	if err != nil {
 		return nil, err
 	}
-	var pending []Owned
 	for _, o := range subtree {
-		if !o.Session.Ended {
-			o.Session.Ended = true
-			o.Session.Closes++
-			if err := st.write(filepath.Join(st.Dir, o.Harness+".json"), o.Session); err != nil {
-				return nil, err
-			}
+		if err := st.endOne(&o, endedAt); err != nil {
+			return nil, err
 		}
 		if !o.Session.EndSigned {
 			pending = append(pending, o)
@@ -289,10 +296,54 @@ func (st Store) close(path, harness, openedAt string) ([]Owned, error) {
 	return pending, nil
 }
 
+// endOne records the end of o at endedAt. The end reads no transcript: a
+// session's log is the heads its starts, syncs and checkpoints recorded, and
+// it is frozen at the last of them. Nothing can keep a session open. An end of
+// a session that already ended still moves EndedAt forward, never back, so a
+// start that began before this end reopens nothing.
+func (st Store) endOne(o *Owned, endedAt time.Time) error {
+	later := laterStamp(o.Session.EndedAt, endedAt)
+	if o.Session.Ended && later == o.Session.EndedAt {
+		return nil
+	}
+	if !o.Session.Ended {
+		o.Session.Closes++
+	}
+	o.Session.Ended, o.Session.EndedAt = true, later
+	return st.write(filepath.Join(st.Dir, o.Harness+".json"), o.Session)
+}
+
+// openedAfter reports whether s's current opening began after t.
+func openedAfter(s Session, t time.Time) bool {
+	opening, err := time.Parse(time.RFC3339Nano, opened(s))
+	return err == nil && opening.After(t)
+}
+
+// endedMarker is when the end recorded in path's .ended marker began: the
+// time the marker holds, or, for a marker an older store wrote empty, its
+// modification time. ok is false when there is no marker.
+func endedMarker(path string) (time.Time, bool, error) {
+	m := marker(path, "ended")
+	b, err := os.ReadFile(m) // #nosec G304 -- <store dir>/<validated UUID>.ended
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, false, nil
+	} else if err != nil {
+		return time.Time{}, false, err
+	}
+	if t, err := time.Parse(time.RFC3339Nano, string(b)); err == nil {
+		return t, true, nil
+	}
+	fi, err := os.Stat(m)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return fi.ModTime(), true, nil
+}
+
 // closeUnminted closes a harness that minted no session: a capped one owns
 // nothing, and only its parent's agent may say so; any other is remembered as
 // ended, so a late start mints nothing.
-func (st Store) closeUnminted(path string) error {
+func (st Store) closeUnminted(path string, sent time.Time) error {
 	b, err := os.ReadFile(marker(path, "capped")) // #nosec G304 -- <store dir>/<validated UUID>.capped; Find checks its content
 	if err == nil {
 		_, p, err := st.Find(string(b))
@@ -303,10 +354,17 @@ func (st Store) closeUnminted(path string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := st.link(marker(path, "ended"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+	// The marker holds when the end began, kept at the latest of the ends.
+	stamp := sent.UTC().Format(time.RFC3339Nano)
+	if b, err := os.ReadFile(marker(path, "ended")); err == nil { // #nosec G304 -- <store dir>/<validated UUID>.ended
+		stamp = laterStamp(string(b), sent)
+	}
+	tmp, err := st.writeTemp([]byte(stamp))
+	if err != nil {
 		return err
 	}
-	return nil
+	defer func() { _ = os.Remove(tmp) }()        // #nosec G703 -- a temp file this store created in its own directory
+	return os.Rename(tmp, marker(path, "ended")) // #nosec G703 -- <store dir>/<validated UUID>.ended
 }
 
 // subtree is root and every descendant of its agent, top-down.
@@ -326,6 +384,50 @@ func (st Store) subtree(root Owned) ([]Owned, error) {
 		out = append(out, children[out[i].Session.ID]...)
 	}
 	return out, nil
+}
+
+// End ends harness's session for an end hook that began at sent. Sessions
+// are independent: the end closes this session only, and a child session ends
+// with its own harness. An end that began before the session's current
+// opening (a resume landed while it waited) is for the opening before and is
+// refused with ErrStaleEnd.
+func (st Store) End(harness string, sent time.Time) error {
+	path, err := st.path(harness)
+	if err != nil {
+		return err
+	}
+	return st.locked(func() error {
+		s, err := readSession(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return st.closeUnminted(path, sent)
+		} else if err != nil {
+			return err
+		}
+		if s, err = st.mine(s); err != nil {
+			return err
+		}
+		if openedAfter(s, sent) {
+			return ErrStaleEnd
+		}
+		return st.endOne(&Owned{Harness: harness, Session: s}, sent)
+	})
+}
+
+// laterStamp is the later of the RFC 3339 stamp cur and t, as a stamp; a
+// stamp that does not parse counts as earlier than any time.
+func laterStamp(cur string, t time.Time) string {
+	if c, err := time.Parse(time.RFC3339Nano, cur); err == nil && !t.After(c) {
+		return cur
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// now is the store's clock.
+func (st Store) now() time.Time {
+	if st.Now != nil {
+		return st.Now()
+	}
+	return time.Now()
 }
 
 // ErrStaleEnd is returned by Close for an end meant for an earlier opening

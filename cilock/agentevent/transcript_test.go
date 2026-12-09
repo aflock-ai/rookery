@@ -44,10 +44,7 @@ func newLogFixture(t *testing.T, initial string) logFixture {
 		t.Fatal(err)
 	}
 	f.write(t, initial)
-	if _, err := f.st.Start(f.harness, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.Attach(f.harness, f.transcript); err != nil {
+	if _, err := f.st.Begin(f.harness, "", f.transcript); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -289,9 +286,9 @@ func TestCheckTranscriptRefusesEveryOtherFile(t *testing.T) {
 	}
 }
 
-func TestAttachBindsOneTranscriptForever(t *testing.T) {
+func TestBeginBindsOneTranscriptForever(t *testing.T) {
 	f := newLogFixture(t, "a\n")
-	if err := f.st.Attach(f.harness, f.transcript); err != nil {
+	if _, err := f.st.Begin(f.harness, "", f.transcript); err != nil {
 		t.Fatalf("the same transcript again: %v", err)
 	}
 	second := filepath.Join(filepath.Dir(filepath.Dir(f.transcript)), "other", f.harness+".jsonl")
@@ -301,7 +298,7 @@ func TestAttachBindsOneTranscriptForever(t *testing.T) {
 	if err := os.WriteFile(second, []byte("b\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.Attach(f.harness, second); !errors.Is(err, ErrTranscriptBound) {
+	if _, err := f.st.Begin(f.harness, "", second); !errors.Is(err, ErrTranscriptBound) {
 		t.Fatalf("rebinding: %v", err)
 	}
 }

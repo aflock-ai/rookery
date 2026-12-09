@@ -333,6 +333,18 @@
     "class": "deferred",
     "reason": "executes the caller's argv under commandrun and signs the result (cli/run.go; plugins/attestors/commandrun)"
   },
+  "session current": {
+    "class": "deferred",
+    "reason": "reads the caller's harness transcript and writes its session log in the caller's state dir (cli/session.go)"
+  },
+  "session end": {
+    "class": "deferred",
+    "reason": "closes a session in the caller's session store (cli/session.go)"
+  },
+  "session start": {
+    "class": "deferred",
+    "reason": "mints a session for the enrolled agent and binds the caller's harness transcript (cli/session.go)"
+  },
   "sign": {
     "class": "deferred",
     "reason": "loads a signer and signs (cli/sign.go:93)"

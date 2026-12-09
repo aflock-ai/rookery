@@ -230,12 +230,14 @@ func TestCloseClosesTheSubtreeAndListsPendingEndsDeepestFirst(t *testing.T) {
 }
 
 func TestAnEndBeforeTheStartMintsNothingLater(t *testing.T) {
-	st := Store{Dir: t.TempDir(), Agent: agentA}
-	if pending, err := st.Close(harnessN(1), ""); err != nil || len(pending) != 0 {
+	at := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	ended := Store{Dir: t.TempDir(), Agent: agentA, Now: func() time.Time { return at }}
+	if pending, err := ended.Close(harnessN(1), ""); err != nil || len(pending) != 0 {
 		t.Fatalf("close of a harness with no session: %v %v", pending, err)
 	}
-	if got, err := st.Start(harnessN(1), ""); !errors.Is(err, ErrHarnessEnded) {
-		t.Errorf("a start after its end: %+v %v", got, err)
+	late := Store{Dir: ended.Dir, Agent: agentA, Now: func() time.Time { return at.Add(-time.Second) }}
+	if got, err := late.Start(harnessN(1), ""); !errors.Is(err, ErrHarnessEnded) {
+		t.Errorf("a start that began before its end: %+v %v", got, err)
 	}
 }
 
