@@ -104,3 +104,19 @@ func TestCollectionMaterialConflictsAggregates(t *testing.T) {
 	require.Len(t, got["g"], 2)
 	require.Nil(t, (&Collection{}).MaterialConflicts())
 }
+
+// The two explained sources are signed strings, so their spelling is wire
+// format (#24999, design section 11): a near miss is class G.
+func TestExplainedMaterialConflictSourceIsExact(t *testing.T) {
+	for _, src := range []string{"trace-own-write", "trace-write-open"} {
+		if !ExplainedMaterialConflictSource(src) {
+			t.Errorf("%q is not explained", src)
+		}
+	}
+	for _, src := range []string{"", "trace-readtap", "collector-open", "fanotify-open", "trace-own-write ", " trace-own-write",
+		"Trace-Own-Write", "TRACE-WRITE-OPEN", "trace-own-write\x00", "own-write", "trace-write"} {
+		if ExplainedMaterialConflictSource(src) {
+			t.Errorf("%q is explained", src)
+		}
+	}
+}

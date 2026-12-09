@@ -41,6 +41,35 @@ type MaterialConflict struct {
 	Source      string   `json:"source,omitempty"`
 }
 
+// The conflict sources a producer signs for a conflict the trace explains by
+// the step's own opens (docs/design/planned/trace-material-read-conflicts.md,
+// section 11). Any other source, an empty one included, is unexplained (class
+// G): the step read the path through a read-only open before, or without, a
+// write of its own. No verifier rule reads these values: under a v0.3 pin
+// every conflict refuses whatever its source (section 9.2, 11 Decided 2), and
+// under a v0.4 pin the artifactsFrom rules read no source either. A v0.4
+// policy's Rego may read them and admit what it chooses.
+const (
+	// MaterialConflictSourceOwnWrite (class O): every open that read the path
+	// reached a file an earlier open of the step's had emptied or created, so
+	// every content read was the step's own (a compiler's archive the linker
+	// reads back).
+	MaterialConflictSourceOwnWrite = "trace-own-write"
+	// MaterialConflictSourceWriteOpen (class W): every open that read the path
+	// either is one MaterialConflictSourceOwnWrite describes or itself asked
+	// for write access, and at least one is the second kind: state the step
+	// keeps in place (a counter every tool process updates). Its first read is
+	// of bytes that were there before the step.
+	MaterialConflictSourceWriteOpen = "trace-write-open"
+)
+
+// ExplainedMaterialConflictSource reports whether source is one of the two a
+// producer signs for a conflict the trace explains by the step's own opens.
+// It is the producer's classification, not a verdict.
+func ExplainedMaterialConflictSource(source string) bool {
+	return source == MaterialConflictSourceOwnWrite || source == MaterialConflictSourceWriteOpen
+}
+
 // MaterialConflicter is implemented by attestations that sign read conflicts.
 type MaterialConflicter interface {
 	MaterialConflicts() map[string][]cryptoutil.DigestSet
