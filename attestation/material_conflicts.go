@@ -51,9 +51,11 @@ type MaterialConflict struct {
 // policy's Rego may read them and admit what it chooses.
 const (
 	// MaterialConflictSourceOwnWrite (class O): every open that read the path
-	// reached a file an earlier open of the step's had emptied or created, so
-	// every content read was the step's own (a compiler's archive the linker
-	// reads back).
+	// came after an open of the step's that emptied or created the file, on
+	// the same path, device and inode (a compiler's archive the linker reads
+	// back). That is order and identity, not content: the tracer does not see
+	// the bytes a write left, so a process outside the step that rewrote the
+	// file in between still leaves this source (design 11.3).
 	MaterialConflictSourceOwnWrite = "trace-own-write"
 	// MaterialConflictSourceWriteOpen (class W): every open that read the path
 	// either is one MaterialConflictSourceOwnWrite describes or itself asked

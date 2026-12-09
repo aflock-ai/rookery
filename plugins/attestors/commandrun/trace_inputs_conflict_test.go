@@ -271,3 +271,137 @@ func sha256Sum(b []byte) []byte {
 	sum := sha256.Sum256(b)
 	return sum[:]
 }
+
+// procsReading is one process per digest, each reading path with it.
+func procsReading(path string, digests ...string) []ProcessInfo {
+	ps := make([]ProcessInfo, 0, len(digests))
+	for i, d := range digests {
+		ps = append(ps, ProcessInfo{ProcessID: 10 + i, OpenedFiles: map[string]cryptoutil.DigestSet{path: sha256Set(d)}})
+	}
+	return ps
+}
+
+// The explained sources (#24999, design section 11). Each case is one path
+// read with two contents by two processes; what differs is what the trace
+// holds about the opens that read it. `want` is the conflict's signed source.
+func TestConflictSourceIsExplainedOnlyByEveryRead(t *testing.T) {
+	const path = "/w/HealthServlet.java"
+	const dev, ino = 7, 100
+	read := func(seq uint64, opts ...func(*ReadEvent)) ReadEvent {
+		ev := ReadEvent{Seq: seq, Path: path, Dev: dev, Ino: ino}
+		for _, o := range opts {
+			o(&ev)
+		}
+		return ev
+	}
+	writable := func(ev *ReadEvent) { ev.Write = true }
+	otherFile := func(ev *ReadEvent) { ev.Ino = ino + 1 }
+	noIdentity := func(ev *ReadEvent) { ev.Dev, ev.Ino = 0, 0 }
+	writes := func(ws ...FileWrite) ProcessInfo { return ProcessInfo{FileOps: &FileActivity{Writes: ws}} }
+	replace := func(seq uint64) FileWrite { return FileWrite{Path: path, Seq: seq, Replaces: true, Dev: dev, Ino: ino} }
+	const (
+		unexplained = "trace-readtap"
+		ownWrite    = "trace-own-write"
+		writeOpen   = "trace-write-open"
+	)
+	unproven := writes(replace(5))
+	unproven.DescentUnproven = true
+	for _, tc := range []struct {
+		name string
+		// writer is a third process, which reads nothing.
+		writer  ProcessInfo
+		a, b    []ReadEvent
+		ledgerA bool // process a has no read events; the eBPF ledger credits its reads
+		want    string
+	}{
+		{name: "no write at all", a: []ReadEvent{read(1)}, b: []ReadEvent{read(2)}, want: unexplained},
+		{name: "F27: rewritten between the two reads", writer: writes(replace(5)),
+			a: []ReadEvent{read(1)}, b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "F27 with a later read by the first reader", writer: writes(replace(5)),
+			a: []ReadEvent{read(6), read(1)}, b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "both reads follow the write that emptied the file", writer: writes(replace(5)),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9)}, want: ownWrite},
+		{name: "the earliest replacing open counts", writer: writes(replace(8), replace(5)),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9)}, want: ownWrite},
+		{name: "a read numbered as the replacing open is not after it", writer: writes(replace(6)),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "an appending open leaves the given bytes", writer: writes(FileWrite{Path: path, Seq: 5, Dev: dev, Ino: ino}),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "a file renamed over the name is not the file emptied", writer: writes(replace(5)),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9, otherFile)}, want: unexplained},
+		{name: "a read with no identity cannot be placed", writer: writes(replace(5)),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9, noIdentity)}, want: unexplained},
+		{name: "a write record with no identity places nothing", writer: writes(FileWrite{Path: path, Seq: 5, Replaces: true}),
+			a: []ReadEvent{read(6, noIdentity)}, b: []ReadEvent{read(9, noIdentity)}, want: unexplained},
+		{name: "a replacing open by an unproven process is no evidence", writer: unproven,
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "a replacing open of another path", writer: writes(FileWrite{Path: path + ".bak", Seq: 5, Replaces: true, Dev: dev, Ino: ino}),
+			a: []ReadEvent{read(6)}, b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "every read through an open that asked for write access",
+			a: []ReadEvent{read(1, writable)}, b: []ReadEvent{read(2, writable)}, want: writeOpen},
+		{name: "a keeper reads its own state back read-only",
+			a: []ReadEvent{read(1, writable), read(3)}, b: []ReadEvent{read(2, writable)}, want: writeOpen},
+		{name: "a read-only read before the process's own writable open",
+			a: []ReadEvent{read(3, writable), read(1)}, b: []ReadEvent{read(2, writable)}, want: unexplained},
+		{name: "a read-only read by a process that never opened it writable",
+			a: []ReadEvent{read(1, writable)}, b: []ReadEvent{read(2)}, want: unexplained},
+		{name: "another process's writable open explains nothing for a reader",
+			a: []ReadEvent{read(1, writable), read(4, writable)}, b: []ReadEvent{read(5)}, want: unexplained},
+		{name: "a writable open of another file at the path",
+			a: []ReadEvent{read(1, writable, otherFile), read(3)}, b: []ReadEvent{read(2, writable)}, want: unexplained},
+		{name: "own-write and writable reads together take the weaker source", writer: writes(replace(5)),
+			a: []ReadEvent{read(1, writable)}, b: []ReadEvent{read(9)}, want: writeOpen},
+		{name: "a digest with no read event and no ledger credit", writer: writes(replace(5)),
+			b: []ReadEvent{read(9)}, want: unexplained},
+		{name: "a digest the ledger credits to the build", writer: writes(replace(5)),
+			ledgerA: true, b: []ReadEvent{read(9)}, want: ownWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := procsReading(path, readA, readB)
+			ps[0].ReadEvents, ps[1].ReadEvents = tc.a, tc.b
+			if tc.ledgerA {
+				ps[0].BuildWrittenReads = []string{path}
+			}
+			// The verdict must not depend on where the writer sits.
+			for _, order := range [][]ProcessInfo{{tc.writer, ps[0], ps[1]}, {ps[1], ps[0], tc.writer}} {
+				rc := New()
+				rc.Processes = order
+				entries := rc.TraceInputConflicts()[path]
+				if len(entries) != 2 {
+					t.Fatalf("conflict entries = %+v, want both contents", entries)
+				}
+				for _, e := range entries {
+					if e.Source != tc.want {
+						t.Errorf("source = %q, want %q", e.Source, tc.want)
+					}
+				}
+				// Until the material attestor reads TraceInputConflicts, the
+				// material of every disputed path, explained or not, stays the
+				// value no producer can match (#13354), so nothing the step
+				// signs changes in this slice.
+				if e := rc.TraceInputs()[path]; e.Source != traceInputConflictSource {
+					t.Errorf("material = %+v, want the %s commitment for a disputed path", e, traceInputConflictSource)
+				}
+			}
+		})
+	}
+}
+
+// A path read with one content is a material with the ordinary source, even
+// when every read of it followed the step's own write: only a conflict is
+// ever explained.
+func TestOwnWrittenSingleContentStaysAnOrdinaryMaterial(t *testing.T) {
+	const path = "/w/gen.go"
+	rc := New()
+	rc.Processes = procsReading(path, readA, readA)
+	rc.Processes[0].ReadEvents = []ReadEvent{{Seq: 6, Path: path, Dev: 7, Ino: 100}}
+	rc.Processes[1].ReadEvents = []ReadEvent{{Seq: 9, Path: path, Dev: 7, Ino: 100}}
+	rc.Processes[0].FileOps = &FileActivity{Writes: []FileWrite{{Path: path, Seq: 5, Replaces: true, Dev: 7, Ino: 100}}}
+	e, ok := rc.TraceInputs()[path]
+	if !ok || e.Source != "trace-readtap" || e.Digest["sha256"] != readA {
+		t.Errorf("material = %+v (present %v), want %s from trace-readtap", e, ok, readA)
+	}
+	if c := rc.TraceInputConflicts(); len(c) != 0 {
+		t.Errorf("conflicts = %v, want none", c)
+	}
+}

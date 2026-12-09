@@ -2056,7 +2056,10 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		}
 		return
 	}
-	noteReadEvent(procInfo, file, seq, pin)
+	// Write only for a mode read from the registers: an openat2 mode that
+	// could not be read from the descriptor is taken as O_RDWR, which proves
+	// no write access.
+	noteReadEvent(procInfo, file, seq, pin, regular && !po.flagsFromFD && po.flags&unix.O_ACCMODE == unix.O_RDWR)
 	if prev != nil {
 		p.recheckReopen(procInfo, file, obj, prev)
 		return
@@ -2441,8 +2444,8 @@ func recordOpenWrite(fo *FileActivity, path string, id fileID, seq uint64, repla
 // noteReadEvent records one open that reads: its trace-wide number and the
 // object the pinned descriptor holds (dev, ino, and whether it is a
 // directory), zero and false when the pin cannot be stat'ed.
-func noteReadEvent(procInfo *ProcessInfo, file string, seq uint64, pin int) {
-	ev := ReadEvent{Seq: seq, Path: file}
+func noteReadEvent(procInfo *ProcessInfo, file string, seq uint64, pin int, write bool) {
+	ev := ReadEvent{Seq: seq, Path: file, Write: write}
 	var st unix.Stat_t
 	if pin >= 0 && unix.Fstat(pin, &st) == nil {
 		ev.Dev, ev.Ino = uint64(st.Dev), st.Ino //nolint:unconvert // Dev's width differs across GOARCH

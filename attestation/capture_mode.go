@@ -132,6 +132,19 @@ type CaptureProbe interface {
 	TraceOutputs() map[string]CaptureEntry
 }
 
+// TraceInputConflicter is implemented by a CaptureProbe that can tell a path
+// the step read with several contents from one it read with one: no single
+// content describes what the step consumed. TraceInputConflicts lists every
+// distinct content read from it, in a canonical order, each with the source
+// that says whether the trace explains it as the step's own writes, so the
+// material attestor can sign the conflict (material/v0.4;
+// docs/design/planned/trace-material-read-conflicts.md, 4.1 and 11). Until
+// the material attestor reads it (#24999), TraceInputs still gives such a
+// path the #13354 commitment no producer can match.
+type TraceInputConflicter interface {
+	TraceInputConflicts() map[string][]CaptureEntry
+}
+
 // CaptureEntry is a single file's record from the trace, intentionally
 // shaped so material + product attestors can consume it directly into
 // their existing DigestSet-keyed maps.

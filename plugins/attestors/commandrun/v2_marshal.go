@@ -366,6 +366,7 @@ type V02ReadEvent struct {
 	Dev    uint64 `json:"dev,omitempty"`
 	Ino    uint64 `json:"ino,omitempty"`
 	Dir    bool   `json:"dir,omitempty"`
+	Write  bool   `json:"write,omitempty"`
 }
 
 // V02DirCreate is a completed mkdir (DirCreate) with its path interned.
@@ -874,7 +875,7 @@ func (in *v02Interner) readEvents(ev []ReadEvent) []V02ReadEvent {
 	}
 	out := make([]V02ReadEvent, 0, len(ev))
 	for _, e := range ev {
-		out = append(out, V02ReadEvent{PathID: in.path(e.Path), Seq: e.Seq, Dev: e.Dev, Ino: e.Ino, Dir: e.Dir})
+		out = append(out, V02ReadEvent{PathID: in.path(e.Path), Seq: e.Seq, Dev: e.Dev, Ino: e.Ino, Dir: e.Dir, Write: e.Write})
 	}
 	return out
 }
@@ -1072,7 +1073,7 @@ func (d v02Deinterner) readEvents(refs []V02ReadEvent) []ReadEvent {
 	}
 	out := make([]ReadEvent, 0, len(refs))
 	for _, r := range refs {
-		out = append(out, ReadEvent{Seq: r.Seq, Path: d.path(r.PathID), Dev: r.Dev, Ino: r.Ino, Dir: r.Dir})
+		out = append(out, ReadEvent{Seq: r.Seq, Path: d.path(r.PathID), Dev: r.Dev, Ino: r.Ino, Dir: r.Dir, Write: r.Write})
 	}
 	return out
 }

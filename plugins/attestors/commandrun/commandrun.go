@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -89,6 +90,8 @@ var afterTraceeStart func()
 var (
 	_ attestation.Attestor = &CommandRun{}
 	_ CommandRunAttestor   = &CommandRun{}
+
+	_ attestation.TraceInputConflicter = &CommandRun{}
 )
 
 type CommandRunAttestor interface {
@@ -793,12 +796,16 @@ type FileWrite struct {
 // after it. Dev and Ino are the object the open returned, taken from the
 // descriptor pinned at the exit stop (a rename over Path later changes what
 // the name leads to, not this). Dir is st_mode S_IFDIR on that object.
+// Write is true when the open also asked for write access (O_RDWR, read
+// from the syscall's registers): the process holds the file as state it
+// changes in place, which a reader of an input does not. Additive.
 type ReadEvent struct {
-	Seq  uint64 `json:"seq"`
-	Path string `json:"path"`
-	Dev  uint64 `json:"dev,omitempty"`
-	Ino  uint64 `json:"ino,omitempty"`
-	Dir  bool   `json:"dir,omitempty"`
+	Seq   uint64 `json:"seq"`
+	Path  string `json:"path"`
+	Dev   uint64 `json:"dev,omitempty"`
+	Ino   uint64 `json:"ino,omitempty"`
+	Dir   bool   `json:"dir,omitempty"`
+	Write bool   `json:"write,omitempty"`
 }
 
 // VersionRead is one read of a version of Path: Digest is the content the
@@ -3331,9 +3338,32 @@ func (rc *CommandRun) darwinReadInputs() map[string][]map[string]string {
 // reads pass whenever the surviving one was the clean one, and which survived
 // depended on process order. Per-process digests stay in
 // Processes[].OpenedFiles.
+//
+// TraceInputConflicts reports the same disputed paths with every content and
+// the source section 11 of docs/design/planned/trace-material-read-conflicts.md
+// gives them; the material attestor does not read it yet (#24999).
 func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
+	out, _ := rc.traceReads(false)
+	return out
+}
+
+// TraceInputConflicts implements attestation.TraceInputConflicter: every path
+// the step read with more than one content, with each distinct content once,
+// sorted by its canonical form so process order cannot change the result. The
+// source of every entry says whether the trace explains the conflict as the
+// step's own writes (conflictSources) or not ("trace-readtap").
+func (rc *CommandRun) TraceInputConflicts() map[string][]attestation.CaptureEntry {
+	_, conflicts := rc.traceReads(true)
+	return conflicts
+}
+
+// traceReads partitions the step's reads into paths read with one content
+// (the materials) and paths read with several (the conflicts). The conflicts,
+// whose classification walks every process's events, are built only when
+// withConflicts asks for them.
+func (rc *CommandRun) traceReads(withConflicts bool) (map[string]attestation.CaptureEntry, map[string][]attestation.CaptureEntry) {
 	if rc == nil {
-		return nil
+		return nil, nil
 	}
 	reads := make(map[string][]map[string]string, 1024)
 	for i := range rc.Processes {
@@ -3361,17 +3391,47 @@ func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 		}
 	}
 	out := make(map[string]attestation.CaptureEntry, len(reads))
-	for path, ds := range reads {
-		if len(ds) == 1 {
-			src := "trace-readtap"
-			if _, ok := collector[path]; ok {
-				src = collectorOpenSource
+	var conflicts map[string][]attestation.CaptureEntry
+	var explained map[string]string
+	if withConflicts {
+		disputed := make(map[string]struct{})
+		for path, ds := range reads {
+			if len(ds) > 1 {
+				disputed[path] = struct{}{}
 			}
+		}
+		explained = conflictSources(rc.Processes, disputed)
+	}
+	for path, ds := range reads {
+		src := "trace-readtap"
+		if _, ok := collector[path]; ok {
+			src = collectorOpenSource
+		}
+		if len(ds) == 1 {
 			out[path] = attestation.CaptureEntry{Digest: ds[0], Source: src}
 			continue
 		}
 		log.Warnf("command-run: %s was read with %d different contents in one step; its material matches none of them", path, len(ds))
 		out[path] = attestation.CaptureEntry{Digest: conflictingReadsDigest(path, ds), Source: traceInputConflictSource}
+		if !withConflicts {
+			continue
+		}
+		if s, ok := explained[path]; ok && src != collectorOpenSource {
+			// Only a disputed path is ever explained: a path read with one
+			// content is a material whoever wrote it. A digest the macOS
+			// collector took has no order or identity to explain it by.
+			src = s
+		}
+		sorted := slices.Clone(ds)
+		sort.Slice(sorted, func(i, j int) bool { return digestKey(sorted[i]) < digestKey(sorted[j]) })
+		entries := make([]attestation.CaptureEntry, 0, len(sorted))
+		for _, d := range sorted {
+			entries = append(entries, attestation.CaptureEntry{Digest: d, Source: src})
+		}
+		if conflicts == nil {
+			conflicts = make(map[string][]attestation.CaptureEntry)
+		}
+		conflicts[path] = entries
 	}
 	// A file fanotify hashed at open for the build's process group that no
 	// process recorded is an open the tracer missed (#15636, #15637,
@@ -3392,7 +3452,7 @@ func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 			out[path] = attestation.CaptureEntry{Digest: map[string]string{"sha256": h}, Source: traceInputFanotifySource}
 		}
 	}
-	return out
+	return out, conflicts
 }
 
 // traceInputFanotifySource marks a material known only from fanotify's
