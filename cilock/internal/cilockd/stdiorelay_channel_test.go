@@ -80,7 +80,7 @@ func channelWith(t *testing.T, h http.Handler) (*OwnerChannel, *atomic.Int32) {
 	ch := &OwnerChannel{
 		Where: OwnerPipeName, Noun: "pipe",
 		Check:      func() error { return nil },
-		NotRunning: func(err error) (string, bool) { return err.Error(), true },
+		NotRunning: func(err error) (string, string, bool) { return err.Error(), "", true },
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			dials.Add(1)
 			return ln.dial(ctx)
@@ -177,7 +177,7 @@ func TestStdioRelayWritesNothingWhenTheChannelRefusesItsFarEnd(t *testing.T) {
 	ch := &OwnerChannel{
 		Where: OwnerPipeName, Noun: "pipe",
 		Check:      func() error { return nil },
-		NotRunning: func(err error) (string, bool) { return "", false },
+		NotRunning: func(error) (string, string, bool) { return "", "", false },
 		// Like dialVerified: connect, check who serves it, and close without a
 		// write when it is not the service.
 		Dial: func(ctx context.Context) (net.Conn, error) {
@@ -223,7 +223,7 @@ func TestProbeOwnerOverConn(t *testing.T) {
 		t.Errorf("a cilockd answered %+v", got)
 	}
 	plain := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	if got := probeOwnerOverConn(t.Context(), st, serve(plain)); got.Status != statusFail || got.State != "not-cilockd" {
+	if got := probeOwnerOverConn(t.Context(), st, serve(plain)); got.Status != statusFail || got.State != stateWrongProtocol {
 		t.Errorf("a server without the protocol header answered %+v", got)
 	}
 	refuse := func(context.Context) (net.Conn, error) { return nil, os.ErrPermission }
@@ -249,16 +249,32 @@ func TestDownKindOfAnAbsentDoorIsTheChannels(t *testing.T) {
 	}
 }
 
-// A timeout, a refusal and a foreign server are three different states.
+// A timeout, an access refusal, a pipe that is not the service and the
+// service speaking another protocol are four states, and only the refusal is
+// about the account (#25477): the dial verified the server is the service, so
+// a protocol mismatch is a version skew, never another account's cilockd.
 func TestProbeOwnerOverConnKinds(t *testing.T) {
 	st := ListenerState{URL: "pipe:x"}
-	plain := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	ln := newMemListener()
-	srv := &http.Server{Handler: plain}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
-	if got := probeOwnerOverConn(t.Context(), st, ln.dial); got.Kind != DownPipeRefused {
-		t.Errorf("a foreign server: %+v", got)
+	serve := func(h http.Handler) func(context.Context) (net.Conn, error) {
+		ln := newMemListener()
+		srv := &http.Server{Handler: h}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
+		return ln.dial
+	}
+	for _, header := range []string{"", "2", "0"} {
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if header != "" {
+				w.Header().Set(ProtocolHeader, header)
+			}
+		})
+		got := probeOwnerOverConn(t.Context(), st, serve(h))
+		if got.Kind != DownProtocolMismatch || got.State != stateWrongProtocol || got.Status != statusFail {
+			t.Errorf("the service answering protocol %q: %+v", header, got)
+		}
+		if strings.Contains(got.Detail, "not cilockd") || !strings.Contains(got.Detail, fmt.Sprintf("%q", header)) {
+			t.Errorf("protocol %q: the detail does not name what answered: %q", header, got.Detail)
+		}
 	}
 	if got := probeOwnerOverConn(t.Context(), st, func(context.Context) (net.Conn, error) { return nil, os.ErrPermission }); got.Kind != DownPipeRefused {
 		t.Errorf("a refusal: %+v", got)
@@ -268,7 +284,7 @@ func TestProbeOwnerOverConnKinds(t *testing.T) {
 		t.Errorf("a connection reset says nothing about ownership: %+v", got)
 	}
 	notService := func(context.Context) (net.Conn, error) { return nil, fmt.Errorf("pipe x: %w", ErrNotTheService) }
-	if got := probeOwnerOverConn(t.Context(), st, notService); got.Kind != DownPipeRefused {
+	if got := probeOwnerOverConn(t.Context(), st, notService); got.Kind != DownNotTheService {
 		t.Errorf("a pipe that is not the service: %+v", got)
 	}
 	hang := func(ctx context.Context) (net.Conn, error) { a, _ := net.Pipe(); return a, nil }

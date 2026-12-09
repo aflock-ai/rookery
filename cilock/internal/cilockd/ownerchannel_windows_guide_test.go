@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -36,7 +37,7 @@ func TestDownServerOnAWindowsChannelNamesTheInstallAndWhy(t *testing.T) {
 	ch := &OwnerChannel{
 		Where: OwnerPipeName, Noun: "pipe",
 		Check:      func() error { return errors.New("the cilockd service is not installed or cannot be queried") },
-		NotRunning: func(err error) (string, bool) { return err.Error(), true },
+		NotRunning: func(err error) (string, string, bool) { return err.Error(), "", true },
 		Dial:       func(context.Context) (net.Conn, error) { return nil, errors.New("must not dial") },
 		Probe:      func(context.Context) (ListenerState, bool) { return ListenerState{}, false },
 		// The relay must take everything OS-specific from the channel.
@@ -88,10 +89,14 @@ func TestDownServerGuidesByWhyCilockdIsOutOfReach(t *testing.T) {
 		{DownOtherAccount, []string{"belongs to another Windows account", "Do not install"}, []string{"cilock daemon install", WindowsStartCommand}, "", WindowsOtherAccountInstructions},
 		{DownPipeRefused, []string{"belongs to another Windows account", "Do not install"}, []string{"cilock daemon install"}, "", WindowsOtherAccountInstructions},
 		{DownUnresponsive, []string{"did not answer in time", "Do not install"}, []string{"belongs to another", "cilock daemon install"}, WindowsCheckCommand, WindowsUnresponsiveInstructions},
+		{DownTransitioning, []string{"starting, stopping, pausing or paused", "Do not install"}, []string{"did not answer in time", "cilock daemon install", "net stop"}, WindowsCheckCommand, WindowsTransitioningInstructions},
+		{DownSCMUnreadable, []string{"could not read", "Do not install"}, []string{"belongs to another", "cilock daemon install", WindowsStartCommand}, WindowsCheckCommand, WindowsUnreadableInstructions},
+		{DownProtocolMismatch, []string{"protocol", "same cilock release"}, []string{"belongs to another", WindowsStartCommand}, WindowsCheckCommand, WindowsProtocolInstructions},
+		{DownNotTheService, []string{"not the running cilockd service", "Do not install"}, []string{"belongs to another", "cilock daemon install", WindowsStartCommand}, WindowsCheckCommand, WindowsNotTheServiceInstructions},
 	}
 	for _, c := range cases {
 		ch := &OwnerChannel{Where: OwnerPipeName, Noun: "pipe", Check: func() error { return nil },
-			NotRunning: func(err error) (string, bool) { return err.Error(), true },
+			NotRunning: func(err error) (string, string, bool) { return err.Error(), "", true },
 			Dial:       func(context.Context) (net.Conn, error) { return nil, errors.New("must not dial") },
 			Probe: func(context.Context) (ListenerState, bool) {
 				return ListenerState{Status: statusFail, State: "refused", Detail: "why " + c.kind, Kind: c.kind}, true
@@ -125,7 +130,7 @@ func TestDownServerGuidesByWhyCilockdIsOutOfReach(t *testing.T) {
 func TestDownServerStatusAfterRecoveryDropsTheStartSteps(t *testing.T) {
 	var up atomic.Bool
 	ch := &OwnerChannel{Where: OwnerPipeName, Noun: "pipe", Check: func() error { return nil },
-		NotRunning: func(err error) (string, bool) { return err.Error(), true },
+		NotRunning: func(err error) (string, string, bool) { return err.Error(), "", true },
 		Dial:       func(context.Context) (net.Conn, error) { return nil, errors.New("not used") },
 		Probe: func(context.Context) (ListenerState, bool) {
 			if up.Load() {
@@ -161,7 +166,7 @@ func TestDownServerStatusFollowsTheStateNow(t *testing.T) {
 	var kind atomic.Value
 	kind.Store(DownNotInstalled)
 	ch := &OwnerChannel{Where: OwnerPipeName, Noun: "pipe", Check: func() error { return nil },
-		NotRunning: func(err error) (string, bool) { return err.Error(), true },
+		NotRunning: func(err error) (string, string, bool) { return err.Error(), "", true },
 		Dial:       func(context.Context) (net.Conn, error) { return nil, errors.New("not used") },
 		Probe: func(context.Context) (ListenerState, bool) {
 			return ListenerState{Status: statusFail, State: "refused", Detail: "now " + kind.Load().(string), Kind: kind.Load().(string)}, true
@@ -194,17 +199,29 @@ func TestDownServerStatusFollowsTheStateNow(t *testing.T) {
 // is installed (or it is unknown), to start only when stopped, and never sends
 // a user whose service is another account's to install, uninstall or start it.
 func TestWindowsGuideForEveryKind(t *testing.T) {
-	kinds := []string{"", DownNotInstalled, DownStopped, DownOtherAccount, DownPipeRefused, DownUnresponsive}
+	kinds := []string{"", DownNotInstalled, DownStopped, DownOtherAccount, DownPipeRefused, DownUnresponsive,
+		DownTransitioning, DownSCMUnreadable, DownProtocolMismatch, DownNotTheService}
 	for _, k := range kinds {
 		ins, start := windowsGuide(k)
 		if ins == "" {
 			t.Errorf("%q: no instructions", k)
 		}
 		installs := strings.Contains(ins, WindowsInstallCommand)
-		if want := k == "" || k == DownNotInstalled; installs != want {
+		// A version skew is mended by reinstalling from this cilock.
+		if want := k == "" || k == DownNotInstalled || k == DownProtocolMismatch; installs != want {
 			t.Errorf("%q: install command present=%v, want %v", k, installs, want)
 		}
 		starts := strings.Contains(ins, WindowsStartCommand)
+		// Only an access refusal is evidence of another account (#25477).
+		other := strings.Contains(ins, "belongs to another Windows account")
+		if want := k == DownOtherAccount || k == DownPipeRefused; other != want {
+			t.Errorf("%q: other-account text present=%v, want %v", k, other, want)
+		}
+		// The states this cilock cannot tie to a stopped service: nothing to start.
+		unknown := k == DownTransitioning || k == DownSCMUnreadable || k == DownProtocolMismatch || k == DownNotTheService
+		if unknown && (starts || start == WindowsStartCommand) {
+			t.Errorf("%q: a start step for a service not known to be stopped: %q / %q", k, ins, start)
+		}
 		if k == DownOtherAccount || k == DownPipeRefused {
 			if starts || strings.Contains(ins, WindowsUninstallCommand) || start != "" {
 				t.Errorf("%q: sends another account's user to start or uninstall: %q / %q", k, ins, start)
@@ -213,5 +230,104 @@ func TestWindowsGuideForEveryKind(t *testing.T) {
 		if k == DownStopped && (!starts || start != WindowsStartCommand) {
 			t.Errorf("stopped: no start step: %q / %q", ins, start)
 		}
+	}
+}
+
+// A request that failed in transport may have reached cilockd, so when the
+// state read after it shows the service gone, the answer keeps the transport
+// error and the state now, and never claims nothing was sent.
+func TestRelayAfterAFailedRequestNamesTheStateNowAndClaimsNothingUnsent(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		must string
+	}{
+		{errServiceStopped, WindowsStartCommand},
+		{errors.New("OpenSCManager: The RPC server is unavailable."), "RPC server"},
+	} {
+		ch, _ := channelWith(t, cilockdLike(nil))
+		var checks atomic.Int32
+		ch.Check = func() error {
+			if checks.Add(1) > 1 {
+				return c.err
+			}
+			return nil
+		}
+		ch.NotRunning = pipeNotRunning
+		ch.Dial = func(context.Context) (net.Conn, error) { return nil, errors.New("connection reset by peer") }
+		r := &StdioRelay{Platform: testPlatform, Channel: ch, Bearer: tokenOf(agentToken, nil), Log: io.Discard}
+		got := speak(t, r, initLine)
+		e, _ := answer(t, got, float64(1))["error"].(map[string]any)
+		msg, _ := e["message"].(string)
+		if !strings.Contains(msg, "did not answer") || !strings.Contains(msg, "reset") || !strings.Contains(msg, c.must) || strings.Contains(msg, "sending nothing") {
+			t.Errorf("%v: %q", c.err, msg)
+		}
+	}
+}
+
+// A state the verified dial read from the SCM (the service stopped between
+// the first query and the dial's own) is kept as read, not called a timeout.
+func TestProbeOwnerOverConnKeepsTheStateTheDialRead(t *testing.T) {
+	st := ListenerState{URL: "pipe:x"}
+	for _, c := range []struct {
+		err  error
+		kind string
+	}{
+		{errServiceStopped, DownStopped},
+		{fmt.Errorf("%w (state 3)", errServiceBetween), DownTransitioning},
+		{fmt.Errorf("x: %w", errServiceAbsent), DownNotInstalled},
+	} {
+		dial := func(context.Context) (net.Conn, error) { return nil, c.err }
+		if got := probeOwnerOverConn(t.Context(), st, dial); got.Kind != c.kind || got.Status != statusFail {
+			t.Errorf("%v: %+v", c.err, got)
+		}
+	}
+}
+
+// A service that stops after the handshake is reported as what it is when the
+// request is made: a stopped service is started, never installed; one that is
+// not installed is installed; and an SCM this cilock could not read, or a
+// service this account may not query, is a refusal that tells no one to
+// install (#25477). The agent's token never leaves the relay in those cases.
+func TestRelayNamesTheServiceStateAfterTheHandshake(t *testing.T) {
+	cases := []struct {
+		name          string
+		err           error
+		must, mustNot []string
+	}{
+		{"stopped", errServiceStopped, []string{"installed and stopped", WindowsStartCommand}, []string{"daemon install"}},
+		{"not installed", fmt.Errorf("open: %w", errServiceAbsent), []string{"not installed", WindowsInstallCommand}, []string{WindowsStartCommand}},
+		{"starting", fmt.Errorf("%w (state 2)", errServiceBetween), []string{"try again", "starting"}, []string{"daemon install", WindowsStartCommand}},
+		{"scm unreadable", errors.New("OpenSCManager: The RPC server is unavailable."), []string{"refusing the pipe", "RPC server"}, []string{"daemon install", WindowsStartCommand}},
+		{"denied", fmt.Errorf("open: %w", errServiceDenied), []string{"refusing the pipe", "may not query"}, []string{"daemon install", WindowsStartCommand}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var tok atomic.Value
+			ch, _ := channelWith(t, cilockdLike(&tok))
+			// The probe at start found cilockd answering (channelWith), so
+			// the session is up; then the service went, before any request.
+			ch.Check = func() error { return c.err }
+			ch.NotRunning = pipeNotRunning
+			r := &StdioRelay{Platform: testPlatform, Channel: ch, Bearer: tokenOf(agentToken, nil), Log: io.Discard}
+			got := speak(t, r, initLine, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+			e, _ := answer(t, got, float64(2))["error"].(map[string]any)
+			if e == nil {
+				t.Fatalf("tools/list after the service went answered %v", got)
+			}
+			msg, _ := e["message"].(string)
+			for _, m := range c.must {
+				if !strings.Contains(msg, m) {
+					t.Errorf("%q lacks %q", msg, m)
+				}
+			}
+			for _, m := range c.mustNot {
+				if strings.Contains(msg, m) {
+					t.Errorf("%q carries %q", msg, m)
+				}
+			}
+			if tok.Load() != nil {
+				t.Errorf("the token reached the daemon: %v", tok.Load())
+			}
+		})
 	}
 }

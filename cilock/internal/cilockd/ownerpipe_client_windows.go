@@ -18,6 +18,7 @@ package cilockd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"unsafe"
@@ -31,7 +32,7 @@ import (
 func serviceProcessID(name string) (uint32, error) {
 	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("could not open the service control manager: %w", err)
 	}
 	defer func() { _ = windows.CloseServiceHandle(m) }()
 	n, err := windows.UTF16PtrFromString(name)
@@ -39,17 +40,22 @@ func serviceProcessID(name string) (uint32, error) {
 		return 0, err
 	}
 	s, err := windows.OpenService(m, n, windows.SERVICE_QUERY_STATUS)
-	if err != nil {
-		return 0, fmt.Errorf("the %s service is not installed or cannot be queried: %w", name, err)
+	switch {
+	case errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
+		return 0, fmt.Errorf("%w (%s): %w", errServiceAbsent, name, err)
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
+		return 0, fmt.Errorf("%w (%s): %w", errServiceDenied, name, err)
+	case err != nil:
+		return 0, fmt.Errorf("could not open the %s service: %w", name, err)
 	}
 	defer func() { _ = windows.CloseServiceHandle(s) }()
 	var st windows.SERVICE_STATUS_PROCESS
 	var need uint32
 	if err := windows.QueryServiceStatusEx(s, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&st)), uint32(unsafe.Sizeof(st)), &need); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("could not read the %s service's state: %w", name, err)
 	}
-	if st.CurrentState != windows.SERVICE_RUNNING || st.ProcessId == 0 {
-		return 0, fmt.Errorf("the %s service is not running (state %d)", name, st.CurrentState)
+	if err := serviceStateErr(st.CurrentState, st.ProcessId); err != nil {
+		return 0, err
 	}
 	return st.ProcessId, nil
 }
@@ -69,7 +75,9 @@ func DialOwnerPipeVerified(ctx context.Context) (net.Conn, error) {
 func dialVerified(ctx context.Context, name string, serviceProcess func() (uint32, error)) (net.Conn, error) {
 	before, err := serviceProcess()
 	if err != nil {
-		return nil, fmt.Errorf("cilockd is not running: %w (start it, or reinstall with cilock daemon install)", err)
+		// What to do depends on why (pipeNotRunning reads it): a stopped
+		// service is not reinstalled.
+		return nil, err
 	}
 	c, err := DialOwnerPipe(ctx, name)
 	if err != nil {
@@ -86,9 +94,15 @@ func dialVerified(ctx context.Context, name string, serviceProcess func() (uint3
 		return nil, err
 	}
 	after, err := serviceProcess()
-	if err != nil || server != before || server != after {
+	if err != nil {
+		// The service could not be read again: that is not a confirmed
+		// mismatch, so it keeps its own error.
 		_ = c.Close()
-		return nil, fmt.Errorf("the pipe %s is served by process %d, not the cilockd service (%d, %d): refusing to send anything (%v): %w", name, server, before, after, err, ErrNotTheService)
+		return nil, fmt.Errorf("the cilockd service could not be read again after connecting to %s: refusing to send anything: %w", name, err)
+	}
+	if server != before || server != after {
+		_ = c.Close()
+		return nil, fmt.Errorf("the pipe %s is served by process %d, not the cilockd service (%d, %d): refusing to send anything: %w", name, server, before, after, ErrNotTheService)
 	}
 	return c, nil
 }

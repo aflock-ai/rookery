@@ -65,6 +65,62 @@ const WindowsUnresponsiveInstructions = `cilockd is installed and running but di
 2. If it keeps timing out, tell the user: the service may be stuck, and restarting it takes an administrator (` + "`net stop cilockd`" + ` then ` + "`" + WindowsStartCommand + "`" + `). Do not install or uninstall it, and do not try another way to run or sign the gate.
 3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.`
 
+// WindowsTransitioningInstructions is for a service the SCM reports starting,
+// stopping, pausing or paused: the state as observed, and a retry. It says
+// nothing timed out, since the pipe was not asked.
+const WindowsTransitioningInstructions = `cilockd is installed and the Windows service control manager reports it starting, stopping, pausing or paused, so this server has no CI tools yet. Do this:
+1. Wait a few seconds and call the ` + DownTool + ` tool again; its error names the state, and running_now is true once cilockd answers on its pipe. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.) A service that was just started, at boot or by the user, passes through this state.
+2. If it stays in that state, tell the user what the error says. Do not install, uninstall or start cilockd, and do not try another way to run or sign the gate.
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.`
+
+// WindowsUnreadableInstructions is for a service whose state this cilock could
+// not read from the service control manager: nothing is known, so nothing is
+// installed, started or uninstalled.
+const WindowsUnreadableInstructions = `cilock could not read the state of the cilockd service from the Windows service control manager, so this server has no CI tools yet. Do this:
+1. Call the ` + DownTool + ` tool again in a few seconds; its error names what the service control manager said, and running_now is true once cilockd answers on its pipe. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.)
+2. If it keeps failing, tell the user the error. Do not install, uninstall or start cilockd: whether it is installed or running is not known, and doing so could make a second service or stop someone else's.
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
+Nothing can be run or signed from this session until then; do not look for another way to run or sign the gate.`
+
+// WindowsProtocolInstructions is for the service itself, verified on its own
+// pipe, answering with another protocol version: a version skew between this
+// cilock and the installed service, not another account.
+const WindowsProtocolInstructions = `cilockd is installed and running and answers on its pipe, but it speaks another protocol version than this cilock, so this server has no CI tools yet. Do this:
+1. Tell the user that the cilock on PATH and the cilockd service are different versions. They need the same cilock release: update cilock on PATH, or ask the user to reinstall the service from this cilock (` + "`" + WindowsUninstallCommand + "`" + `, then ` + "`" + WindowsInstallCommand + "`" + `, one administrator prompt each). Do not try to elevate or reinstall it yourself.
+2. Check it: call the ` + DownTool + ` tool; running_now is true once the two match. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.)
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
+Nothing can be run or signed from this session until then; do not look for another way to run or sign the gate.`
+
+// WindowsNotTheServiceInstructions is for a pipe whose server is not the
+// running service: nothing was sent to it. It is not evidence of another
+// account (the service may have restarted between the lookups), so it says
+// neither install nor uninstall.
+const WindowsNotTheServiceInstructions = `the process serving cilockd's pipe is not the running cilockd service, so this server sent it nothing and has no CI tools yet. Do this:
+1. Call the ` + DownTool + ` tool again in a few seconds: if the service was restarting, running_now turns true. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.)
+2. If it stays this way, tell the user: another program on this machine holds the pipe name cilockd answers on (` + OwnerPipeName + `). Do not install, uninstall or start cilockd, and do not send anything to that pipe another way.
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
+Nothing can be run or signed from this session until then; do not look for another way to run or sign the gate.`
+
+// windowsFixHint is a doctor row's hint for one kind; "" falls back to the
+// channel's FixHint.
+func windowsFixHint(kind string) string {
+	switch kind {
+	case DownUnresponsive:
+		return "the service is running but did not answer in time: run `cilock doctor` again; if it keeps timing out an administrator restarts it (`net stop cilockd`, then `" + WindowsStartCommand + "`)"
+	case DownStopped:
+		return "an administrator starts it: `" + WindowsStartCommand + "`"
+	case DownTransitioning:
+		return "the service is starting, stopping or paused: run `cilock doctor` again in a few seconds"
+	case DownSCMUnreadable:
+		return "the service control manager did not say what state cilockd is in: run `cilock doctor` again, and if it repeats read the error above; do not install or uninstall a service whose state is unknown"
+	case DownProtocolMismatch:
+		return "this cilock and the cilockd service are different versions: update cilock on PATH, or reinstall the service from this cilock (`" + WindowsUninstallCommand + "`, then `" + WindowsInstallCommand + "`)"
+	case DownNotTheService:
+		return "a process that is not the cilockd service holds its pipe " + OwnerPipeName + ": run `cilock doctor` again; if it repeats, find and stop that program"
+	}
+	return ""
+}
+
 // windowsGuide picks the Windows steps for why cilockd is out of reach.
 func windowsGuide(kind string) (string, string) {
 	switch kind {
@@ -74,6 +130,14 @@ func windowsGuide(kind string) (string, string) {
 		return WindowsOtherAccountInstructions, ""
 	case DownUnresponsive:
 		return WindowsUnresponsiveInstructions, WindowsCheckCommand
+	case DownTransitioning:
+		return WindowsTransitioningInstructions, WindowsCheckCommand
+	case DownSCMUnreadable:
+		return WindowsUnreadableInstructions, WindowsCheckCommand
+	case DownProtocolMismatch:
+		return WindowsProtocolInstructions, WindowsCheckCommand
+	case DownNotTheService:
+		return WindowsNotTheServiceInstructions, WindowsCheckCommand
 	}
 	return WindowsDownInstructions, WindowsInstallCommand
 }

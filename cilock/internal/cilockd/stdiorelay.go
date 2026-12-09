@@ -225,11 +225,7 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 	// owner's own socket gets nothing.
 	ch := r.channel()
 	if err := ch.Check(); err != nil {
-		if detail, absent := ch.NotRunning(err); absent {
-			r.fail(out, q, "cilockd is not running ("+detail+"); "+ch.StartHint)
-		} else {
-			r.fail(out, q, "refusing the "+ch.Noun+" at "+ch.Where+" and sending nothing to it: "+err.Error())
-		}
+		r.fail(out, q, ch.unreachable(err))
 		return
 	}
 	req, err := r.newRequest(ctx, q, msg)
@@ -239,6 +235,14 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 	}
 	resp, err := r.httpClient().Do(req)
 	if err != nil {
+		// The door may have gone since the check (a service stopped after the
+		// handshake): read it again, so the step fits the state now. The
+		// request may have reached cilockd before it failed, so the answer
+		// keeps the transport error and claims nothing about what was sent.
+		if cerr := ch.Check(); cerr != nil {
+			r.fail(out, q, "cilockd did not answer on its owner-only "+ch.Noun+" ("+socketReason(err)+"); "+ch.stateNow(cerr))
+			return
+		}
 		r.fail(out, q, "cilockd did not answer on its owner-only "+ch.Noun+" ("+socketReason(err)+"); if it is not running, "+ch.StartHint)
 		return
 	}

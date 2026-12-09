@@ -17,6 +17,7 @@ package cilockd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -36,9 +37,10 @@ type OwnerChannel struct {
 	Noun string
 	// Check refuses before any token is fetched, with a reason a person can
 	// read. NotRunning says whether such an error means cilockd is simply
-	// not there (and what to show), rather than that what is there is refused.
+	// not there, what to show, and what to do about it for that error; false
+	// means what is there (or what could not be read) is refused.
 	Check      func() error
-	NotRunning func(error) (string, bool)
+	NotRunning func(error) (detail, hint string, ok bool)
 	// Dial is the verified connection; nothing is written before it returns.
 	Dial func(context.Context) (net.Conn, error)
 	// Probe asks whether cilockd answers; false means there is no door at all,
@@ -46,7 +48,8 @@ type OwnerChannel struct {
 	Probe func(context.Context) (ListenerState, bool)
 
 	// Instructions is the degraded server's action list for this OS, and
-	// StartHint finishes the sentence "if it is not running, ..." in an error.
+	// StartHint finishes the sentence "if it is not running, ..." after a dial
+	// that failed while Check still passed.
 	Instructions string
 	// Guide, when set, is Instructions and StartCommand for one reason cilockd
 	// is out of reach (a Down* constant); a shared machine's second user must
@@ -84,7 +87,18 @@ const (
 	// DownUnresponsive is a running service whose pipe did not answer in time:
 	// no evidence it belongs to another account.
 	DownUnresponsive = "unresponsive"
-	downKindUnknown  = ""
+	// DownTransitioning is a service the SCM reports starting, stopping,
+	// pausing or paused: its pipe is not asked, and nothing is said to time out.
+	DownTransitioning = "transitioning"
+	// DownSCMUnreadable is a service whose state the service control manager
+	// did not give this cilock: never read as not installed or stopped.
+	DownSCMUnreadable = "scm-unreadable"
+	// DownProtocolMismatch is the service itself, on its own verified pipe,
+	// speaking another protocol version than this cilock.
+	DownProtocolMismatch = "protocol-mismatch"
+	// DownNotTheService is a pipe whose server is not the running service.
+	DownNotTheService = "not-the-service"
+	downKindUnknown   = ""
 )
 
 // ErrNotTheService is a pipe whose server is not the running cilockd service.
@@ -117,6 +131,26 @@ func (c OwnerChannel) HintFor(kind string) string {
 	return c.FixHint
 }
 
+// unreachable is what the relay answers when Check refuses before anything is
+// sent: cilockd is not running, with the step for why, or what is there is
+// refused and gets nothing.
+func (c OwnerChannel) unreachable(err error) string {
+	if detail, hint, ok := c.NotRunning(err); ok {
+		return "cilockd is not running (" + detail + "); " + hint
+	}
+	return "refusing the " + c.Noun + " at " + c.Where + " and sending nothing to it: " + err.Error()
+}
+
+// stateNow is what a Check refusal says about the door after a request that
+// may already have reached cilockd: the state now, with no claim about what
+// was sent.
+func (c OwnerChannel) stateNow(err error) string {
+	if detail, hint, ok := c.NotRunning(err); ok {
+		return "cilockd is not running now (" + detail + "); " + hint
+	}
+	return "the " + c.Noun + " at " + c.Where + " is refused now: " + err.Error()
+}
+
 // guide is the instructions and start command for a down kind on this channel.
 func (c OwnerChannel) guide(kind string) (string, string) {
 	if c.Guide != nil {
@@ -131,11 +165,11 @@ func SocketChannel(s OwnerSocket, uid int) OwnerChannel {
 	return OwnerChannel{
 		Where: s.Path, Noun: NounSocket,
 		Check: func() error { return s.Verify(uid) },
-		NotRunning: func(err error) (string, bool) {
+		NotRunning: func(err error) (string, string, bool) {
 			if errors.Is(err, os.ErrNotExist) {
-				return "no socket at " + s.Path, true
+				return "no socket at " + s.Path, "start it with `" + StartCommand + "`", true
 			}
-			return "", false
+			return "", "", false
 		},
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			if err := s.Verify(uid); err != nil {
@@ -178,17 +212,30 @@ func probeOwnerOverConn(ctx context.Context, st ListenerState, dial func(context
 			st.Status, st.State, st.Detail, st.Kind = statusFail, stateNotListening, "nothing answers "+st.URL, DownUnresponsive
 			return st
 		}
-		// Account-specific guidance needs an access refusal or a server that is
-		// not the service; a reset or a protocol mismatch proves neither.
-		st.Status, st.State, st.Detail, st.Kind = statusFail, "refused", socketReason(errors.Unwrap(err)), DownUnresponsive
-		if errors.Is(err, os.ErrPermission) || errors.Is(err, ErrNotTheService) {
+		// Account-specific guidance needs an access refusal; a reset proves
+		// nothing, and a server that is not the service is not an account.
+		st.Status, st.State, st.Detail, st.Kind = statusFail, stateRefused, socketReason(errors.Unwrap(err)), DownUnresponsive
+		// The verified dial asks the SCM again; a state it read there (a
+		// service that stopped since the first query) is kept as read.
+		switch {
+		case errors.Is(err, ErrNotTheService):
+			st.Kind = DownNotTheService
+		case isServiceState(err):
+			st.State, st.Kind = stateNotListening, serviceDownKind(err)
+			if st.Kind == DownOtherAccount {
+				st.State = stateRefused
+			}
+		case errors.Is(err, os.ErrPermission):
 			st.Kind = DownPipeRefused
 		}
 		return st
 	}
 	_ = resp.Body.Close()
-	if resp.Header.Get(ProtocolHeader) != strconv.Itoa(ProtocolVersion) {
-		st.Status, st.State, st.Detail, st.Kind = statusFail, stateNotCilockd, "something answers "+st.URL+" without "+ProtocolHeader+": 1; it is not cilockd", DownPipeRefused
+	// The dial verified who serves this door, so another protocol here is the
+	// service at another version, not someone else's server (#25477).
+	if got := resp.Header.Get(ProtocolHeader); got != strconv.Itoa(ProtocolVersion) {
+		st.Status, st.State, st.Kind = statusFail, stateWrongProtocol, DownProtocolMismatch
+		st.Detail = fmt.Sprintf("cilockd answers %s with %s %q, and this cilock speaks %d: the two are different versions", st.URL, ProtocolHeader, got, ProtocolVersion)
 		return st
 	}
 	st.Status, st.State = statusPass, stateListening

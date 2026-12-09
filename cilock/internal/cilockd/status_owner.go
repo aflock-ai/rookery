@@ -38,7 +38,7 @@ func ProbeOwnerSocket(ctx context.Context, s OwnerSocket, uid int) (ListenerStat
 		return st, false
 	}
 	if err := s.Verify(uid); err != nil {
-		st.Status, st.State, st.Detail = statusFail, "refused", err.Error()
+		st.Status, st.State, st.Detail = statusFail, stateRefused, err.Error()
 		return st, true
 	}
 	client := &http.Client{

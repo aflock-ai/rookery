@@ -28,7 +28,11 @@ const (
 	statusFail        = "fail"
 	stateNotListening = "not-listening"
 	stateNotCilockd   = "not-cilockd"
-	stateListening    = "listening"
+	// stateWrongProtocol is cilockd itself, reached through a verified door,
+	// speaking another protocol version than this cilock.
+	stateWrongProtocol = "wrong-protocol"
+	stateListening     = "listening"
+	stateRefused       = "refused"
 )
 
 // ListenerState is the daemon-listener check (§11.3). Status is pass or fail.
@@ -37,7 +41,7 @@ const StateNotListening = stateNotListening
 
 type ListenerState struct {
 	Status string `json:"status"`
-	State  string `json:"state"` // listening | not-listening | not-cilockd
+	State  string `json:"state"` // listening | not-listening | not-cilockd | wrong-protocol (a pipe adds refused and unreadable)
 	URL    string `json:"url"`
 	Detail string `json:"detail,omitempty"`
 	// Kind is why a failed probe failed, for the degraded server's guidance
