@@ -24,6 +24,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -51,11 +52,36 @@ const (
 	maxCINames      = 20
 	ciLivePerCaller = 2
 	ciPoll          = 50 * time.Millisecond
+	// ciPollFloor and ciPollCeiling bound one Runner.Poll: it gets what is
+	// left of the caller's wait, never less than the floor (a wait_ms of 0 is
+	// still one observation) and never more than the ceiling.
+	ciPollFloor   = 250 * time.Millisecond
+	ciPollCeiling = 5 * time.Second
+	// ciStartTimeout bounds Runner.Start. It is not tied to the request that
+	// asked: a request that gives up must not leave the backend half started.
+	ciStartTimeout = 30 * time.Second
+	// ciMaxPollFailures is how many looks in a row must fail, over
+	// ciObservationWindow, before a result says the backend cannot be observed.
+	// Failed looks never end a run or free its slot: only the backend saying
+	// the job is lost (ErrCIRunLost) does, so a read outage cannot make a retry
+	// start a second run beside one that is still going.
+	ciMaxPollFailures = 5
 
-	jsonType     = "type"
-	fieldWaitMS  = "wait_ms"
-	stateRunning = "running"
+	jsonType      = "type"
+	fieldWaitMS   = "wait_ms"
+	stateRunning  = "running"
+	stateStarting = "starting"
+	stateErrored  = "errored"
 )
+
+// ErrCIRunLost is what a Runner's Poll returns when the backend no longer has
+// the job (it restarted, or reaped it). It is a verdict about the backend, not
+// a failed look: the run is reported errored and its slot is freed.
+// ciObservationWindow is how long failed looks must have lasted. A variable so
+// a test can shorten it.
+var ciObservationWindow = 30 * time.Second
+
+var ErrCIRunLost = errors.New("cilockd: the run backend lost this job")
 
 // CIToolNames are the tools Config.CI adds, for the Lean differential test.
 var CIToolNames = []string{toolCISteps, toolCIRun, toolCIResult}
@@ -140,6 +166,7 @@ type CIFailingTest struct {
 	Name    string `json:"name"`
 	Package string `json:"package,omitempty"`
 	Message string `json:"message,omitempty"`
+	Clipped bool   `json:"clipped,omitempty"` // a field above was cut to its byte bound
 }
 
 // CIEvidence is one collection the run signed and stored.
@@ -159,6 +186,7 @@ type CIOutcome struct {
 	Log           []string
 	TotalLines    int
 	Evidence      []CIEvidence
+	Clipped       bool          // set by boundOutcome: a log line or test field was cut to its byte bound
 	Executable    *CIExecutable // the file the step ran, with its digest
 	StartedAt     time.Time
 	EndedAt       time.Time
@@ -178,12 +206,13 @@ type CITools struct {
 	Runner  Runner
 	MaxLive int // live runs per caller; 0 means ciLivePerCaller
 
-	mu       sync.Mutex
-	runs     map[string]*ciRun // by run id
-	live     map[string]string // dedup key to run id, while the run is live
-	last     map[string]string // dedup key to the latest run id
-	liveN    map[string]int    // live runs per caller
-	finished []string          // finished run ids, oldest first
+	mu         sync.Mutex
+	runs       map[string]*ciRun // by run id
+	live       map[string]string // dedup key to run id, while the run is live
+	last       map[string]string // dedup key to the latest run id
+	liveN      map[string]int    // live runs per caller
+	finished   []string          // finished run ids, oldest first
+	dupWaiters atomic.Int32      // duplicates parked on a start, for the tests
 }
 
 type ciRun struct {
@@ -192,6 +221,13 @@ type ciRun struct {
 	started              time.Time
 	outcome              *CIOutcome
 	job                  CIJob
+	failStreak           int
+	failSince            time.Time
+	// ready closes when Runner.Start has answered; startErr is its failure. A
+	// duplicate request waits on it and shares the answer, so an id is never
+	// handed out for a run the backend did not accept.
+	ready    chan struct{}
+	startErr error
 }
 
 // NewCITools returns the tools for a gate source and a runner. A nil runner
@@ -511,14 +547,28 @@ func (c *CITools) run(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 }
 
 // admit returns the live run for this key, or reserves a slot and starts one.
-// The reservation is made under the lock and the backend is started outside
-// it, so a slow start blocks no other caller's reads; a failed start rolls the
-// reservation back.
+// The reservation (state starting) is made under the lock and the backend is
+// started outside it, so a slow start blocks no other caller's reads. A
+// duplicate request for the key waits for that start and shares its answer:
+// it gets the id only if the backend accepted the run, and the failure
+// otherwise. The step's last_run is updated only once the run is accepted, so a
+// failed start never displaces the previous run.
 func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, g CIGate, step CIStep) (string, *mcp.CallToolResult) {
 	key := runKey(caller, g, step.Name)
 	c.mu.Lock()
 	if id, ok := c.live[key]; ok {
+		r := c.runs[id]
 		c.mu.Unlock()
+		c.dupWaiters.Add(1)
+		defer c.dupWaiters.Add(-1)
+		select {
+		case <-r.ready:
+		case <-ctx.Done():
+			return "", ciRefusal(CodeCIStartFailed, "the request ended before the run started; call ci_run again", nil)
+		}
+		if r.startErr != nil {
+			return "", ciRefusal(CodeCIStartFailed, "cilockd could not start the run", nil)
+		}
 		return id, nil
 	}
 	max := c.MaxLive
@@ -535,43 +585,52 @@ func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, g CIGate, s
 		return "", ciRefusal(CodeCIStartFailed, "cilockd could not start the run", nil)
 	}
 	job := CIJob{RunID: id, Caller: caller, Repo: g.Repo, Commit: g.Commit, Workdir: g.Workdir, Release: g.Release, Step: step}
-	c.runs[id] = &ciRun{id: id, owner: caller.Key(), key: key, step: step.Name, state: stateRunning, started: time.Now(), job: job}
-	c.live[key], c.last[key] = id, id
+	r := &ciRun{id: id, owner: caller.Key(), key: key, step: step.Name, state: stateStarting, started: time.Now(), job: job, ready: make(chan struct{})}
+	c.runs[id] = r
+	c.live[key] = id
 	c.liveN[caller.Key()]++
 	c.mu.Unlock()
-	if err := c.Runner.Start(ctx, job); err != nil {
-		c.mu.Lock()
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciStartTimeout)
+	err = c.Runner.Start(sctx, job)
+	cancel()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer close(r.ready)
+	if err != nil {
+		r.startErr = err
 		delete(c.runs, id)
 		delete(c.live, key)
-		if c.last[key] == id {
-			delete(c.last, key)
-		}
 		c.liveN[caller.Key()]--
-		c.mu.Unlock()
 		return "", ciRefusal(CodeCIStartFailed, "cilockd could not start the run", nil)
 	}
+	r.state = stateRunning
+	c.last[key] = id
 	return id, nil
 }
 
 type ciResultView struct {
-	RunID         string          `json:"run_id"`
-	Repo          string          `json:"repo"`
-	Commit        string          `json:"commit"`
-	Step          string          `json:"step"`
-	State         string          `json:"state"`
-	CommandStatus string          `json:"command_status,omitempty"`
-	TestsStatus   string          `json:"tests_status,omitempty"`
-	PolicyVerdict string          `json:"policy_verdict"`
-	ExitCode      *int            `json:"exit_code,omitempty"`
-	StartedAt     *time.Time      `json:"started_at,omitempty"`
-	EndedAt       *time.Time      `json:"ended_at,omitempty"`
-	Policy        CIRelease       `json:"policy"`
-	ArgvSource    string          `json:"argv_source"`
-	ArgvDisplay   []string        `json:"argv_display"`
-	FailingTests  []CIFailingTest `json:"failing_tests,omitempty"`
-	Log           *ciLogView      `json:"log,omitempty"`
-	Evidence      []CIEvidence    `json:"evidence,omitempty"`
-	Executable    *CIExecutable   `json:"executable,omitempty"`
+	RunID         string     `json:"run_id"`
+	Repo          string     `json:"repo"`
+	Commit        string     `json:"commit"`
+	Step          string     `json:"step"`
+	State         string     `json:"state"`
+	CommandStatus string     `json:"command_status,omitempty"`
+	TestsStatus   string     `json:"tests_status,omitempty"`
+	PolicyVerdict string     `json:"policy_verdict"`
+	ExitCode      *int       `json:"exit_code,omitempty"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	EndedAt       *time.Time `json:"ended_at,omitempty"`
+	Policy        CIRelease  `json:"policy"`
+	ArgvSource    string     `json:"argv_source"`
+	ArgvDisplay   []string   `json:"argv_display"`
+	Error         string     `json:"error,omitempty"`
+	// ObservationUnavailable says looks at a running job have kept failing for
+	// ciObservationWindow: the job may be fine, and cilockd cannot tell.
+	ObservationUnavailable bool            `json:"observation_unavailable,omitempty"`
+	FailingTests           []CIFailingTest `json:"failing_tests,omitempty"`
+	Log                    *ciLogView      `json:"log,omitempty"`
+	Evidence               []CIEvidence    `json:"evidence,omitempty"`
+	Executable             *CIExecutable   `json:"executable,omitempty"`
 }
 
 type ciLogView struct {
@@ -580,11 +639,12 @@ type ciLogView struct {
 	TotalLines int      `json:"total_lines"`
 }
 
-func clipLine(s string) string {
+// clipLine bounds s to maxCILogLine bytes and says whether it cut anything.
+func clipLine(s string) (string, bool) {
 	if len(s) <= maxCILogLine {
-		return strings.Clone(s)
+		return strings.Clone(s), false
 	}
-	return strings.Clone(strings.ToValidUTF8(s[:maxCILogLine], ""))
+	return strings.Clone(strings.ToValidUTF8(s[:maxCILogLine], "")), true
 }
 
 func (c *CITools) view(r *ciRun, logLines int) ciResultView {
@@ -592,8 +652,12 @@ func (c *CITools) view(r *ciRun, logLines int) ciResultView {
 		Policy: r.job.Release, ArgvSource: "assigned-policy", ArgvDisplay: r.job.Step.Argv}
 	st := r.started
 	v.StartedAt = &st
+	v.ObservationUnavailable = r.state == stateRunning && r.failStreak >= ciMaxPollFailures && time.Since(r.failSince) >= ciObservationWindow
 	o := r.outcome
 	if o == nil {
+		if r.state == stateErrored {
+			v.Error = "the run backend lost this job or could not be read; it left no result. Run the step again"
+		}
 		return v
 	}
 	v.CommandStatus, v.TestsStatus, v.ExitCode, v.Evidence, v.Executable = o.CommandStatus, o.TestsStatus, o.ExitCode, o.Evidence, o.Executable
@@ -609,24 +673,23 @@ func (c *CITools) view(r *ciRun, logLines int) ciResultView {
 	if logLines < len(lines) {
 		lines = lines[len(lines)-logLines:]
 	}
-	out := make([]string, len(lines))
-	for i, l := range lines {
-		out[i] = clipLine(l)
-	}
+	out := append([]string{}, lines...) // an empty excerpt is [], never null
 	total := o.TotalLines
 	if total < len(o.Log) {
 		total = len(o.Log)
 	}
-	v.Log = &ciLogView{Lines: out, Truncated: total > len(out), TotalLines: total}
+	v.Log = &ciLogView{Lines: out, Truncated: total > len(out) || o.Clipped, TotalLines: total}
 	return v
 }
 
-// refresh polls the runner once for a live run. A polling error is an
-// observation failure, never a verdict: the run stays live and the next poll
-// tries again, so a cancelled request cannot free a slot under a job that is
-// still running. The terminal transition is committed once, under the lock,
-// against the state read there.
-func (c *CITools) refresh(ctx context.Context, id string) {
+// refresh polls the runner once for a live run. A failed look is not a
+// verdict: the run stays live and keeps its slot, however many fail, so a read
+// outage can never free a slot under a job that is still running. Only the
+// backend's own ErrCIRunLost ends a run that did not finish. A streak of
+// failures is recorded so the result can say the backend cannot be observed.
+// The terminal transition is committed once, under the lock, against the state
+// read there.
+func (c *CITools) refresh(ctx context.Context, id string, bound time.Duration) {
 	c.mu.Lock()
 	r := c.runs[id]
 	live := r != nil && r.state == stateRunning
@@ -634,22 +697,43 @@ func (c *CITools) refresh(ctx context.Context, id string) {
 	if !live || c.Runner == nil {
 		return
 	}
-	o, done, err := c.Runner.Poll(ctx, id)
-	if err != nil || !done {
-		return
-	}
+	pctx, cancel := context.WithTimeout(ctx, bound)
+	o, done, err := c.Runner.Poll(pctx, id)
+	cut := pctx.Err() != nil // our own bound, or the caller leaving, ended the look
+	cancel()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r.state != stateRunning {
 		return
 	}
-	o = boundOutcome(o)
-	r.state, r.outcome = "finished", &o
-	if c.live[r.key] == id {
+	switch {
+	case errors.Is(err, ErrCIRunLost):
+		c.end(r, stateErrored, nil)
+	case err != nil:
+		if cut || ctx.Err() != nil {
+			return // a look cut short by our own bound says nothing about the backend
+		}
+		if r.failStreak == 0 {
+			r.failSince = time.Now()
+		}
+		r.failStreak++
+	case done:
+		r.failStreak = 0
+		o = boundOutcome(o)
+		c.end(r, "finished", &o)
+	default:
+		r.failStreak = 0
+	}
+}
+
+// end commits a run's terminal state and frees its slot. c.mu is held.
+func (c *CITools) end(r *ciRun, state string, o *CIOutcome) {
+	r.state, r.outcome = state, o
+	if c.live[r.key] == r.id {
 		delete(c.live, r.key)
 	}
 	c.liveN[r.owner]--
-	c.finished = append(c.finished, id)
+	c.finished = append(c.finished, r.id)
 	for len(c.finished) > maxCIRetained {
 		old := c.finished[0]
 		c.finished = c.finished[1:]
@@ -674,7 +758,9 @@ func boundOutcome(o CIOutcome) CIOutcome {
 	}
 	log := make([]string, len(o.Log))
 	for i, l := range o.Log {
-		log[i] = clipLine(l)
+		var cut bool
+		log[i], cut = clipLine(l)
+		o.Clipped = o.Clipped || cut
 	}
 	o.Log = log
 	n := len(o.FailingTests)
@@ -684,7 +770,12 @@ func boundOutcome(o CIOutcome) CIOutcome {
 	failing := make([]CIFailingTest, n)
 	for i := range failing {
 		f := o.FailingTests[i]
-		failing[i] = CIFailingTest{Name: clipLine(f.Name), Package: clipLine(f.Package), Message: clipLine(f.Message)}
+		var a, b, m bool
+		failing[i].Name, a = clipLine(f.Name)
+		failing[i].Package, b = clipLine(f.Package)
+		failing[i].Message, m = clipLine(f.Message)
+		failing[i].Clipped = f.Clipped || a || b || m
+		o.Clipped = o.Clipped || failing[i].Clipped
 	}
 	o.FailingTests = failing
 	n = len(o.Evidence)
@@ -707,15 +798,25 @@ func (c *CITools) reconcile(ctx context.Context, caller mcptools.Caller) {
 	}
 	c.mu.Unlock()
 	for _, id := range ids {
-		c.refresh(ctx, id)
+		c.refresh(ctx, id, ciPollFloor)
 	}
+}
+
+// pollBound is the context bound for one Runner.Poll: the time left in the
+// caller's wait, within [ciPollFloor, ciPollCeiling].
+func pollBound(left time.Duration) time.Duration {
+	return max(ciPollFloor, min(left, ciPollCeiling))
 }
 
 // answerRun waits up to waitMS for the run to leave "running", then answers.
 func (c *CITools) answerRun(ctx context.Context, id string, waitMS, logLines int) (*mcp.CallToolResult, error) {
 	deadline := time.Now().Add(time.Duration(waitMS) * time.Millisecond)
+	first := true
 	for {
-		c.refresh(ctx, id)
+		if first || time.Now().Before(deadline) { // a wait that has run out polls no further
+			c.refresh(ctx, id, pollBound(time.Until(deadline)))
+		}
+		first = false
 		c.mu.Lock()
 		r := c.runs[id]
 		if r == nil {
@@ -729,11 +830,19 @@ func (c *CITools) answerRun(ctx context.Context, id string, waitMS, logLines int
 			c.mu.Unlock()
 			return structured(v, "run "+v.RunID+" of step "+v.Step+": "+v.State, false), nil
 		}
+		pause := min(ciPoll, time.Until(deadline))
+		if pause <= 0 {
+			v = c.view(r, logLines)
+			c.mu.Unlock()
+			return structured(v, "run "+v.RunID+" of step "+v.Step+": "+v.State, false), nil
+		}
 		c.mu.Unlock()
+		t := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return nil, ctx.Err()
-		case <-time.After(ciPoll):
+		case <-t.C:
 		}
 	}
 }

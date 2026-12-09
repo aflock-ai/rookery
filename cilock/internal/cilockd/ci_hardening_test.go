@@ -1,0 +1,357 @@
+// jade:ring local
+
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cilockd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// gatedStart holds Start until released, then answers err.
+type gatedStart struct {
+	recRunner
+	entered  chan struct{}
+	release  chan struct{}
+	failure  error
+	once     sync.Once
+	attempts atomic.Int32
+}
+
+func (g *gatedStart) Start(ctx context.Context, j CIJob) error {
+	g.attempts.Add(1)
+	g.once.Do(func() { close(g.entered) })
+	<-g.release
+	if g.failure != nil {
+		return g.failure
+	}
+	return g.recRunner.Start(ctx, j)
+}
+
+// waitForDuplicate returns once a second request is parked on a start, or fails
+// the test promptly: a regression must not hang the package.
+func waitForDuplicate(t *testing.T, ci *CITools) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for ci.dupWaiters.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the duplicate request never reached the reservation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func runIDOf(res map[string]any) string {
+	id, _ := res["structuredContent"].(map[string]any)["run_id"].(string)
+	return id
+}
+
+// A duplicate request waits for the first one's start and shares its answer:
+// when the backend refuses, neither gets an id that would later answer
+// ci-run-unknown.
+func TestCIDuplicateRequestSharesAFailedStart(t *testing.T) {
+	g := &gatedStart{entered: make(chan struct{}), release: make(chan struct{}), failure: errors.New("backend refused")}
+	ci := NewCITools(newFakeGate(), g)
+	addr := serveCI(t, ci, callerA)
+	results := make(chan map[string]any, 2)
+	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	<-g.entered
+	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	waitForDuplicate(t, ci) // the second request is parked on the first one's start
+	close(g.release)
+	for i := 0; i < 2; i++ {
+		if code := codeOf(t, <-results); code != CodeCIStartFailed {
+			t.Fatalf("request %d: code %q, want %q", i, code, CodeCIStartFailed)
+		}
+	}
+	if got := g.attempts.Load(); got != 1 {
+		t.Fatalf("the backend saw %d start attempts, want exactly one shared by both requests", got)
+	}
+	ci.mu.Lock()
+	defer ci.mu.Unlock()
+	if len(ci.runs) != 0 || len(ci.live) != 0 || ci.liveN[callerA.Key()] != 0 {
+		t.Fatalf("a refused start left %d runs, %d live keys, %d slots", len(ci.runs), len(ci.live), ci.liveN[callerA.Key()])
+	}
+}
+
+func TestCIDuplicateRequestSharesASuccessfulStart(t *testing.T) {
+	g := &gatedStart{entered: make(chan struct{}), release: make(chan struct{})}
+	ci := NewCITools(newFakeGate(), g)
+	addr := serveCI(t, ci, callerA)
+	results := make(chan map[string]any, 2)
+	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	<-g.entered
+	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	waitForDuplicate(t, ci)
+	close(g.release)
+	a, b := runIDOf(<-results), runIDOf(<-results)
+	if a == "" || a != b || g.count() != 1 {
+		t.Fatalf("ids %q and %q, %d starts: want one run shared", a, b, g.count())
+	}
+}
+
+// A start that fails must not displace the step's previous last_run.
+func TestCIFailedStartKeepsThePreviousLastRun(t *testing.T) {
+	r := &recRunner{}
+	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
+	first := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	r.finish(first, CIOutcome{CommandStatus: "exited-0"})
+	r.mu.Lock()
+	r.err = errors.New("backend down")
+	r.mu.Unlock()
+	if code := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})); code != CodeCIStartFailed {
+		t.Fatalf("code %q", code)
+	}
+	steps := callCI(t, addr, toolCISteps, map[string]any{})["structuredContent"].(map[string]any)["steps"].([]any)
+	last, _ := steps[0].(map[string]any)["last_run"].(map[string]any)
+	if last == nil || last["run_id"] != first {
+		t.Fatalf("last_run %v after a failed start, want the earlier run %s", last, first)
+	}
+}
+
+// lostRunner answers Poll with err.
+type lostRunner struct {
+	recRunner
+	err error
+}
+
+func (l *lostRunner) Poll(context.Context, string) (CIOutcome, bool, error) {
+	return CIOutcome{}, false, l.err
+}
+
+func TestCILostJobEndsTheRunAndFreesTheSlot(t *testing.T) {
+	l := &lostRunner{err: ErrCIRunLost}
+	ci := NewCITools(newFakeGate(), l)
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
+	sc := res["structuredContent"].(map[string]any)
+	if sc["state"] != stateErrored || sc["error"] == nil {
+		t.Fatalf("a lost job reads %v, want state errored with an error", sc)
+	}
+	if res := callCI(t, addr, toolCIRun, map[string]any{"step": "lint"}); res["isError"] == true {
+		t.Fatalf("the lost job still holds the only slot: %v", res)
+	}
+}
+
+// Failed looks never free the slot or end the run, however many there are:
+// only the backend saying the job is lost does. The result says when the
+// backend has been unobservable for the window.
+func TestCIRepeatedPollFailuresNeverFreeTheSlot(t *testing.T) {
+	old := ciObservationWindow
+	ciObservationWindow = time.Hour
+	defer func() { ciObservationWindow = old }()
+	l := &lostRunner{err: errors.New("read failed: secret-path")}
+	ci := NewCITools(newFakeGate(), l)
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	for i := 0; i < 5*ciMaxPollFailures; i++ {
+		res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
+		sc := res["structuredContent"].(map[string]any)
+		if sc["state"] != stateRunning || sc["observation_unavailable"] != nil {
+			t.Fatalf("look %d: %v; failures inside the window must change nothing", i, sc)
+		}
+	}
+	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+		t.Fatalf("a read outage freed the slot: %q", got)
+	}
+	if got := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})); got != id {
+		t.Fatalf("a retry started a second run %q beside the live one %q", got, id)
+	}
+	ciObservationWindow = 0
+	res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
+	sc := res["structuredContent"].(map[string]any)
+	if sc["state"] != stateRunning || sc["observation_unavailable"] != true {
+		t.Fatalf("after the window: %v, want running and observation_unavailable", sc)
+	}
+	if strings.Contains(strings.ToLower(res["content"].([]any)[0].(map[string]any)["text"].(string)), "secret-path") {
+		t.Fatal("the backend's error text reached the agent")
+	}
+}
+
+func TestCIAGoodLookClearsTheUnobservableFlag(t *testing.T) {
+	old := ciObservationWindow
+	ciObservationWindow = 0
+	defer func() { ciObservationWindow = old }()
+	l := &lostRunner{err: errors.New("transient")}
+	addr := serveCI(t, NewCITools(newFakeGate(), l), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	for i := 0; i < ciMaxPollFailures; i++ {
+		callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
+	}
+	l.err = nil // one good look, not done
+	sc := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"].(map[string]any)
+	if sc["observation_unavailable"] != nil {
+		t.Fatalf("a good look left the flag set: %v", sc)
+	}
+}
+
+func TestCIClippedLineIsReportedTruncated(t *testing.T) {
+	r := &recRunner{}
+	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	r.finish(id, CIOutcome{CommandStatus: "exited-nonzero", Log: []string{"short", strings.Repeat("x", 4000)}, TotalLines: 2,
+		FailingTests: []CIFailingTest{{Name: "TestA", Message: strings.Repeat("m", 3000)}, {Name: "TestB", Message: "short"}}})
+	sc := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"].(map[string]any)
+	if lg := sc["log"].(map[string]any); lg["truncated"] != true {
+		t.Fatalf("log %v: a 4000-byte line was cut to %d bytes and reported whole", lg, maxCILogLine)
+	}
+	ft := sc["failing_tests"].([]any)
+	if ft[0].(map[string]any)["clipped"] != true || ft[1].(map[string]any)["clipped"] != nil {
+		t.Fatalf("failing tests %v: only the clipped one is marked", ft)
+	}
+	// Untouched lines stay untruncated.
+	r2 := &recRunner{}
+	addr2 := serveCI(t, NewCITools(newFakeGate(), r2), callerA)
+	id2 := runIDOf(callCI(t, addr2, toolCIRun, map[string]any{"step": "unit"}))
+	r2.finish(id2, CIOutcome{CommandStatus: "exited-0", Log: []string{"a", "b"}})
+	if lg := callCI(t, addr2, toolCIResult, map[string]any{"run_id": id2})["structuredContent"].(map[string]any)["log"].(map[string]any); lg["truncated"] != false {
+		t.Fatalf("log %v: nothing was cut", lg)
+	}
+}
+
+// hangPoll blocks until its context ends and records the bound it was given.
+type hangPoll struct {
+	recRunner
+	mu2      sync.Mutex
+	deadline time.Duration
+}
+
+func (h *hangPoll) Poll(ctx context.Context, _ string) (CIOutcome, bool, error) {
+	if d, ok := ctx.Deadline(); ok {
+		h.mu2.Lock()
+		h.deadline = time.Until(d)
+		h.mu2.Unlock()
+	}
+	<-ctx.Done()
+	return CIOutcome{}, false, ctx.Err()
+}
+
+func TestCIPollIsBoundedByTheWait(t *testing.T) {
+	h := &hangPoll{}
+	addr := serveCI(t, NewCITools(newFakeGate(), h), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	start := time.Now()
+	res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 0})
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("a wait_ms of 0 took %v: the backend poll was not bounded", took)
+	}
+	if st := stateOf(t, res); st != stateRunning {
+		t.Fatalf("state %q after one timed-out look, want running", st)
+	}
+	h.mu2.Lock()
+	defer h.mu2.Unlock()
+	if h.deadline <= 0 || h.deadline > ciPollFloor {
+		t.Fatalf("poll deadline %v, want within (0, %v]", h.deadline, ciPollFloor)
+	}
+}
+
+func TestCIPollBound(t *testing.T) {
+	for left, want := range map[time.Duration]time.Duration{
+		-time.Second: ciPollFloor, 0: ciPollFloor, time.Millisecond: ciPollFloor,
+		time.Second: time.Second, time.Hour: ciPollCeiling,
+	} {
+		if got := pollBound(left); got != want {
+			t.Errorf("pollBound(%v) = %v, want %v", left, got, want)
+		}
+	}
+}
+
+// A healthy but slow backend: every look runs into cilockd's own bound. That
+// is not a lost job, so no number of them frees the slot or ends the run.
+func TestCISlowBackendIsNeverLost(t *testing.T) {
+	h := &hangPoll{}
+	ci := NewCITools(newFakeGate(), h)
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	for i := 0; i < 2*ciMaxPollFailures; i++ {
+		if st := stateOf(t, callCI(t, addr, toolCIResult, map[string]any{"run_id": id})); st != stateRunning {
+			t.Fatalf("look %d: state %q, want running", i, st)
+		}
+	}
+	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+		t.Fatalf("the slot was freed under a live job: %q", got)
+	}
+}
+
+// A test field clipped alone, with a short log, still marks the log truncated:
+// the contract is that anything cut says so.
+func TestCIClippedTestFieldAloneMarksTruncated(t *testing.T) {
+	r := &recRunner{}
+	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	r.finish(id, CIOutcome{CommandStatus: "exited-nonzero", Log: []string{"short"}, TotalLines: 1,
+		FailingTests: []CIFailingTest{{Name: "TestA", Message: strings.Repeat("m", maxCILogLine+1)}}})
+	sc := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"].(map[string]any)
+	if sc["log"].(map[string]any)["truncated"] != true || sc["failing_tests"].([]any)[0].(map[string]any)["clipped"] != true {
+		t.Fatalf("result %v", sc)
+	}
+}
+
+// wait_ms: 1 against a backend whose look is slower than the wait must not run a
+// second look after the wait has elapsed.
+func TestCIWaitThatRanOutPollsNoFurther(t *testing.T) {
+	h := &countPoll{}
+	addr := serveCI(t, NewCITools(newFakeGate(), h), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	before := h.n()
+	callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 1})
+	if got := h.n() - before; got != 1 {
+		t.Fatalf("a wait of 1 ms made %d looks, want exactly 1", got)
+	}
+}
+
+type countPoll struct {
+	recRunner
+	mu3 sync.Mutex
+	c   int
+}
+
+func (p *countPoll) Poll(ctx context.Context, _ string) (CIOutcome, bool, error) {
+	p.mu3.Lock()
+	p.c++
+	p.mu3.Unlock()
+	time.Sleep(60 * time.Millisecond) // slower than the 1 ms wait and than one ciPoll pause
+	return CIOutcome{}, false, nil
+}
+
+func (p *countPoll) n() int {
+	p.mu3.Lock()
+	defer p.mu3.Unlock()
+	return p.c
+}
+
+// A step that prints nothing has an empty excerpt, which JSON clients read as [],
+// not null.
+func TestCISilentStepHasAnEmptyArrayLog(t *testing.T) {
+	r := &recRunner{}
+	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	r.finish(id, CIOutcome{CommandStatus: "exited-0", TestsStatus: "not-reported"})
+	body, _ := json.Marshal(callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"])
+	if !strings.Contains(string(body), `"lines":[]`) {
+		t.Fatalf("a silent step's log is not an empty array: %s", body)
+	}
+}
