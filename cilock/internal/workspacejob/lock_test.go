@@ -50,7 +50,16 @@ func newRig(t *testing.T, script string) *rig {
 	if err := os.MkdirAll(filepath.Join(out, "bin"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(out, "bin", "probe"), []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // a test script must be executable
+	// The toolchain carries its own shell (a copy of the host's), so its
+	// scripts name an interpreter inside the closure, as a Nix-built one does.
+	sh, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Skip("no /bin/sh to copy into the fake toolchain")
+	}
+	if err := os.WriteFile(filepath.Join(out, "bin", "sh"), sh, 0o700); err != nil { //nolint:gosec // an interpreter must be executable
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "bin", "probe"), []byte("#!"+filepath.Join(out, "bin", "sh")+"\n"+script), 0o700); err != nil { //nolint:gosec // a test script must be executable
 		t.Fatal(err)
 	}
 	info := fmt.Sprintf(`{%q:{"narHash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},%q:{"narHash":"sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="}}`, out, filepath.Join(store, "ffffffffffffffffffffffffffffffff-dep"))

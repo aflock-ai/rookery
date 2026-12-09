@@ -45,6 +45,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/workspacelink"
@@ -79,6 +80,10 @@ type Job struct {
 	StoreDir string // default /nix/store
 	Home     string // HOME for steps: the persistent cache directory on the workspace volume
 	Exec     Exec   // default runs the program
+
+	mu   sync.Mutex
+	next struct{ sha, step string } // what Step last answered for
+	last *Record                    // the last run's toolchain record
 
 }
 
@@ -246,6 +251,9 @@ func (j *Job) Step(ctx context.Context, repoDir, sha, step string) ([]string, er
 	if err := checkArgv(argv); err != nil {
 		return nil, fmt.Errorf("step %q: %w", step, err)
 	}
+	j.mu.Lock()
+	j.next.sha, j.next.step = sha, step
+	j.mu.Unlock()
 	return argv, nil
 }
 
