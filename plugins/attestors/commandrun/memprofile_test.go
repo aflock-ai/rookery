@@ -1,3 +1,5 @@
+//go:build unix
+
 // jade:ring local
 
 package commandrun
@@ -26,7 +28,8 @@ import (
 // command-run companion, one fresh process per mode, on the machine it runs
 // on. It runs only when selected by exactly that name
 // (-run '^TestVerifierMemProfile$'); the ring never runs it. Numbers from a
-// laptop are not results: run it on a Linux worker.
+// laptop are not results: run it on a Linux worker. It reads getrusage, so it
+// builds only on unix (#25470: the windows/amd64 test compile refused it).
 //
 //	VB_PROCS sets one process count; the default runs 350000 and 700000 (about 98 and 196 MiB).
 func TestVerifierMemProfile(t *testing.T) {
