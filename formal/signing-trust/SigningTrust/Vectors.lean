@@ -15,6 +15,7 @@
 import SigningTrust.Tsp
 
 namespace SigningTrust.Vectors
+
 open SigningTrust
 
 deriving instance Inhabited for SigningTrust.EKU
@@ -137,8 +138,8 @@ def vectorsJson : String :=
 
 /- Staleness gate: the committed vectors must be exactly this model's.
    Run by the model's Gate module; nothing skips it (#13969). -/
-def staleGate : IO Unit := do
-  let path : System.FilePath := "vectors" / "signing-trust.json"
+def staleGate (gateRoot : System.FilePath) : IO Unit := do
+  let path : System.FilePath := gateRoot / "vectors" / "signing-trust.json"
   let committed ← IO.FS.readFile path
   unless committed == vectorsJson do
     throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run SigningTrust/Vectors.lean > {path}"

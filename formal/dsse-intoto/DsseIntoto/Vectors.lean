@@ -20,6 +20,7 @@ import DsseIntoto.Statement
 import DsseIntoto.Sidecar
 
 namespace DsseIntoto.Vectors
+
 open DsseIntoto
 
 def jstr (s : String) : String := "\"" ++ s ++ "\""
@@ -287,8 +288,8 @@ def vectorsJson : String :=
 
 /- Staleness gate: the committed vectors must be exactly this model's.
    Run by the model's Gate module; nothing skips it (#13969). -/
-def staleGate : IO Unit := do
-  let path : System.FilePath := "vectors" / "dsse-intoto.json"
+def staleGate (gateRoot : System.FilePath) : IO Unit := do
+  let path : System.FilePath := gateRoot / "vectors" / "dsse-intoto.json"
   let committed ← IO.FS.readFile path
   unless committed == vectorsJson do
     throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run DsseIntoto/Vectors.lean > {path}"

@@ -16,6 +16,7 @@ generates. Regenerate with:
 
 namespace TestResults.Vectors
 
+
 def esc (s : String) : String :=
   s.foldl (fun acc ch => acc ++ (if ch = '"' then "\\\"" else if ch = '\\' then "\\\\" else ch.toString)) ""
 def jstr (s : String) : String := "\"" ++ esc s ++ "\""
@@ -100,8 +101,8 @@ def junitJson : String :=
     s!"\{\"name\":{jstr n},\"xml\":{jstr (render r)},\"summary\":{summaryJson (summarize r)}}") ++ "\n]}\n"
 
 /- Staleness gate, run by the model's Gate module; nothing skips it (#13969). -/
-def staleGate : IO Unit := do
-  let path : System.FilePath := "vectors" / "junit.json"
+def staleGate (gateRoot : System.FilePath) : IO Unit := do
+  let path : System.FilePath := gateRoot / "vectors" / "junit.json"
   let committed ← IO.FS.readFile path
   unless committed == junitJson do
     throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run TestResults/Vectors.lean"
