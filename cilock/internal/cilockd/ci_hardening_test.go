@@ -269,11 +269,16 @@ func TestCIPollIsBoundedByTheWait(t *testing.T) {
 
 func TestCIPollBound(t *testing.T) {
 	for left, want := range map[time.Duration]time.Duration{
-		-time.Second: ciPollFloor, 0: ciPollFloor, time.Millisecond: ciPollFloor,
+		-time.Second: time.Millisecond, 0: time.Millisecond, time.Millisecond: time.Millisecond,
 		time.Second: time.Second, time.Hour: ciPollCeiling,
 	} {
-		if got := pollBound(left); got != want {
-			t.Errorf("pollBound(%v) = %v, want %v", left, got, want)
+		if got := pollBound(10, left); got != want {
+			t.Errorf("pollBound(10, %v) = %v, want %v", left, got, want)
+		}
+	}
+	for _, left := range []time.Duration{-time.Second, 0, time.Hour} {
+		if got := pollBound(0, left); got != ciPollFloor {
+			t.Errorf("pollBound(0, %v) = %v, want the zero-wait floor %v", left, got, ciPollFloor)
 		}
 	}
 }
@@ -353,5 +358,124 @@ func TestCISilentStepHasAnEmptyArrayLog(t *testing.T) {
 	body, _ := json.Marshal(callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"])
 	if !strings.Contains(string(body), `"lines":[]`) {
 		t.Fatalf("a silent step's log is not an empty array: %s", body)
+	}
+}
+
+// A positive wait bounds the backend look by what is left of it: the deadline
+// Runner.Poll receives is about the wait, not the zero-wait floor.
+func TestCIPositiveWaitBoundsTheLook(t *testing.T) {
+	h := &hangPoll{}
+	addr := serveCI(t, NewCITools(newFakeGate(), h), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit", "wait_ms": 0}))
+	h.mu2.Lock()
+	h.deadline = 0
+	h.mu2.Unlock()
+	callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 5})
+	h.mu2.Lock()
+	defer h.mu2.Unlock()
+	if h.deadline <= 0 || h.deadline > 20*time.Millisecond {
+		t.Fatalf("a wait of 5 ms gave the backend %v, want about 5 ms", h.deadline)
+	}
+}
+
+// Looks that run into cilockd's own bound, when the bound was a fair one, count
+// toward observation_unavailable; the slot stays held and the run stays live.
+func TestCIDaemonTimeoutsCountTowardObservation(t *testing.T) {
+	old := ciObservationWindow
+	ciObservationWindow = 0
+	defer func() { ciObservationWindow = old }()
+	ci := NewCITools(newFakeGate(), &hangPoll{})
+	ci.MaxLive = 1
+	addr := serveCI(t, ci, callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	var sc map[string]any
+	for i := 0; i <= ciMaxPollFailures; i++ {
+		sc = callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 0})["structuredContent"].(map[string]any)
+	}
+	if sc["state"] != stateRunning || sc["observation_unavailable"] != true {
+		t.Fatalf("after %d full-bound timeouts: %v, want running and observation_unavailable", ciMaxPollFailures+1, sc)
+	}
+	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+		t.Fatalf("the slot was freed: %q", got)
+	}
+}
+
+// A timeout against a bound too short to be a fair look says nothing about the
+// backend: many 5 ms waits never mark it unobservable.
+func TestCIShortWaitTimeoutsDoNotCount(t *testing.T) {
+	old := ciObservationWindow
+	ciObservationWindow = 0
+	defer func() { ciObservationWindow = old }()
+	addr := serveCI(t, NewCITools(newFakeGate(), &hangPoll{}), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	var sc map[string]any
+	for i := 0; i < 4*ciMaxPollFailures; i++ {
+		sc = callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 5})["structuredContent"].(map[string]any)
+	}
+	if sc["observation_unavailable"] != nil {
+		t.Fatalf("short-bound timeouts marked the backend unobservable: %v", sc)
+	}
+}
+
+// deadlinePoll answers running at once and records the longest deadline any
+// look was given.
+type deadlinePoll struct {
+	recRunner
+	mu4 sync.Mutex
+	max time.Duration
+	n   int
+}
+
+func (d *deadlinePoll) Poll(ctx context.Context, _ string) (CIOutcome, bool, error) {
+	d.mu4.Lock()
+	defer d.mu4.Unlock()
+	d.n++
+	if dl, ok := ctx.Deadline(); ok {
+		if left := time.Until(dl); left > d.max {
+			d.max = left
+		}
+	}
+	return CIOutcome{}, false, nil
+}
+
+// A positive wait that expires while the request sleeps between looks never
+// gives a later look the zero-wait floor: no look may be given more than the
+// wait, and the request ends when the wait does.
+func TestCIExpiringWaitNeverGetsTheFloor(t *testing.T) {
+	d := &deadlinePoll{}
+	addr := serveCI(t, NewCITools(newFakeGate(), d), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	d.mu4.Lock()
+	d.max, d.n = 0, 0
+	d.mu4.Unlock()
+	start := time.Now()
+	callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 120})
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("a wait of 120 ms took %v", took)
+	}
+	d.mu4.Lock()
+	defer d.mu4.Unlock()
+	if d.n < 2 {
+		t.Fatalf("%d looks in a 120 ms wait: the request must look again after sleeping", d.n)
+	}
+	if d.max > 130*time.Millisecond {
+		t.Fatalf("a look was given %v in a 120 ms wait: the floor leaked into a positive wait", d.max)
+	}
+}
+
+// A caller that always asks for exactly the floor still gets its timeouts
+// counted: the look is fair by what was asked, whatever the setup time took.
+func TestCIWaitOfExactlyTheFloorCountsItsTimeouts(t *testing.T) {
+	old := ciObservationWindow
+	ciObservationWindow = 0
+	defer func() { ciObservationWindow = old }()
+	addr := serveCI(t, NewCITools(newFakeGate(), &hangPoll{}), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	var sc map[string]any
+	for i := 0; i <= ciMaxPollFailures; i++ {
+		sc = callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": int(ciPollFloor / time.Millisecond)})["structuredContent"].(map[string]any)
+	}
+	if sc["observation_unavailable"] != true {
+		t.Fatalf("%d waits of exactly %v never marked the backend unobservable: %v", ciMaxPollFailures+1, ciPollFloor, sc)
 	}
 }

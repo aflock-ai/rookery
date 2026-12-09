@@ -52,9 +52,9 @@ const (
 	maxCINames      = 20
 	ciLivePerCaller = 2
 	ciPoll          = 50 * time.Millisecond
-	// ciPollFloor and ciPollCeiling bound one Runner.Poll: it gets what is
-	// left of the caller's wait, never less than the floor (a wait_ms of 0 is
-	// still one observation) and never more than the ceiling.
+	// ciPollFloor is the bound on one Runner.Poll when the caller asked for no
+	// wait: a wait_ms of 0 is still one fair look. A positive wait bounds each
+	// look by what is left of it, never more than ciPollCeiling.
 	ciPollFloor   = 250 * time.Millisecond
 	ciPollCeiling = 5 * time.Second
 	// ciStartTimeout bounds Runner.Start. It is not tied to the request that
@@ -689,7 +689,7 @@ func (c *CITools) view(r *ciRun, logLines int) ciResultView {
 // failures is recorded so the result can say the backend cannot be observed.
 // The terminal transition is committed once, under the lock, against the state
 // read there.
-func (c *CITools) refresh(ctx context.Context, id string, bound time.Duration) {
+func (c *CITools) refresh(ctx context.Context, id string, bound time.Duration, fair bool) {
 	c.mu.Lock()
 	r := c.runs[id]
 	live := r != nil && r.state == stateRunning
@@ -710,8 +710,11 @@ func (c *CITools) refresh(ctx context.Context, id string, bound time.Duration) {
 	case errors.Is(err, ErrCIRunLost):
 		c.end(r, stateErrored, nil)
 	case err != nil:
-		if cut || ctx.Err() != nil {
-			return // a look cut short by our own bound says nothing about the backend
+		if ctx.Err() != nil {
+			return // our caller left; that says nothing about the backend
+		}
+		if cut && !fair {
+			return // a wait too short to be a fair look says nothing about the backend
 		}
 		if r.failStreak == 0 {
 			r.failSince = time.Now()
@@ -798,14 +801,27 @@ func (c *CITools) reconcile(ctx context.Context, caller mcptools.Caller) {
 	}
 	c.mu.Unlock()
 	for _, id := range ids {
-		c.refresh(ctx, id, ciPollFloor)
+		c.refresh(ctx, id, ciPollFloor, true)
 	}
 }
 
-// pollBound is the context bound for one Runner.Poll: the time left in the
-// caller's wait, within [ciPollFloor, ciPollCeiling].
-func pollBound(left time.Duration) time.Duration {
-	return max(ciPollFloor, min(left, ciPollCeiling))
+// fairWait says whether a caller asked for enough time for a look to be a fair
+// test of the backend: no wait (one look at the floor) or at least the floor.
+// It is judged on what was asked, not on the time left when the look starts, so
+// a caller that always asks for exactly the floor is never discarded by setup time.
+func fairWait(waitMS int) bool {
+	return waitMS == 0 || time.Duration(waitMS)*time.Millisecond >= ciPollFloor
+}
+
+// pollBound is the context bound for one Runner.Poll: ciPollFloor for an
+// explicit wait_ms of 0, and otherwise what is left of the caller's wait (at
+// least 1 ms, never more than ciPollCeiling). A request for 1 ms gives the
+// backend about 1 ms, even when the request was slow to arrive.
+func pollBound(waitMS int, left time.Duration) time.Duration {
+	if waitMS == 0 {
+		return ciPollFloor
+	}
+	return min(max(left, time.Millisecond), ciPollCeiling)
 }
 
 // answerRun waits up to waitMS for the run to leave "running", then answers.
@@ -814,7 +830,7 @@ func (c *CITools) answerRun(ctx context.Context, id string, waitMS, logLines int
 	first := true
 	for {
 		if first || time.Now().Before(deadline) { // a wait that has run out polls no further
-			c.refresh(ctx, id, pollBound(time.Until(deadline)))
+			c.refresh(ctx, id, pollBound(waitMS, time.Until(deadline)), fairWait(waitMS))
 		}
 		first = false
 		c.mu.Lock()
