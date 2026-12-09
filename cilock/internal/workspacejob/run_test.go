@@ -40,7 +40,13 @@ func TestRunExecsInsideThePinnedToolchain(t *testing.T) {
 		t.Fatalf("exit = %d, want the step's 3", exit)
 	}
 	got := logs.String()
-	for _, want := range []string{"PATH=" + filepath.Join(r.out, "bin") + "\n", "HOME=" + r.job.Home + "\n", "PWD=" + r.repo + "\n"} {
+	// The step's environment carries no PWD, so its shell prints the physical
+	// directory: /tmp is a link to /private/tmp on macOS.
+	repo, err := filepath.EvalSymlinks(r.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"PATH=" + filepath.Join(r.out, "bin") + "\n", "HOME=" + r.job.Home + "\n", "PWD=" + repo + "\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("logs %q lack %q", got, want)
 		}

@@ -59,6 +59,7 @@ func newRig(t *testing.T, script string) *rig {
 	if err := os.WriteFile(filepath.Join(out, "bin", "sh"), sh, 0o700); err != nil { //nolint:gosec // an interpreter must be executable
 		t.Fatal(err)
 	}
+	adHocSign(t, filepath.Join(out, "bin", "sh"))
 	if err := os.WriteFile(filepath.Join(out, "bin", "probe"), []byte("#!"+filepath.Join(out, "bin", "sh")+"\n"+script), 0o700); err != nil { //nolint:gosec // a test script must be executable
 		t.Fatal(err)
 	}
@@ -79,6 +80,20 @@ func newRig(t *testing.T, script string) *rig {
 		return f.exec(ctx, dir, name, args...)
 	}
 	return &rig{store: store, out: out, repo: repo, fake: f, job: j}
+}
+
+// adHocSign re-signs a copied host binary on macOS. A copy of a platform
+// binary (/bin/sh) keeps Apple's signature, and the kernel kills it at exec
+// outside its system path ("signal: killed"); an ad-hoc signature lets it run.
+// Linux needs nothing.
+func adHocSign(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	if out, err := exec.Command("codesign", "--force", "--sign", "-", path).CombinedOutput(); err != nil { //nolint:gosec // path is a test temp file
+		t.Fatalf("ad-hoc signing %s: %v: %s", path, err, out)
+	}
 }
 
 // gitRun runs git in dir with a fixed identity and no signing, so the host's
