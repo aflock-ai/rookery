@@ -32,6 +32,12 @@ everything after `pushgate-challenge: ` on that line and parse it as JSON.
 
 - `release-step-missing`: no evidence for the step on this commit. Run its
   `command` and push again.
+- `reason_codes[]` on a release entry names each step's cause:
+  `step.evidence_missing` (no evidence; `params.attestors` lists what its
+  command records), `step.attestation_missing` (your evidence lacks the
+  attestors in `params.attestors`: run the step's `command`, which records
+  them, on the same commit), or the policy rule's code. Both step codes mean
+  push the same commit again after the command.
 - `release-step-failed`: evidence exists and a rule refused it. `command`
   starts with "fix the cause named in detail". The commit stays the same unless
   its own contents cause the failure: a failing test in the code needs a new
