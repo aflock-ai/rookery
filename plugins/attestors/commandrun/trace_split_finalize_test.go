@@ -19,6 +19,7 @@ import (
 // decision belongs where the trace is final: Finalize, which runs whether or
 // not Attest returned an error.
 func TestFinalizeSplitsATraceAttestNeverReached(t *testing.T) {
+	t.Parallel()
 	rc := syntheticTrace(busyboxProcesses, busyboxOpens, 1, "")
 	rc.Summary = &TraceSummary{}
 	ctx, err := attestation.NewContext("build", nil)
@@ -35,6 +36,7 @@ func TestFinalizeSplitsATraceAttestNeverReached(t *testing.T) {
 // counted the trace's materials and products, so a split run signed a summary
 // that said zero.
 func TestSplitTraceCarriesWhatFinalizeRecorded(t *testing.T) {
+	t.Parallel()
 	rc := syntheticTrace(busyboxProcesses, busyboxOpens, 0, "")
 	rc.Summary = &TraceSummary{}
 	require.NoError(t, rc.splitTraceIfLarge()) // what Attest used to do

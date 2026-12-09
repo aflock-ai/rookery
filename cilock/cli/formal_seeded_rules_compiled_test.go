@@ -46,6 +46,7 @@ import (
 )
 
 func TestFormalDifferentialSeededRulesCompiled(t *testing.T) {
+	t.Parallel()
 	bin := seededOracle(t)
 	seed := uint64(seededEnvInt("FORMAL_DIFF_SEED", 20260928))
 	n := seededEnvInt("FORMAL_DIFF_N", 400)

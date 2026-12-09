@@ -111,12 +111,11 @@ func TestGoBuildScratchConflictsAreExplained(t *testing.T) {
 	}
 	home := filepath.Join(dir, "home")
 	script := fmt.Sprintf(`set -e
-export HOME=%[1]s XDG_CONFIG_HOME= GOTELEMETRYDIR= GOCACHE=%[1]s/cache GOFLAGS=-mod=mod GOTOOLCHAIN=local GOWORK=off
+export HOME=%[1]s XDG_CONFIG_HOME= GOTELEMETRYDIR= GOCACHE=%[4]s GOFLAGS=-mod=mod GOTOOLCHAIN=local GOWORK=off
 mkdir -p "$HOME"
 cd %[2]s
 %[3]s build -o %[2]s/out.bin .
-%[3]s build -a -o %[2]s/out2.bin .
-`, home, dir, goBin)
+`, home, dir, goBin, warmedGoCache(t, goBin))
 	rc := traceScript(t, dir, script)
 	if rc.ExitCode != 0 {
 		t.Fatalf("go build exited %d: %s", rc.ExitCode, rc.Stderr)

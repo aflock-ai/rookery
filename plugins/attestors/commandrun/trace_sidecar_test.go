@@ -96,6 +96,7 @@ func TestSmallTraceStaysInlineV02(t *testing.T) {
 // The goal: a statement the 4 MiB limit refuses today fits, with the whole tree
 // in the companion.
 func TestBusyboxSizedTraceSplitsUnderTheLimit(t *testing.T) {
+	t.Parallel()
 	inline := syntheticTrace(busyboxProcesses, busyboxOpens, 0, "")
 	inline.traceSplitThreshold = 0
 	require.NoError(t, inline.splitTraceIfLarge())

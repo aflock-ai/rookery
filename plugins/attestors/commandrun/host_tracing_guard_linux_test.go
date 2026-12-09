@@ -33,7 +33,9 @@ func TestMain(m *testing.M) {
 	if ok, why := hosttracing.Isolated(); !ok {
 		refuseHostGlobalTracing(why)
 	}
-	os.Exit(egressguard.Run(m))
+	code := egressguard.Run(m)
+	removeWarmedGoCache()
+	os.Exit(code)
 }
 
 func refuseHostGlobalTracing(why string) {

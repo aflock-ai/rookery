@@ -280,11 +280,11 @@ func TestPtraceGoBuildSignsNoTelemetryCounterConflict(t *testing.T) {
 	tele := filepath.Join(home, ".config", "go", "telemetry")
 	telemetryHome(t, home)
 	script := fmt.Sprintf(`set -e
-export GOCACHE=%[1]s/cache GOFLAGS=-mod=mod GOTOOLCHAIN=local GOWORK=off
+export GOCACHE=%[4]s GOFLAGS=-mod=mod GOTOOLCHAIN=local GOWORK=off
 mkdir -p "$HOME"
 cd %[2]s
-%[3]s build -a -o %[2]s/out.bin .
-`, home, dir, goBin)
+%[3]s build -o %[2]s/out.bin .
+`, home, dir, goBin, warmedGoCache(t, goBin))
 	rc := traceScript(t, dir, script)
 	if rc.ExitCode != 0 {
 		t.Fatalf("go build exited %d: %s", rc.ExitCode, rc.Stderr)

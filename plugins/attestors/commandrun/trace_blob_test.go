@@ -17,6 +17,7 @@ import (
 // process and opened file, checked against the skeleton's digest, length and
 // counts; source.TraceLookup is what returns them (attestation/source/blob_test.go).
 func TestASplitTraceHydratesFromItsBlobWithEveryLeaf(t *testing.T) {
+	t.Parallel()
 	rc := finish(t, syntheticTrace(busyboxProcesses, busyboxOpens, 0, ""))
 	require.Equal(t, SkeletonType, rc.Type())
 	d := decodeSkeleton(t, marshalled(t, rc))

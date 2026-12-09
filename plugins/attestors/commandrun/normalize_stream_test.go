@@ -270,6 +270,7 @@ func forge(t testing.TB, skeleton, body []byte) *SkeletonDecoder {
 }
 
 func TestHydrateTraceViewMatchesTypedOutcome(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(11))
 	honest, streamedN, total := 0, 0, 0
 	for k := 0; k < 30; k++ {

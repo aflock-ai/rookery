@@ -43,6 +43,7 @@ func sameLazyOutcome(t testing.TB, d *SkeletonDecoder, body []byte, what string)
 }
 
 func TestHydrateTraceLazyMatchesTypedOutcome(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(21))
 	honest, hostile := 0, 0
 	for k := 0; k < 24; k++ {
