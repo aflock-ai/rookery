@@ -42,11 +42,9 @@ type rig struct {
 
 func newRig(t *testing.T, script string) *rig {
 	t.Helper()
-	// Linux only: the workspace runs there, and on macOS the rig's copy of
-	// /bin/sh is SIGKILLed at exec, because launch constraints refuse an Apple
-	// platform binary run from anywhere but its own path (the mint's darwin leg
-	// failed every rig test with "signal: killed").
-	if runtime.GOOS != "linux" {
+	// macOS runs the rig too: adHocSign re-signs its copy of /bin/sh, which the
+	// kernel otherwise kills at exec (8efa3bb13c7), so only Windows is skipped.
+	if runtime.GOOS == "windows" {
 		t.Skip("the workspace runs on Linux")
 	}
 	store := t.TempDir()
