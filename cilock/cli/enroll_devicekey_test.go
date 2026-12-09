@@ -81,7 +81,7 @@ func TestEnrollDeviceKeyRegistersTheTPMKeyAndActivatesWithIt(t *testing.T) {
 		PlatformURL: "https://platform.example.com", TenantID: "t-1", AgentID: "a-1", CredentialKind: auth.CredentialKindDeviceKey, DeviceKeyThumbprint: "th",
 	}}, nil)
 
-	out, err := runDeviceKeyEnroll(t, "--device-key", "tpm", "--ttl", "8760h")
+	out, err := runDeviceKeyEnroll(t, "--tenant", victimTenant, "--device-key", "tpm", "--ttl", "8760h")
 	require.NoError(t, err)
 	require.NotNil(t, params.DeviceKey)
 	assert.Equal(t, "tpm", params.DeviceKey.Custody)
@@ -107,7 +107,7 @@ func TestEnrollDeviceKeySecureEnclaveRegistersTheEnclaveCustody(t *testing.T) {
 		PlatformURL: "https://platform.example.com", TenantID: "t-1", AgentID: "a-1", CredentialKind: auth.CredentialKindDeviceKey, DeviceKeyThumbprint: "th",
 	}}, nil)
 
-	_, err := runDeviceKeyEnroll(t, "--device-key", "secure_enclave", "--ttl", "8760h")
+	_, err := runDeviceKeyEnroll(t, "--tenant", victimTenant, "--device-key", "secure_enclave", "--ttl", "8760h")
 	require.NoError(t, err)
 	assert.Equal(t, "secure_enclave", keys.custody, "the key is made in the Enclave")
 	require.NotNil(t, params.DeviceKey)
@@ -142,7 +142,7 @@ func TestEnrollDeviceKeyDiscardsTheKeyWhenNothingWasDelivered(t *testing.T) {
 	pinEnrollEnv(t, map[string]string{}, "linux")
 	keys := stubDeviceKey(t, nil)
 	stubDeviceCeremony(t, nil, errors.New("the human closed the page"))
-	_, err := runDeviceKeyEnroll(t, "--device-key", "tpm")
+	_, err := runDeviceKeyEnroll(t, "--tenant", victimTenant, "--device-key", "tpm")
 	require.Error(t, err)
 	assert.Equal(t, 1, keys.discarded)
 	assert.Nil(t, keys.activated)
@@ -164,7 +164,7 @@ func TestEnrollDeviceKeyRefusals(t *testing.T) {
 			params := stubDeviceCeremony(t, nil, errors.New("no ceremony may run"))
 			stubEnrollCeremony(t, nil, errors.New("no ceremony may run"))
 			pinEnrollEnv(t, map[string]string{}, "linux")
-			_, err := runDeviceKeyEnroll(t, args...)
+			_, err := runDeviceKeyEnroll(t, append([]string{"--tenant", victimTenant}, args...)...)
 			require.Error(t, err)
 			assert.Zero(t, keys.created, "no key is generated for a refused command")
 			assert.Nil(t, params.DeviceKey)
@@ -180,7 +180,7 @@ func TestEnrollDeviceKeyRefusesWithoutAKeyOpener(t *testing.T) {
 	keys := stubDeviceKey(t, nil)
 	auth.AgentDeviceKeyOpener = nil
 	params := stubDeviceCeremony(t, nil, errors.New("no ceremony may run"))
-	_, err := runDeviceKeyEnroll(t, "--device-key", "tpm")
+	_, err := runDeviceKeyEnroll(t, "--tenant", victimTenant, "--device-key", "tpm")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nothing was created")
 	assert.Zero(t, keys.created)

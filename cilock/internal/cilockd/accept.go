@@ -140,7 +140,7 @@ const (
 
 func unregisteredRefusal() *Refusal {
 	return newRefusal(CodeCallerUnregistered, "principal", ActorHuman,
-		"this uid has no registration entry on this machine; enroll the agent with cilock enroll agent", nil)
+		"this uid has no registration entry on this machine; enroll the agent with cilock enroll agent --tenant <tenant-uuid>", nil)
 }
 
 func peerIdentityRefusal() *Refusal {

@@ -111,6 +111,6 @@ func TestAgentFederationProofNoAgentHintIsOneCommand(t *testing.T) {
 	require.Error(t, err)
 	parts := strings.Split(err.Error(), "`")
 	require.Len(t, parts, 3, "one backquoted command in %q", err)
-	assert.Equal(t, "cilock enroll agent --device --device-key tpm --platform-url https://p.example", parts[1])
+	assert.Equal(t, "cilock enroll agent --tenant <tenant-uuid> --device --device-key tpm --platform-url https://p.example", parts[1])
 	assert.Contains(t, parts[2], "secure_enclave")
 }

@@ -96,8 +96,8 @@ type Entry struct {
 var entries = []Entry{
 	{
 		Code: "daemon-caller-unregistered", Actor: ActorHuman, Binding: bindingPrincipal, Evaluated: true,
-		FirstLine: "this uid has no registration entry on this machine; enroll the agent with cilock enroll agent",
-		Remedy:    "cilock enroll agent (the human completes it in the browser)",
+		FirstLine: "this uid has no registration entry on this machine; enroll the agent with cilock enroll agent --tenant <tenant-uuid>",
+		Remedy:    "cilock enroll agent --tenant <tenant-uuid> (the human completes it in the browser)",
 	},
 	{
 		Code: "daemon-client-version", Actor: ActorHuman, Binding: "protocol", Evaluated: true,

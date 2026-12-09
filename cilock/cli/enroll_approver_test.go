@@ -171,7 +171,7 @@ func TestEnrollAgentRefusesAnApproverWithNoTenant(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("approver", "admin@example.com"))
 	_, _, err := bindEnrollIdentity(cmd, enrollPlatform, "", "admin@example.com", true)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--approver needs --tenant")
+	assert.Contains(t, err.Error(), "no --tenant, and no cilock login session", "the tenant refusal stops it before any approver is bound (#25433)")
 
 	require.NoError(t, cmd.Flags().Set("tenant", victimTenant))
 	tenant, approver, err := bindEnrollIdentity(cmd, enrollPlatform, victimTenant, "admin@example.com", true)

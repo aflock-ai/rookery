@@ -185,9 +185,11 @@ func TestBindEnrollTenant(t *testing.T) {
 
 	var out bytes.Buffer
 	got, err := bindEnrollTenant(&out, enrollPlatform, "", false, readSession())
-	require.NoError(t, err)
-	assert.Empty(t, got, "no flag and no session: unbound")
-	assert.Contains(t, out.String(), "accepts an approval into any organization")
+	require.Error(t, err, "no flag and no session: refused, never unbound (#25433)")
+	assert.Empty(t, got)
+	assert.Contains(t, err.Error(), "--tenant <tenant-uuid>", "the refusal names the flag that fixes it")
+	assert.Contains(t, err.Error(), "cilock login --platform-url "+auth.NormalizeURL(enrollPlatform), "and the session that also fixes it, for this platform")
+	assert.Empty(t, out.String(), "a refusal prints no binding line")
 
 	saveLoginSession(t, strings.ToUpper(victimTenant))
 	out.Reset()

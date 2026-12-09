@@ -42,7 +42,11 @@ type rig struct {
 
 func newRig(t *testing.T, script string) *rig {
 	t.Helper()
-	if runtime.GOOS == "windows" {
+	// Linux only: the workspace runs there, and on macOS the rig's copy of
+	// /bin/sh is SIGKILLed at exec, because launch constraints refuse an Apple
+	// platform binary run from anywhere but its own path (the mint's darwin leg
+	// failed every rig test with "signal: killed").
+	if runtime.GOOS != "linux" {
 		t.Skip("the workspace runs on Linux")
 	}
 	store := t.TempDir()

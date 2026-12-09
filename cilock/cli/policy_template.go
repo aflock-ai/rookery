@@ -745,7 +745,7 @@ func reportTemplate(out io.Writer, path string, doc draftDoc, id enrolledIdentit
 		_, _ = fmt.Fprintf(out, "  functionary: spiffe://%s/tenant/%s/agent/* (roots: fulcio-root); platform trust placeholders: fulcio-root, platform-tsa; expires %v\n",
 			id.trustDomain, id.tenantID, doc["expires"])
 		if id.expired {
-			_, _ = fmt.Fprintln(out, "  note: the enrolled agent has expired; `cilock enroll agent` again before you record evidence")
+			_, _ = fmt.Fprintln(out, "  note: the enrolled agent has expired; `cilock enroll agent --tenant <tenant-uuid>` again before you record evidence")
 		}
 	}
 	slots := findFillSlots(doc)

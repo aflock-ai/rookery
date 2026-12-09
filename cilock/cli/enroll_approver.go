@@ -34,11 +34,9 @@ func bindEnrollIdentity(cmd *cobra.Command, platformURL, tenant, approver string
 	if err != nil {
 		return "", "", err
 	}
-	// The platform resolves an approver among one organization's members
-	// only, and refuses a request that names an approver and no tenant.
-	if boundApprover != "" && bound == "" {
-		return "", "", errors.New("--approver needs --tenant (or a cilock login session for the platform): an approver is bound within one organization")
-	}
+	// bound is never empty here: bindEnrollTenant refuses an enrollment with
+	// no expected tenant (#25433), which also covers the platform's rule that
+	// an approver is resolved within one organization.
 	return bound, boundApprover, nil
 }
 

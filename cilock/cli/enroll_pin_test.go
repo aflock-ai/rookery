@@ -74,7 +74,7 @@ func enrollOnce(t *testing.T, url string, extra ...string) error {
 	t.Helper()
 	cmd := EnrollAgentCmd()
 	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs(append([]string{"--platform-url", url}, extra...))
+	cmd.SetArgs(append([]string{"--platform-url", url, "--tenant", victimTenant}, extra...))
 	return cmd.Execute()
 }
 

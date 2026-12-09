@@ -187,7 +187,7 @@ func TestEnrollAgentPassesTheTTLAndActivatesBeforeReportingSuccess(t *testing.T)
 	var out bytes.Buffer
 	cmd := EnrollAgentCmd()
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--ttl", "90m"})
+	cmd.SetArgs([]string{"--tenant", victimTenant, "--platform-url", "https://platform.example.com", "--ttl", "90m"})
 	require.NoError(t, cmd.Execute())
 
 	assert.Equal(t, 90*time.Minute, params.TTL, "--ttl reaches the ceremony as the page hint")
@@ -207,7 +207,7 @@ func TestEnrollAgentFailsWhenActivationIsRefused(t *testing.T) {
 	var out bytes.Buffer
 	cmd := EnrollAgentCmd()
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com"})
+	cmd.SetArgs([]string{"--tenant", victimTenant, "--platform-url", "https://platform.example.com"})
 	err := cmd.Execute()
 	require.Error(t, err, "a ceremony whose credential the platform will not redeem is not an enrollment")
 	assert.Contains(t, err.Error(), "not activated")
@@ -220,7 +220,7 @@ func TestEnrollAgentRefusesATTLThePlatformWouldReject(t *testing.T) {
 	for _, ttl := range []string{"5m", "8d", "0s", "-1h"} {
 		cmd := EnrollAgentCmd()
 		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--ttl", ttl})
+		cmd.SetArgs([]string{"--tenant", victimTenant, "--platform-url", "https://platform.example.com", "--ttl", ttl})
 		err := cmd.Execute()
 		require.Error(t, err, "ttl=%s", ttl)
 		assert.Contains(t, err.Error(), "--ttl", "ttl=%s: the refusal names the flag", ttl)
@@ -248,7 +248,7 @@ func TestEnrollAgentNeverTouchesTheActiveCredentialBeforeRedemption(t *testing.T
 
 	cmd := EnrollAgentCmd()
 	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com"})
+	cmd.SetArgs([]string{"--tenant", victimTenant, "--platform-url", "https://platform.example.com"})
 	require.Error(t, cmd.Execute())
 	assert.Equal(t, "a-new", expected.AgentID, "activation is told which principal THIS ceremony minted")
 	active, err := auth.LookupAgent("https://platform.example.com")
@@ -310,7 +310,7 @@ func TestEnrollAgentPrintsTheScopeTheRedemptionRecorded(t *testing.T) {
 	var out bytes.Buffer
 	cmd := EnrollAgentCmd()
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--platform-url", platform})
+	cmd.SetArgs([]string{"--tenant", victimTenant, "--platform-url", platform})
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, out.String(), "scope:  listed, as answered")
 	assert.Contains(t, out.String(), "repository 1379794283")
@@ -333,7 +333,7 @@ func TestEnrollAgentNeverPrintsAnotherPrincipalsScope(t *testing.T) {
 	var out bytes.Buffer
 	cmd := EnrollAgentCmd()
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--platform-url", platform})
+	cmd.SetArgs([]string{"--tenant", victimTenant, "--platform-url", platform})
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, out.String(), "scope:  unknown")
 	assert.NotContains(t, out.String(), "all repositories")

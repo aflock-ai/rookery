@@ -100,6 +100,16 @@ type pinned struct {
 	expiresAt                      time.Time // recorded for a predecessor only
 }
 
+// enrollTenant is the --tenant the enrollment remedy names: the node
+// registration's tenant, or the placeholder when the node knows none. cilock
+// refuses an enrollment with no expected tenant (#25433).
+func enrollTenant(tenantID string) string {
+	if tenantID == "" {
+		return "<tenant-uuid>"
+	}
+	return tenantID
+}
+
 // LoadNodeAgent finds the enrolled principal and exchanges it once, both to
 // learn the SPIFFE ID receipts name and to refuse, before any launch, a node
 // whose principal cannot sign.
@@ -141,7 +151,7 @@ func (a *NodeAgent) identity(ctx context.Context, want string) (*auth.AgentCrede
 	cred, err := a.lookup(a.PlatformURL)
 	if err == nil && cred == nil {
 		err = fmt.Errorf("no agent principal is enrolled for this node at %s: as the node account, run "+
-			"CILOCK_STATE_DIR=%s cilock enroll agent --device --device-key tpm --platform-url %s", a.PlatformURL, os.Getenv("CILOCK_STATE_DIR"), a.PlatformURL)
+			"CILOCK_STATE_DIR=%s cilock enroll agent --device --device-key tpm --tenant %s --platform-url %s", a.PlatformURL, os.Getenv("CILOCK_STATE_DIR"), enrollTenant(a.TenantID), a.PlatformURL)
 	} else if err != nil {
 		err = fmt.Errorf("the node's agent principal: %w", err)
 	}

@@ -44,7 +44,7 @@ func enrolledAgentBearer(url string) (string, error) {
 		return "", err
 	}
 	if cred == nil {
-		return "", fmt.Errorf("%w for %s; run `cilock enroll agent --platform-url %s`",
+		return "", fmt.Errorf("%w for %s; run `cilock enroll agent --tenant <tenant-uuid> --platform-url %s`",
 			errNoAgent, auth.NormalizeURL(url), auth.NormalizeURL(url))
 	}
 	return bearerForAgent(url, cred)
@@ -196,7 +196,7 @@ func writeAgentBearer(out io.Writer, verb, platformURL, resource string, resourc
 		return fmt.Errorf("%s: %w", verb, err)
 	}
 	if cred == nil {
-		return fmt.Errorf("%s: %w for %s; run `cilock enroll agent --platform-url %s`", verb, errNoAgent, auth.NormalizeURL(platform), auth.NormalizeURL(platform))
+		return fmt.Errorf("%s: %w for %s; run `cilock enroll agent --tenant <tenant-uuid> --platform-url %s`", verb, errNoAgent, auth.NormalizeURL(platform), auth.NormalizeURL(platform))
 	}
 	var tok string
 	if resource != "" {
@@ -296,5 +296,5 @@ func humanToken(url string) (string, error) {
 // errNotSignedIn names both ways to give this machine a platform identity.
 func errNotSignedIn(url string) error {
 	u := auth.NormalizeURL(url)
-	return fmt.Errorf("not signed in to %s: run `cilock login --platform-url %s` (a person), or `cilock enroll agent --platform-url %s` (this machine)", u, u, u)
+	return fmt.Errorf("not signed in to %s: run `cilock login --platform-url %s` (a person), or `cilock enroll agent --tenant <tenant-uuid> --platform-url %s` (this machine)", u, u, u)
 }

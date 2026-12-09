@@ -127,7 +127,7 @@ func BrowserEnroll(judgeURL string, params EnrollParams) (*AgentCredential, erro
 	// fresh sign-in AND an AAL2 step-up (or even second-factor enrollment) —
 	// a human doing all three should not race a timer.
 	case <-time.After(10 * time.Minute):
-		return nil, fmt.Errorf("enrollment timed out after 10 minutes; run `cilock enroll agent` again to restart the ceremony")
+		return nil, fmt.Errorf("enrollment timed out after 10 minutes; run `cilock enroll agent --tenant <tenant-uuid>` again to restart the ceremony")
 	}
 }
 
@@ -349,7 +349,7 @@ func ActivateEnrolledAgent(platformURL string, expected AgentCredential) (AgentS
 		return AgentSigningIdentity{}, fmt.Errorf("no delivered agent credential is pending for %s / agent %s to activate", NormalizeURL(platformURL), expected.AgentID)
 	}
 	if cred.TenantID != expected.TenantID || cred.AgentID != expected.AgentID {
-		return AgentSigningIdentity{}, fmt.Errorf("the pending agent credential for %s (tenant %s, agent %s) is not the one this ceremony minted (tenant %s, agent %s) — another enrollment replaced it; nothing was activated, run `cilock enroll agent` again",
+		return AgentSigningIdentity{}, fmt.Errorf("the pending agent credential for %s (tenant %s, agent %s) is not the one this ceremony minted (tenant %s, agent %s) — another enrollment replaced it; nothing was activated, run `cilock enroll agent --tenant <tenant-uuid>` again",
 			NormalizeURL(platformURL), cred.TenantID, cred.AgentID, expected.TenantID, expected.AgentID)
 	}
 	id, err := redeemPending(platformURL, *cred)
@@ -365,9 +365,9 @@ func ActivateEnrolledAgent(platformURL string, expected AgentCredential) (AgentS
 			"any previously enrolled identity keeps signing meanwhile: %w", err)
 	}
 	if active, lookErr := LookupAgent(platformURL); lookErr == nil && active != nil {
-		return AgentSigningIdentity{}, fmt.Errorf("the agent principal was refused, so the delivered credential was discarded; the previously enrolled identity (agent %s) still signs; run `cilock enroll agent` again: %w", active.AgentID, err)
+		return AgentSigningIdentity{}, fmt.Errorf("the agent principal was refused, so the delivered credential was discarded; the previously enrolled identity (agent %s) still signs; run `cilock enroll agent --tenant <tenant-uuid>` again: %w", active.AgentID, err)
 	}
-	return AgentSigningIdentity{}, fmt.Errorf("the agent principal was refused, so the delivered credential was discarded; run `cilock enroll agent` again: %w", err)
+	return AgentSigningIdentity{}, fmt.Errorf("the agent principal was refused, so the delivered credential was discarded; run `cilock enroll agent --tenant <tenant-uuid>` again: %w", err)
 }
 
 // RedeemPendingAgent is the run path's half of the ceremony: if a delivered
@@ -430,7 +430,7 @@ func redeemPending(platformURL string, cred AgentCredential) (AgentSigningIdenti
 		// redeemed credential is what this machine will sign with.
 		if perr := PromotePendingAgentIf(cred); perr != nil {
 			if errors.Is(perr, ErrAgentCredentialReplaced) {
-				return AgentSigningIdentity{}, fmt.Errorf("the agent principal was activated, but another command replaced this machine's pending credential during the exchange; what is stored now is not the identity that was redeemed — check `cilock agent status` and re-run `cilock enroll agent` if it is not the one you want")
+				return AgentSigningIdentity{}, fmt.Errorf("the agent principal was activated, but another command replaced this machine's pending credential during the exchange; what is stored now is not the identity that was redeemed — check `cilock agent status` and re-run `cilock enroll agent --tenant <tenant-uuid>` if it is not the one you want")
 			}
 			return AgentSigningIdentity{}, perr
 		}

@@ -38,7 +38,7 @@ func agentMCPTokenSource(platformURL string) func(context.Context) (string, erro
 			return "", err
 		}
 		if cred == nil {
-			return "", fmt.Errorf("%w for %s; run `cilock enroll agent --platform-url %s`", errNoAgent, auth.NormalizeURL(platformURL), auth.NormalizeURL(platformURL))
+			return "", fmt.Errorf("%w for %s; run `cilock enroll agent --tenant <tenant-uuid> --platform-url %s`", errNoAgent, auth.NormalizeURL(platformURL), auth.NormalizeURL(platformURL))
 		}
 		t, err := mcpBearerForAgent(platformURL, canon+"/mcp", cred)
 		if err != nil {

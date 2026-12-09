@@ -363,7 +363,7 @@ func gitVerifyPinners(platformURL string) (*auth.AgentCredential, *auth.Credenti
 	}
 	if agent == nil && human == nil {
 		return nil, nil, fmt.Errorf("git signature verification has no trust pin for %s: "+
-			"an agent enrolls with 'cilock enroll agent'; a human runs 'cilock login'", platformURL)
+			"an agent enrolls with 'cilock enroll agent --tenant <tenant-uuid>'; a human runs 'cilock login'", platformURL)
 	}
 	return agent, human, nil
 }

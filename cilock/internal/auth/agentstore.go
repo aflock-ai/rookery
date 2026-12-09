@@ -922,7 +922,7 @@ func PinAgentTrustBundle(expect AgentCredential, spki string) (persisted bool, e
 				return nil
 			case c.TrustBundleSPKI != "":
 				return fmt.Errorf("this agent pinned platform signing trust %s but the platform now serves %s; "+
-					"have your human validate the rotation, then re-enroll (`cilock enroll agent`)", c.TrustBundleSPKI, spki)
+					"have your human validate the rotation, then re-enroll (`cilock enroll agent --tenant <tenant-uuid>`)", c.TrustBundleSPKI, spki)
 			}
 			c.TrustBundleSPKI = spki
 			slot[key] = c

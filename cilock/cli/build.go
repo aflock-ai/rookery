@@ -390,7 +390,7 @@ func platform(o buildOpts) (base, token string, err error) {
 	}
 	cred, err := auth.Lookup(base)
 	if err != nil || cred == nil || cred.Token == "" {
-		return base, "", fmt.Errorf("%w: no enrolled agent and not logged in to %s: enroll this machine (cilock enroll agent --device --platform-url %s) or log in (cilock login --platform-url %s)", errNoSession, base, base, base)
+		return base, "", fmt.Errorf("%w: no enrolled agent and not logged in to %s: enroll this machine (cilock enroll agent --tenant <tenant-uuid> --device --platform-url %s) or log in (cilock login --platform-url %s)", errNoSession, base, base, base)
 	}
 	return base, cred.Token, nil
 }
@@ -399,7 +399,7 @@ func platform(o buildOpts) (base, token string, err error) {
 // platform and cached.
 func agentBearer(base string, a *auth.AgentCredential) (string, error) {
 	if err := a.CheckSigningEligibility(time.Now()); err != nil {
-		return "", fmt.Errorf("agent %s cannot ask %s: %w (re-enroll it: cilock enroll agent --platform-url %s)", a.AgentID, base, err, base)
+		return "", fmt.Errorf("agent %s cannot ask %s: %w (re-enroll it: cilock enroll agent --tenant <tenant-uuid> --platform-url %s)", a.AgentID, base, err, base)
 	}
 	if cached, ok := agentBearers[base]; ok {
 		return cached, nil

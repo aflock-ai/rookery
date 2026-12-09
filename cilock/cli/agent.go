@@ -138,8 +138,8 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 	"polls the platform for the sealed credential; nothing listens on a local port. It is\n" +
 	"chosen automatically over SSH, with BROWSER=none, or on Linux with no display.\n" +
 	"--tenant refuses an approval into any other organization, on either flow. Without it\n" +
-	"the tenant of this machine's `cilock login` session is used; with neither, any\n" +
-	"organization is accepted and the command says so.\n" +
+	"the tenant of this machine's `cilock login` session is used; with neither, the\n" +
+	"command refuses rather than accept an approval into any organization.\n" +
 	"--approver refuses an approval by anyone but that person, a member of the same\n" +
 	"organization included. It takes the device flow, the only one the platform can hold\n" +
 	"to it; on the device flow the email of the `cilock login` session is used without it."
@@ -257,10 +257,10 @@ var lookupEnrollSession = auth.LookupAnyIncludingExpired
 // delivery, and the exchange's SPIFFE check behind both), which is what stops
 // a process that read the ceremony URL from delivering a principal it minted in
 // its own tenant. A session that cannot be read, or names no tenant or one that is not
-// a UUID, refuses rather than enrolling unbound. With neither source the
-// enrollment runs unbound, as before, and says so: refusing it would break the
-// callers that enroll without a login (mint workers); see
-// docs/design/planned/agent-enroll-callback-binding.md, Decided 3. flagSet
+// a UUID, refuses rather than enrolling unbound, and so does an enrollment with
+// neither source (#25433): every caller now names its tenant (the mint workers'
+// EnrollCommand, the Pushgate setup surfaces); see
+// docs/design/planned/agent-enroll-callback-binding.md, Decided 3, 7 and 10. flagSet
 // is whether --tenant was given at all: an explicitly empty value (an unset
 // variable in a script) refuses, never falls through to the session (#25455).
 func bindEnrollTenant(w io.Writer, platformURL, flag string, flagSet bool, session enrollSession) (string, error) {
@@ -275,8 +275,7 @@ func bindEnrollTenant(w io.Writer, platformURL, flag string, flagSet bool, sessi
 		return "", fmt.Errorf("read this machine's cilock login session to bind the enrollment to its organization (or pass --tenant): %w", err)
 	}
 	if sess == nil {
-		_, _ = fmt.Fprintf(w, "No --tenant, and no cilock login session for %s: this ceremony accepts an approval into any organization. Pass --tenant <tenant-uuid> to bind it.\n\n", auth.NormalizeURL(platformURL))
-		return "", nil
+		return "", fmt.Errorf("no --tenant, and no cilock login session for %s: an enrollment bound to no organization would accept an approval into any of them, so it is refused; pass --tenant <tenant-uuid>, or run `cilock login --platform-url %s` first to bind the session's tenant", auth.NormalizeURL(platformURL), auth.NormalizeURL(platformURL))
 	}
 	bound := strings.ToLower(sess.TenantID)
 	if !uuidPattern.MatchString(bound) {

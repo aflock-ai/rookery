@@ -267,7 +267,7 @@ func mintCeremonyBearer(ctx context.Context, platformURL string, agent *auth.Age
 	case status == http.StatusNotFound:
 		return "", fmt.Errorf("%s does not accept agent-requested publication yet; hand this step to your human, who runs the same command with --as-human in their own terminal", auth.NormalizeURL(platformURL))
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return "", fmt.Errorf("%s refused the enrolled agent's credential (HTTP %d): re-enroll the agent with `cilock enroll agent`, or have your human run the same command with --as-human", auth.NormalizeURL(platformURL), status)
+		return "", fmt.Errorf("%s refused the enrolled agent's credential (HTTP %d): re-enroll the agent with `cilock enroll agent --tenant <tenant-uuid>`, or have your human run the same command with --as-human", auth.NormalizeURL(platformURL), status)
 	case status != http.StatusOK:
 		return "", fmt.Errorf("the ceremony-token door on %s answered HTTP %d", auth.NormalizeURL(platformURL), status)
 	}

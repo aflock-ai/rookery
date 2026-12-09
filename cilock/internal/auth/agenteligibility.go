@@ -21,7 +21,7 @@ import (
 // credential pre-empts the human session machine-wide by design, so falling
 // back to `cilock login` on a dead agent credential would put a human's name on
 // an agent's work. The operator chooses; these are the two choices.
-const AgentSigningRemedies = "run `cilock enroll agent` for a new ceremony, " +
+const AgentSigningRemedies = "run `cilock enroll agent --tenant <tenant-uuid>` for a new ceremony, " +
 	"or `cilock agent logout` to sign as your own session"
 
 // ExpiredAgentCredentialError is the refusal for a credential past the ceiling
