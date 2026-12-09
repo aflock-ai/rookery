@@ -82,9 +82,13 @@ func signedConflictSources(t *testing.T, rc *CommandRun) map[string]string {
 // is a read of anything the build was given, and each must come out as a
 // conflict the producer explains.
 func TestGoBuildScratchConflictsAreExplained(t *testing.T) {
+	// go test puts GOROOT/bin on the test's PATH, so a ring run always finds
+	// go. The kernel matrix runs this package's prebuilt binary in an offline
+	// image with no Go toolchain, and admits this skip by its text alone
+	// (kernelmatrix.ExpectedSkips).
 	goBin, err := exec.LookPath("go")
 	if err != nil {
-		t.Fatal("no go on PATH: the ring runs this suite with the pinned toolchain")
+		t.Skip("no go on PATH: the kernel matrix's offline image carries no Go toolchain, and a go test run always has one")
 	}
 	dir := realDir(t)
 	sourcesWritten := map[string]string{
