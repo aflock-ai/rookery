@@ -96,6 +96,9 @@ cilock is older than this skill. Tell the human; do not improvise a substitute.
      human the full message.
 
    Field-by-field detail: [references/refusals.md](references/refusals.md).
+   A `refs/for/main` push that was admitted but did not land prints a
+   `pushgate-land-refusal:` document instead; look its `code` up in
+   [references/landing-reasons.md](references/landing-reasons.md).
 5. **Draft a policy** (only when the human asks for one, or none fits):
    1. Ask the human what a push must prove, such as tests, secrets, known
       vulnerabilities, or a build. Ask which frameworks matter and whether to

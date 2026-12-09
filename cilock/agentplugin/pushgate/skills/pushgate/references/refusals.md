@@ -65,6 +65,14 @@ everything after `pushgate-challenge: ` on that line and parse it as JSON.
   cannot satisfy the gate. The fix is a new enrollment ceremony or a scope
   change, and both are the human's acts. Never fall back to a human session.
 
+## Admitted but not landed
+
+A push to `refs/for/main/<name>` can pass the gate and still not land. Its
+report then has no challenge: it ends with a `pushgate-land:` line naming a
+code and a `pushgate-land-refusal:` JSON document. Look the `code` up in
+[landing-reasons.md](landing-reasons.md), which says what it means, the fix,
+who acts, and whether the same commit can be pushed again.
+
 ## Stop conditions
 
 - The same refusal after you ran its remedy: stop and show the human the full
