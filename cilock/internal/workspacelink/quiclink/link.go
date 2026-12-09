@@ -75,22 +75,45 @@ func tlsConfig(id *Identity, verify func(digest string) error) *tls.Config {
 }
 
 // Serve accepts links on pc until ctx ends and serves each one with n. It
-// refuses a node that has nowhere to remember used grants, and a peer whose
-// handshake does not pass. The caller owns pc and closes it after Serve returns.
-// Nothing listens in the steady state: pc is a socket the node has punched
-// outward from (see the design, 4.6), never an open inbound port.
+// refuses a node that has nowhere to remember used grants or whose certificate
+// key is not the one n names, and a peer whose handshake does not pass. The
+// caller owns pc and closes it after Serve returns. Nothing listens in the
+// steady state: pc is a socket the node has punched outward from (see the
+// design, 4.6), never an open inbound port.
 func Serve(ctx context.Context, pc net.PacketConn, id *Identity, n *workspacelink.Node) error {
 	if n.GrantLog == "" {
 		return errors.New("quiclink: node has no GrantLog; a restart would forget used grants")
 	}
-	tr := &quic.Transport{Conn: pc, VerifySourceAddress: func(net.Addr) bool { return true }}
+	// The digest comes from the certificate the handshake will present, not
+	// from id.Digest, so the TLS identity and the grant check name one key.
+	have, err := peerDigest(id.Cert.Certificate)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrNodeKey, err)
+	}
+	if have != n.NodeKeyDigest {
+		return fmt.Errorf("%w: certificate key is %s, the node is configured as %q", ErrNodeKey, have, n.NodeKeyDigest)
+	}
+	// A connection takes its slot when its first Initial arrives, before the
+	// node does any handshake work, and holds it until the connection ends
+	// (quic-go cancels this context then, a failed or timed-out handshake
+	// included). With every slot taken, a new connection is refused outright.
+	slots := make(chan struct{}, maxConns)
+	admit := func(cctx context.Context, _ *quic.ClientInfo) (context.Context, error) {
+		select {
+		case slots <- struct{}{}:
+			context.AfterFunc(cctx, func() { <-slots })
+			return cctx, nil
+		default:
+			return nil, errors.New("busy")
+		}
+	}
+	tr := &quic.Transport{Conn: pc, VerifySourceAddress: func(net.Addr) bool { return true }, ConnContext: admit}
 	defer func() { _ = tr.Close() }()
 	l, err := tr.Listen(tlsConfig(id, func(string) error { return nil }), quicConfig(idleOf(n)))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = l.Close() }()
-	slots := make(chan struct{}, maxConns)
 	for {
 		c, err := l.Accept(ctx)
 		if err != nil {
@@ -99,15 +122,7 @@ func Serve(ctx context.Context, pc net.PacketConn, id *Identity, n *workspacelin
 			}
 			return err
 		}
-		select {
-		case slots <- struct{}{}:
-			go func() {
-				defer func() { <-slots }()
-				handle(ctx, c, n)
-			}()
-		default:
-			_ = c.CloseWithError(1, "busy")
-		}
+		go handle(ctx, c, n)
 	}
 }
 
@@ -154,7 +169,9 @@ type Link struct {
 	tr     *quic.Transport
 }
 
-// ErrNodeKey means the node on the other end did not hold the key the grant names.
+// ErrNodeKey means a node's key is not the one named: at Dial, the node on the
+// other end did not hold the key the grant names; at Serve, the node's own
+// certificate does not hold the key its configuration names.
 var ErrNodeKey = errors.New("quiclink: node key is not the one the grant names")
 
 // Dial connects to the node at remote over pc, which must be the socket the

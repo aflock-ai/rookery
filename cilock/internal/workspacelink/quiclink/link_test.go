@@ -29,6 +29,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,7 @@ type rig struct {
 	aid   *Identity
 	addr  net.Addr
 	log   string
+	stop  func()
 	grant workspacelink.Grant
 	mu    sync.Mutex
 }
@@ -100,7 +102,8 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// start brings up a node process; calling it again is a restart.
+// start brings up a node serving r.log with a fresh Node, so nothing but that
+// file carries over from an earlier start.
 func (r *rig) start(t *testing.T) {
 	t.Helper()
 	repo := t.TempDir()
@@ -116,7 +119,8 @@ func (r *rig) start(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = Serve(ctx, pc, r.nid, r.node); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	r.stop = func() { cancel(); <-done }
+	t.Cleanup(r.stop)
 	r.addr = pc.LocalAddr()
 }
 
@@ -281,9 +285,161 @@ func TestReplayAfterRestartIsRefused(t *testing.T) {
 	if typ, p, err := r.offer(t, r.aid, r.nid.Digest, "tok"); err != nil || typ != workspacelink.TypeAck {
 		t.Fatalf("first use: %s %q %v", typ, p, err)
 	}
-	r.start(t) // the node process restarts; same state directory
+	// The first node stops, and the restarted one gets only a copy of the log
+	// in a directory it has never seen. workspacelink keeps used grants in the
+	// Node (no package state), so the file is the only thing that crosses over:
+	// if the claim were never written down, the replay would be acked.
+	r.stop()
+	b, err := os.ReadFile(r.log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	r.log = filepath.Join(t.TempDir(), "used-grants")
+	if err := os.WriteFile(r.log, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.start(t)
 	typ, p, err := r.offer(t, r.aid, r.nid.Digest, "tok")
 	wantRefusal(t, typ, p, err, workspacelink.CodeGrant, "already used")
+}
+
+func TestNodeServesOnlyWithTheKeyItNames(t *testing.T) {
+	r := newRig(t)
+	rotated, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := func(digest string) *workspacelink.Node {
+		return &workspacelink.Node{WorkspaceID: wsID, NodeKeyDigest: digest, Verifier: r, GrantLog: r.log}
+	}
+	// The key rotated and the configuration still names the old one, or the
+	// other way round, or an Identity whose Digest field claims a key its
+	// certificate does not hold: each is a node whose TLS identity and grant
+	// check disagree, and it must not serve.
+	liar := &Identity{Cert: rotated.Cert, Digest: r.nid.Digest}
+	for name, c := range map[string]struct {
+		id     *Identity
+		digest string
+	}{
+		"rotated key, stale digest":    {rotated, r.nid.Digest},
+		"stale key, rotated digest":    {r.nid, rotated.Digest},
+		"digest field lies":            {liar, r.nid.Digest},
+		"no digest configured":         {r.nid, ""},
+		"identity with no certificate": {&Identity{Digest: r.nid.Digest}, r.nid.Digest},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := Serve(ctx, udp(t), c.id, node(c.digest))
+		cancel()
+		if !errors.Is(err, ErrNodeKey) {
+			t.Errorf("%s: Serve returned %v, want %v", name, err, ErrNodeKey)
+		}
+	}
+	// Control: the rotated key with its own digest serves, and an agent pinned
+	// to the rotated digest completes a handshake with it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	pc := udp(t)
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, pc, rotated, node(rotated.Digest)) }()
+	l, err := Dial(ctx, udp(t), pc.LocalAddr(), r.aid, rotated.Digest)
+	if err != nil {
+		cancel()
+		t.Fatalf("an agent pinned to the rotated key could not reach the node: %v (Serve: %v)", err, <-done)
+	}
+	_ = l.Close()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}
+
+// TestHandshakesPastTheCapAreRefusedBeforeTheNodeDoesTheWork plays the
+// attacker who opens handshakes and never finishes them. maxConns clients each
+// stall in GetClientCertificate, which runs only after the node has done its
+// ML-KEM encapsulation and ML-DSA signature and sent its flight. While all of
+// them are held, four more clients must each be refused with
+// CONNECTION_REFUSED, before the node does that work for them.
+func TestHandshakesPastTheCapAreRefusedBeforeTheNodeDoesTheWork(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait() // after release below: deferred calls run last first
+	hold := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	defer release()
+	// stall dials with a client that signals reached once the node's flight is
+	// in, then waits for hold. It returns the dial's error.
+	stall := func(reached chan<- struct{}) error {
+		conf := &tls.Config{
+			MinVersion: tls.VersionTLS13, CurvePreferences: Groups, NextProtos: []string{ALPN},
+			InsecureSkipVerify: true, //nolint:gosec // the attacker pins nothing
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				reached <- struct{}{}
+				select {
+				case <-hold:
+				case <-ctx.Done():
+				}
+				return &r.aid.Cert, nil
+			},
+		}
+		tr := &quic.Transport{Conn: udp(t)}
+		defer func() { _ = tr.Close() }()
+		c, err := tr.Dial(ctx, r.addr, conf, &quic.Config{HandshakeIdleTimeout: 15 * time.Second})
+		if err != nil {
+			return err
+		}
+		_ = c.CloseWithError(0, "")
+		return nil
+	}
+
+	reached := make(chan struct{}, maxConns)
+	early := make(chan error, maxConns)
+	for range maxConns {
+		wg.Go(func() {
+			if err := stall(reached); err != nil {
+				early <- err
+			}
+		})
+	}
+	for i := range maxConns {
+		select {
+		case <-reached:
+		case err := <-early:
+			t.Fatalf("holder %d was refused while slots were free: %v", i, err)
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d holders reached the client certificate", i, maxConns)
+		}
+	}
+
+	// Every slot is held by a handshake in progress. The next ones get nothing.
+	const extra = 4
+	extraReached := make(chan struct{}, extra)
+	for i := range extra {
+		err := stall(extraReached)
+		var te *quic.TransportError
+		if !errors.As(err, &te) || !te.Remote || te.ErrorCode != quic.ConnectionRefused {
+			t.Fatalf("extra handshake %d: err %v, want the node's CONNECTION_REFUSED", i, err)
+		}
+	}
+	if n := len(extraReached); n != 0 {
+		t.Fatalf("the node did the handshake work for %d connections past the cap", n)
+	}
+
+	// The slots come back: once the held connections are gone a real peer gets in.
+	release()
+	wg.Wait()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		typ, p, err := r.offer(t, r.aid, r.nid.Digest, "tok")
+		if err == nil && typ == workspacelink.TypeAck {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the burst a real peer got %s %q %v", typ, p, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func TestNodeWithoutAGrantLogWillNotServe(t *testing.T) {
