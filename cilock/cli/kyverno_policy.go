@@ -424,5 +424,62 @@ func renderKeylessPolicy(w io.Writer, o kyvernoPolicyOptions, in keylessTrust) e
 	if err := enc.Encode(doc); err != nil {
 		return err
 	}
+	// The policy matches pods/ephemeralcontainers, which Kyverno's default
+	// RBAC (chart 1.19.2) does not let its controllers read: without this
+	// role the policy stays ready=false ("missing permissions"). Kyverno's
+	// aggregation labels fold it into the admission and reports controllers'
+	// roles. It goes after the policy so a one-document reader still gets the
+	// policy.
+	if err := enc.Encode(ephemeralContainersRole(o.namespace, o.name)); err != nil {
+		return err
+	}
 	return enc.Close()
+}
+
+// ephemeralContainersRole is cluster-scoped, so its name carries the policy's
+// scope: same-named policies in different namespaces each get their own, and
+// deleting one manifest never takes another policy's permission with it.
+// Kubernetes names cannot hold ':', so the parts cannot run together.
+func ephemeralContainersRole(namespace, policyName string) clusterRoleDoc {
+	scope := "cluster:" + policyName
+	if namespace != "" {
+		scope = "ns:" + namespace + ":" + policyName
+	}
+	return clusterRoleDoc{
+		APIVersion: "rbac.authorization.k8s.io/v1",
+		Kind:       "ClusterRole",
+		Metadata: clusterRoleMetadata{
+			Name: "kyverno:cilock:" + scope + ":ephemeralcontainers",
+			Labels: map[string]string{
+				"rbac.kyverno.io/aggregate-to-admission-controller": kyvernoAggregateOn,
+				"rbac.kyverno.io/aggregate-to-reports-controller":   kyvernoAggregateOn,
+			},
+		},
+		Rules: []clusterRoleRule{{
+			APIGroups: []string{""},
+			Resources: []string{"pods/ephemeralcontainers"},
+			Verbs:     []string{"get", "list", "watch"},
+		}},
+	}
+}
+
+// kyvernoAggregateOn is the value Kyverno's RBAC aggregation labels match.
+const kyvernoAggregateOn = "true"
+
+type clusterRoleDoc struct {
+	APIVersion string              `yaml:"apiVersion"`
+	Kind       string              `yaml:"kind"`
+	Metadata   clusterRoleMetadata `yaml:"metadata"`
+	Rules      []clusterRoleRule   `yaml:"rules"`
+}
+
+type clusterRoleMetadata struct {
+	Name   string            `yaml:"name"`
+	Labels map[string]string `yaml:"labels"`
+}
+
+type clusterRoleRule struct {
+	APIGroups []string `yaml:"apiGroups"`
+	Resources []string `yaml:"resources"`
+	Verbs     []string `yaml:"verbs"`
 }

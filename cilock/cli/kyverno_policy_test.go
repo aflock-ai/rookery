@@ -26,6 +26,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -383,6 +384,79 @@ func TestKyvernoKeylessPolicyRefusesFlags(t *testing.T) {
 			require.ErrorContains(t, executeCmd(args...), tc.want)
 		})
 	}
+}
+
+// The policy matches pods/ephemeralcontainers, which Kyverno's default RBAC
+// (chart 1.19.2) does not let its admission and reports controllers read, so
+// the policy alone stays ready=false ("missing permissions"). The output
+// carries, after the policy, a ClusterRole that Kyverno's own aggregation
+// labels fold into both controllers' roles: one kubectl apply makes it ready.
+func TestKyvernoKeylessPolicyShipsTheEphemeralContainersRBAC(t *testing.T) {
+	pki := newPlatformPKI(t)
+	srv := platformServer(t, goodSigning(pki), kpPEM(pki.tsaLeaf.cert, pki.tsaRoot.cert))
+	_, stdout := renderKeyless(t, "--platform-url", srv.URL, "--image", "r/*")
+
+	type clusterRole struct {
+		APIVersion string `yaml:"apiVersion"`
+		Kind       string `yaml:"kind"`
+		Metadata   struct {
+			Name   string            `yaml:"name"`
+			Labels map[string]string `yaml:"labels"`
+		} `yaml:"metadata"`
+		Rules []struct {
+			APIGroups []string `yaml:"apiGroups"`
+			Resources []string `yaml:"resources"`
+			Verbs     []string `yaml:"verbs"`
+		} `yaml:"rules"`
+	}
+	dec := yaml.NewDecoder(strings.NewReader(stdout))
+	var kinds []string
+	var role *clusterRole
+	for {
+		var doc clusterRole
+		if err := dec.Decode(&doc); err != nil {
+			require.ErrorIs(t, err, io.EOF)
+			break
+		}
+		kinds = append(kinds, doc.Kind)
+		if doc.Kind == "ClusterRole" {
+			d := doc
+			role = &d
+		}
+	}
+	// The policy stays the first document: a reader that takes one document
+	// gets the policy, as before.
+	require.Equal(t, []string{"ImageValidatingPolicy", "ClusterRole"}, kinds)
+	require.NotNil(t, role)
+	require.Equal(t, "rbac.authorization.k8s.io/v1", role.APIVersion)
+	require.Equal(t, "true", role.Metadata.Labels["rbac.kyverno.io/aggregate-to-admission-controller"])
+	require.Equal(t, "true", role.Metadata.Labels["rbac.kyverno.io/aggregate-to-reports-controller"])
+	require.Len(t, role.Rules, 1)
+	require.Equal(t, []string{""}, role.Rules[0].APIGroups)
+	require.Equal(t, []string{"pods/ephemeralcontainers"}, role.Rules[0].Resources)
+	require.ElementsMatch(t, []string{"get", "list", "watch"}, role.Rules[0].Verbs)
+	require.Equal(t, "kyverno:cilock:cluster:judge-keyless-vsa:ephemeralcontainers", role.Metadata.Name)
+
+	// The role is cluster-scoped, so its name carries the policy's scope:
+	// same-named policies in two namespaces (or one cluster-wide) get roles
+	// of their own, and kubectl delete -f on one manifest leaves the others'.
+	roleName := func(args ...string) string {
+		_, out := renderKeyless(t, append([]string{"--platform-url", srv.URL, "--image", "r/*", "--name", "verify"}, args...)...)
+		dec := yaml.NewDecoder(strings.NewReader(out))
+		for {
+			var doc clusterRole
+			require.NoError(t, dec.Decode(&doc))
+			if doc.Kind == "ClusterRole" {
+				return doc.Metadata.Name
+			}
+		}
+	}
+	names := []string{roleName(), roleName("--namespace", "team-a"), roleName("--namespace", "team-b")}
+	require.Equal(t, []string{
+		"kyverno:cilock:cluster:verify:ephemeralcontainers",
+		"kyverno:cilock:ns:team-a:verify:ephemeralcontainers",
+		"kyverno:cilock:ns:team-b:verify:ephemeralcontainers",
+	}, names)
 }
 
 func contains(ss []string, s string) bool {

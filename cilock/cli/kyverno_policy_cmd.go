@@ -58,7 +58,15 @@ Kyverno still initializes its public-good TUF client for a keyless attestor, so 
 cluster needs egress to it (or a mirror) even though this root is inline.
 
 The image must carry the VSA as a Sigstore bundle referrer: cilock attach, with
---trust-bundle naming the same signing.trust_bundle_pem.`,
+--trust-bundle naming the same signing.trust_bundle_pem.
+
+After the policy, the output carries a second document: a ClusterRole that lets
+Kyverno's admission and reports controllers read pods/ephemeralcontainers (through
+Kyverno's aggregation labels). Kyverno's default RBAC cannot read that subresource, so
+without the role the policy stays ready=false. kubectl apply -f applies both. The role
+is cluster-scoped even with --namespace, so whoever applies the file needs permission to
+create ClusterRoles; a namespace administrator without it gets Forbidden on the role and
+a policy that stays not ready, and a cluster administrator must apply the role.`,
 		Example: "  cilock kyverno policy --keyless --platform-url https://platform.testifysec.com \\\n" +
 			"    --image 'registry.example.com/acme/*' --policy-digest \"$POLICY_SHA256\" > keyless-vsa.yaml",
 		Args:          cobra.NoArgs,
