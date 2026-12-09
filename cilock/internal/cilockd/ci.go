@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -124,10 +125,14 @@ type CIReason struct{ Code, Why string }
 // release's, resolved by the GateSource; NotRunnable is non-nil when the
 // resolver could not prove them, and then they are not used.
 type CIStep struct {
-	Name        string    `json:"name"`
-	Argv        []string  `json:"argv,omitempty"`
-	Attestors   []string  `json:"attestors,omitempty"`
-	ToolDigest  string    `json:"tool_digest,omitempty"` // the policy pin on argv[0] SHA-256; empty when it has none
+	Name       string   `json:"name"`
+	Argv       []string `json:"argv,omitempty"`
+	Attestors  []string `json:"attestors,omitempty"`
+	ToolDigest string   `json:"tool_digest,omitempty"` // the policy pin on argv[0] SHA-256; empty when it has none
+	// Release is the verified release this step belongs to, when the gate holds
+	// more than one; empty means CIGate.Release (design doc D22).
+	Release     CIRelease `json:"-"`
+	Display     string    `json:"-"` // the release name, to tell two steps of one name apart
 	NotRunnable *CIReason `json:"-"`
 }
 
@@ -205,6 +210,9 @@ type CITools struct {
 	Gates   GateSource
 	Runner  Runner
 	MaxLive int // live runs per caller; 0 means ciLivePerCaller
+	// Log receives the operator-side cause of a refusal the agent is told only
+	// in constant text (an unreadable gate, a failed start). Nil logs nothing.
+	Log io.Writer
 
 	mu         sync.Mutex
 	runs       map[string]*ciRun // by run id
@@ -234,6 +242,12 @@ type ciRun struct {
 // is allowed: every ci_run then answers ci-no-runner.
 func NewCITools(g GateSource, r Runner) *CITools {
 	return &CITools{Gates: g, Runner: r, runs: map[string]*ciRun{}, live: map[string]string{}, last: map[string]string{}, liveN: map[string]int{}}
+}
+
+func (c *CITools) logf(format string, a ...any) {
+	if c.Log != nil {
+		_, _ = fmt.Fprintf(c.Log, format+"\n", a...)
+	}
 }
 
 func isCITool(name string) bool {
@@ -379,6 +393,7 @@ func (c *CITools) gate(ctx context.Context, caller mcptools.Caller) (CIGate, *mc
 		}
 		return CIGate{}, ciRefusal(CodeCIGateUnreadable, "the assigned gate could not be read; nothing was run", nil)
 	case err != nil:
+		c.logf("cilockd: ci: the gate could not be read: %v", err)
 		return CIGate{}, ciRefusal(CodeCIGateUnreadable, "the assigned gate could not be read; nothing was run", nil)
 	}
 	return g, nil
@@ -405,8 +420,16 @@ func findStep(g CIGate, name string) (CIStep, bool) {
 	return CIStep{}, false
 }
 
-func runKey(caller mcptools.Caller, g CIGate, step string) string {
-	return strings.Join([]string{caller.Key(), g.Repo, step, g.Commit, g.Release.Gitoid}, "\x00")
+// releaseOf is the release a step runs under.
+func (g CIGate) releaseOf(s CIStep) CIRelease {
+	if s.Release.Gitoid != "" {
+		return s.Release
+	}
+	return g.Release
+}
+
+func runKey(caller mcptools.Caller, g CIGate, step CIStep) string {
+	return strings.Join([]string{caller.Key(), g.Repo, step.Name, g.Commit, g.releaseOf(step).Gitoid}, "\x00")
 }
 
 type ciStepView struct {
@@ -444,7 +467,7 @@ func (c *CITools) steps(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 		} else {
 			v.Argv, v.Attestors = s.Argv, s.Attestors
 		}
-		if r := c.runs[c.last[runKey(caller, g, s.Name)]]; r != nil {
+		if r := c.runs[c.last[runKey(caller, g, s)]]; r != nil {
 			v.LastRun = &struct {
 				RunID string `json:"run_id"`
 				State string `json:"state"`
@@ -554,7 +577,7 @@ func (c *CITools) run(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 // otherwise. The step's last_run is updated only once the run is accepted, so a
 // failed start never displaces the previous run.
 func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, g CIGate, step CIStep) (string, *mcp.CallToolResult) {
-	key := runKey(caller, g, step.Name)
+	key := runKey(caller, g, step)
 	c.mu.Lock()
 	if id, ok := c.live[key]; ok {
 		r := c.runs[id]
@@ -584,7 +607,7 @@ func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, g CIGate, s
 		c.mu.Unlock()
 		return "", ciRefusal(CodeCIStartFailed, "cilockd could not start the run", nil)
 	}
-	job := CIJob{RunID: id, Caller: caller, Repo: g.Repo, Commit: g.Commit, Workdir: g.Workdir, Release: g.Release, Step: step}
+	job := CIJob{RunID: id, Caller: caller, Repo: g.Repo, Commit: g.Commit, Workdir: g.Workdir, Release: g.releaseOf(step), Step: step}
 	r := &ciRun{id: id, owner: caller.Key(), key: key, step: step.Name, state: stateStarting, started: time.Now(), job: job, ready: make(chan struct{})}
 	c.runs[id] = r
 	c.live[key] = id
@@ -593,6 +616,9 @@ func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, g CIGate, s
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciStartTimeout)
 	err = c.Runner.Start(sctx, job)
 	cancel()
+	if err != nil {
+		c.logf("cilockd: ci: step %q did not start: %v", step.Name, err)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer close(r.ready)

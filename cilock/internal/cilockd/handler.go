@@ -204,6 +204,7 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Ha
 	}
 	r = r.WithContext(context.WithValue(r.Context(), dispatchKey{}, d))
 	r.Body = io.NopCloser(bytes.NewReader(body))
+	r = r.WithContext(cfg.workspaceFromRequest(r))
 	mcpSrv.ServeHTTP(w, r)
 }
 

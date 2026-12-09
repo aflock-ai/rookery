@@ -179,12 +179,11 @@ func serveOwner(ctx context.Context, log io.Writer) error {
 	}
 	id := cilockd.NewOwnerIdentity(s, uid, log)
 	id.Check(ctx)
-	cfg, err := daemonConfig(id, daemonInstalledPlatform(), Version)
+	cfg, err := ownerDaemonConfig(id, daemonInstalledPlatform(), Version, "unix:"+s.Path, uid)
 	if err != nil {
 		_ = ln.Close()
 		return err
 	}
-	cfg.Listener = "unix:" + s.Path
 	setServedListener(cfg.Listener)
 	warnLoopbackHeld(log, cilockd.ListenAddr)
 	cwd, home := staleRoots()

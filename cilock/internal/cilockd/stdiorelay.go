@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -263,6 +264,9 @@ func (r *StdioRelay) newRequest(ctx context.Context, q relayRequest, msg []byte)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	r.setProtocol(req, q)
+	if wd, err := os.Getwd(); err == nil && validWorkspacePath(wd) { // a path Go would refuse as a header value breaks the whole request
+		req.Header.Set(WorkspaceHeader, wd)
+	}
 	if q.needsToken() && r.Bearer != nil && r.Platform != "" {
 		if tok, err := r.Bearer(ctx); err != nil {
 			r.warnOnce.Do(func() {

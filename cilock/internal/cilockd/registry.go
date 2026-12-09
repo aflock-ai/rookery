@@ -56,3 +56,17 @@ func (d DirRegistry) Registered(c Caller) bool {
 	fi, err := os.Lstat(filepath.Join(string(d), name+".json"))
 	return err == nil && fi.Mode().IsRegular()
 }
+
+// OwnerRegistry registers exactly the uid that owns a per-user daemon's socket
+// and nobody else. On that socket the owner is the only uid admitted at accept
+// (docs/design/planned/cilockd-mcp-socket.md decision 5) and holds no entry in
+// a system service's directory, so without this no call to a tool that needs
+// enrollment (the ci_* tools) could ever be served there. It adds no caller:
+// accept has already refused every other uid, and a caller whose uid text is
+// not exactly the owner's is not registered (design doc D23).
+type OwnerRegistry struct{ UID uint32 }
+
+// Registered reports whether c is the owner, by the decimal uid the kernel gave.
+func (o OwnerRegistry) Registered(c Caller) bool {
+	return c.SID == "" && c.UID == strconv.FormatUint(uint64(o.UID), 10)
+}
