@@ -92,16 +92,7 @@ func clone(st nodeevidence.NodeBuilderGrantStatement) nodeevidence.NodeBuilderGr
 // Refresh reads once and replaces what the holder held with what that read established. It answers the error of a
 // read that established nothing, for the caller's log; the holder already says so. Refreshes run one at a time.
 func (h *Holder) Refresh(ctx context.Context, fetch Fetch, trust Trust) error {
-	h.refresh.Lock()
-	defer h.refresh.Unlock()
-	st, reason, err := read(ctx, fetch, trust)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.grant, h.reason = nil, reason
-	if reason == "" {
-		h.grant = &st
-	}
-	return err
+	return h.RefreshTrusting(ctx, fetch, func(context.Context) (Trust, error) { return trust, nil })
 }
 
 // Run refreshes at once and then every interval until ctx ends. onErr, when set, sees each read that failed.
