@@ -305,13 +305,7 @@ func (s *Source) trust() (Trust, error) {
 		return Trust{}, err
 	}
 	var tr Trust
-	for _, c := range certs {
-		if c.IsCA && bytes.Equal(c.RawIssuer, c.RawSubject) {
-			tr.Roots = append(tr.Roots, c)
-		} else {
-			tr.Intermediates = append(tr.Intermediates, c)
-		}
-	}
+	tr.Roots, tr.Intermediates = rootsAndIntermediates(certs)
 	tsaPEM, err := config.FetchTSACertChain(s.Platform, d, []byte(d.Signing.TrustBundlePEM))
 	if err != nil || len(tsaPEM) == 0 {
 		return Trust{}, errors.New("the platform's timestamp chain could not be read")
@@ -322,6 +316,20 @@ func (s *Source) trust() (Trust, error) {
 	}
 	tr.Timestampers = []timestamp.TimestampVerifier{timestamp.NewVerifier(timestamp.VerifyWithCerts(tsa))}
 	return tr, nil
+}
+
+// rootsAndIntermediates splits a trust bundle: a root is a CA whose issuer is its subject and whose own key verifies
+// its signature; everything else is an intermediate. Matching names alone would make a CA rollover certificate,
+// signed by the previous key, an independent root.
+func rootsAndIntermediates(certs []*x509.Certificate) (roots, intermediates []*x509.Certificate) {
+	for _, c := range certs {
+		if c.IsCA && bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignatureFrom(c) == nil {
+			roots = append(roots, c)
+		} else {
+			intermediates = append(intermediates, c)
+		}
+	}
+	return roots, intermediates
 }
 
 func parseCerts(p []byte) ([]*x509.Certificate, error) {

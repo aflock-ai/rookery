@@ -18,11 +18,17 @@ package buildergrant
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
@@ -41,6 +47,36 @@ func pemOf(t *testing.T, p pki) string {
 
 func discovery(bundle string, signer *config.PlatformSigner) *config.Discovery {
 	return &config.Discovery{Signing: &config.SigningDiscovery{TrustBundlePEM: bundle, PlatformSigner: signer}}
+}
+
+// rolloverOf is a CA certificate for a new key under p's root name, signed by p's key: issuer equals subject, but it
+// is not self-signed.
+func rolloverOf(t *testing.T, p pki) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: p.root.Subject, NotBefore: now.Add(-time.Hour),
+		NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, p.root, &key.PublicKey, p.key)
+	require.NoError(t, err)
+	c, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	require.Equal(t, c.RawIssuer, c.RawSubject, "the rollover's names match")
+	return c
+}
+
+func TestTrustFromDiscovery_ARolloverCertificateIsNoAnchor(t *testing.T) {
+	p, tsa := newPKI(t), newPKI(t)
+	roll := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rolloverOf(t, p).Raw}))
+	signer := &config.PlatformSigner{SAN: platform, Issuer: issuer}
+
+	_, err := TrustFromDiscovery(discovery(roll, signer), []byte(pemOf(t, tsa)))
+	require.ErrorContains(t, err, "holds no root", "a bundle holding only a rollover certificate has no anchor")
+
+	tr, err := TrustFromDiscovery(discovery(pemOf(t, p)+roll, signer), []byte(pemOf(t, tsa)))
+	require.NoError(t, err)
+	require.Len(t, tr.Anchor, 1)
+	require.True(t, tr.Anchor[0].Equal(p.root), "only the self-signed root anchors")
 }
 
 func TestTrustFromDiscovery_TakesTheBundleTheTSAAndThePublishedSigner(t *testing.T) {

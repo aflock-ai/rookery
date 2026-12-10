@@ -37,7 +37,8 @@ import (
 type TrustSource func(context.Context) (Trust, error)
 
 // TrustFromDiscovery is the platform's anchor, TSA and signer, bound the way cilockd's gate binds them
-// (cigate.Source.trust): the self-signed CAs of the discovery trust bundle are the anchor, tsaPEM is the timestamp
+// (cigate.Source.trust): the self-signed CAs of the discovery trust bundle are the anchor (isSelfSignedCA: a
+// rollover certificate whose names match but whose signature is the previous key's is not one), tsaPEM is the timestamp
 // chain config.FetchTSACertChain already anchored to that bundle, and the signer is the published platform_signer. A
 // platform that publishes no signer credits no grant (boundaryjudge.RegistrationFacts: no published identity, no
 // credit). Node is left empty: it comes from the node's registration (NodeFromRegistration).
@@ -55,7 +56,7 @@ func TrustFromDiscovery(d *config.Discovery, tsaPEM []byte) (Trust, error) {
 	}
 	var anchor []*x509.Certificate
 	for _, c := range certs {
-		if c.IsCA && bytes.Equal(c.RawIssuer, c.RawSubject) {
+		if isSelfSignedCA(c) {
 			anchor = append(anchor, c)
 		}
 	}
@@ -68,6 +69,13 @@ func TrustFromDiscovery(d *config.Discovery, tsaPEM []byte) (Trust, error) {
 	}
 	return Trust{Anchor: anchor, Signer: boundaryjudge.Signer{SAN: ps.SAN, Issuer: ps.Issuer},
 		TSA: []timestamp.TimestampVerifier{timestamp.NewVerifier(timestamp.VerifyWithCerts(tsa))}}, nil
+}
+
+// isSelfSignedCA is a root: a CA whose issuer is its subject AND whose signature its own key verifies (the rule
+// options.isSelfSignedRoot and the kyverno policy anchor apply). Matching names alone admit a CA rollover certificate
+// signed by the previous key as an independent anchor.
+func isSelfSignedCA(c *x509.Certificate) bool {
+	return c.IsCA && bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignatureFrom(c) == nil
 }
 
 func pemCerts(p []byte) ([]*x509.Certificate, error) {
