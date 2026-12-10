@@ -71,14 +71,16 @@ def mkCA (id : Nat) (d : List Nat) : Cert :=
   let b := pick [2000, 2000, 2000, 2000, 900, 400] d[6]!
   ⟨id, bc, ca, pl, ku, eku, min a b, max a b, d[7]! % 20 = 0⟩
 
-def x509Case (chain : List Cert) (anchors : List Nat) (t : Time) : String :=
+/-- `sig` false: the leaf's signature over the body does not verify (the body was altered after signing). A path the
+model accepts is then refused, because `Verify` checks the signature after the chain. The path rules never see it. -/
+def x509Case (chain : List Cert) (anchors : List Nat) (t : Time) (sig : Bool) : String :=
   let res := match chain with
     | [] => (false, false)
     | leaf :: rest => match choosePath anchors leaf rest with
       | none => (false, false)
-      | some p => (x509Verify p t, x509VerifyReq p t)
+      | some p => (sig && x509Verify p t, sig && x509VerifyReq p t)
   "{\"chain\":" ++ jarr (chain.map certJson) ++ ",\"anchors\":" ++ jarr (anchors.map jnat) ++ ",\"t\":" ++ jnat t ++
-  ",\"asbuilt\":" ++ jbool res.1 ++ ",\"required\":" ++ jbool res.2 ++ "}"
+  (if sig then "" else ",\"sig\":false") ++ ",\"asbuilt\":" ++ jbool res.1 ++ ",\"required\":" ++ jbool res.2 ++ "}"
 
 def genX509 (s : Nat) : String × Nat :=
   let (d, s) := draws s 1024 30
@@ -94,7 +96,7 @@ def genX509 (s : Nat) : String × Nat :=
     | 3 => root.id :: (cas.head?.map (·.id)).toList
     | _ => [root.id]
   let t := pick [500, 500, 500, 450, 550, 100, 400, 900, 1500] d[28]!
-  (x509Case chain anchors t, s)
+  (x509Case chain anchors t (s % 5 != 0), s)
 
 def x509Cases : List String :=
   ((List.range 1200).foldl (fun (acc, s) _ => let (v, s) := genX509 s; (acc ++ [v], s)) ([], 9917)).1

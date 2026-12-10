@@ -137,6 +137,7 @@ type formalX509Case struct {
 	Chain    []FormalCert `json:"chain"`
 	Anchors  []int        `json:"anchors"`
 	T        int          `json:"t"`
+	Sig      *bool        `json:"sig"`
 	AsBuilt  bool         `json:"asbuilt"`
 	Required bool         `json:"required"`
 }
@@ -181,7 +182,12 @@ func TestFormalX509Differential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verr := verifier.Verify(bytes.NewReader(body), sig)
+		// A case whose signature the model marks invalid is verified over an altered body.
+		verifyBody := body
+		if c.Sig != nil && !*c.Sig {
+			verifyBody = append(append([]byte{}, body...), 'x')
+		}
+		verr := verifier.Verify(bytes.NewReader(verifyBody), sig)
 		got := verr == nil
 		want := c.AsBuilt
 		if x509Model == "required" {
