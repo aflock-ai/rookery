@@ -151,9 +151,26 @@ func revocationPayload(t *testing.T) []byte {
 
 var grantTSA = []timestamp.TimestampVerifier{timestamp.FakeTimestamper{T: now}}
 
+// countersigned is env with the signatures of more appended: one envelope, one PAE, every signature over it. It is
+// what the platform's Countersign stores (cilockd-builder-grant-p2.md §7.2).
+func countersigned(env dsse.Envelope, more ...dsse.Envelope) dsse.Envelope {
+	out := env
+	out.Signatures = append([]dsse.Signature(nil), env.Signatures...)
+	for _, m := range more {
+		out.Signatures = append(out.Signatures, m.Signatures...)
+	}
+	return out
+}
+
+// countersignedGrant is a grant signed by a person and countersigned by the platform signer, both timestamped.
+func (p grantPKI) countersignedGrant(t *testing.T, payload []byte) dsse.Envelope {
+	t.Helper()
+	return countersigned(p.sign(t, payload, "admin@courts.example", "", grantIssuer), p.sign(t, payload, platformSAN, "", grantIssuer))
+}
+
 func TestVerifyBuilderGrant_APersonsGrantAboutThisNode(t *testing.T) {
 	pki := newGrantPKI(t)
-	env := pki.sign(t, grantPayload(t, grantRegistration, grantPredicate()), "admin@courts.example", "", grantIssuer)
+	env := pki.countersignedGrant(t, grantPayload(t, grantRegistration, grantPredicate()))
 	st, err := VerifyBuilderGrant(env, []*x509.Certificate{pki.root}, grantPlatform, grantTSA, grantNode)
 	require.NoError(t, err)
 	require.Equal(t, grantIDValue, st.Predicate.GrantID)
@@ -179,17 +196,21 @@ func TestVerifyBuilderGrant_Refuses(t *testing.T) {
 		tsv    []timestamp.TimestampVerifier
 		node   GrantNode
 	}{
-		"another root":            {env: other.sign(t, grant, "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
-		"no timestamp authority":  {env: pki.sign(t, grant, "admin@courts.example", "", grantIssuer), anchor: anchor, node: grantNode},
-		"untrusted timestamp":     {env: pki.sign(t, grant, "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: []timestamp.TimestampVerifier{timestamp.FakeTimestamper{T: now.Add(24 * time.Hour)}}, node: grantNode},
-		"grant by the platform":   {env: pki.sign(t, grant, platformSAN, "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
-		"grant by an agent":       {env: pki.sign(t, grant, "", "spiffe://platform.example/tenant/"+testTenant+"/agent/b21a1e5b-550d-4118-9f70-7bfda03e185b", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
-		"grant by another issuer": {env: pki.sign(t, grant, "admin@courts.example", "", "https://accounts.example"), anchor: anchor, tsv: grantTSA, node: grantNode},
-		"revocation by a person":  {env: pki.sign(t, revocationPayload(t), "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
-		"another registration":    {env: pki.sign(t, grant, "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: GrantNode{RegistrationGitoid: "gitoid:blob:sha256:" + strings.Repeat("cd", 32), TenantID: testTenant, NodeID: grantNodeID}},
-		"another node":            {env: pki.sign(t, grantPayload(t, grantRegistration, otherNode), "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
-		"no anchor":               {env: pki.sign(t, grant, "admin@courts.example", "", grantIssuer), tsv: grantTSA, node: grantNode},
-		"not a grant statement":   {env: pki.sign(t, []byte(`{"_type":"https://in-toto.io/Statement/v1"}`), "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"another root":                  {env: other.countersignedGrant(t, grant), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"no timestamp authority":        {env: pki.countersignedGrant(t, grant), anchor: anchor, node: grantNode},
+		"untrusted timestamp":           {env: pki.countersignedGrant(t, grant), anchor: anchor, tsv: []timestamp.TimestampVerifier{timestamp.FakeTimestamper{T: now.Add(24 * time.Hour)}}, node: grantNode},
+		"grant by the platform":         {env: pki.sign(t, grant, platformSAN, "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"grant by a person only":        {env: pki.sign(t, grant, "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"grant by two persons":          {env: countersigned(pki.sign(t, grant, "admin@courts.example", "", grantIssuer), pki.sign(t, grant, "owner@courts.example", "", grantIssuer)), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"grant by an agent":             {env: countersigned(pki.sign(t, grant, "", "spiffe://platform.example/tenant/"+testTenant+"/agent/b21a1e5b-550d-4118-9f70-7bfda03e185b", grantIssuer), pki.sign(t, grant, platformSAN, "", grantIssuer)), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"grant by another issuer":       {env: countersigned(pki.sign(t, grant, "admin@courts.example", "", "https://accounts.example"), pki.sign(t, grant, platformSAN, "", grantIssuer)), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"platform under another root":   {env: countersigned(pki.sign(t, grant, "admin@courts.example", "", grantIssuer), other.sign(t, grant, platformSAN, "", grantIssuer)), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"platform over another payload": {env: countersigned(pki.sign(t, grant, "admin@courts.example", "", grantIssuer), pki.sign(t, grantPayload(t, grantRegistration, otherNode), platformSAN, "", grantIssuer)), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"revocation by a person":        {env: pki.sign(t, revocationPayload(t), "admin@courts.example", "", grantIssuer), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"another registration":          {env: pki.countersignedGrant(t, grant), anchor: anchor, tsv: grantTSA, node: GrantNode{RegistrationGitoid: "gitoid:blob:sha256:" + strings.Repeat("cd", 32), TenantID: testTenant, NodeID: grantNodeID}},
+		"another node":                  {env: pki.countersignedGrant(t, grantPayload(t, grantRegistration, otherNode)), anchor: anchor, tsv: grantTSA, node: grantNode},
+		"no anchor":                     {env: pki.countersignedGrant(t, grant), tsv: grantTSA, node: grantNode},
+		"not a grant statement":         {env: pki.countersignedGrant(t, []byte(`{"_type":"https://in-toto.io/Statement/v1"}`)), anchor: anchor, tsv: grantTSA, node: grantNode},
 	}
 	for name, c := range cases {
 		_, err := VerifyBuilderGrant(c.env, c.anchor, grantPlatform, c.tsv, c.node)
@@ -198,14 +219,18 @@ func TestVerifyBuilderGrant_Refuses(t *testing.T) {
 	}
 }
 
-// The person signature that makes a grant must itself be the timestamped one: a grant whose only timestamped
-// signature is the platform's, with an untimestamped person signature beside it, is refused.
-func TestVerifyBuilderGrant_TheTimestampedSignatureIsThePersons(t *testing.T) {
+// Each of the two signatures a grant needs must itself be timestamped: an untimestamped person signature beside a
+// timestamped platform one, or the other way round, is refused (cilockd-builder-grant-p2.md §7.2).
+func TestVerifyBuilderGrant_BothSignaturesAreTimestamped(t *testing.T) {
 	pki := newGrantPKI(t)
 	grant := grantPayload(t, grantRegistration, grantPredicate())
-	stamped := pki.sign(t, grant, platformSAN, "", grantIssuer)
-	person := pki.signUnstamped(t, grant, "admin@courts.example", grantIssuer)
-	stamped.Signatures = append(stamped.Signatures, person.Signatures...)
-	_, err := VerifyBuilderGrant(stamped, []*x509.Certificate{pki.root}, grantPlatform, grantTSA, grantNode)
-	require.Error(t, err)
+	anchor := []*x509.Certificate{pki.root}
+	cases := map[string]dsse.Envelope{
+		"person unstamped":   countersigned(pki.sign(t, grant, platformSAN, "", grantIssuer), pki.signUnstamped(t, grant, "admin@courts.example", grantIssuer)),
+		"platform unstamped": countersigned(pki.sign(t, grant, "admin@courts.example", "", grantIssuer), pki.signUnstamped(t, grant, platformSAN, grantIssuer)),
+	}
+	for name, env := range cases {
+		_, err := VerifyBuilderGrant(env, anchor, grantPlatform, grantTSA, grantNode)
+		require.Error(t, err, name)
+	}
 }
