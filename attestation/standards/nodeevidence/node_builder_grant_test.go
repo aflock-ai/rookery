@@ -19,6 +19,7 @@ package nodeevidence
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,10 @@ func TestNodeBuilderGrantStatementRefuses(t *testing.T) {
 		"empty query instance":                  func(_, p map[string]any) { p["ci_instance_url"] = "https://gitlab.courts-demo.internal?" },
 		"uppercase instance host":               func(_, p map[string]any) { p["ci_instance_url"] = "https://GITLAB.courts-demo.internal" },
 		"explicit default port":                 func(_, p map[string]any) { p["ci_instance_url"] = "https://gitlab.courts-demo.internal:443" },
+		"zero-padded default port":              func(_, p map[string]any) { p["ci_instance_url"] = "https://gitlab.courts-demo.internal:0443" },
+		"zero-padded port":                      func(_, p map[string]any) { p["ci_instance_url"] = "https://gitlab.courts-demo.internal:08443" },
+		"empty port":                            func(_, p map[string]any) { p["ci_instance_url"] = "https://gitlab.courts-demo.internal:" },
+		"port out of range":                     func(_, p map[string]any) { p["ci_instance_url"] = "https://gitlab.courts-demo.internal:70000" },
 		"wrong-case group member": func(_, p map[string]any) {
 			delete(p, "runner_ids")
 			p["ci_kind"], p["pool_max_age_s"] = "github", 3600
@@ -262,6 +267,22 @@ func TestNodeBuilderGrantSchemaStatesTheConditionalRules(t *testing.T) {
 		"github with zero max age":   func(m map[string]any) { github(m); m["pool_max_age_s"] = 0.0 },
 		"revoked_at alone":           func(m map[string]any) { m["revoked_at"] = "2026-12-10T00:00:00Z" },
 		"revoked_reason alone":       func(m map[string]any) { m["revoked_reason"] = "tainted" },
+		"empty runner_ids":           func(m map[string]any) { m["runner_ids"] = []any{} },
+		"zero-padded runner id":      func(m map[string]any) { m["runner_ids"] = []any{"02"} },
+		"repeated runner id":         func(m map[string]any) { m["runner_ids"] = []any{"2", "2"} },
+		"257 runner ids": func(m map[string]any) {
+			ids := make([]any, 257)
+			for i := range ids {
+				ids[i] = strconv.Itoa(i + 1)
+			}
+			m["runner_ids"] = ids
+		},
+		"empty github_groups": func(m map[string]any) { github(m); m["github_groups"] = []any{} },
+		"repeated github group": func(m map[string]any) {
+			github(m)
+			g := map[string]any{"runner_group_id": "4", "repository": "courts/docket"}
+			m["github_groups"] = []any{g, g}
+		},
 	}
 	for name, edit := range refused {
 		m := asMap(t, gitlabGrant())

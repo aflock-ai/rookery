@@ -23,6 +23,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -122,6 +123,13 @@ const (
 // come together. The parser enforces the same rules; the schema states them for a reader that has only the schema.
 func (NodeBuilderGrant) JSONSchemaExtend(s *jsonschema.Schema) {
 	s.Properties.Set("pool", &jsonschema.Schema{Type: schemaString, Pattern: grantPoolRE.String()})
+	// Both runner lists: 1 to 256 entries, none repeated; a runner id is a positive decimal without leading zeros.
+	minRunners, maxRunners := uint64(1), uint64(maxGrantRunners)
+	s.Properties.Set(memberRunnerIDs, &jsonschema.Schema{Type: "array", MinItems: &minRunners, MaxItems: &maxRunners, UniqueItems: true,
+		Items: &jsonschema.Schema{Type: schemaString, Pattern: runnerIDRE.String()}})
+	if groups, ok := s.Properties.Get(memberGitHubGroups); ok {
+		groups.MinItems, groups.MaxItems, groups.UniqueItems = &minRunners, &maxRunners, true
+	}
 	ciKind := func(kind string) *jsonschema.Schema {
 		props := jsonschema.NewProperties()
 		props.Set("ci_kind", &jsonschema.Schema{Const: kind})
@@ -263,16 +271,28 @@ func (p NodeBuilderGrant) validateRevocation() error {
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) }
 
-// validCIInstanceURL: an https URL with a lowercase host, no explicit default port, no userinfo, query or fragment,
-// and no trailing slash, so one instance has one spelling. A GitLab under a relative root keeps its path.
+// validCIInstanceURL: an https URL with a lowercase host, no userinfo, query or fragment, no trailing slash, and a
+// port only when it is not the default, written 1 to 65535 without leading zeros, so one instance has one spelling.
+// A GitLab under a relative root keeps its path.
 func validCIInstanceURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" ||
 		u.ForceQuery || u.Fragment != "" || strings.HasSuffix(raw, "/") || u.String() != raw ||
-		u.Host != strings.ToLower(u.Host) || u.Port() == "443" {
+		u.Host != strings.ToLower(u.Host) || !canonicalPort(u) {
 		return errors.New("node-builder-grant: ci_instance_url is not a canonical https URL without a trailing slash")
 	}
 	return nil
+}
+
+// canonicalPort: no port, or one that is not 443, 1 to 65535, with no leading zero. An empty port ("host:") is a
+// second spelling of no port, and ":0443" of ":443".
+func canonicalPort(u *url.URL) bool {
+	port := u.Port()
+	if port == "" {
+		return !strings.HasSuffix(u.Host, ":")
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && port[0] != '0' && n != 443 && n <= 65535
 }
 
 // validRefAllowlist: full branch or tag refs, each a valid path.Match pattern; a merge-request or pull ref never
