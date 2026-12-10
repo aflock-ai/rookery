@@ -227,7 +227,28 @@ func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 // carries the MCP token the platform minted for it. The platform accepts only
 // its own MCP URL; the caller checks the origin before any call is made
 // (cli.checkResourceOrigin).
+//
+// Within one process the answer is reused while its tokens are valid
+// (agentexchange_cache.go): every caller of one agent at one platform shares
+// one exchange. RefreshAgentCredential always exchanges.
 func ExchangeAgentCredentialFor(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
+	return cachedExchangeFor(keyFor(platformURL, cred, resource), cred.TrustDomain, false, func() (AgentSigningIdentity, error) {
+		return exchangeAgentCredentialRetrying(platformURL, cred, resource)
+	})
+}
+
+// RefreshAgentCredential exchanges the credential now, whatever the process
+// holds, and keeps the answer for the process's later callers: the signer's
+// re-exchange when its token has run out.
+func RefreshAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
+	return cachedExchangeFor(keyFor(platformURL, cred, ""), cred.TrustDomain, true, func() (AgentSigningIdentity, error) {
+		return exchangeAgentCredentialRetrying(platformURL, cred, "")
+	})
+}
+
+// exchangeAgentCredentialRetrying is one exchange, retried on a transport
+// timeout, with every error redacted.
+func exchangeAgentCredentialRetrying(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
 	var id AgentSigningIdentity
 	var err error
 	for attempt, delay := range []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond} {

@@ -84,6 +84,12 @@ func TestAttestReexchangesTheAgentTokenWhenAttestorsOutliveIt(t *testing.T) {
 	var mu sync.Mutex
 	clock := start
 	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	// The process's exchange cache reads the same clock, so the token it
+	// holds runs out when the signer's does.
+	prevNow := auth.ExchangeNow
+	auth.ExchangeNow = now
+	auth.ResetAgentExchangeCache()
+	t.Cleanup(func() { auth.ExchangeNow = prevNow; auth.ResetAgentExchangeCache() })
 
 	var exchanges atomic.Int64
 	platform := clockedAgentPlatform(t, now, &exchanges)

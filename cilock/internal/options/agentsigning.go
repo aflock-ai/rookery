@@ -35,6 +35,9 @@ type agentPrincipal struct {
 	// reads it through archivistaTokenSource rather than a copy taken at
 	// option-resolution time.
 	uploadToken string
+	// forceRefresh re-exchanges whatever the process holds: a 401 at upload
+	// means the platform refused the bearer, so a cached one will not do.
+	forceRefresh func() error
 }
 
 // archivistaTokenSource is the per-request Archivista bearer for this
@@ -170,8 +173,17 @@ func applyAgentKeylessFulcioToken(cmd *cobra.Command, platformURL, fulcioURL str
 		cred.TrustDomain = id.TrustDomain
 	}
 
-	refresh := func() error {
-		fresh, err := auth.ExchangeAgentCredential(platformURL, cred)
+	// The signer calls refresh before every certificate request: it takes
+	// the process's exchange while that is still valid and exchanges only
+	// once the token has run out, so one attest makes one exchange. A 401 at
+	// upload calls forceRefresh, which always exchanges: the platform refused
+	// the bearer the process holds.
+	reexchange := func(force bool) error {
+		exchange := auth.ExchangeAgentCredential
+		if force {
+			exchange = auth.RefreshAgentCredential
+		}
+		fresh, err := exchange(platformURL, cred)
 		if err != nil {
 			return fmt.Errorf("re-exchanging the agent credential: %w", err)
 		}
@@ -184,7 +196,8 @@ func applyAgentKeylessFulcioToken(cmd *cobra.Command, platformURL, fulcioURL str
 			time.Now().UTC().Format(time.RFC3339), archivista.TokenSummary(fresh.UploadToken))
 		return nil
 	}
-	return principal, refresh, nil
+	principal.forceRefresh = func() error { return reexchange(true) }
+	return principal, func() error { return reexchange(false) }, nil
 }
 
 // applyAgentCredential wires an enrolled agent principal into the run: the
@@ -239,7 +252,7 @@ func (ro *RunOptions) applyAgentCredential(cmd *cobra.Command, cred auth.AgentCr
 		ro.ArchivistaOptions.AuthTokenSource = principal.archivistaTokenSource()
 		// A 401 at upload re-exchanges once and retries once (#9358): the
 		// same refresher the signing step runs, so both tokens move together.
-		ro.ArchivistaOptions.AuthRefresh = refresh
+		ro.ArchivistaOptions.AuthRefresh = principal.forceRefresh
 	}
 	if !cmd.Flags().Changed("enable-archivista") {
 		ro.ArchivistaOptions.Enable = true

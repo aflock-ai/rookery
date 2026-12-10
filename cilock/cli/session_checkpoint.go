@@ -25,12 +25,14 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/cilock/agentevent"
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	agentsession "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
@@ -39,14 +41,17 @@ import (
 // Checkpoints ride attested actions (agent-sessions.md section 4, 13.1): when
 // the enrolled agent that signs an action has a live session here, the
 // action's collection carries an agent-session/v0.2 record of the session's
-// current tree head. Capture never stops an action: a failure is a warning
-// and the action is signed without the record.
+// current tree head. Capture never stops an action: a failure is reported in
+// the command's output and the action is signed without the record.
 
 // pushSignerStep is the collection the push signer signs: push-metadata, the
 // metadata-only collection of pushgate-agent-policy-contract.md.
 const pushSignerStep = "push-metadata"
 
 const admittedHeadTimeout = 10 * time.Second
+
+// checkpointOut is where a failed checkpoint is reported; tests replace it.
+var checkpointOut io.Writer = os.Stderr
 
 // sessionSigner is the SPIFFE ID of the enrolled agent that signs ro, or
 // "" for any other signer. Tests that sign offline with a file key replace it.
@@ -120,7 +125,9 @@ func sessionCheckpoint(ctx context.Context, ro options.RunOptions, attestors []a
 	})
 	if err != nil {
 		if !errors.Is(err, agentevent.ErrNoLiveSession) && !errors.Is(err, agentevent.ErrSessionEnded) {
-			log.Warnf("agent-session: %v; this action carries no session checkpoint", err)
+			// Loud, in the command's own output: a gate in block mode refuses
+			// a push whose collection has no checkpoint (session.absent).
+			_, _ = fmt.Fprintf(checkpointOut, "cilock: agent-session checkpoint failed: %v; this action carries no session checkpoint, so a gate in block mode refuses its push (session.absent)\n", err)
 		}
 		return pendingCheckpoint{}
 	}
@@ -330,7 +337,9 @@ var (
 )
 
 // fetchAdmittedHead reads GET /api/agent-sessions/{session}/epochs/{epoch}/head
-// as the enrolled agent (agent-sessions.md 13.1): 404 is no admitted head.
+// as the enrolled agent (agent-sessions.md 13.1): 404 is no admitted head. A
+// 429, from the credential exchange or from the read, is retried with backoff
+// while the admittedHeadTimeout budget lasts, and only then is an error.
 func fetchAdmittedHead(ctx context.Context, platform, session string, epoch int) (*agentevent.Head, uint64, error) {
 	if platform == "" {
 		platform = config.DefaultPlatformURL
@@ -340,14 +349,57 @@ func fetchAdmittedHead(ctx context.Context, platform, session string, epoch int)
 	}
 	ctx, cancel := context.WithTimeout(ctx, admittedHeadTimeout)
 	defer cancel()
+	for attempt := 0; ; attempt++ {
+		head, rev, wait, err := admittedHeadOnce(ctx, platform, session, epoch)
+		if !wait.throttled {
+			return head, rev, err
+		}
+		d := max(wait.retryAfter, admittedHeadBackoff<<attempt)
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < d {
+			return nil, 0, fmt.Errorf("the platform rate-limited reading the admitted head %d time(s) within %s: %w", attempt+1, admittedHeadTimeout, err)
+		}
+		if err := admittedHeadSleep(ctx, d); err != nil {
+			return nil, 0, fmt.Errorf("the platform rate-limited reading the admitted head: %w", err)
+		}
+	}
+}
+
+// admittedHeadBackoff is the first wait after a 429 with no usable
+// Retry-After; each retry doubles it.
+const admittedHeadBackoff = 500 * time.Millisecond
+
+// admittedHeadSleep waits d or until ctx ends; tests replace it.
+var admittedHeadSleep = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// throttle is a 429 and the Retry-After it named (zero when none).
+type throttle struct {
+	throttled  bool
+	retryAfter time.Duration
+}
+
+// admittedHeadOnce is one exchange (the process's cached one when it holds
+// one) and one read.
+func admittedHeadOnce(ctx context.Context, platform, session string, epoch int) (*agentevent.Head, uint64, throttle, error) {
 	bearer, err := bearerWithin(ctx, platform)
 	if err != nil {
-		return nil, 0, err
+		if after, ok := auth.AgentExchangeThrottled(err); ok {
+			return nil, 0, throttle{true, after}, err
+		}
+		return nil, 0, throttle{}, err
 	}
 	u := strings.TrimSuffix(platform, "/") + "/api/agent-sessions/" + url.PathEscape(session) + fmt.Sprintf("/epochs/%d/head", epoch)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, throttle{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
@@ -355,10 +407,18 @@ func fetchAdmittedHead(ctx context.Context, platform, session string, epoch int)
 	c.CheckRedirect = config.SameOriginRedirect
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, throttle{}, err
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
-	return parseAdmittedHead(resp.StatusCode, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		after := time.Duration(0)
+		if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && n > 0 {
+			after = time.Duration(n) * time.Second
+		}
+		return nil, 0, throttle{true, after}, errors.New("the platform answered 429")
+	}
+	head, rev, err := parseAdmittedHead(resp.StatusCode, io.LimitReader(resp.Body, 4096))
+	return head, rev, throttle{}, err
 }
 
 // bearerWithin is admittedHeadBearer bounded by ctx: the exchange takes no
