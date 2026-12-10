@@ -16,15 +16,19 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/cilock/internal/buildergrant"
+	"github.com/aflock-ai/rookery/cilock/internal/runnersock"
 )
 
 // runnerServeGrant is runner-serve's test trust root (cilockd-builder-grant-p2.md §3, option 1): one grant statement
@@ -124,4 +128,26 @@ func startTestGrant(ctx context.Context, trust *buildergrant.Trust, fetch builde
 	}
 	go h.Run(ctx, fetch, *trust, buildergrant.Every, logErr) // its first read repeats the one above; a file read is cheap
 	return h, state
+}
+
+// runnerServeJobs is runner-serve's job state with the matcher (G6) reading the held grant. Without a holder Grant
+// stays nil, and every answer says the node holds no builder grant.
+func runnerServeJobs(h *buildergrant.Holder, infra []string) *runnersock.Jobs {
+	j := &runnersock.Jobs{NewHandle: newRunnerHandle, Now: time.Now, InfraNetworks: map[string]bool{}}
+	for _, n := range infra {
+		j.InfraNetworks[n] = true
+	}
+	if h != nil {
+		j.Grant = h.Current
+	}
+	return j
+}
+
+// newRunnerHandle is 128 bits from the CSPRNG as 32 lowercase hex.
+func newRunnerHandle() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err) // crypto/rand does not fail on Linux; a handle must never be predictable
+	}
+	return hex.EncodeToString(b[:])
 }

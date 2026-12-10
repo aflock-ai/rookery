@@ -166,6 +166,12 @@ func TestMatchJob_TheGrantsRules(t *testing.T) {
 	r = h2.send(jobVector, "", "", `"runner_id":"12"`, `"runner_id":"14"`).(ne.JobBeginResult)
 	require.Equal(t, "runner-grant: no runner_hello was hardened under this grant; "+reasonJobUnverified, r.Reason)
 
+	// A runner the grant covers but the hardened hello did not serve: the hello vouched only for its own runners.
+	h3 := granted(t, two)
+	require.True(t, h3.send(helloFull, "", "").(ne.RunnerHelloResult).Hardened)
+	r = h3.send(jobVector, "", "", `"runner_id":"12"`, `"runner_id":"14"`).(ne.JobBeginResult)
+	require.Equal(t, "runner-grant: runner 14 was not in the hardened runner_hello; "+reasonJobUnverified, r.Reason)
+
 	// The grant went away (revoked, or unreadable): its reason, nothing else from the grant.
 	h.s.Grant = func() (ne.NodeBuilderGrantStatement, bool, string) {
 		return ne.NodeBuilderGrantStatement{}, false, reasonNoGrant

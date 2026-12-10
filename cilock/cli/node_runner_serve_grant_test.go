@@ -255,3 +255,28 @@ func TestStartTestGrant_SaysWhatItHolds(t *testing.T) {
 	_, ok, _ := h.Current()
 	require.True(t, ok)
 }
+
+// runner-serve's matcher reads the grant the holder holds now, not one copied at start.
+func TestRunnerServeJobs_TheMatcherReadsTheHeldGrant(t *testing.T) {
+	j := runnerServeJobs(nil, []string{"infra"})
+	require.Nil(t, j.Grant, "no grant flags: no grant")
+	require.True(t, j.InfraNetworks["infra"])
+
+	p := newRSPKI(t)
+	g := p.files(t, p.grant(t, false))
+	trust, fetch, err := g.load()
+	require.NoError(t, err)
+	var h buildergrant.Holder
+	require.NoError(t, h.Refresh(context.Background(), fetch, *trust))
+	j = runnerServeJobs(&h, nil)
+	require.NotNil(t, j.Grant)
+	st, ok, why := j.Grant()
+	require.True(t, ok, why)
+	require.Equal(t, "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", st.Predicate.GrantID)
+
+	require.NoError(t, os.WriteFile(g.Statement, p.grant(t, true), 0o600))
+	_ = h.Refresh(context.Background(), fetch, *trust)
+	_, ok, why = j.Grant()
+	require.False(t, ok, "a revocation the holder read reaches the matcher")
+	require.Equal(t, buildergrant.ReasonNone, why)
+}

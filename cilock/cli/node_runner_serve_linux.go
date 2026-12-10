@@ -18,12 +18,9 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
@@ -36,9 +33,10 @@ import (
 // platform registration, so the runner forks' end-to-end suites can run
 // against the real server (cilockd-runner-protocol-p3-p4.md D9). It signs
 // nothing. With the --grant-* flags it holds a builder grant verified under a
-// test root (cilockd-builder-grant-p2.md §3, option 1); nothing is hardened
-// until the matcher (S6) reads it. It ships no unit; it goes away once cilock
-// node serve runs the role on an unregistered node.
+// test root (cilockd-builder-grant-p2.md §3, option 1), which the matcher
+// (G6) reads: a runner_hello it covers is hardened, and no job is until
+// cilockd asks GitLab for the job (S7). It ships no unit; it goes away once
+// cilock node serve runs the role on an unregistered node.
 func nodeRunnerServeCmd() *cobra.Command {
 	var socket, enrollDir, callLog string
 	var infra []string
@@ -62,12 +60,13 @@ func nodeRunnerServeCmd() *cobra.Command {
 				return fmt.Errorf("system bus: %w", err)
 			}
 			defer func() { _ = bus.Close() }()
+			// The grant poller ends with RunE, also when Serve fails while the command's context is still live.
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+			holder, state := startTestGrant(ctx, trust, fetch, cmd.ErrOrStderr())
 			srv := &runnersock.Server{
 				Admission: &runnersock.Admission{Unit: e.Unit, Units: bus, Proc: runnersock.HostProc{}},
-				Jobs:      &runnersock.Jobs{NewHandle: newRunnerHandle, Now: time.Now, InfraNetworks: map[string]bool{}},
-			}
-			for _, n := range infra {
-				srv.Jobs.InfraNetworks[n] = true
+				Jobs:      runnerServeJobs(holder, infra),
 			}
 			if callLog != "" {
 				l, closer, lerr := runnersock.OpenCallLog(callLog)
@@ -82,11 +81,7 @@ func nodeRunnerServeCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = os.Remove(socket) }()
-			// The grant poller ends with RunE, also when Serve fails while the command's context is still live.
-			ctx, cancel := context.WithCancel(cmd.Context())
-			defer cancel()
-			_, state := startTestGrant(ctx, trust, fetch, cmd.ErrOrStderr())
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cilock node runner-serve: listening on %s for %s (%s; nothing is hardened or signed)\n", socket, e.Unit, state)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cilock node runner-serve: listening on %s for %s (%s; no job is hardened and nothing is signed)\n", socket, e.Unit, state)
 			if err := srv.Serve(ctx, ln); err != nil && !errors.Is(err, context.Canceled) {
 				return err
 			}
@@ -111,13 +106,4 @@ func (g *runnerServeGrant) flags(fs *pflag.FlagSet) {
 	fs.StringVar(&g.NodeID, "grant-node-id", "", "TEST ONLY: the node SPIFFE id the grant must name")
 	fs.StringVar(&g.Signer, "grant-platform-signer", "", "TEST ONLY: the platform signer's email SAN, which countersigns a grant and signs a revocation")
 	fs.StringVar(&g.Issuer, "grant-platform-issuer", "", "TEST ONLY: the OIDC issuer in the platform signer's leaf")
-}
-
-// newRunnerHandle is 128 bits from the CSPRNG as 32 lowercase hex.
-func newRunnerHandle() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err) // crypto/rand does not fail on Linux; a handle must never be predictable
-	}
-	return hex.EncodeToString(b[:])
 }

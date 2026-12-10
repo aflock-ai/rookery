@@ -66,8 +66,8 @@ func (s *Jobs) helloGrant(digest string, cfg ne.RunnerConfig) []string {
 }
 
 // matchJob is G6 at job_begin, under s.mu: the last runner_hello was hardened under this grant's configuration
-// digest, the job's runner is granted, and its full ref matches the grant's ref allowlist (path.Match on full refs,
-// so refs/tags/v* never matches a branch). Then reasonJobUnverified, until S7.
+// digest and served the job's runner, the job's runner is granted, and its full ref matches the grant's ref
+// allowlist (path.Match on full refs, so refs/tags/v* never matches a branch). Then reasonJobUnverified, until S7.
 func (s *Jobs) matchJob(m *ne.JobBegin) []string {
 	g, ok, why := s.grant()
 	if !ok {
@@ -76,6 +76,8 @@ func (s *Jobs) matchJob(m *ne.JobBegin) []string {
 	var out []string
 	if !s.helloCovered(g) {
 		out = append(out, "runner-grant: no runner_hello was hardened under this grant")
+	} else if slices.Contains(g.RunnerIDs, m.RunnerID) && !slices.Contains(s.helloRunners, m.RunnerID) {
+		out = append(out, "runner-grant: runner "+m.RunnerID+" was not in the hardened runner_hello")
 	}
 	if m.CI != ciGitLab || g.CIKind != ciGitLab {
 		out = append(out, "runner-grant: the grant is for ci_kind "+g.CIKind+", the job for "+m.CI)
