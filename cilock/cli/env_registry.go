@@ -56,6 +56,7 @@ var envRegistry = []envVar{
 	{"CILOCK_EDITOR_EXTENSIONS_HOME", "Home directory the editor-extensions attestor reads extension dirs under, instead of the user's; relative to the working directory."},
 	{"CILOCK_EXPERIMENTAL_DAEMON", `"1" adds the experimental cilock daemon commands.`},
 	{"CILOCK_EXPERIMENTAL_NODE", `"1" adds the experimental node launcher commands (Linux).`},
+	{"CILOCK_EXPERIMENTAL_COMPUTE", `"1" adds run --remote, the Pushgate compute client, which the platform's grant request does not yet accept a CLI credential for (c6e.md C6E-D10).`},
 	{"CILOCK_FANOTIFY", "fanotify product capture (Linux): auto, 1/on (required) or off; --hardening sets it when unset."},
 	{"CILOCK_FANOTIFY_MAX_DIGESTS", "Tuning (Linux): cap on the fanotify digest map (default 200000)."},
 	{"CILOCK_FANO_IGNORE_ONCE", "Retired: no effect. fanotify hashes a file the build cannot rewrite once, and again after it is modified."},

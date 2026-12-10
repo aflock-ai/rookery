@@ -157,6 +157,26 @@ func ReadPayload(r io.Reader, h Header) ([]byte, error) {
 	return buf, nil
 }
 
+// WriteHeader writes the header of a frame whose n payload bytes the caller
+// streams after it (an agent's PushObjects bundle, which is never held in
+// memory). n is checked against the type's cap as WriteFrame checks a payload.
+func WriteHeader(w io.Writer, lim Limits, t Type, n int64) error {
+	max, ok := lim.cap(t)
+	if !ok {
+		return frameErr("cannot write unknown frame type %d", byte(t))
+	}
+	if n < 0 || uint64(n) > uint64(max) {
+		return frameErr("%s payload of %d bytes exceeds the %d byte cap", t, n, max)
+	}
+	var b [headerLen]byte
+	b[0] = byte(t)
+	binary.BigEndian.PutUint32(b[1:], uint32(n)) //nolint:gosec // n is checked against the cap above
+	if _, err := w.Write(b[:]); err != nil {
+		return frameErr("writing %s header: %v", t, err)
+	}
+	return nil
+}
+
 // WriteFrame writes one frame whose payload is held in memory.
 func WriteFrame(w io.Writer, lim Limits, t Type, payload []byte) error {
 	max, ok := lim.cap(t)

@@ -52,6 +52,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/keyguard"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
+	"github.com/aflock-ai/rookery/cilock/internal/workspaceremote"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/aflock-ai/rookery/plugins/attestors/material"
 	"github.com/aflock-ai/rookery/plugins/attestors/product"
@@ -798,10 +799,9 @@ Exit-code policy (finding #221):
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := dropFileCapsUnlessTraced(o.Tracing); err != nil {
+			if err := preflightRunArgs(cmd, &o, args); err != nil {
 				return err
 			}
-			warnCilockFlagsAfterDash(cmd, args)
 			// Compiled representation errors must refuse before identity resolution
 			// can contact any platform or execute the wrapped command.
 			if _, _, err := config.EvidenceDefaults(); err != nil {
@@ -914,6 +914,7 @@ Exit-code policy (finding #221):
 
 	o.AddFlags(cmd)
 	o.AddPushgateDemoFlag(cmd)
+	addRemoteFlag(cmd, &o)
 	return cmd
 }
 
@@ -1087,6 +1088,16 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		}
 		testCache, cmdOpts = attachTestCache(ro, args, cmdOpts)
 		attestors = append(attestors, commandrun.New(cmdOpts...))
+	}
+	if ro.Remote != "" {
+		if err := refuseRemoteInLaunch(ns != nil); err != nil {
+			return err
+		}
+		remote, err := newRemoteAttestor(ro)
+		if err != nil {
+			return err
+		}
+		attestors = append(attestors, remote)
 	}
 
 	// Every attestor name reaches the registry through this loop, whatever
@@ -1275,6 +1286,9 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		}
 		additionalSubjects[nodeevidence.SubjectLaunchReceipt] = receipt
 		subjectOrder = append([]string{nodeevidence.SubjectLaunchReceipt}, subjectOrder...)
+	}
+	if err := refuseRemoteOutputAttestors(ro, attestors); err != nil {
+		return err
 	}
 	runOpts := []workflow.RunOption{
 		workflow.RunWithAttestors(attestors),
@@ -2666,6 +2680,9 @@ func wrappedCommandOutcome(args []string, attestors []attestation.Attestor) *opt
 	for _, a := range attestors {
 		if cr, ok := a.(*commandrun.CommandRun); ok {
 			return &options.WrappedCommand{Args: args, ExitCode: cr.ExitCode}
+		}
+		if rr, ok := a.(*workspaceremote.Attestor); ok {
+			return &options.WrappedCommand{Args: []string{"--remote", rr.WorkspaceID, rr.Step}, ExitCode: rr.ExitCode}
 		}
 	}
 	return nil

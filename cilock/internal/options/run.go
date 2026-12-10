@@ -332,7 +332,11 @@ type RunOptions struct {
 	ArchivistaOptions        ArchivistaOptions
 	PlatformURL              string // TestifySec platform URL — derives archivista, fulcio, tsa URLs
 	WorkingDir               string
-	Attestations             []string
+	// Remote is the --remote workspace id: run the --step on that Pushgate
+	// compute workspace instead of a local command (c6e.md). Only `cilock
+	// run` registers the flag (cli/run_remote.go addRemoteFlag).
+	Remote       string
+	Attestations []string
 	// AutoAddedAttestations are the names auto-detection appended to
 	// Attestations: not named with -a and not a default. Set by run, not a flag.
 	AutoAddedAttestations []string

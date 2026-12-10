@@ -188,6 +188,12 @@ func (r repo) treeDigest(ctx context.Context, sha string) (string, error) {
 	return hex.EncodeToString(total.Sum(nil)), nil
 }
 
+// TreeDigest is treeDigest for the repository at dir, so the agent can check
+// the digest a node acknowledges against its own checkout of the same sha.
+func TreeDigest(ctx context.Context, dir, sha string) (string, error) {
+	return repo{dir}.treeDigest(ctx, sha)
+}
+
 // blobDigest asks an open `cat-file --batch` for oid and hashes the content.
 func blobDigest(in io.Writer, br *bufio.Reader, oid string) (string, error) {
 	if _, err := io.WriteString(in, oid+"\n"); err != nil {

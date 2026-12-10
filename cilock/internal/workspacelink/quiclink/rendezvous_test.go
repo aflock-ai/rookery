@@ -213,13 +213,13 @@ func TestDialWorkspaceSendsItsReflectionAndRefusesAPrivateNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asked netip.AddrPort
-	ask := func(_ context.Context, ep netip.AddrPort) (string, string, error) {
+	ask := func(_ context.Context, ep netip.AddrPort) (Answer, error) {
 		asked = ep
-		return "tok", "10.0.0.5:4433", nil
+		return Answer{Token: "tok", NodeKeyDigest: strings.Repeat("d", 64), NodeEndpoint: "10.0.0.5:4433"}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, _, err := DialWorkspace(ctx, pc, refl, aid, strings.Repeat("d", 64), ask); err == nil {
+	if _, _, err := DialWorkspace(ctx, pc, refl, aid, ask); err == nil {
 		t.Fatal("dialed a private node endpoint")
 	}
 	if asked.String() != pc.LocalAddr().String() {
