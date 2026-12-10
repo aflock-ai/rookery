@@ -193,3 +193,42 @@ whether the agent's tool wrote its transcript honestly, the times between two
 signed actions (they come from the tool), and the secret scanner's coverage,
 which is an assumption the model shows is necessary: a scanner that misses a
 secret lets it through.
+
+## Compute workspaces stay inside their budget, and usage does not depend on read order
+
+A **workspace** is a build machine the platform starts in a customer's own
+cloud account. A person asks for it to run or stop; a background process, the
+**reconciler**, makes the cloud match, and writes down every answer the cloud
+gives as an **observation** it never edits. The budget says how many
+workspaces may run at once.
+
+The model proves that, whatever order people start and stop workspaces in and
+whatever the cloud does in between, no more machines run than the budget
+allows, as long as the reconciler re-checks a workspace's version number just
+before it starts a machine. It also proves that two people changing one
+workspace at the same moment cannot overwrite each other unseen, and that the
+usage the platform charges against the budget is the same whatever order the
+observations were read in, and does not change when an observation is read
+twice.
+
+**A worked example.** The budget allows one running workspace. A reconciler
+pass reads workspace A as "asked to run", then the person stops it, then the
+pass looks at the cloud, sees the machine stopped, and starts it anyway,
+because it acts on what it read first. The stop already gave A's place in the
+budget back, so workspace B starts too: two machines run on a budget of one.
+The model finds this seven-step sequence, and proves that a version check
+before the start rules it out.
+
+**How it reaches the code.** For usage, the model writes over a thousand test
+cases, each a short log of cloud answers with the runs the model expects, and
+the tests run against the real usage code on every build. The cases are proved
+to take every branch of that code; two deliberate bugs in it fail 384 and 80
+cases. The rest of the model reaches the code through a table that names, for
+every field, the code it stands for; its tests come with the code that is
+still being written.
+
+**What is not covered.** Clocks: the model has a single clock, and the real
+system stamps times on two kinds of machine. The model also shows that one
+claim made for usage is false: a run whose start time arrives only on a "stopped"
+answer that follows a "stopping" answer without one is not counted at all.
+That is a known gap in the code, not in the proof.
