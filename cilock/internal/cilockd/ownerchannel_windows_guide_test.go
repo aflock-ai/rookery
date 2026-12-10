@@ -89,7 +89,10 @@ func TestDownServerGuidesByWhyCilockdIsOutOfReach(t *testing.T) {
 		{DownOtherAccount, []string{"belongs to another Windows account", "Do not install"}, []string{"cilock daemon install", WindowsStartCommand}, "", WindowsOtherAccountInstructions},
 		{DownPipeRefused, []string{"belongs to another Windows account", "Do not install"}, []string{"cilock daemon install"}, "", WindowsOtherAccountInstructions},
 		{DownUnresponsive, []string{"did not answer in time", "Do not install"}, []string{"belongs to another", "cilock daemon install"}, WindowsCheckCommand, WindowsUnresponsiveInstructions},
-		{DownTransitioning, []string{"starting, stopping, pausing or paused", "Do not install"}, []string{"did not answer in time", "cilock daemon install", "net stop"}, WindowsCheckCommand, WindowsTransitioningInstructions},
+		{DownTransitioning, []string{"starting, stopping, pausing or resuming", "Do not install"}, []string{"did not answer in time", "cilock daemon install", "net stop", "paused"}, WindowsCheckCommand, WindowsTransitioningInstructions},
+		{DownPaused, []string{"paused", WindowsContinueCommand, "stays paused"}, []string{"few seconds", "cilock daemon install", WindowsStartCommand}, WindowsContinueCommand, WindowsPausedInstructions},
+		{DownRestarted, []string{"restarted", "sent nothing", "Do not install"}, []string{"belongs to another", "cilock daemon install", WindowsStartCommand}, WindowsCheckCommand, WindowsRestartedInstructions},
+		{DownServiceError, []string{"server error", "Do not install"}, []string{"belongs to another", "cilock daemon install", "protocol version"}, WindowsCheckCommand, WindowsServiceErrorInstructions},
 		{DownSCMUnreadable, []string{"could not read", "Do not install"}, []string{"belongs to another", "cilock daemon install", WindowsStartCommand}, WindowsCheckCommand, WindowsUnreadableInstructions},
 		{DownProtocolMismatch, []string{"protocol", "same cilock release"}, []string{"belongs to another", WindowsStartCommand}, WindowsCheckCommand, WindowsProtocolInstructions},
 		{DownNotTheService, []string{"not the running cilockd service", "Do not install"}, []string{"belongs to another", "cilock daemon install", WindowsStartCommand}, WindowsCheckCommand, WindowsNotTheServiceInstructions},
@@ -200,7 +203,7 @@ func TestDownServerStatusFollowsTheStateNow(t *testing.T) {
 // a user whose service is another account's to install, uninstall or start it.
 func TestWindowsGuideForEveryKind(t *testing.T) {
 	kinds := []string{"", DownNotInstalled, DownStopped, DownOtherAccount, DownPipeRefused, DownUnresponsive,
-		DownTransitioning, DownSCMUnreadable, DownProtocolMismatch, DownNotTheService}
+		DownTransitioning, DownPaused, DownRestarted, DownServiceError, DownSCMUnreadable, DownProtocolMismatch, DownNotTheService}
 	for _, k := range kinds {
 		ins, start := windowsGuide(k)
 		if ins == "" {
@@ -218,7 +221,7 @@ func TestWindowsGuideForEveryKind(t *testing.T) {
 			t.Errorf("%q: other-account text present=%v, want %v", k, other, want)
 		}
 		// The states this cilock cannot tie to a stopped service: nothing to start.
-		unknown := k == DownTransitioning || k == DownSCMUnreadable || k == DownProtocolMismatch || k == DownNotTheService
+		unknown := k == DownTransitioning || k == DownPaused || k == DownRestarted || k == DownSCMUnreadable || k == DownProtocolMismatch || k == DownNotTheService
 		if unknown && (starts || start == WindowsStartCommand) {
 			t.Errorf("%q: a start step for a service not known to be stopped: %q / %q", k, ins, start)
 		}
@@ -265,19 +268,29 @@ func TestRelayAfterAFailedRequestNamesTheStateNowAndClaimsNothingUnsent(t *testi
 }
 
 // A state the verified dial read from the SCM (the service stopped between
-// the first query and the dial's own) is kept as read, not called a timeout.
+// the first query and the dial's own, or the SCM failed to answer the second)
+// is kept as read, not called a timeout; a restart between the two reads is
+// a restart, not another process (#25520).
 func TestProbeOwnerOverConnKeepsTheStateTheDialRead(t *testing.T) {
 	st := ListenerState{URL: "pipe:x"}
+	// The second read's failure, wrapped as dialVerified and serviceProcessID wrap it.
+	again := func(err error) error {
+		return fmt.Errorf("the cilockd service could not be read again after connecting to x: refusing to send anything: %w", err)
+	}
 	for _, c := range []struct {
-		err  error
-		kind string
+		err         error
+		kind, state string
 	}{
-		{errServiceStopped, DownStopped},
-		{fmt.Errorf("%w (state 3)", errServiceBetween), DownTransitioning},
-		{fmt.Errorf("x: %w", errServiceAbsent), DownNotInstalled},
+		{errServiceStopped, DownStopped, stateNotListening},
+		{fmt.Errorf("%w (state 3)", errServiceBetween), DownTransitioning, stateNotListening},
+		{errServicePaused, DownPaused, stateNotListening},
+		{fmt.Errorf("x: %w", errServiceAbsent), DownNotInstalled, stateNotListening},
+		{again(fmt.Errorf("%w: could not read the cilockd service's state: %w", errSCMUnreadable, errors.New("The RPC server is unavailable."))), DownSCMUnreadable, stateUnreadable},
+		{again(fmt.Errorf("%w: could not open the service control manager: %w", errSCMUnreadable, errors.New("Access is denied."))), DownSCMUnreadable, stateUnreadable},
+		{pipeServerErr("x", 20, 10, 20), DownRestarted, stateNotListening},
 	} {
 		dial := func(context.Context) (net.Conn, error) { return nil, c.err }
-		if got := probeOwnerOverConn(t.Context(), st, dial); got.Kind != c.kind || got.Status != statusFail {
+		if got := probeOwnerOverConn(t.Context(), st, dial); got.Kind != c.kind || got.State != c.state || got.Status != statusFail {
 			t.Errorf("%v: %+v", c.err, got)
 		}
 	}

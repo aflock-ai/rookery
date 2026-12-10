@@ -32,7 +32,7 @@ import (
 func serviceProcessID(name string) (uint32, error) {
 	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		return 0, fmt.Errorf("could not open the service control manager: %w", err)
+		return 0, fmt.Errorf("%w: could not open the service control manager: %w", errSCMUnreadable, err)
 	}
 	defer func() { _ = windows.CloseServiceHandle(m) }()
 	n, err := windows.UTF16PtrFromString(name)
@@ -46,13 +46,13 @@ func serviceProcessID(name string) (uint32, error) {
 	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
 		return 0, fmt.Errorf("%w (%s): %w", errServiceDenied, name, err)
 	case err != nil:
-		return 0, fmt.Errorf("could not open the %s service: %w", name, err)
+		return 0, fmt.Errorf("%w: could not open the %s service: %w", errSCMUnreadable, name, err)
 	}
 	defer func() { _ = windows.CloseServiceHandle(s) }()
 	var st windows.SERVICE_STATUS_PROCESS
 	var need uint32
 	if err := windows.QueryServiceStatusEx(s, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&st)), uint32(unsafe.Sizeof(st)), &need); err != nil {
-		return 0, fmt.Errorf("could not read the %s service's state: %w", name, err)
+		return 0, fmt.Errorf("%w: could not read the %s service's state: %w", errSCMUnreadable, name, err)
 	}
 	if err := serviceStateErr(st.CurrentState, st.ProcessId); err != nil {
 		return 0, err
@@ -96,13 +96,14 @@ func dialVerified(ctx context.Context, name string, serviceProcess func() (uint3
 	after, err := serviceProcess()
 	if err != nil {
 		// The service could not be read again: that is not a confirmed
-		// mismatch, so it keeps its own error.
+		// mismatch, so it keeps its own error, and an SCM that failed to
+		// answer keeps its tag (errSCMUnreadable), never a timeout.
 		_ = c.Close()
 		return nil, fmt.Errorf("the cilockd service could not be read again after connecting to %s: refusing to send anything: %w", name, err)
 	}
-	if server != before || server != after {
+	if err := pipeServerErr(name, server, before, after); err != nil {
 		_ = c.Close()
-		return nil, fmt.Errorf("the pipe %s is served by process %d, not the cilockd service (%d, %d): refusing to send anything: %w", name, server, before, after, ErrNotTheService)
+		return nil, err
 	}
 	return c, nil
 }

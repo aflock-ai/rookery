@@ -30,8 +30,8 @@ import (
 
 // The state values the classifier reads on every OS are Windows' own.
 func TestSCMStateValuesAreWindows(t *testing.T) {
-	if scmStateStopped != windows.SERVICE_STOPPED || scmStateRunning != windows.SERVICE_RUNNING {
-		t.Fatalf("scm states %d/%d, windows %d/%d", scmStateStopped, scmStateRunning, windows.SERVICE_STOPPED, windows.SERVICE_RUNNING)
+	if scmStateStopped != windows.SERVICE_STOPPED || scmStateRunning != windows.SERVICE_RUNNING || scmStatePaused != windows.SERVICE_PAUSED {
+		t.Fatalf("scm states %d/%d/%d, windows %d/%d/%d", scmStateStopped, scmStateRunning, scmStatePaused, windows.SERVICE_STOPPED, windows.SERVICE_RUNNING, windows.SERVICE_PAUSED)
 	}
 }
 

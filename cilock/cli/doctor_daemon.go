@@ -137,19 +137,33 @@ func probeDaemonOwnerFirst(ctx context.Context, addr string) (DoctorCheck, portS
 // socket to ask. A cilockd that answers only on addr passes with a note that
 // `cilock mcp` will not reach it (#25388).
 func ownerThenPort(ctx context.Context, addr string) (DoctorCheck, portState) {
-	if c, port, ok := probeOwnerSocketCheck(ctx); ok {
+	ch, err := cilockd.DefaultOwnerChannel(os.Getenv, os.Geteuid())
+	if err != nil {
+		return probeDaemon(ctx, addr)
+	}
+	return channelThenPort(ctx, ch, addr)
+}
+
+// channelThenPort is ownerThenPort for one channel. A stopped service with
+// nothing on the port keeps the stopped detail and its start hint, as `daemon
+// status` does (stoppedOrLoopback, #25520).
+func channelThenPort(ctx context.Context, ch cilockd.OwnerChannel, addr string) (DoctorCheck, portState) {
+	st, found := ch.Probe(ctx)
+	if c, port, ok := ownerChannelCheck(ch, st, found); ok {
 		return c, port
 	}
 	c, port := probeDaemon(ctx, addr)
-	if ch, err := cilockd.DefaultOwnerChannel(os.Getenv, os.Geteuid()); err == nil {
-		switch {
-		case c.Status == doctorPass && ch.Noun == cilockd.NounSocket:
-			c.Detail += "; " + loopbackOnlyNote(ch.Where)
-			c.Hint = "for an agent's `cilock mcp`, run `cilock -d` as this user; keep the loopback daemon only if it was started with `--listen` or `CILOCKD_LISTEN` on purpose"
-		case port == portRefused:
-			if d := serviceAbsenceDetail(ctx, ch, addr); d != "" {
-				c.Detail = d
-			}
+	switch {
+	case c.Status == doctorPass && ch.Noun == cilockd.NounSocket:
+		c.Detail += "; " + loopbackOnlyNote(ch.Where)
+		c.Hint = "for an agent's `cilock mcp`, run `cilock -d` as this user; keep the loopback daemon only if it was started with `--listen` or `CILOCKD_LISTEN` on purpose"
+	case port == portRefused && found && st.Kind == cilockd.DownStopped:
+		c.Status = doctorWarn
+		c.Detail = "the owner-only " + ch.Noun + " " + st.URL + " is not usable: " + st.Detail + ", and nothing answers " + addr
+		c.Hint = ch.HintFor(st.Kind)
+	case port == portRefused:
+		if d := serviceAbsenceDetail(ctx, ch, addr); d != "" {
+			c.Detail = d
 		}
 	}
 	return c, port
@@ -171,18 +185,13 @@ func serviceAbsenceDetail(ctx context.Context, ch cilockd.OwnerChannel, addr str
 	return "the cilockd service state could not be read (" + why + "), and nothing answers " + addr + "; a service that serves only its pipe would look the same"
 }
 
-// probeOwnerSocketCheck is the owner-only socket's answer as a doctor row; ok
-// is false when there is no socket to ask.
-func probeOwnerSocketCheck(ctx context.Context) (DoctorCheck, portState, bool) {
-	uid := os.Geteuid()
-	ch, err := cilockd.DefaultOwnerChannel(os.Getenv, uid)
-	if err != nil {
-		return DoctorCheck{}, portUnknown, false
-	}
-	st, ok := ch.Probe(ctx)
+// ownerChannelCheck is the owner channel's answer (st, found) as a doctor row;
+// ok is false when there is no door to ask.
+func ownerChannelCheck(ch cilockd.OwnerChannel, st cilockd.ListenerState, found bool) (DoctorCheck, portState, bool) {
 	// A stopped service says nothing about a console-run cilockd on loopback:
-	// ask the port, as for no service, and keep the stopped detail if nothing answers.
-	if !ok || st.Kind == cilockd.DownStopped {
+	// ask the port, as for no service; channelThenPort keeps the stopped
+	// detail if nothing answers.
+	if !found || st.Kind == cilockd.DownStopped {
 		return DoctorCheck{}, portUnknown, false
 	}
 	c := DoctorCheck{Name: checkNameDaemonReachable}

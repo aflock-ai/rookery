@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,6 +276,23 @@ func TestProbeOwnerOverConnKinds(t *testing.T) {
 		if strings.Contains(got.Detail, "not cilockd") || !strings.Contains(got.Detail, fmt.Sprintf("%q", header)) {
 			t.Errorf("protocol %q: the detail does not name what answered: %q", header, got.Detail)
 		}
+	}
+	// A server error that names no version is the service failing, not a
+	// version skew; one that names another version is still the skew (#25520).
+	for _, code := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+		got := probeOwnerOverConn(t.Context(), st, serve(h))
+		if got.Kind != DownServiceError || got.State != stateServiceError || got.Status != statusFail ||
+			!strings.Contains(got.Detail, strconv.Itoa(code)) || !strings.Contains(got.Detail, "no "+ProtocolHeader) || strings.Contains(got.Detail, "versions") {
+			t.Errorf("a headerless %d: %+v", code, got)
+		}
+	}
+	skew := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(ProtocolHeader, "2")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	if got := probeOwnerOverConn(t.Context(), st, serve(skew)); got.Kind != DownProtocolMismatch {
+		t.Errorf("a 503 naming protocol 2: %+v", got)
 	}
 	if got := probeOwnerOverConn(t.Context(), st, func(context.Context) (net.Conn, error) { return nil, os.ErrPermission }); got.Kind != DownPipeRefused {
 		t.Errorf("a refusal: %+v", got)

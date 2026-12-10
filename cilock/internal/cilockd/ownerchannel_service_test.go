@@ -32,6 +32,11 @@ func TestServiceStateErrForEveryState(t *testing.T) {
 			kind := ""
 			if err != nil {
 				kind = serviceDownKind(err)
+				// The verified dial's second read keeps only what
+				// isServiceState places (#25520).
+				if !isServiceState(err) {
+					t.Errorf("state %d pid %d: %v is not a service state", state, pid, err)
+				}
 			}
 			var want string
 			switch {
@@ -41,6 +46,8 @@ func TestServiceStateErrForEveryState(t *testing.T) {
 				want = DownSCMUnreadable
 			case state == scmStateStopped:
 				want = DownStopped
+			case state == scmStatePaused:
+				want = DownPaused
 			default:
 				want = DownTransitioning
 			}
@@ -63,6 +70,8 @@ func TestServiceDownKindTellsTheStatesApart(t *testing.T) {
 		{errServiceStopped, DownStopped},
 		{fmt.Errorf("%w (state 2)", errServiceBetween), DownTransitioning},
 		{fmt.Errorf("open: %w", errServiceDenied), DownOtherAccount},
+		{errServicePaused, DownPaused},
+		{fmt.Errorf("%w: could not open the service control manager: %w", errSCMUnreadable, errors.New("The RPC server is unavailable.")), DownSCMUnreadable},
 		{errors.New("OpenSCManager: The RPC server is unavailable."), DownSCMUnreadable},
 		{errors.New("Access is denied."), DownSCMUnreadable},
 		{fmt.Errorf("query: %w", errors.New("The handle is invalid.")), DownSCMUnreadable},
@@ -85,7 +94,9 @@ func TestPipeNotRunningHintsFollowTheState(t *testing.T) {
 	}{
 		{fmt.Errorf("x: %w", errServiceAbsent), true, []string{WindowsInstallCommand}, []string{WindowsStartCommand}},
 		{errServiceStopped, true, []string{WindowsStartCommand}, []string{"daemon install"}},
-		{fmt.Errorf("%w (state 2)", errServiceBetween), true, []string{"again"}, []string{"daemon install", WindowsStartCommand}},
+		{fmt.Errorf("%w (state 2)", errServiceBetween), true, []string{"again"}, []string{"daemon install", WindowsStartCommand, WindowsContinueCommand}},
+		{errServicePaused, true, []string{WindowsContinueCommand, "stays paused"}, []string{"daemon install", WindowsStartCommand, "few seconds"}},
+		{fmt.Errorf("%w: x", errSCMUnreadable), false, nil, nil},
 		{fmt.Errorf("x: %w", errServiceDenied), false, nil, nil},
 		{errors.New("OpenSCManager: The RPC server is unavailable."), false, nil, nil},
 	}
@@ -155,16 +166,48 @@ func TestWindowsFixHintForEveryKind(t *testing.T) {
 	if h := windowsFixHint(DownStopped); !strings.Contains(h, WindowsStartCommand) || strings.Contains(h, "install") {
 		t.Errorf("stopped: %q", h)
 	}
-	for _, k := range []string{DownSCMUnreadable, DownNotTheService} {
+	for _, k := range []string{DownSCMUnreadable, DownNotTheService, DownRestarted} {
 		h := windowsFixHint(k)
 		if h == "" || strings.Contains(h, WindowsInstallCommand) || strings.Contains(h, WindowsUninstallCommand) || strings.Contains(h, WindowsStartCommand) {
 			t.Errorf("%s: %q", k, h)
 		}
+	}
+	if h := windowsFixHint(DownPaused); !strings.Contains(h, WindowsContinueCommand) || strings.Contains(h, "few seconds") || strings.Contains(h, "install") {
+		t.Errorf("paused: %q", h)
+	}
+	if h := windowsFixHint(DownServiceError); !strings.Contains(h, "server error") || strings.Contains(h, "versions") || strings.Contains(h, "install") {
+		t.Errorf("service error: %q", h)
 	}
 	if h := windowsFixHint(DownProtocolMismatch); !strings.Contains(h, "different versions") {
 		t.Errorf("protocol mismatch: %q", h)
 	}
 	if h := windowsFixHint(DownOtherAccount); h != "" {
 		t.Errorf("other account falls back to the channel's hint, got %q", h)
+	}
+}
+
+// The verified dial's verdict on the pipe's server: the service's process in
+// both reads passes; a server that is one of two different service processes
+// is a restart, retried; any other server is not the service (#25520).
+func TestPipeServerErrTellsARestartFromAnotherProcess(t *testing.T) {
+	for _, c := range []struct {
+		server, before, after uint32
+		want                  error
+	}{
+		{10, 10, 10, nil},
+		{20, 10, 20, ErrServiceRestarted},
+		{10, 10, 20, ErrServiceRestarted},
+		{30, 10, 20, ErrNotTheService},
+		{30, 10, 10, ErrNotTheService},
+	} {
+		err := pipeServerErr("p", c.server, c.before, c.after)
+		switch {
+		case c.want == nil && err != nil:
+			t.Errorf("%+v: %v", c, err)
+		case c.want != nil && !errors.Is(err, c.want):
+			t.Errorf("%+v: %v, want %v", c, err, c.want)
+		case errors.Is(err, ErrServiceRestarted) && errors.Is(err, ErrNotTheService):
+			t.Errorf("%+v: both a restart and another process: %v", c, err)
+		}
 	}
 }

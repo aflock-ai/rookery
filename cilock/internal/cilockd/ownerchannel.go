@@ -88,14 +88,24 @@ const (
 	// no evidence it belongs to another account.
 	DownUnresponsive = "unresponsive"
 	// DownTransitioning is a service the SCM reports starting, stopping,
-	// pausing or paused: its pipe is not asked, and nothing is said to time out.
+	// pausing or resuming: its pipe is not asked, and nothing is said to time out.
 	DownTransitioning = "transitioning"
+	// DownPaused is a service the SCM reports paused: it stays paused until an
+	// administrator resumes it, so waiting is not the step.
+	DownPaused = "paused"
+	// DownRestarted is a service whose process changed between the verified
+	// dial's two SCM reads, with the pipe served by one of them: a restart, so
+	// nothing was sent and a retry is the step.
+	DownRestarted = "restarted"
 	// DownSCMUnreadable is a service whose state the service control manager
 	// did not give this cilock: never read as not installed or stopped.
 	DownSCMUnreadable = "scm-unreadable"
 	// DownProtocolMismatch is the service itself, on its own verified pipe,
 	// speaking another protocol version than this cilock.
 	DownProtocolMismatch = "protocol-mismatch"
+	// DownServiceError is the service, on its own verified pipe, failing the
+	// request with an HTTP 5xx and no protocol header: an error, not a version.
+	DownServiceError = "service-error"
 	// DownNotTheService is a pipe whose server is not the running service.
 	DownNotTheService = "not-the-service"
 	downKindUnknown   = ""
@@ -103,6 +113,10 @@ const (
 
 // ErrNotTheService is a pipe whose server is not the running cilockd service.
 var ErrNotTheService = errors.New("the pipe is not served by the cilockd service")
+
+// ErrServiceRestarted is a pipe served by the cilockd service's process before
+// or after a restart that happened while this cilock connected.
+var ErrServiceRestarted = errors.New("the cilockd service restarted while this cilock connected")
 
 // downErr is a probe failure that knows its Down* kind.
 type downErr struct {
@@ -220,10 +234,15 @@ func probeOwnerOverConn(ctx context.Context, st ListenerState, dial func(context
 		switch {
 		case errors.Is(err, ErrNotTheService):
 			st.Kind = DownNotTheService
+		case errors.Is(err, ErrServiceRestarted):
+			st.State, st.Kind = stateNotListening, DownRestarted
 		case isServiceState(err):
 			st.State, st.Kind = stateNotListening, serviceDownKind(err)
-			if st.Kind == DownOtherAccount {
+			switch st.Kind {
+			case DownOtherAccount:
 				st.State = stateRefused
+			case DownSCMUnreadable:
+				st.State = stateUnreadable
 			}
 		case errors.Is(err, os.ErrPermission):
 			st.Kind = DownPipeRefused
@@ -231,9 +250,17 @@ func probeOwnerOverConn(ctx context.Context, st ListenerState, dial func(context
 		return st
 	}
 	_ = resp.Body.Close()
+	got := resp.Header.Get(ProtocolHeader)
+	// A server error that names no version is the service failing, not a
+	// version skew: reinstalling would not mend it (#25520).
+	if got == "" && resp.StatusCode >= http.StatusInternalServerError {
+		st.Status, st.State, st.Kind = statusFail, stateServiceError, DownServiceError
+		st.Detail = fmt.Sprintf("cilockd answers %s with HTTP %d and no %s header: the service failed the request", st.URL, resp.StatusCode, ProtocolHeader)
+		return st
+	}
 	// The dial verified who serves this door, so another protocol here is the
 	// service at another version, not someone else's server (#25477).
-	if got := resp.Header.Get(ProtocolHeader); got != strconv.Itoa(ProtocolVersion) {
+	if got != strconv.Itoa(ProtocolVersion) {
 		st.Status, st.State, st.Kind = statusFail, stateWrongProtocol, DownProtocolMismatch
 		st.Detail = fmt.Sprintf("cilockd answers %s with %s %q, and this cilock speaks %d: the two are different versions", st.URL, ProtocolHeader, got, ProtocolVersion)
 		return st

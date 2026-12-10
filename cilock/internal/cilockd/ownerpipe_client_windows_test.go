@@ -19,6 +19,7 @@ package cilockd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -69,8 +70,25 @@ func TestDialVerifiedChecksTheServerPid(t *testing.T) {
 	}); err == nil {
 		_ = c.Close()
 		t.Fatal("a service that changed process during the dial was accepted")
-	} else if !strings.Contains(err.Error(), "not the cilockd service") {
+	} else if !errors.Is(err, ErrServiceRestarted) || errors.Is(err, ErrNotTheService) {
+		// The pipe's server was the service before the restart: a retry,
+		// not another process on the pipe (#25520).
 		t.Fatalf("refused for the wrong reason: %v", err)
+	}
+
+	calls = 0
+	if c, err := dialVerified(ctx, name, func() (uint32, error) {
+		calls++
+		if calls == 1 {
+			return pid, nil
+		}
+		return 0, fmt.Errorf("%w: could not read the cilockd service's state: %w", errSCMUnreadable, windows.RPC_S_SERVER_UNAVAILABLE)
+	}); err == nil {
+		_ = c.Close()
+		t.Fatal("a dial whose second SCM read failed was accepted")
+	} else if !isServiceState(err) || serviceDownKind(err) != DownSCMUnreadable {
+		// The failed second read stays an unreadable SCM, never a timeout (#25520).
+		t.Fatalf("the second read's failure lost its tag: %v", err)
 	}
 
 	if c, err := dialVerified(ctx, name, func() (uint32, error) { return 0, errors.New("access is denied") }); err == nil {

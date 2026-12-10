@@ -39,6 +39,7 @@ const (
 	WindowsUninstallCommand = windowsDaemonPrefix + "uninstall"
 	WindowsCheckCommand     = windowsDaemonPrefix + "status"
 	WindowsStartCommand     = "net start " + DaemonServiceName
+	WindowsContinueCommand  = "net continue " + DaemonServiceName
 )
 
 // WindowsStoppedInstructions is for a cilockd service that is installed for this
@@ -66,11 +67,35 @@ const WindowsUnresponsiveInstructions = `cilockd is installed and running but di
 3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.`
 
 // WindowsTransitioningInstructions is for a service the SCM reports starting,
-// stopping, pausing or paused: the state as observed, and a retry. It says
+// stopping, pausing or resuming: the state as observed, and a retry. It says
 // nothing timed out, since the pipe was not asked.
-const WindowsTransitioningInstructions = `cilockd is installed and the Windows service control manager reports it starting, stopping, pausing or paused, so this server has no CI tools yet. Do this:
+const WindowsTransitioningInstructions = `cilockd is installed and the Windows service control manager reports it starting, stopping, pausing or resuming, so this server has no CI tools yet. Do this:
 1. Wait a few seconds and call the ` + DownTool + ` tool again; its error names the state, and running_now is true once cilockd answers on its pipe. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.) A service that was just started, at boot or by the user, passes through this state.
 2. If it stays in that state, tell the user what the error says. Do not install, uninstall or start cilockd, and do not try another way to run or sign the gate.
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.`
+
+// WindowsPausedInstructions is for a service the SCM reports paused: it stays
+// paused until an administrator resumes it, so the step is to ask for that,
+// not to wait, start or install.
+const WindowsPausedInstructions = `cilockd is installed and the Windows service control manager reports it paused, so this server has no CI tools yet. A paused service stays paused. Do this:
+1. Ask the user to resume the service from an elevated prompt (that takes administrator rights, which only the user can grant): ` + "`" + WindowsContinueCommand + "`" + `. Do not try to elevate, and do not install, uninstall or start it.
+2. Check it: call the ` + DownTool + ` tool; its running_now is true once cilockd answers on its pipe.
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
+Nothing can be run or signed from this session until then; do not look for another way to run or sign the gate.`
+
+// WindowsRestartedInstructions is for a service whose process changed while
+// this cilock connected: nothing was sent, and a retry reaches the new one.
+const WindowsRestartedInstructions = `the cilockd service restarted while this server connected to its pipe, so it sent nothing and has no CI tools yet. Do this:
+1. Call the ` + DownTool + ` tool again in a few seconds; running_now is true once cilockd answers on its pipe. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.)
+2. If it keeps restarting, tell the user: the service may be crashing. Do not install, uninstall or start cilockd, and do not try another way to run or sign the gate.
+3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.`
+
+// WindowsServiceErrorInstructions is for the service, verified on its own
+// pipe, failing the request with a server error and naming no version: not a
+// version skew, so nothing is reinstalled.
+const WindowsServiceErrorInstructions = `cilockd is installed and running and answers on its pipe, but it failed the request with a server error, so this server has no CI tools yet. Do this:
+1. Call the ` + DownTool + ` tool again in a few seconds; its error names the HTTP status, and running_now is true once cilockd answers. (` + "`" + WindowsCheckCommand + "`" + ` also reports it.)
+2. If it keeps failing, tell the user the error: restarting the service takes an administrator (` + "`net stop cilockd`" + ` then ` + "`" + WindowsStartCommand + "`" + `). Do not install or uninstall it, and do not try another way to run or sign the gate.
 3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.`
 
 // WindowsUnreadableInstructions is for a service whose state this cilock could
@@ -110,7 +135,13 @@ func windowsFixHint(kind string) string {
 	case DownStopped:
 		return "an administrator starts it: `" + WindowsStartCommand + "`"
 	case DownTransitioning:
-		return "the service is starting, stopping or paused: run `cilock doctor` again in a few seconds"
+		return "the service is starting, stopping, pausing or resuming: run `cilock doctor` again in a few seconds"
+	case DownPaused:
+		return "the service is paused and stays paused: an administrator resumes it with `" + WindowsContinueCommand + "`"
+	case DownRestarted:
+		return "the service restarted while cilock connected: run `cilock doctor` again; if it keeps restarting, read the service's event log"
+	case DownServiceError:
+		return "the service failed the request with a server error: run `cilock doctor` again; if it repeats an administrator restarts it (`net stop cilockd`, then `" + WindowsStartCommand + "`)"
 	case DownSCMUnreadable:
 		return "the service control manager did not say what state cilockd is in: run `cilock doctor` again, and if it repeats read the error above; do not install or uninstall a service whose state is unknown"
 	case DownProtocolMismatch:
@@ -132,6 +163,12 @@ func windowsGuide(kind string) (string, string) {
 		return WindowsUnresponsiveInstructions, WindowsCheckCommand
 	case DownTransitioning:
 		return WindowsTransitioningInstructions, WindowsCheckCommand
+	case DownPaused:
+		return WindowsPausedInstructions, WindowsContinueCommand
+	case DownRestarted:
+		return WindowsRestartedInstructions, WindowsCheckCommand
+	case DownServiceError:
+		return WindowsServiceErrorInstructions, WindowsCheckCommand
 	case DownSCMUnreadable:
 		return WindowsUnreadableInstructions, WindowsCheckCommand
 	case DownProtocolMismatch:

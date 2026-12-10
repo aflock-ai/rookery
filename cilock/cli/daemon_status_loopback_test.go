@@ -20,6 +20,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -90,5 +91,30 @@ func TestDoctorSaysALoopbackOnlyDaemonIsNotReachedByCilockMCP(t *testing.T) {
 	}
 	if !strings.Contains(c.Hint, "cilock -d") {
 		t.Errorf("hint %q does not name the start command", c.Hint)
+	}
+}
+
+// A stopped service with nothing on the loopback port is reported stopped,
+// with its start hint, as `daemon status` reports it (stoppedOrLoopback); a
+// cilockd that answers the port is still reported as what answered (#25520).
+func TestDoctorKeepsAStoppedServiceWhenThePortIsQuiet(t *testing.T) {
+	stopped := cilockd.ListenerState{Status: doctorFail, State: cilockd.StateNotListening, URL: "pipe:x", Detail: "the cilockd service is installed and stopped", Kind: cilockd.DownStopped}
+	ch := cilockd.OwnerChannel{Where: "x", Noun: cilockd.NounPipe,
+		Check:   func() error { return errors.New("the cilockd service is installed and stopped") },
+		Probe:   func(context.Context) (cilockd.ListenerState, bool) { return stopped, true },
+		FixHint: "another account", FixHintFor: func(k string) string {
+			if k == cilockd.DownStopped {
+				return "an administrator starts it: `net start cilockd`"
+			}
+			return ""
+		}}
+	c, port := channelThenPort(t.Context(), ch, closedLoopbackAddr(t))
+	if port != portRefused || c.Status != doctorWarn || !strings.Contains(c.Detail, "installed and stopped") ||
+		strings.Contains(c.Detail, "could not be read") || !strings.Contains(c.Hint, "net start cilockd") {
+		t.Errorf("a stopped service and a quiet port: %+v (port %v)", c, port)
+	}
+	c, port = channelThenPort(t.Context(), ch, cilockdOnLoopback(t))
+	if port != portAnswered || c.Status != doctorPass || strings.Contains(c.Detail, "stopped") {
+		t.Errorf("a stopped service and a cilockd on the port: %+v (port %v)", c, port)
 	}
 }

@@ -31,8 +31,11 @@ const (
 	// stateWrongProtocol is cilockd itself, reached through a verified door,
 	// speaking another protocol version than this cilock.
 	stateWrongProtocol = "wrong-protocol"
-	stateListening     = "listening"
-	stateRefused       = "refused"
+	// stateServiceError is cilockd itself, reached through a verified door,
+	// failing the request with a server error.
+	stateServiceError = "service-error"
+	stateListening    = "listening"
+	stateRefused      = "refused"
 )
 
 // ListenerState is the daemon-listener check (§11.3). Status is pass or fail.
