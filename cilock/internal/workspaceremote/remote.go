@@ -391,22 +391,42 @@ func (r *Run) read() {
 			continue
 		}
 		r.res.OutputSHA256 = hex.EncodeToString(out.Sum(nil))
-		var ack workspacelink.Ack
-		switch {
-		case t != workspacelink.TypeAck:
-			r.err = fmt.Errorf("workspaceremote: node sent %s during the run", t)
-		case json.Unmarshal(payload, &ack) != nil:
-			r.err = errors.New("workspaceremote: node's ack does not parse")
-		case ack.ExitCode == nil:
-			r.err = errors.New("workspaceremote: node acknowledged the run without an exit code")
-		default:
-			if r.err = sameRun(ack, r.res); r.err == nil {
-				code := *ack.ExitCode
-				r.res.ExitCode, r.exit = code, Exit{Status: Exited, Code: &code}
-			}
-		}
+		r.exit, r.err = r.answer(t, payload)
 		return
 	}
+}
+
+// answer judges the frame that ended the run's stream: an ack for this run's
+// commit and tree, exited with a code, or killed on a Cancel this end sent.
+func (r *Run) answer(t workspacelink.Type, payload []byte) (Exit, error) {
+	var ack workspacelink.Ack
+	switch {
+	case t != workspacelink.TypeAck:
+		return Exit{}, fmt.Errorf("workspaceremote: node sent %s during the run", t)
+	case json.Unmarshal(payload, &ack) != nil:
+		return Exit{}, errors.New("workspaceremote: node's ack does not parse")
+	}
+	if err := sameRun(ack, r.res); err != nil {
+		return Exit{}, err
+	}
+	switch {
+	case ack.ExitStatus == workspacelink.ExitKilled && ack.ExitCode != nil:
+		return Exit{}, errors.New("workspaceremote: node reported a killed run with an exit code")
+	case ack.ExitStatus == workspacelink.ExitKilled && r.timedOut.Load():
+		return Exit{Status: TimedOut}, nil
+	case ack.ExitStatus == workspacelink.ExitKilled && r.killed.Load():
+		return Exit{Status: Killed}, nil
+	case ack.ExitStatus == workspacelink.ExitKilled:
+		// The node ends a step only on a Cancel this end sent.
+		return Exit{}, errors.New("workspaceremote: node reported a run killed that this end never cancelled")
+	case ack.ExitStatus != "" && ack.ExitStatus != workspacelink.ExitExited:
+		return Exit{}, errors.New("workspaceremote: node's ack names an unknown exit status")
+	case ack.ExitCode == nil:
+		return Exit{}, errors.New("workspaceremote: node acknowledged the run without an exit code")
+	}
+	code := *ack.ExitCode
+	r.res.ExitCode = code
+	return Exit{Status: Exited, Code: &code}, nil
 }
 
 // collect fetches the node's toolchain record, which must be for this sha

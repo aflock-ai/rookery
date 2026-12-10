@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aflock-ai/rookery/cilock/internal/workspacelink"
 )
 
 // The runner-backend seam, staged here until package cirun is on main
@@ -109,9 +111,10 @@ type Compute struct {
 
 func (c *Compute) Name() string { return "compute" }
 
-// ReasonNotReady is what Available answers the Runner until the link has a
-// Cancel verb and the node signs: Kill only closes the link, so "killed"
-// would not mean the node's process is dead, and Collect has no collection.
+// ReasonNotReady is what Available answers the Runner until the node signs:
+// Collect has no collection. (Kill now sends Cancel and a confirmed "killed"
+// means the node ended the step, c6g.md; a node that does not confirm still
+// leaves it unconfirmed.)
 // Only `cilock run --remote`, which calls Start, runs compute until then.
 const ReasonNotReady = "workspace-backend-not-ready"
 
@@ -242,18 +245,37 @@ func (r *Run) Collect(ctx context.Context) (Collected, error) {
 	return Collected{}, ErrUnsigned
 }
 
-// Kill closes the link. Until the link has a Cancel verb the node learns of
-// it only when the link drops, so the remote step may still be running.
+// Kill sends Cancel and waits, up to cancelWait, for the node to confirm it
+// ended the step (its ack says killed), then closes the link. A node that
+// does not confirm in time learns of the end when the link drops; the exit is
+// still Killed, unconfirmed.
 func (r *Run) Kill(context.Context) error { return r.end(&r.killed) }
+
+// cancelWait covers the node's grace period (the launched box's
+// TimeoutStopSec, 10 s) and the answer's way back.
+var cancelWait = 20 * time.Second
 
 func (r *Run) end(why *atomic.Bool) error {
 	var err error
 	r.once.Do(func() {
 		why.Store(true)
-		err = r.close()
 		// A reader that stopped reading must not hold read() in a pipe
-		// write while the link is gone.
+		// write while it drains the step's last output and the node's answer.
 		_ = r.pr.CloseWithError(errors.New("workspaceremote: the job ended before its log was read"))
+		select {
+		case <-r.done: // the step already ended; there is nothing to cancel
+		default:
+			go func() {
+				_ = workspacelink.WriteFrame(r.rw, workspacelink.StandardLimits, workspacelink.TypeCancel, nil)
+			}()
+			t := time.NewTimer(cancelWait)
+			select {
+			case <-r.done:
+			case <-t.C:
+			}
+			t.Stop()
+		}
+		err = r.close()
 	})
 	return err
 }

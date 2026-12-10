@@ -39,6 +39,10 @@ const (
 	TypePushObjects Type = 2 // payload: git bundle bytes, streamed. Node answers with TypeAck.
 	TypeRun         Type = 3 // payload: the step name. Node answers with TypeStream frames, then TypeAck.
 	TypeFetch       Type = 4 // payload: empty. Node answers with TypeFetch carrying the results.
+	// TypeCancel (payload: empty) asks the node to end the running step. It is
+	// legal only between Run and the run's Ack; the node ends the step and
+	// answers the Ack with ExitStatus "killed".
+	TypeCancel Type = 8
 
 	// Node to agent.
 
@@ -57,6 +61,8 @@ func (t Type) String() string {
 		return "run"
 	case TypeFetch:
 		return "fetch"
+	case TypeCancel:
+		return "cancel"
 	case TypeStream:
 		return "stream"
 	case TypeAck:
@@ -109,6 +115,8 @@ func (l Limits) cap(t Type) (uint32, bool) {
 		return maxRunBytes, true
 	case TypeFetch:
 		return l.MaxResults, true
+	case TypeCancel:
+		return 0, true
 	case TypeStream:
 		return maxStreamBytes, true
 	case TypeAck, TypeRefusal:

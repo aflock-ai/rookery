@@ -164,6 +164,13 @@ type node struct {
 	addr net.Addr
 	dir  string
 	runs *atomic.Int32 // steps the node was asked to map, i.e. Run frames it acted on
+	// ended is set when a slow step's context ended (a Cancel, or the link
+	// lost) before the step finished by itself.
+	ended *atomic.Bool
+	// hold, when set, keeps a cancelled slow step from returning until
+	// release is closed, so a test can see Kill wait for the node.
+	hold    *atomic.Bool
+	release chan struct{}
 }
 
 func startNode(t *testing.T, keys workspacelink.KeySet) *node {
@@ -176,6 +183,7 @@ func startNode(t *testing.T, keys workspacelink.KeySet) *node {
 	gitT(t, dir, "init", "-q")
 	var ran workspacejob.Record
 	runs := &atomic.Int32{}
+	ended, hold, release := &atomic.Bool{}, &atomic.Bool{}, make(chan struct{})
 	n := &workspacelink.Node{
 		WorkspaceID: wsID, NodeKeyDigest: id.Digest, RepoDir: dir, GrantLog: filepath.Join(t.TempDir(), "used"),
 		Verifier: workspacelink.JWSVerifier{Keys: keys},
@@ -189,6 +197,10 @@ func startNode(t *testing.T, keys workspacelink.KeySet) *node {
 			if ran.Step == "slow" {
 				select {
 				case <-ctx.Done():
+					ended.Store(true)
+					if hold.Load() {
+						<-release
+					}
 				case <-time.After(3 * time.Second):
 				}
 			}
@@ -204,7 +216,7 @@ func startNode(t *testing.T, keys workspacelink.KeySet) *node {
 	done := make(chan struct{})
 	go func() { _ = quiclink.Serve(ctx, pc, id, n); close(done) }()
 	t.Cleanup(func() { cancel(); <-done; _ = pc.Close() })
-	return &node{id: id, addr: pc.LocalAddr(), dir: dir, runs: runs}
+	return &node{id: id, addr: pc.LocalAddr(), dir: dir, runs: runs, ended: ended, hold: hold, release: release}
 }
 
 // loopDial stands in for DialWorkspace on loopback, where PublicEndpoint
@@ -390,6 +402,8 @@ func TestRemoteRefusesANodeAnsweringForAnotherSha(t *testing.T) {
 		"run ack for another sha":  {workspacelink.Ack{Sha: other, TreeSHA256: tree, ExitCode: &exit}, workspacejob.Record{Sha: head, Step: "test"}, false},
 		"run ack for another tree": {workspacelink.Ack{Sha: head, TreeSHA256: strings.Repeat("f", 64), ExitCode: &exit}, workspacejob.Record{Sha: head, Step: "test"}, false},
 		"run ack without exit":     {workspacelink.Ack{Sha: head, TreeSHA256: tree}, workspacejob.Record{Sha: head, Step: "test"}, false},
+		"killed nobody cancelled":  {workspacelink.Ack{Sha: head, TreeSHA256: tree, ExitStatus: workspacelink.ExitKilled}, workspacejob.Record{Sha: head, Step: "test"}, false},
+		"unknown exit status":      {workspacelink.Ack{Sha: head, TreeSHA256: tree, ExitCode: &exit, ExitStatus: "vanished"}, workspacejob.Record{Sha: head, Step: "test"}, false},
 		"record for another sha":   {good, workspacejob.Record{Sha: other, Step: "test"}, false},
 		"record for another step":  {good, workspacejob.Record{Sha: head, Step: "lint"}, false},
 	}
@@ -431,7 +445,28 @@ func TestRemoteKillAndDeadline(t *testing.T) {
 		t.Fatalf("Launch for the Runner: %v", err)
 	}
 	waitLine(t, job.Log())
-	_ = job.Kill(context.Background())
+	// Kill waits for the node: while the cancelled step has not returned,
+	// Kill does not either; once it returns, Kill does, and the exit is killed.
+	r.n.hold.Store(true)
+	killed := make(chan struct{})
+	go func() { _ = job.Kill(context.Background()); close(killed) }()
+	for deadline := time.Now().Add(5 * time.Second); !r.n.ended.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the node's step never saw the Cancel")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-killed:
+		t.Fatal("Kill returned before the node's step ended")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(r.n.release)
+	select {
+	case <-killed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Kill did not return once the node confirmed")
+	}
 	if ex, err := job.Wait(context.Background()); err != nil || ex.Status != Killed {
 		t.Fatalf("got %+v, %v; want killed", ex, err)
 	}

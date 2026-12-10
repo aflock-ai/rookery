@@ -43,7 +43,17 @@ type guard struct {
 	idle  time.Duration
 	until time.Time
 	dead  atomic.Bool
+	// running lifts the idle bound on reads while a step runs: the agent
+	// sends nothing then but a Cancel, and a dead link is the transport's to
+	// detect (QUIC's idle timeout under its keep-alives). Writes keep it, so
+	// an agent that stops taking the stream is still dropped.
+	running atomic.Bool
+	// halt fails reads, checked after each read deadline is set, so a read
+	// that arms after an interrupt cannot replace the interrupt's deadline.
+	halt atomic.Bool
 }
+
+var errHalted = errors.New("workspacelink: read interrupted")
 
 var errAborted = errors.New("workspacelink: session cancelled")
 
@@ -74,7 +84,18 @@ func (g *guard) deadline() time.Time {
 }
 
 func (g *guard) Read(p []byte) (int, error) {
-	if err := g.arm(func(t time.Time) error { return g.d.SetReadDeadline(t) }); err != nil {
+	if err := g.arm(func(t time.Time) error {
+		if g.running.Load() {
+			t = time.Time{}
+		}
+		if err := g.d.SetReadDeadline(t); err != nil {
+			return err
+		}
+		if g.halt.Load() {
+			return errHalted
+		}
+		return nil
+	}); err != nil {
 		return 0, err
 	}
 	return g.rw.Read(p)
