@@ -179,3 +179,22 @@ func TestDefaultClientHasNoProxyAndNoRedirects(t *testing.T) {
 		t.Fatalf("got %v, want the redirect refused", err)
 	}
 }
+
+func TestWorkspaceReadsOneCanonicalUUID(t *testing.T) {
+	ws := "7c1e2a90-0000-4000-8000-0000000000aa"
+	got, err := (&imds{tags: map[string]string{WorkspaceTag: ws}, instance: instance}).serve(t).Workspace(context.Background())
+	if err != nil || got != ws {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{"", ws + "\n", strings.ToUpper(ws), "00000000-0000-0000-0000-000000000000", "../" + ws} {
+		if _, err := (&imds{tags: map[string]string{WorkspaceTag: bad}, instance: instance}).serve(t).Workspace(context.Background()); err == nil {
+			t.Errorf("tag %q accepted", bad)
+		}
+	}
+	if _, err := (&imds{tags: map[string]string{TenantTag: tenant}, instance: instance}).serve(t).Workspace(context.Background()); err == nil {
+		t.Error("a missing workspace tag was accepted")
+	}
+	if _, err := (&imds{v1: true, tags: map[string]string{WorkspaceTag: ws}}).serve(t).Workspace(context.Background()); !errors.Is(err, ErrNoIMDSv2) {
+		t.Errorf("IMDSv1: got %v, want ErrNoIMDSv2", err)
+	}
+}

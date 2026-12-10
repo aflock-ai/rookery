@@ -77,19 +77,24 @@ func Preflight(platformURL, stateDir string) (*nodeenroll.State, error) {
 }
 
 // Build opens the TPM, loads the node key, resolves the platform
-// TSA and connects to systemd. closeAll releases all of it.
+// TSA and connects to systemd. closeAll releases all of it. The node key it
+// returns signs only the node's own proofs (a compute workspace's grant
+// poll); it is usable until closeAll.
 //
 // agent is the node's one agent principal: receipts name it, the launch's
 // sign.sock signs collections as it, and Build enables its renewal with the
 // node key. The caller stops agent.RenewLoop before closeAll.
-func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (*nodelaunch.Server, func(), error) {
+func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (*nodelaunch.Server, crypto.Signer, func(), error) {
 	var closers []func()
 	closeAll := func() {
 		for i := len(closers) - 1; i >= 0; i-- {
 			closers[i]()
 		}
 	}
-	fail := func(err error) (*nodelaunch.Server, func(), error) { closeAll(); return nil, nil, err }
+	fail := func(err error) (*nodelaunch.Server, crypto.Signer, func(), error) {
+		closeAll()
+		return nil, nil, nil, err
+	}
 	host, err := HostVersions(func(name string, args ...string) ([]byte, error) {
 		return exec.Command(name, args...).Output() // #nosec G204 -- fixed argv
 	})
@@ -165,7 +170,7 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 		NewID:     newLaunchID,
 		Signer:    signer,
 		Identity:  identity,
-	}, closeAll, nil
+	}, cs, closeAll, nil
 }
 
 // HostVersions is the receipt's host block: the kernel release, and the

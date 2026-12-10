@@ -18,16 +18,23 @@ package cli
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/ec2imds"
 	"github.com/aflock-ai/rookery/cilock/internal/nodelaunch"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeshim"
+	"github.com/aflock-ai/rookery/cilock/internal/workspacenode"
 	"github.com/spf13/cobra"
 )
 
@@ -41,6 +48,7 @@ import (
 // expires (docs/design/planned/node-principal-renewal.md section 9).
 func nodeServeCmd() *cobra.Command {
 	var device, stateDir, platformURL, socket, statusSocket string
+	var compute bool
 	maxLaunchConns := launchCap(nodelaunch.DefaultMaxLaunchConns)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -57,23 +65,27 @@ func nodeServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srv, closeAll, err := nodeserve.Build(device, platformURL, st, agent)
+			srv, nodeKey, closeAll, err := nodeserve.Build(device, platformURL, st, agent)
 			if err != nil {
 				return err
 			}
 			defer closeAll()
+			ctx, stop := context.WithCancel(cmd.Context())
+			defer stop()
+			// A compute workspace's role (c6f.md): it polls for grants and
+			// serves the workspace link until serve returns. It is stopped,
+			// and waited for, before closeAll releases the node key.
+			roleWait := func() error { return nil }
+			if compute {
+				if roleWait, err = startComputeRole(ctx, stop, cmd, platformURL, stateDir, st.TenantID, nodeKey); err != nil {
+					return err
+				}
+				defer func() { stop(); _ = roleWait() }()
+			}
 			srv.MaxLaunchConns = int(maxLaunchConns)
 			// Renew the principal before it expires, with the node key, until
 			// serve returns; stopped before closeAll releases the TPM.
-			renewCtx, stopRenew := context.WithCancel(cmd.Context())
-			renewDone := make(chan struct{})
-			go func() {
-				defer close(renewDone)
-				agent.RenewLoop(renewCtx, time.Minute, func(format string, args ...any) {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
-				})
-			}()
-			defer func() { stopRenew(); <-renewDone }()
+			defer startRenewal(cmd, agent)()
 			if err = srv.Sweep(cmd.Context()); err != nil {
 				return err
 			}
@@ -82,23 +94,18 @@ func nodeServeCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = os.Remove(socket) }()
-			// status.sock is 0666: anyone on the host may ask what the node
-			// runs. It answers node.status only and changes nothing.
-			sln, err := nodeserve.ListenUnixAt(statusSocket, 0o666)
-			if err != nil {
+			if err = serveStatus(cmd, srv, statusSocket); err != nil {
 				return err
 			}
 			defer func() { _ = os.Remove(statusSocket) }()
-			go func() {
-				if err := srv.ServeStatus(cmd.Context(), sln); err != nil && cmd.Context().Err() == nil {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "cilock node serve: status socket stopped: %v\n", err)
-				}
-			}()
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cilock node serve: listening on %s for tenant %s, status on %s\n", socket, st.TenantID, statusSocket)
-			if err := srv.Serve(cmd.Context(), ln); err != nil && !errors.Is(err, context.Canceled) {
+			if err := srv.Serve(ctx, ln); err != nil && !errors.Is(err, context.Canceled) {
 				return err
 			}
-			return nil
+			// The launch socket also stops when the compute role does, so
+			// systemd restarts the whole node rather than a node without it.
+			stop()
+			return roleWait()
 		},
 	}
 	nodeFlags(cmd, &device, &stateDir)
@@ -107,7 +114,83 @@ func nodeServeCmd() *cobra.Command {
 	cmd.Flags().Var(&maxLaunchConns, "max-launch-conns",
 		"launch requests judged at once on the launch socket; one past it is refused node-busy (retryable), and a --wait launch frees its slot once started")
 	cmd.Flags().StringVar(&statusSocket, "status-socket", nodeevidence.StatusSocketPath, "read-only node.status socket path (mode 0666)")
+	cmd.Flags().BoolVar(&compute, "compute", false,
+		"also serve as a Pushgate compute workspace: poll for grants for this EC2 instance's pushgate:workspace tag and serve the workspace link")
 	return cmd
+}
+
+// startRenewal renews the node's agent principal until the returned stop.
+func startRenewal(cmd *cobra.Command, agent *nodeserve.NodeAgent) (stop func()) {
+	ctx, cancel := context.WithCancel(cmd.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		agent.RenewLoop(ctx, time.Minute, func(format string, args ...any) {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+		})
+	}()
+	return func() { cancel(); <-done }
+}
+
+// serveStatus serves status.sock, mode 0666: anyone on the host may ask what
+// the node runs. It answers node.status only and changes nothing.
+func serveStatus(cmd *cobra.Command, srv *nodelaunch.Server, path string) error {
+	sln, err := nodeserve.ListenUnixAt(path, 0o666)
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := srv.ServeStatus(cmd.Context(), sln); err != nil && cmd.Context().Err() == nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "cilock node serve: status socket stopped: %v\n", err)
+		}
+	}()
+	return nil
+}
+
+// startComputeRole starts the compute role; its end stops the whole node
+// (stop), so systemd restarts it rather than run a node without the role.
+// wait returns once the role has ended, with its error.
+func startComputeRole(ctx context.Context, stop func(), cmd *cobra.Command, platformURL, stateDir, tenant string, nodeKey crypto.Signer) (wait func() error, err error) {
+	role, err := computeRole(ctx, platformURL, stateDir, tenant, nodeKey, func(format string, args ...any) {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "cilock node serve: "+format+"\n", args...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	var roleErr error
+	go func() { defer close(done); roleErr = role.Serve(ctx); stop() }()
+	return func() error { <-done; return roleErr }, nil
+}
+
+// computeRole is the compute workspace role for this instance. The tenant
+// tag must name the tenant the node registered into: a node never polls for
+// another tenant's workspace. The workspace tag is a hint the platform checks
+// against the instance it verified this node's EK on (c6d.md C6D-D2).
+func computeRole(ctx context.Context, platformURL, stateDir, tenant string, nodeKey crypto.Signer, logf func(string, ...any)) (*workspacenode.Role, error) {
+	imds := ec2imds.Client{}
+	id, err := imds.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("--compute: %w", err)
+	}
+	if id.TenantID != tenant {
+		return nil, fmt.Errorf("--compute: this instance is tagged for tenant %s, the node is registered in %s", id.TenantID, tenant)
+	}
+	ws, err := imds.Workspace(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("--compute: %w", err)
+	}
+	u, err := url.Parse(platformURL)
+	if err != nil || u.Hostname() == "" {
+		return nil, fmt.Errorf("--compute: platform URL %q names no host", platformURL)
+	}
+	base := strings.TrimRight(platformURL, "/")
+	return &workspacenode.Role{
+		Poller:    workspacenode.Poller{PlatformURL: base, TenantID: tenant, WorkspaceID: ws, NodeKey: nodeKey},
+		Reflector: net.JoinHostPort(u.Hostname(), workspacenode.ReflectorPort),
+		Dir:       filepath.Join(stateDir, "compute"),
+		Logf:      logf,
+	}, nil
 }
 
 // launchCap is --max-launch-conns: an int refused as it is parsed when it is

@@ -42,6 +42,12 @@ const Endpoint = "http://169.254.169.254"
 // TenantTag is the instance tag the platform launches a workspace with.
 const TenantTag = "pushgate:tenant"
 
+// WorkspaceTag names the workspace row the platform launched this instance
+// for. It is a hint the node polls under: the platform admits the poll only
+// when that workspace's instance is the one it verified this node's EK on
+// (c6d.md C6D-D2).
+const WorkspaceTag = "pushgate:workspace"
+
 const (
 	tokenTTL = "60"
 	maxBody  = 256
@@ -123,6 +129,26 @@ func (c Client) Read(ctx context.Context) (Identity, error) {
 		return Identity{}, fmt.Errorf("ec2imds: the instance id read answered HTTP %d with %q", status, id)
 	}
 	return Identity{TenantID: tenant, InstanceID: id}, nil
+}
+
+// Workspace returns the instance's pushgate:workspace tag, a canonical
+// lowercase UUID, or refuses.
+func (c Client) Workspace(ctx context.Context) (string, error) {
+	hc := c.client()
+	token, err := c.token(ctx, hc)
+	if err != nil {
+		return "", err
+	}
+	ws, status, err := c.get(ctx, hc, token, "/latest/meta-data/tags/instance/"+WorkspaceTag)
+	switch {
+	case err != nil:
+		return "", err
+	case status != http.StatusOK:
+		return "", fmt.Errorf("ec2imds: the %s tag read answered HTTP %d", WorkspaceTag, status)
+	case !tenantRE.MatchString(ws) || ws == "00000000-0000-0000-0000-000000000000":
+		return "", fmt.Errorf("ec2imds: the %s tag is %q, not a lowercase UUID", WorkspaceTag, ws)
+	}
+	return ws, nil
 }
 
 // token asks for an IMDSv2 session token. Anything but a 200 with a token is
