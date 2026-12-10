@@ -97,9 +97,13 @@ func main() {
 // buildKeeper builds counterKeeper at dest.
 func buildKeeper(t *testing.T, dest string) {
 	t.Helper()
+	// go test puts GOROOT/bin on the test's PATH, so a ring run always finds
+	// go. The kernel matrix runs this package's prebuilt binary in an offline
+	// image with no Go toolchain, and admits this skip by its text alone
+	// (kernelmatrix.ExpectedSkips).
 	goBin, err := exec.LookPath("go")
 	if err != nil {
-		t.Fatal("no go on PATH: the ring runs this suite with the pinned toolchain")
+		t.Skip("no go on PATH: the kernel matrix's offline image carries no Go toolchain, and a go test run always has one")
 	}
 	src := filepath.Join(t.TempDir(), "keeper.go")
 	if err := os.WriteFile(src, []byte(counterKeeper), 0o600); err != nil {
@@ -258,9 +262,13 @@ func unhashedFor(rc *CommandRun, path string) bool {
 // The measurement behind #25497, as a test: a traced go build signs no read
 // conflict on a telemetry counter, and names the counters its tools keep.
 func TestPtraceGoBuildSignsNoTelemetryCounterConflict(t *testing.T) {
+	// go test puts GOROOT/bin on the test's PATH, so a ring run always finds
+	// go. The kernel matrix runs this package's prebuilt binary in an offline
+	// image with no Go toolchain, and admits this skip by its text alone
+	// (kernelmatrix.ExpectedSkips).
 	goBin, err := exec.LookPath("go")
 	if err != nil {
-		t.Fatal("no go on PATH: the ring runs this suite with the pinned toolchain")
+		t.Skip("no go on PATH: the kernel matrix's offline image carries no Go toolchain, and a go test run always has one")
 	}
 	dir := realDir(t)
 	for name, body := range map[string]string{
