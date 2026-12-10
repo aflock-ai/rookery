@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -186,7 +187,38 @@ func runTrust(cmd *cobra.Command, args []string, o *options.TrustOptions, platfo
 	_, _ = fmt.Fprintf(out, "\nWorkflows matching %q can now upload attestations. Verify with:\n"+
 		"  cilock run --platform-url %s -- <build>\n",
 		created.Subject, auth.NormalizeURL(o.PlatformURL))
+	printGitLabNextStep(out, o.PlatformURL, resolved.TenantID, o.Provider, o.Slug, created.IssuerURL)
 	return nil
+}
+
+// gitLabCardLink is the platform page where a person registers a GitLab
+// instance as one project's keyless signer, with the host and project filled
+// in, or "" for anything but a GitLab trust. That registration needs a person
+// with a passkey (docs/design/jenkins-tenant-issuer.md section 3.1(2)), so an
+// API-token session such as this one cannot do it. The link names the tenant
+// the trust was made in; the card prefills only for that organization.
+func gitLabCardLink(platformURL, tenantID, provider, projectID, issuerURL string) string {
+	if provider != "gitlab" || tenantID == "" || projectID == "" || issuerURL == "" {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimRight(auth.NormalizeURL(platformURL), "/") + "/settings/connectors")
+	if err != nil {
+		return ""
+	}
+	q := url.Values{}
+	q.Set("tab", "integrations")
+	q.Set("tenant", tenantID)
+	q.Set("gitlabHost", strings.TrimRight(issuerURL, "/"))
+	q.Set("gitlabProject", projectID)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// printGitLabNextStep prints the one remaining GitLab step, or nothing.
+func printGitLabNextStep(w io.Writer, platformURL, tenantID, provider, projectID, issuerURL string) {
+	if link := gitLabCardLink(platformURL, tenantID, provider, projectID, issuerURL); link != "" {
+		_, _ = fmt.Fprintf(w, "\nKeyless signing also needs this GitLab registered as the project's signer, with your passkey, in the platform:\n  %s\n", link)
+	}
 }
 
 // requireTrustSession loads the stored session for platformURL and enforces
