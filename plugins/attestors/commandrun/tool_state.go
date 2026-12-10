@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -101,16 +102,38 @@ func toolStateRules(env []string) []toolStateRule {
 // (golang.org/x/telemetry/internal/counter, file.go), e.g.
 // compile@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count. A version is a
 // Go release (go1.27, go1.27.4, go1.27rc1) or "devel", which x/telemetry
-// writes for any other.
-var goCounterName = regexp.MustCompile(`^([a-z0-9_]+)@(go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?|devel)-(go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?|devel)-[a-z0-9]+-[a-z0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}\.v1\.count$`)
+// writes for any other. The goos and goarch are runtime.GOOS and
+// runtime.GOARCH of the program that keeps the file.
+var goCounterName = regexp.MustCompile(`^([a-z0-9_]+)@(go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?|devel)-(go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?|devel)-([a-z0-9]+)-([a-z0-9]+)-[0-9]{4}-[0-9]{2}-[0-9]{2}\.v1\.count$`)
 
 // isGoCounterOf reports whether name is the counter file program keeps: a
 // toolchain program's version is its Go version (x/telemetry ProgramInfo,
 // for a cmd/ program), and the file is named for the program that writes it,
-// so compile keeps compile@..., never link@....
+// so compile keeps compile@..., never link@..., and for the platform the
+// program runs as (goToolchainPlatform), so a linux_amd64 compile keeps a
+// linux-amd64 counter, never a darwin-arm64 one (#25517).
 func isGoCounterOf(name, program string) bool {
 	m := goCounterName.FindStringSubmatch(name)
-	return m != nil && m[2] == m[3] && m[1] == filepath.Base(program)
+	if m == nil || m[2] != m[3] || m[1] != filepath.Base(program) {
+		return false
+	}
+	goos, goarch, ok := goToolchainPlatform(program)
+	return ok && m[4] == goos && m[5] == goarch
+}
+
+// goToolchainPlatform is the goos and goarch a toolchain program runs as: a
+// tool's from the pkg/tool/<goos>_<goarch>/ directory the go command runs it
+// from, the go command's (<GOROOT>/bin/go) the platform cilock itself runs
+// on, which is the one a native go command was built for. A go command built
+// for another platform (run under emulation) then keeps a counter no rule
+// names, and its open stays the gap.
+func goToolchainPlatform(program string) (goos, goarch string, ok bool) {
+	dir := filepath.Dir(program)
+	if filepath.Base(program) == "go" && filepath.Base(dir) == "bin" {
+		return runtime.GOOS, runtime.GOARCH, true
+	}
+	goos, goarch, ok = strings.Cut(filepath.Base(dir), "_")
+	return goos, goarch, ok && goos != "" && goarch != ""
 }
 
 // isGoToolchainProgram: the go command (<GOROOT>/bin/go) or a tool it runs
@@ -153,8 +176,12 @@ func mappedShared(p *ProcessInfo, id fileID) bool {
 
 // ToolStateOpen is one file of a toolchain's own state that a process
 // opened unhashed (summary.toolStateOpens). Count is how many UnhashedOpens
-// entries (one per process and path) it stands for; every one of them is
-// also in diagnostics.unhashedOpensTotal.
+// entries it stands for; every one of them is also in
+// diagnostics.unhashedOpensTotal. Both backends keep one entry per process
+// and path of a file (eBPF recordEBPFOpenat folds a process's later opens
+// into its first, ptrace unhashToolStateReads adds one), so Count is the
+// number of processes that kept the file, never the number of opens: a
+// process that opened its counter twice counts once (#25517).
 type ToolStateOpen struct {
 	// Kind names the rule (toolStateRule.name), e.g. "go-telemetry".
 	Kind string `json:"kind"`
@@ -175,7 +202,8 @@ type ToolStateOpen struct {
 	Opener             string               `json:"opener"`
 	OpenerDigest       cryptoutil.DigestSet `json:"openerDigest,omitempty"`
 	OpenerDigestSource string               `json:"openerDigestSource,omitempty"`
-	Count              uint64               `json:"count"`
+	// Count: processes, not opens; see the type's doc.
+	Count uint64 `json:"count"`
 }
 
 // collectToolStateOpens names every unhashed open a rule matches, made by

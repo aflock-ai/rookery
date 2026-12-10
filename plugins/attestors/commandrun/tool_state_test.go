@@ -18,6 +18,7 @@ package commandrun
 import (
 	"crypto"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -199,7 +200,15 @@ func TestToolState_OnlyACounterTheToolchainKeepsIsNamed(t *testing.T) {
 		want  int
 	}{
 		{"compile keeps its counter", unhashedBy(goCompile, "/work/local/compile@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"), 1},
-		{"go keeps its counter", unhashedBy("/usr/local/go/bin/go", "/work/local/go@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"), 1},
+		{"go keeps its counter", unhashedBy("/usr/local/go/bin/go", "/work/local/go@go1.27.4-go1.27.4-"+runtime.GOOS+"-"+runtime.GOARCH+"-2026-12-09.v1.count"), 1},
+		{"an arm64 compile keeps its counter", unhashedBy("/usr/local/go/pkg/tool/linux_arm64/compile", "/work/local/compile@go1.27.4-go1.27.4-linux-arm64-2026-12-09.v1.count"), 1},
+		// The counter's goos and goarch are the opener's: a tool's from its
+		// pkg/tool/<goos>_<goarch>/ dir, the go command's the host's.
+		{"compile keeps another goos's counter", unhashedBy(goCompile, "/work/local/compile@go1.27.4-go1.27.4-darwin-amd64-2026-12-09.v1.count"), 0},
+		{"compile keeps another goarch's counter", unhashedBy(goCompile, "/work/local/compile@go1.27.4-go1.27.4-linux-arm64-2026-12-09.v1.count"), 0},
+		{"compile keeps a counter of goos and goarch swapped", unhashedBy("/usr/local/go/pkg/tool/amd64_linux/compile", "/work/local/compile@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"), 0},
+		{"compile in a pkg/tool dir with no goarch", unhashedBy("/usr/local/go/pkg/tool/linux/compile", "/work/local/compile@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"), 0},
+		{"go keeps another platform's counter", unhashedBy("/usr/local/go/bin/go", "/work/local/go@go1.27.4-go1.27.4-plan9-mips-2026-12-09.v1.count"), 0},
 		{"link keeps its counter", unhashedBy("/usr/local/go/pkg/tool/linux_amd64/link", "/work/local/link@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"), 1},
 		{"a devel toolchain's counter", unhashedBy(goCompile, "/work/local/compile@devel-devel-linux-amd64-2026-12-09.v1.count"), 1},
 		{"a release candidate's counter", unhashedBy(goCompile, "/work/local/compile@go1.28rc1-go1.28rc1-linux-amd64-2026-12-09.v1.count"), 1},
@@ -408,11 +417,13 @@ func TestToolState_PtraceUnhashedOpensAreInPathOrder(t *testing.T) {
 
 // The ptrace evidence a named open stands on is the inode it names: read
 // events of one file and a mapping of another prove nothing about either.
+// The entry carries the toolchain-kept reason, so only the inode comparison
+// in everyOpenWritable can refuse it.
 func TestToolState_PtraceReadsOfAnotherInodeAreNotNamed(t *testing.T) {
 	const path = "/home/b/.config/go/telemetry/local/compile@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"
 	read, mapped := fileID{dev: 2049, ino: 100}, fileID{dev: 2049, ino: 101}
 	p := ptraceKept(goCompile, path, []ReadEvent{{Seq: 1, Path: path, Dev: read.dev, Ino: read.ino, Write: true}}, mapped)
-	p.UnhashedOpens = []UnhashedOpen{{Path: path, Reason: "hash failed", writer: writerSnapshot{id: mapped}}}
+	p.UnhashedOpens = []UnhashedOpen{{Path: path, Reason: reasonToolStateKept, writer: writerSnapshot{id: mapped}}}
 	if e := collectToolStateOpens([]ProcessInfo{p}, toolStateRules(toolStateEnv)); len(e) != 0 {
 		t.Fatalf("read events of inode %d and a mapping of inode %d were named tool state: %+v", read.ino, mapped.ino, e)
 	}

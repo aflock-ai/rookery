@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,7 +53,8 @@ import (
 //   rdwr:     open path O_RDWR, pwrite the byte, map nothing
 //   mapother: open path O_RDWR and hold it, map <other> instead, store the byte there
 //   rdonly:   open path O_RDWR and map it as in map, then open it read-only again
-//   mapread:  as map, and read the file through the same descriptor too
+//   mapload:  as map, and load a byte through the mapping too
+//   mapread:  as map, and read(2) the file through the same descriptor too
 func main() {
 	mode, path, b := os.Args[1], os.Args[2], os.Args[3][0]
 	fd, err := syscall.Open(path, syscall.O_RDWR, 0)
@@ -82,6 +84,9 @@ func main() {
 		os.Exit(5)
 	}
 	m[0] = b
+	if mode == "mapload" && m[1] != '0' {
+		os.Exit(8)
+	}
 	_ = syscall.Munmap(m)
 	if mode == "rdonly" {
 		r, err := syscall.Open(path, syscall.O_RDONLY, 0)
@@ -153,9 +158,13 @@ func TestPtraceToolStateIsOnlyTheCounterItsToolchainKeeps(t *testing.T) {
 		toolState                 bool
 	}{
 		{"the counter its toolchain keeps", compile, "map", counter, true},
-		// A read through the descriptor it maps is no syscall ptrace or eBPF
-		// tells from the upkeep; the digest ptrace took stays on record.
-		{"the counter its toolchain keeps, read through that descriptor", compile, "mapread", counter, true},
+		// A load through the mapping is no syscall: neither ptrace nor eBPF's
+		// read tap tells it from the upkeep, so both name the open.
+		{"the counter its toolchain keeps, loaded through its mapping", compile, "mapload", counter, true},
+		// A read(2) through the descriptor it maps is ptrace's behaviour
+		// only: ptrace has no read tap, while eBPF's sees the read and keeps
+		// the digest. The digest ptrace took at the open stays on record.
+		{"the counter its toolchain keeps, read(2) through that descriptor (ptrace only)", compile, "mapread", counter, true},
 		{"a counter name with no counter's shape", compile, "map", filepath.Join(local, "state.count"), false},
 		{"a counter's shape outside the telemetry dir", compile, "map", filepath.Join(dir, "src", counterName), false},
 		{"a counter's shape one directory deeper", compile, "map", filepath.Join(local, "x", counterName), false},
@@ -166,6 +175,7 @@ func TestPtraceToolStateIsOnlyTheCounterItsToolchainKeeps(t *testing.T) {
 		{"kept by a program outside the toolchain", stranger, "map", counter, false},
 		{"a counter's name with no versions, goos or goarch", compile, "map", filepath.Join(local, "compile@x-2026-12-09.v1.count"), false},
 		{"another program's counter", compile, "map", filepath.Join(local, "link@go1.27.4-go1.27.4-linux-amd64-2026-12-09.v1.count"), false},
+		{"a counter of another platform than the opener's pkg/tool dir", compile, "map", filepath.Join(local, "compile@go1.27.4-go1.27.4-darwin-arm64-2026-12-09.v1.count"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, f := range []string{tc.path, other} {
@@ -217,8 +227,13 @@ func TestPtraceToolStateIsOnlyTheCounterItsToolchainKeeps(t *testing.T) {
 				named[0].Dev != uint64(st.Dev) || named[0].Ino != st.Ino || named[0].OpenerDigest[cryptoutil.DigestValue{Hash: crypto.SHA256}] != keeperSum { //nolint:unconvert // Dev's width differs across GOARCH
 				t.Fatalf("%s: tool state %+v, want one go-telemetry entry for both opens by %s of dev %d ino %d, with its digest", tc.path, named, compile, st.Dev, st.Ino)
 			}
-			if !digestOnRecord(rc, tc.path) {
-				t.Fatalf("%s: the digest ptrace took at the open left the process record", tc.path)
+			// Each keeper's record keeps the digest of the bytes it opened:
+			// "a" the fresh file, "b" the file after "a" stored its byte.
+			// A missing digest, or one reused across the two, fails.
+			fresh := strings.Repeat("0", 16)
+			want := map[string]string{"a": sha256Hex(t, []byte(fresh)), "b": sha256Hex(t, []byte("a"+fresh[1:]))}
+			if got := keeperDigests(t, rc, compile, tc.path); !maps.Equal(got, want) {
+				t.Fatalf("%s: open-time digests by keeper %v, want %v", tc.path, got, want)
 			}
 			if !unhashedFor(rc, tc.path) {
 				t.Fatalf("%s: not in opens-unhashed; cilock exempts nothing, it only names it", tc.path)
@@ -236,15 +251,26 @@ func telemetryHome(t *testing.T, home string) {
 	t.Setenv("GOTELEMETRYDIR", "")
 }
 
-// digestOnRecord reports whether some process kept a digest of path in its
-// openedFiles.
-func digestOnRecord(rc *CommandRun, path string) bool {
+// keeperDigests is the sha256 each process of program kept of path in its
+// openedFiles, by the byte its command line told it to store ("" when it kept none).
+func keeperDigests(t *testing.T, rc *CommandRun, program, path string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
 	for i := range rc.Processes {
-		if rc.Processes[i].OpenedFiles[path] != nil {
-			return true
+		p := &rc.Processes[i]
+		if p.Program != program {
+			continue
 		}
+		argv := strings.Fields(p.Cmdline) // the test's paths hold no space
+		if len(argv) < 4 {
+			t.Fatalf("keeper %d: cmdline %q", p.ProcessID, p.Cmdline)
+		}
+		if _, dup := out[argv[3]]; dup {
+			t.Fatalf("two keepers stored %q", argv[3])
+		}
+		out[argv[3]] = p.OpenedFiles[path][cryptoutil.DigestValue{Hash: crypto.SHA256}]
 	}
-	return false
+	return out
 }
 
 // unhashedFor reports whether some process lists path as an unhashed open.
