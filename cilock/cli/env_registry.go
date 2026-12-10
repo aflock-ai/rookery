@@ -42,6 +42,7 @@ var envRegistry = []envVar{
 	{"BROWSER", `"none" prints the login URL instead of opening a browser, and makes agent enroll use the device flow.`},
 	{"CILOCKD_LISTEN", "Listen address for `cilock -d` when --listen is not given; the init unit sets it."},
 	{"CILOCKD_PLATFORM_URL", "Platform the daemon was installed for; the init unit sets it."},
+	{"CILOCKD_RUN", "Set by a compute workspace box (cilock node box-step) to the run nonce; the step records it through --env-capture-allowlist."},
 	{"CILOCK_ARCHIVISTA_ID_TOKEN", "GitLab CI: the documented id_tokens name for the Archivista audience. Any name works; this one wins a tie."},
 	{"CILOCK_BPF_COMPILE", `Hardening (Linux): "off" forbids compiling the eBPF object with the clang and bpftool on PATH when the built-in one does not load; the load failure stands. On when unset; any other value is read as off. Always off under file capabilities.`},
 	{"CILOCK_COLLECTION_DIR", "Set by the node shim inside a launch: where a node-signed collection is written."},
