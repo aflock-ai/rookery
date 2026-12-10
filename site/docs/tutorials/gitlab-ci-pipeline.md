@@ -40,7 +40,25 @@ attest:
 
 The same file works on gitlab.com and on a self-managed GitLab. Any variable names work: cilock takes a token only when its claims say it was issued by this job's GitLab (`CI_SERVER_URL`) to this job (`CI_JOB_ID`) for exactly the audience it is about to be sent to. A token that names several audiences is never sent anywhere, because the party it goes to could replay it at the other. A job that declared no `sigstore` token is refused before its build runs, with the `id_tokens:` entry to add.
 
-Before this works end to end, a tenant admin trusts the project for upload (`cilock trust gitlab <project-id> --host <your-gitlab-host>` on a self-managed GitLab), and the platform's Fulcio must trust the GitLab issuer: gitlab.com is trusted by default, a self-managed GitLab through the platform's GitLab connection. `--product` names the product to bind the run to.
+Before this works end to end, a tenant admin trusts the project (`cilock trust gitlab <project-id> --host <your-gitlab-host>` on a self-managed GitLab), which lets its jobs upload evidence and verify their own commit, and the platform's Fulcio must trust the GitLab issuer: gitlab.com is trusted by default, a self-managed GitLab through the platform's GitLab connection. `--product` names the product to bind the run to.
+
+### Verifying the commit as the last step
+
+A job can ask the platform for its commit's verdict with the same tokens. Put it last, so every build's evidence is uploaded first:
+
+```yaml
+verify:
+  stage: .post
+  id_tokens:
+    CILOCK_LOGIN_ID_TOKEN:
+      aud: ${PLATFORM_URL}/login
+    CILOCK_ARCHIVISTA_ID_TOKEN:
+      aud: ${PLATFORM_URL}/archivista
+  script:
+    - cilock verify --platform-url "$PLATFORM_URL" --commit "$CI_COMMIT_SHA"
+```
+
+In a GitLab job `cilock` uses the job's own tokens, never a saved `cilock login` session: it resolves the project's product with the login token and calls the platform with the Archivista token. The platform verifies the commit under every policy bound to that product, signs a VSA for each verdict, and the job exits non-zero unless every policy passed. It verifies only the commit the token names, under policies whose product includes this project; another commit, another project, or `--subjects` is refused. A project trusted before this existed needs `attestation:verify` added to its trust once, by an owner or admin in the platform; the job's error and a re-run of `cilock trust gitlab` both print the link.
 
 ### Moving a path credential to the project id
 

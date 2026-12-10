@@ -31,6 +31,9 @@ import (
 type policySession struct {
 	platformURL string
 	cred        *auth.Credential
+	// ciJob: the bearer is a GitLab CI job's own ID token
+	// (gitLabJobVerifySession), not a saved login.
+	ciJob bool
 }
 
 // resolvePolicySession resolves the target platform (explicit flag, else the

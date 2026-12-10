@@ -102,7 +102,19 @@ build:
 | `cilock_sha256` | `""` | sha256 of the `cilock` binary to accept. Empty takes the hash the platform lists for the runner's architecture. |
 | `image` | (required) | Job image, by its full name with the registry host. Needs `curl`, `sha256sum` and a POSIX shell. There is no default, so an air-gapped runner never reaches for a public registry. A job's own `image:` overrides it. |
 
-A tenant admin first trusts the project: `cilock trust gitlab <project-id> --host <gitlab-host> --platform-url <platform_url>`. A job that defines its own `before_script` replaces the template's, so call the setup from it with `!reference [.cilock, before_script]`.
+To fail the pipeline on the platform's verdict, end it with a verify job. It runs after every other stage, as the job, with the same tokens:
+
+```yaml
+verify:
+  extends: .cilock
+  stage: .post
+  script:
+    - cilock verify --commit "$CI_COMMIT_SHA"
+```
+
+The platform verifies the commit the job's token names under every policy bound to the project's product, signs a VSA for each verdict, and `cilock` exits non-zero unless every policy passed. The job can verify only its own commit, under policies bound to a product that includes its project: another commit, another project, or a subject digest is refused.
+
+A tenant admin first trusts the project: `cilock trust gitlab <project-id> --host <gitlab-host> --platform-url <platform_url>`. That trust lets the project's jobs upload evidence and verify their own commit (`attestation:upload` and `attestation:verify`). A project trusted before verify was added carries upload alone; an owner or admin adds verify to it once in the platform (re-running `cilock trust gitlab` prints the link). A job that defines its own `before_script` replaces the template's, so call the setup from it with `!reference [.cilock, before_script]`.
 
 A credential registered by path (`project_path:<group>/<project>:*`, the form before `cilock trust gitlab` took an id) keeps matching by path, so a project that later takes that path in your tenant matches it too. Register the project by id (keeping any ref pin the path credential had), revoke the path credential, then confirm one upload; the steps are in [the GitLab CI tutorial](../tutorials/gitlab-ci-pipeline.md#moving-a-path-credential-to-the-project-id). A `project_id:` credential matches only the subject the platform derives from the token's verified job claims, never a `sub` that merely reads `project_id:...`; such a `sub` alone cannot satisfy it.
 

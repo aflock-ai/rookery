@@ -124,7 +124,7 @@ func runPlatformVerify(ctx context.Context, vo options.VerifyOptions, flagChange
 				"a local policy",
 			strings.Join(conflicts, ", "))
 	}
-	session, err := resolvePolicySession(vo.PlatformURL)
+	session, err := resolveVerifySession(vo.PlatformURL)
 	if err != nil {
 		return fmt.Errorf("platform verify needs a session: %w (or pass -p for local verification)", err)
 	}
@@ -153,6 +153,9 @@ func runPlatformVerify(ctx context.Context, vo options.VerifyOptions, flagChange
 	}
 	if err != nil {
 		return err
+	}
+	if hint := ciVerifyScopeHint(gate, session); hint != "" {
+		log.Warnf("%s", hint)
 	}
 	return renderPlatformGate(vo, gate, os.Stdout, os.Stderr)
 }

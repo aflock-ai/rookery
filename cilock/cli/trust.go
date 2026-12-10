@@ -178,7 +178,7 @@ func runTrust(cmd *cobra.Command, args []string, o *options.TrustOptions, platfo
 	graphqlURL := resolveGraphQLURL(o.PlatformURL)
 	created, err := options.CreateOIDCCredential(cmd.Context(), graphqlURL, cred.Token, resolved)
 	if err != nil {
-		return err
+		return gitLabTrustConflictHint(err, o, resolved)
 	}
 
 	_, _ = fmt.Fprintf(out, "✓ trusted %q (id %s)\n", created.Name, created.ID)

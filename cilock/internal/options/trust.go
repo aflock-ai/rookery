@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -232,6 +233,13 @@ func (o *TrustOptions) Resolve(defaultTenantID string) (*ResolvedTrust, error) {
 	r.Scopes = o.Scopes
 	if len(r.Scopes) == 0 {
 		r.Scopes = append([]string{}, DefaultTrustScopes...)
+		// A GitLab project's CI jobs also verify their own commit; the
+		// platform confines that verify to the job's own commit under
+		// bindings covering its project, and the card writes the same grant
+		// (docs/design/planned/gitlab-ci-tenant-binding.md section 7.4).
+		if o.Provider == "gitlab" {
+			r.Scopes = append(r.Scopes, "attestation:verify")
+		}
 		if o.Verify {
 			r.Scopes = append(r.Scopes, "attestation:read")
 		}
@@ -475,7 +483,11 @@ func CreateOIDCCredential(ctx context.Context, graphqlURL, sessionToken string, 
 			} `json:"createCredential"`
 		} `json:"data"`
 		Errors []struct {
-			Message string `json:"message"`
+			Message    string `json:"message"`
+			Extensions struct {
+				Code   string   `json:"code"`
+				Fields []string `json:"fields"`
+			} `json:"extensions"`
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -486,7 +498,11 @@ func CreateOIDCCredential(ctx context.Context, graphqlURL, sessionToken string, 
 		for _, e := range out.Errors {
 			msgs = append(msgs, e.Message)
 		}
-		return nil, fmt.Errorf("platform rejected trust: %s", strings.Join(msgs, "; "))
+		msg := "platform rejected trust: " + strings.Join(msgs, "; ")
+		if len(out.Errors) == 1 && out.Errors[0].Extensions.Code == "CONFLICT" {
+			return nil, &TrustConflictError{Message: msg, Fields: out.Errors[0].Extensions.Fields}
+		}
+		return nil, errors.New(msg)
 	}
 	cred := out.Data.CreateCredential.Credential
 	if cred.ID == "" {
@@ -494,3 +510,14 @@ func CreateOIDCCredential(ctx context.Context, graphqlURL, sessionToken string, 
 	}
 	return &cred, nil
 }
+
+// TrustConflictError is the platform's CONFLICT for a trust create: an active
+// credential of that name already exists in the tenant with another grant.
+// Fields names what differs (subject, audience, scopes, ...). The platform
+// never widens or replaces trust on a create.
+type TrustConflictError struct {
+	Message string
+	Fields  []string
+}
+
+func (e *TrustConflictError) Error() string { return e.Message }
