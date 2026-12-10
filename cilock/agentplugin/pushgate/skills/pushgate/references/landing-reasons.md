@@ -63,6 +63,7 @@ a `pushgate-challenge:` instead: read [refusals.md](refusals.md).
 | `autorevert-no-red` | `autorevert-no-red` | An auto-revert waits: main is not red | Nothing to push | none | no |
 | `autorevert-unreadable` | `autorevert-unreadable` | An auto-revert waits: whether main is red could not be read | Push the same head again later | retry | yes |
 | `ratchet-behind-main` | `ratchet-behind-main` | A whole-tree check it touches changed on main since its base | Merge main into the branch, test and push | agent | no |
+| `deps-behind-main` | `deps-behind-main` | A Go package it imports, is imported by or shares changed on main since its base | Merge main into the branch, test and push | agent | no |
 
 ## Refusal document codes
 
