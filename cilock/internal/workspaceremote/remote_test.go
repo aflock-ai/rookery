@@ -30,6 +30,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,6 +94,15 @@ type platform struct {
 	notPolled int           // answer node_not_polling this many times first
 	delay     time.Duration // hold each grant answer this long
 	issued    int
+
+	// The compute-token door (bearer_test.go): mintStatus and mintBody, when
+	// set, answer instead of a bearer; bearerTTL is each bearer's life.
+	minted     int
+	mintStatus int
+	mintBody   string
+	bearerTTL  time.Duration
+	lapsed     map[string]bool // bearers the carrier answers 401 for
+	refuse     string          // a carrier refusal answered for every bearer, "status body"
 }
 
 func (p *platform) serve(t *testing.T) *httptest.Server {
@@ -102,9 +112,40 @@ func (p *platform) serve(t *testing.T) *httptest.Server {
 		case jwksPath:
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{
 				{"kty": "AKP", "alg": workspacelink.GrantAlg, "kid": "k1", "pub": b64.EncodeToString(p.key.PublicKey().Bytes())}}})
+		case computeTokenPath:
+			var in map[string]string
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in["refresh_credential"] != "agent-refresh" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid_credential"}`))
+				return
+			}
+			if p.mintStatus != 0 {
+				w.WriteHeader(p.mintStatus)
+				_, _ = w.Write([]byte(p.mintBody))
+				return
+			}
+			p.minted++
+			ttl := p.bearerTTL
+			if ttl == 0 {
+				ttl = 15 * time.Minute
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": fmt.Sprintf("compute-%d", p.minted), "token_type": "bearer",
+				"expires_at": time.Now().Add(ttl).UTC().Format(time.RFC3339)})
 		case grantPath:
-			if r.Header.Get("Authorization") != "Bearer person-token" {
+			bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if p.lapsed[bearer] {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if bearer != "person-token" && !strings.HasPrefix(bearer, "compute-") {
 				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if p.refuse != "" {
+				code, body, _ := strings.Cut(p.refuse, " ")
+				status, _ := strconv.Atoi(code)
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
 				return
 			}
 			time.Sleep(p.delay)
@@ -253,7 +294,7 @@ func newRig(t *testing.T) *rig {
 	r.n = startNode(t, keys)
 	r.p.nodeKey = r.n.id.Digest
 	srv := r.p.serve(t)
-	r.cfg = Config{PlatformURL: srv.URL, Token: "person-token", TenantID: tenantID}
+	r.cfg = Config{PlatformURL: srv.URL, Bearer: LoginBearer("person-token"), TenantID: tenantID}
 	r.cfg.dial = loopDial(r.n.addr, &r.dials)
 	r.target = NodeTarget{Step: "test", Workspace: wsID, RepoDir: repoWithCommit(t, "a.go")}
 	return r

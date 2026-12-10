@@ -28,6 +28,8 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/workspacelink"
 	"github.com/aflock-ai/rookery/cilock/internal/workspaceremote"
@@ -43,9 +45,8 @@ const (
 )
 
 // addRemoteFlag registers --remote on `cilock run` alone (attest has no
-// remote mode), and only under CILOCK_EXPERIMENTAL_COMPUTE=1: the grant
-// request refuses every CLI credential until C6D-D4 admits one, so a
-// default build must not offer a run that cannot succeed (C6E-D10).
+// remote mode), and only under CILOCK_EXPERIMENTAL_COMPUTE=1 while Pushgate
+// compute is experimental (C6E-D10).
 func addRemoteFlag(cmd *cobra.Command, o *options.RunOptions) {
 	if os.Getenv(experimentalComputeEnv) != "1" {
 		return
@@ -53,7 +54,8 @@ func addRemoteFlag(cmd *cobra.Command, o *options.RunOptions) {
 	cmd.Flags().StringVar(&o.Remote, flagRemote, "",
 		"Run --step on this Pushgate compute workspace (its id) at HEAD instead of a local command: the workspace "+
 			"maps the step to argv from .cilock/flake.nix and streams its output back; the collection records the "+
-			"run and the node's toolchain. Needs `cilock login` and a clean tree; takes no command.")
+			"run and the node's toolchain. Asks as the enrolled agent, else your `cilock login`; needs a clean "+
+			"tree; takes no command.")
 }
 
 // checkRemoteArgs refuses a --remote run the command line cannot describe:
@@ -100,15 +102,17 @@ func refuseRemoteOutputAttestors(ro options.RunOptions, attestors []attestation.
 	return nil
 }
 
-// newRemoteAttestor is the workspace-remote attestor for a --remote run: the
-// person's own `cilock login` asks for the grant (C6E-D4), and the step's
-// output streams to stdout, or to stderr under --json.
+// newRemoteAttestor is the workspace-remote attestor for a --remote run.
+// Who asks for the grant follows the rule of every agent path: an enrolled
+// agent for this platform asks with a compute bearer minted from its refresh
+// credential (judge c6d.md C6D-D9), a pending one is refused, and only with
+// neither does the person's own `cilock login` ask. The step's output streams
+// to stdout, or to stderr under --json.
 func newRemoteAttestor(ro options.RunOptions) (*workspaceremote.Attestor, error) {
-	sess, err := resolvePolicySession(ro.PlatformURL)
+	origin, bearer, tenantID, err := remoteAsker(ro.PlatformURL)
 	if err != nil {
 		return nil, err
 	}
-	origin := strings.TrimRight(sess.platformURL, "/")
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" {
 		return nil, fmt.Errorf("platform URL %q has no host", origin)
@@ -128,9 +132,36 @@ func newRemoteAttestor(ro options.RunOptions) (*workspaceremote.Attestor, error)
 		logs = os.Stderr
 	}
 	return workspaceremote.NewAttestor(
-		workspaceremote.Config{PlatformURL: origin, Token: sess.cred.Token, TenantID: sess.cred.TenantID, Reflector: refl, Notices: os.Stderr},
-		workspaceremote.NodeTarget{Step: ro.StepName, RepoDir: dir, Tenant: sess.cred.TenantID, Workspace: ro.Remote},
+		workspaceremote.Config{PlatformURL: origin, Bearer: bearer, TenantID: tenantID, Reflector: refl, Notices: os.Stderr},
+		workspaceremote.NodeTarget{Step: ro.StepName, RepoDir: dir, Tenant: tenantID, Workspace: ro.Remote},
 		logs, ro.IgnoreCommandExitCode), nil
+}
+
+// remoteAsker is the platform origin, the credential that asks for the grant,
+// and the tenant it asks in.
+func remoteAsker(platformURLFlag string) (string, workspaceremote.Bearer, string, error) {
+	platformURL := resolvePolicyPlatformURL(platformURLFlag)
+	agent, err := selectPublishAgent(platformURL)
+	if err != nil {
+		return "", nil, "", err
+	}
+	if agent == nil {
+		sess, err := resolvePolicySession(platformURLFlag)
+		if err != nil {
+			return "", nil, "", err
+		}
+		return strings.TrimRight(sess.platformURL, "/"), workspaceremote.LoginBearer(sess.cred.Token), sess.cred.TenantID, nil
+	}
+	if agent.RefreshCredential == "" {
+		return "", nil, "", fmt.Errorf("the agent enrolled for %s holds no refresh credential (a device-key or workload agent), and only a refresh credential can ask for a compute grant today", auth.NormalizeURL(platformURL))
+	}
+	// The refresh credential crosses the wire at the compute-token door.
+	if err := config.RequireSecurePlatformURL(platformURL); err != nil {
+		return "", nil, "", err
+	}
+	origin := strings.TrimRight(platformURL, "/")
+	return origin, &workspaceremote.ComputeBearer{PlatformURL: origin, TenantID: agent.TenantID, AgentID: agent.AgentID,
+		RefreshCredential: agent.RefreshCredential}, agent.TenantID, nil
 }
 
 // refuseRemoteInLaunch refuses --remote inside a launched box: the box adds

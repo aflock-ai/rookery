@@ -59,7 +59,7 @@ const (
 // Config is one remote run.
 type Config struct {
 	PlatformURL string // origin, e.g. https://platform.testifysec.com
-	Token       string // the person's cilock login; sent to the platform, never to the node
+	Bearer      Bearer // who asks for the grant; sent to the platform, never to the node
 	TenantID    string
 	WorkspaceID string
 	Step        string
@@ -246,6 +246,9 @@ func (c Config) jwks(ctx context.Context) (workspacelink.KeySet, error) {
 }
 
 func (c Config) requestGrant(ctx context.Context, agentKey, agentEP, sha string) (token, nodeEP string, err error) {
+	if c.Bearer == nil {
+		return "", "", errors.New("workspaceremote: no credential to ask for a grant with")
+	}
 	in, err := json.Marshal(map[string]string{
 		"tenant_id": c.TenantID, "workspace_id": c.WorkspaceID, "agent_key_digest": agentKey,
 		"agent_endpoint": agentEP, "sha": sha, "step": c.Step,
@@ -253,15 +256,27 @@ func (c Config) requestGrant(ctx context.Context, agentKey, agentEP, sha string)
 	if err != nil {
 		return "", "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.PlatformURL+grantPath, bytes.NewReader(in))
-	if err != nil {
-		return "", "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	body, status, err := c.do(req)
-	if err != nil {
-		return "", "", err
+	// A bearer the carrier refuses with 401 lapsed or was revoked: one fresh
+	// one is asked for, and a second 401 is final.
+	var body []byte
+	var status int
+	for _, fresh := range []bool{false, true} {
+		bearer, err := c.Bearer.Bearer(ctx, fresh)
+		if err != nil {
+			return "", "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.PlatformURL+grantPath, bytes.NewReader(in))
+		if err != nil {
+			return "", "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		if body, status, err = c.do(req); err != nil {
+			return "", "", err
+		}
+		if status != http.StatusUnauthorized {
+			break
+		}
 	}
 	var out struct {
 		Token        string `json:"token"`
@@ -280,8 +295,14 @@ func (c Config) requestGrant(ctx context.Context, agentKey, agentEP, sha string)
 	return out.Token, out.NodeEndpoint, nil
 }
 
-func (c Config) do(req *http.Request) ([]byte, int, error) {
-	resp, err := c.client().Do(req)
+func (c Config) do(req *http.Request) ([]byte, int, error) { return readAnswer(c.client(), req) }
+
+// readAnswer sends req and reads at most maxAnswer bytes of the answer.
+func readAnswer(client *http.Client, req *http.Request) ([]byte, int, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
