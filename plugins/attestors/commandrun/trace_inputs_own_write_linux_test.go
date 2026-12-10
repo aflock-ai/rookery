@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,6 +48,11 @@ func conflictEvidence(rc *CommandRun, path string) string {
 				fmt.Fprintf(&b, "\n    read  seq=%d dev=%d ino=%d write=%v by %s", e.Seq, e.Dev, e.Ino, e.Write, p.Program)
 			}
 		}
+		for _, e := range p.SyscallEvents {
+			if strings.Contains(e.Detail, strconv.Quote(path)) {
+				fmt.Fprintf(&b, "\n    event %s %q by %s", e.Syscall, e.Detail, p.Program)
+			}
+		}
 		if p.FileOps == nil {
 			continue
 		}
@@ -57,6 +63,31 @@ func conflictEvidence(rc *CommandRun, path string) string {
 		}
 	}
 	return b.String()
+}
+
+// churnLostOpenPrefix is how openNameRaw words an open it records nothing
+// for: a task sharing the descriptor table replaced or freed a descriptor
+// while the open ran, so nothing names the file the kernel opened.
+const churnLostOpenPrefix = "unproven open: a task sharing the descriptor table replaced or freed a descriptor while the open of "
+
+// traceLostOpenOf reports whether the trace itself says it lost an open of
+// path: a proven process carries openNameRaw's event for it. The write that
+// open made is then absent from the record by design, and a later read of the
+// file cannot be shown to be of the step's own bytes. A non-empty program
+// counts only processes of that executable name.
+func traceLostOpenOf(rc *CommandRun, path, program string) bool {
+	for i := range rc.Processes {
+		p := &rc.Processes[i]
+		if p.DescentUnproven || program != "" && filepath.Base(p.Program) != program {
+			continue
+		}
+		for _, e := range p.SyscallEvents {
+			if e.Syscall == "openat" && strings.HasPrefix(e.Detail, churnLostOpenPrefix+strconv.Quote(path)+" ran,") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // signedConflictSources maps each conflicted path to the one source its entries
@@ -78,9 +109,15 @@ func signedConflictSources(t *testing.T, rc *CommandRun) map[string]string {
 // A go build compiles two packages and links them: the compiler writes each
 // package archive, the go command rewrites its build ID in place, and the
 // linker reads it back, so the archive is read with more than one content.
-// Every tool process updates the telemetry counters in place. None of those
-// is a read of anything the build was given, and each must come out as a
-// conflict the producer explains.
+// A package with assembly has the go command write an empty go_asm.h, which
+// asm reads before compile -asmhdr rewrites it and asm reads it again. Every
+// tool process updates the telemetry counters in place. None of those is a
+// read of anything the build was given, and each must come out as a conflict
+// the producer explains, unless the trace reports the open that wrote it as
+// lost: the go command's threads close descriptors while another thread opens
+// one, so under load ptrace cannot always name the go command's open of
+// go_asm.h and records nothing for it (#25536). The trace then rightly leaves
+// the conflict unexplained.
 func TestGoBuildScratchConflictsAreExplained(t *testing.T) {
 	// go test puts GOROOT/bin on the test's PATH, so a ring run always finds
 	// go. The kernel matrix runs this package's prebuilt binary in an offline
@@ -95,6 +132,7 @@ func TestGoBuildScratchConflictsAreExplained(t *testing.T) {
 		"main.go":      "package main\n\nimport \"example.test/scratch/lib\"\n\nfunc main() { println(lib.Name()) }\n",
 		"lib/lib.go":   "package lib\n\nimport \"example.test/scratch/lib/sub\"\n\nfunc Name() string { return sub.Name() }\n",
 		"lib/sub/s.go": "package sub\n\nfunc Name() string { return \"scratch\" }\n",
+		"lib/sub/s.s":  "#include \"go_asm.h\"\n",
 	}
 	files := map[string]string{"go.mod": "module example.test/scratch\n\ngo 1.21\n"}
 	for name, body := range sourcesWritten {
@@ -129,9 +167,16 @@ cd %[2]s
 	var unexplained []string
 	for _, p := range paths {
 		t.Logf("conflict %s source=%s (%d contents)", p, sources[p], len(rc.TraceInputConflicts()[p]))
-		if !attestation.ExplainedMaterialConflictSource(sources[p]) {
-			unexplained = append(unexplained, p+conflictEvidence(rc, p))
+		if attestation.ExplainedMaterialConflictSource(sources[p]) {
+			continue
 		}
+		// Only the go command's own open of go_asm.h, the write #25536 saw
+		// lost: a lost open anywhere else still fails.
+		if strings.HasSuffix(p, "/go_asm.h") && traceLostOpenOf(rc, p, "go") {
+			t.Logf("conflict %s is unexplained because the trace lost the go command's open of it:%s", p, conflictEvidence(rc, p))
+			continue
+		}
+		unexplained = append(unexplained, p+conflictEvidence(rc, p))
 	}
 	if len(unexplained) != 0 {
 		t.Errorf("a go build left %d unexplained read conflict(s) on its own scratch files:\n  %s", len(unexplained), strings.Join(unexplained, "\n  "))
@@ -146,6 +191,27 @@ cd %[2]s
 	}
 	if archives == 0 {
 		t.Errorf("no package archive was a trace-own-write conflict; conflicts: %v", sources)
+	}
+	// And the assembly path ran: asm read go_asm.h, and with both contents
+	// unless the trace lost one of asm's opens that would show the second.
+	asmHeaders := map[string]bool{}
+	for i := range rc.Processes {
+		if filepath.Base(rc.Processes[i].Program) != "asm" {
+			continue
+		}
+		for _, e := range rc.Processes[i].ReadEvents {
+			if strings.HasSuffix(e.Path, "/go_asm.h") {
+				asmHeaders[e.Path] = true
+			}
+		}
+	}
+	if len(asmHeaders) == 0 {
+		t.Errorf("asm read no go_asm.h; conflicts: %v", sources)
+	}
+	for h := range asmHeaders {
+		if len(rc.TraceInputConflicts()[h]) < 2 && !traceLostOpenOf(rc, h, "asm") {
+			t.Errorf("%s was not read with two contents:%s", h, conflictEvidence(rc, h))
+		}
 	}
 	// The sources the build was given are ordinary materials, with the
 	// digest of the bytes the fixture wrote.
