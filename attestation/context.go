@@ -410,7 +410,14 @@ func (ctx *AttestationContext) RunAttestors() error {
 	// (e.g., the command-run trace). Material attestor short-circuits
 	// its pre-execute walk in trace mode, then Finalize pulls the
 	// captured input set from command-run and builds the merkle tree.
-	for _, completed := range ctx.completedAttestors {
+	//
+	// A Finalize error fails its attestor (#25423): the attestor's record is
+	// whatever Finalize left half-built (the material tree in trace mode), so
+	// it is not evidence. An attestor that had already failed without
+	// evidence keeps its own error; a detection does not survive a failed
+	// Finalize (its text is kept, outside the error chain, so the failure is
+	// no longer read as recordable).
+	for i, completed := range ctx.completedAttestors {
 		f, ok := completed.Attestor.(Finalizer)
 		if !ok {
 			continue
@@ -419,6 +426,14 @@ func (ctx *AttestationContext) RunAttestors() error {
 		ftStart := time.Now()
 		if err := f.Finalize(ctx); err != nil {
 			log.Errorf("Finalize %v: %v", completed.Attestor.Name(), err)
+			ctx.mutex.Lock()
+			switch prev := ctx.completedAttestors[i].Error; {
+			case prev == nil:
+				ctx.completedAttestors[i].Error = fmt.Errorf("finalize: %w", err)
+			case EvidenceIsRecordable(prev):
+				ctx.completedAttestors[i].Error = fmt.Errorf("finalize: %w (after: %v)", err, prev)
+			}
+			ctx.mutex.Unlock()
 		}
 		log.Infof("Finished finalize %v... (%s)", completed.Attestor.Name(), time.Since(ftStart))
 	}

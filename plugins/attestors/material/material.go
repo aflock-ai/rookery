@@ -487,9 +487,9 @@ func (a *Attestor) Finalize(ctx *attestation.AttestationContext) error {
 		// The trace provider settled its input coverage only now. Incomplete
 		// inputs (auto resolves to walk; an explicit trace request errors):
 		// commit the walk taken before the run, labelled walk. Not an error
-		// return: the finalize phase only logs errors (attestation/context.go,
-		// RunAttestors), which would leave the empty placeholder signed as an
-		// authoritative "read nothing". Complete: the walk is discarded below.
+		// return: the walk is a whole record, and a Finalize error fails this
+		// attestor and with it the run (attestation/context.go, RunAttestors).
+		// Complete: the walk is discarded below.
 		fallback := a.walkFallback
 		a.walkFallback = nil
 		if err != nil || resolved != attestation.CaptureTrace {

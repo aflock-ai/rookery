@@ -779,8 +779,13 @@ Exit-code policy (finding #221):
     - any attestor auto-detection attached (not named with -a) that failed;
       pass -a <name> to make its failure fatal
 
-  CI should gate on cilock's exit code — only a fatal class produces
+  CI should gate on cilock's exit code: only a fatal class produces
   a non-zero exit.
+
+  A fatal attestor failure signs and writes nothing: no collection, no
+  exported attestation, no companion, no upload. A collection without that
+  attestor would be signed evidence for a step that did not complete. Soft
+  failures are named in the collection's failedattestors and signed.
 
   A non-zero command exit is fatal for cilock's exit status but not for the
   evidence: the envelope is still signed, written to --outfile and uploaded
@@ -1294,6 +1299,13 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		workflow.RunWithAttestors(attestors),
 		workflow.RunWithAttestationOpts(attestationOpts...),
 		workflow.RunWithMaxStatementBytes(int(ro.MaxAttestationBytes)),
+		// Softened before the workflow decides whether it may sign: a
+		// failure demoted to a warning does not stop the collection (#25423).
+		// Both rewrite agg's legs in place; their return is agg itself.
+		workflow.RunWithSoftenLegs(func(agg *workflow.AttestorRunErrors) {
+			_ = softenAutoAddedLegs(agg, ro.AutoAddedAttestations)
+			_ = softenDefaultGitWithoutRepo(agg, ro.AttestationsDefaulted)
+		}),
 	}
 	if ns != nil {
 		// A detached inventory goes to the node too, bound to the same receipt.
@@ -1310,8 +1322,6 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	if testCache != nil {
 		testCache.finish(findCommandRun(attestors), runErr, os.Stderr)
 	}
-	runErr = softenAutoAddedLegs(runErr, ro.AutoAddedAttestations)
-	runErr = softenDefaultGitWithoutRepo(runErr, ro.AttestationsDefaulted)
 	// A statement over --max-attestation-bytes is the one error that must
 	// NOT fall through to the write-what-we-have path below: the refused
 	// statement was never signed, and any sibling envelope already signed in
@@ -1321,10 +1331,16 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	if errors.As(runErr, &tooLarge) {
 		return refuseOversizedRun(tooLarge, ro.OutFilePath)
 	}
-	// Don't return immediately on error — write whatever results were
-	// produced first (e.g. secretscan findings), then return the error.
-	// This ensures attestation files are always written for forensic
-	// analysis even when an attestor fails (e.g. --attestor-secretscan-fail-on-detection).
+	// An attestor failed without recordable evidence: the workflow signed
+	// nothing, so nothing is written or uploaded (#25423).
+	var partial *workflow.PartialRunError
+	if errors.As(runErr, &partial) {
+		return refusedPartialRun(partial, attestors)
+	}
+	// Every other failure left signed results: write them first (e.g.
+	// secretscan findings under --attestor-secretscan-fail-on-detection, a
+	// non-zero command exit), then return the error, so the evidence of what
+	// the run detected is kept.
 	if runErr != nil && len(results) == 0 {
 		return runErr
 	}
@@ -1455,6 +1471,17 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		return buildExitError{summary.WrappedCommand.ExitCode, runErr}
 	}
 	return runErr
+}
+
+// refusedPartialRun is the error of a run the workflow refused to sign because
+// an attestor failed without recordable evidence. Nothing was written or
+// uploaded. The process exits with the wrapped command's own code when it
+// exited non-zero, as a written run does (exit_codes.go), and 70 otherwise.
+func refusedPartialRun(partial *workflow.PartialRunError, attestors []attestation.Attestor) error {
+	if wc := wrappedCommandOutcome(nil, attestors); wc != nil && wc.ExitCode > 0 {
+		return buildExitError{wc.ExitCode, partial}
+	}
+	return partial
 }
 
 // writeRunReport prints the human run report in the --summary mode (#12581).

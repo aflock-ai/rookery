@@ -3571,8 +3571,9 @@ func (rc *CommandRun) Finalize(ctx *attestation.AttestationContext) error {
 	// refused, so the failed build had no evidence at all -- or froze the
 	// skeleton and companion without the diagnostics below.
 	//
-	// A split error is logged, not returned: the context only logs a Finalize
-	// error, and a failed split leaves the whole trace inline (traceOut stays
+	// A split error is logged, not returned: a Finalize error fails the
+	// attestor and the run (attestation/context.go, RunAttestors), yet a failed
+	// split leaves the whole trace inline (traceOut stays
 	// nil), so nothing is dropped -- the statement fits or the signing size
 	// limit refuses it with a breakdown. TestFailedSplitKeepsTheWholeTraceInline.
 	defer func() {

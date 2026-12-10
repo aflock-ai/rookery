@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -450,6 +451,13 @@ func Verify(ctx context.Context, policyEnvelope dsse.Envelope, policyVerifiers [
 // missing or rejected, #8121): its FAILED summary is returned with the error
 // so the caller can still write the VSA. Any other error reached no verdict.
 func verifyResultFromRun(runResult RunResult, err error) (VerifyResult, error) {
+	// A verification that reached no verdict was never written, before or
+	// after the run refused to sign it (#25423): report the attestor's own
+	// failure, not the signing refusal.
+	var partial *PartialRunError
+	if errors.As(err, &partial) {
+		err = partial.Errs
+	}
 	if err != nil && !evidenceIsRecordable(err) {
 		return VerifyResult{}, err
 	}

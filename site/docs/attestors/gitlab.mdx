@@ -84,7 +84,7 @@ Subjects: `` `pipelineurl:<url>` ``, `` `joburl:<url>` ``, `` `projecturl:<url>`
 
 ## Gotchas
 
-- **Not in GitLab CI**: if `GITLAB_CI` is unset or not `"true"`, the attestor returns `ErrNotGitlab` (`not in a gitlab ci job`), writes no `gitlab` predicate, and fails the run: the signed collection (`attestation-collection/v0.2`) lists `gitlab` under `failedattestors`, and cilock exits 70 with `attestor gitlab failed`.
+- **Not in GitLab CI**: if `GITLAB_CI` is unset or not `"true"`, the attestor returns `ErrNotGitlab` (`not in a gitlab ci job`), writes no `gitlab` predicate, and fails the run: cilock exits 70 with `attestor gitlab failed` and signs and writes nothing, so no collection of the other attestors stands in for the step (#25423).
 - **No ID token**: a job that declares no `id_tokens:` has no signed identity on GitLab 17+ (GitLab removed `CI_JOB_JWT`). The attestor still records the `CI_*` fields and warns that no signed job claims were recorded.
 - **Only this job's token**: a token whose `iss` is not `CI_SERVER_URL` or whose `job_id` is not `CI_JOB_ID` is never recorded, whatever variable holds it. On a GitLab older than 17 that still sets `CI_JOB_JWT`, that token is found the same way.
 - **Self-hosted and air-gapped GitLab**: the JWKS is fetched from the job's own GitLab (`${CI_SERVER_URL}/oauth/discovery/keys`), which the runner can always reach, so capture needs no internet. Override with `WITNESS_GITLAB_JWKS_URL` for a non-standard install.

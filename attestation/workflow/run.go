@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -49,6 +50,9 @@ type runOptions struct {
 	// companionSubjects lead every companion statement. See
 	// RunWithCompanionSubjects.
 	companionSubjects map[string]cryptoutil.DigestSet
+	// softenLegs, when set, may demote attestor failures to SoftErrors
+	// before the run decides whether it can sign. See RunWithSoftenLegs.
+	softenLegs func(*AttestorRunErrors)
 }
 
 type RunOption func(ro *runOptions)
@@ -61,10 +65,27 @@ func RunWithInsecure(insecure bool) RunOption {
 	}
 }
 
-// RunWithIgnoreErrors will ignore any errors that occur during the execution of the attestors
+// RunWithIgnoreErrors will ignore any errors that occur during the execution of the attestors.
+// It is the one deliberate way to sign a partial collection: without it, an
+// attestor that failed without recordable evidence makes the run sign nothing
+// (PartialRunError). The failed attestors are still named in the collection's
+// failedattestors (#10618), so a verifier sees "attempted and failed".
 func RunWithIgnoreErrors(ignoreErrors bool) RunOption {
 	return func(ro *runOptions) {
 		ro.ignoreErrors = ignoreErrors
+	}
+}
+
+// RunWithSoftenLegs lets the caller demote attestor failures to warnings
+// (attestation.SoftError) BEFORE the run decides whether it may sign: the
+// function may rewrite the aggregate's legs in place. A leg it softens no
+// longer stops signing; the attestor's evidence is still left out of the
+// collection and named in failedattestors. `cilock run` softens a failure of
+// an attestor auto-detection attached, and of the default git attestor outside
+// a repository.
+func RunWithSoftenLegs(soften func(*AttestorRunErrors)) RunOption {
+	return func(ro *runOptions) {
+		ro.softenLegs = soften
 	}
 }
 
@@ -313,6 +334,68 @@ func (e *AttestorRunErrors) HasFatal() bool {
 	return false
 }
 
+// PartialRunError is the refusal to sign a run in which an attestor failed
+// without recordable evidence (#25423). Such a collection would be a signed
+// statement of evidence for a step that did not complete: a policy that reads
+// only the attestors that did succeed (material, product) would pass it. So
+// nothing is signed: no collection, no exported attestation, no companion.
+//
+// Not refused: a failure whose evidence is recorded (attestation.DetectionError:
+// the wrapped command exited non-zero, a scan found what it was told to fail
+// on), a SoftError (the attestor had nothing to observe), and any failure under
+// RunWithIgnoreErrors.
+//
+// Unwrap returns the aggregate, so errors.As(err, **AttestorRunErrors) still
+// reaches every leg.
+type PartialRunError struct {
+	// Failed names the attestors that stopped the signing, sorted.
+	Failed []string
+	Errs   *AttestorRunErrors
+}
+
+func (e *PartialRunError) Error() string {
+	return fmt.Sprintf("refusing to sign: attestor %s failed without recordable evidence, so nothing was signed or written "+
+		"(a collection without it would be signed evidence for a step that did not complete): %v",
+		strings.Join(e.Failed, ", "), e.Errs)
+}
+
+func (e *PartialRunError) Unwrap() error { return e.Errs }
+
+// attestorLegs is the per-attestor failure list of a completed run, in
+// completion order, softened by the caller's RunWithSoftenLegs.
+func attestorLegs(ro runOptions, runCtx *attestation.AttestationContext) *AttestorRunErrors {
+	legs := make([]AttestorErrorLeg, 0)
+	for _, r := range runCtx.CompletedAttestors() {
+		if r.Error != nil {
+			legs = append(legs, AttestorErrorLeg{Attestor: r.Attestor.Name(), Err: fmt.Errorf("attestor %s failed: %w", r.Attestor.Name(), r.Error)})
+		}
+	}
+	agg := &AttestorRunErrors{Legs: legs}
+	if ro.softenLegs != nil && len(legs) > 0 {
+		ro.softenLegs(agg)
+	}
+	return agg
+}
+
+// refusePartialRun is the PartialRunError for a run that has a fatal leg whose
+// evidence is not recordable, or nil when the run may be signed.
+func refusePartialRun(ro runOptions, agg *AttestorRunErrors) error {
+	if ro.ignoreErrors {
+		return nil
+	}
+	var failed []string
+	for _, leg := range agg.FatalLegs() {
+		if !evidenceIsRecordable(leg.Err) && !slices.Contains(failed, leg.Attestor) {
+			failed = append(failed, leg.Attestor)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	sort.Strings(failed)
+	return &PartialRunError{Failed: failed, Errs: agg}
+}
+
 // RunResult contains the generated attestation collection as well as the signed DSSE envelope, if one was
 // created.
 //
@@ -373,6 +456,14 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 		return result, err
 	}
 
+	// Decide whether this run may be signed at all BEFORE anything is: a
+	// companion or exported attestation signed and then discarded would
+	// still have reached the signer (a node, a TSA).
+	failures := attestorLegs(ro, runCtx)
+	if err := refusePartialRun(ro, failures); err != nil {
+		return result, err
+	}
+
 	// Compute the parent-subject pool ONCE: the union of subjects from
 	// every non-exported attestor (git, material, product, …) plus the
 	// user-supplied additional subjects. This is the same anchor set the
@@ -398,11 +489,8 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 		return result, err
 	}
 
-	legs := make([]AttestorErrorLeg, 0)
 	for _, r := range runCtx.CompletedAttestors() {
 		if r.Error != nil { //nolint:nestif
-			wrappedErr := fmt.Errorf("attestor %s failed: %w", r.Attestor.Name(), r.Error)
-			legs = append(legs, AttestorErrorLeg{Attestor: r.Attestor.Name(), Err: wrappedErr})
 			// A failure whose evidence is still recorded (a detection: the
 			// wrapped command exited non-zero) puts the attestor in the
 			// collection, so its companions are signed too. Otherwise the
@@ -488,19 +576,18 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 			}
 		}
 	}
-	// Build and sign the collection even when attestors failed. This ensures
-	// forensic data (e.g. secretscan findings) is captured in the attestation
-	// file so it can be used for post-incident analysis and policy verification.
-	// See evidenceIsRecordable for which failures still carry usable evidence —
-	// the collection filter below is what decides whether that forensic data
-	// actually survives.
+	// The collection is signed when every failure left recordable evidence
+	// (a detection: secretscan findings, a non-zero command exit) or had
+	// nothing to observe (soft), so that evidence is captured for
+	// post-incident analysis and policy verification; refusePartialRun above
+	// stopped every other failure. See evidenceIsRecordable.
 	//
 	// Errors are returned as a typed AttestorRunErrors so callers (the
 	// `cilock run` CLI) can split soft errors (attestor had nothing to do)
 	// from fatal ones (contract violation). See finding #221.
 	var attestorErr error
-	if !ro.ignoreErrors && len(legs) > 0 {
-		attestorErr = &AttestorRunErrors{Legs: legs}
+	if !ro.ignoreErrors && len(failures.Legs) > 0 {
+		attestorErr = failures
 	}
 
 	collectionResult, collectionType := buildCollection(ro, runCtx)

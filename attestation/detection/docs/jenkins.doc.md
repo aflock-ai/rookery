@@ -9,7 +9,7 @@ Captures Jenkins build metadata from `JENKINS_*`, `BUILD_*`, and related environ
 
 ## What it captures
 
-The attestor first checks for `JENKINS_URL`. If unset, it returns `ErrNotJenkins` ("not in a jenkins ci job"), the attestor fails, and `cilock run` exits 70 with `jenkins` listed in the collection's `failedattestors`. Otherwise it reads the following environment variables and writes them to the json-tagged fields below:
+The attestor first checks for `JENKINS_URL`. If unset, it returns `ErrNotJenkins` ("not in a jenkins ci job"), the attestor fails, and `cilock run` exits 70 and signs and writes nothing (#25423). Otherwise it reads the following environment variables and writes them to the json-tagged fields below:
 
 | Field (JSON) | Env var |
 |---|---|
@@ -54,7 +54,7 @@ None. The attestor consumes environment variables only; there are no `--attestor
 ## Gotchas
 
 - All fields are unverified, self-reported strings from the build environment. Anything with write access to the shell — a `sh` step, an upstream pipeline, a malicious dependency — can overwrite them before `cilock` runs. Treat this attestor as build-context metadata, not as proof of provenance.
-- Detection hinges on `JENKINS_URL` being present. If a shell step unsets or shadows it (`env -i`, container with a scrubbed environment), `Attest` returns `ErrNotJenkins{}`, the attestor fails, and cilock exits 70 with the failure recorded in the collection's `failedattestors`. Keep `-a jenkins` out of templates shared with non-Jenkins runners.
+- Detection hinges on `JENKINS_URL` being present. If a shell step unsets or shadows it (`env -i`, container with a scrubbed environment), `Attest` returns `ErrNotJenkins{}`, the attestor fails, and cilock exits 70 without signing or writing a collection. Keep `-a jenkins` out of templates shared with non-Jenkins runners.
 - On modern Jenkins, `BUILD_ID` is identical to `BUILD_NUMBER`; both fields are populated for backward compatibility and will usually match.
 - Subjects are digests of the URL *strings*, not of their contents. They identify the pipeline run but do not attest that the URL resolves to anything.
 - `JAVA_HOME` is recorded if present in the environment regardless of whether the job uses Java; it reflects the controller/agent JDK, not the build toolchain.

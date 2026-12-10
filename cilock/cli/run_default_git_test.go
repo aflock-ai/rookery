@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,5 +53,24 @@ func TestRunGitOutsideARepository(t *testing.T) {
 		ro.AttestationsDefaulted = false
 		_, _, err := inventoryCapture(t, func() error { return runRun(t.Context(), ro, []string{"true"}, nil, nil, signer) })
 		require.Error(t, err)
+		// #25423: the attestors that succeeded are not signed into a
+		// collection beside the failure; nothing is written.
+		var partial *workflow.PartialRunError
+		require.ErrorAs(t, err, &partial)
+		assert.Equal(t, []string{"git"}, partial.Failed)
+		assert.Equal(t, exitFailure, exitCodeFor(err))
+		assert.NoFileExists(t, ro.OutFilePath, "no collection is written for a run whose attestor failed")
+	})
+
+	t.Run("operator named git, command exits 3: no evidence, the command's code", func(t *testing.T) {
+		ro, signer, _ := inventoryRunFixture(t)
+		ro.Attestations = []string{"git"}
+		ro.AttestationsDefaulted = false
+		_, _, err := inventoryCapture(t, func() error {
+			return runRun(t.Context(), ro, []string{"sh", "-c", "exit 3"}, nil, nil, signer)
+		})
+		require.ErrorAs(t, err, new(*workflow.PartialRunError))
+		assert.Equal(t, 3, exitCodeFor(err), "CI fails the step the way the build did")
+		assert.NoFileExists(t, ro.OutFilePath)
 	})
 }

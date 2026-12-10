@@ -41,7 +41,12 @@ func (a *failingAttestor) Attest(*attestation.AttestationContext) error {
 
 func signedCollection(t *testing.T, atts ...attestation.Attestor) (string, attestation.Collection) {
 	t.Helper()
-	result, _ := Run("record", RunWithSigners(sizeTestSigner(t)), RunWithAttestors(atts))
+	return signedCollectionWith(t, atts)
+}
+
+func signedCollectionWith(t *testing.T, atts []attestation.Attestor, opts ...RunOption) (string, attestation.Collection) {
+	t.Helper()
+	result, _ := Run("record", append([]RunOption{RunWithSigners(sizeTestSigner(t)), RunWithAttestors(atts)}, opts...)...)
 	var stmt struct {
 		PredicateType string                 `json:"predicateType"`
 		Predicate     attestation.Collection `json:"predicate"`
@@ -52,7 +57,9 @@ func signedCollection(t *testing.T, atts ...attestation.Attestor) (string, attes
 
 func TestRunRecordsFailedAttestorsByNameAndClass(t *testing.T) {
 	const secret = "/home/alice/.aws/credentials: open failed with token=hunter2"
-	pt, coll := signedCollection(t,
+	// A fatal failure signs nothing unless the caller opts in to a partial
+	// collection (#25423, PartialRunError); the records are the same either way.
+	pt, coll := signedCollectionWith(t, []attestation.Attestor{
 		&failingAttestor{name: "ok"},
 		&failingAttestor{name: "soft", fail: func() error { return attestation.SoftError{Reason: secret} }},
 		&failingAttestor{name: "slow", fail: func() error { return fmt.Errorf("%s: %w", secret, context.DeadlineExceeded) }},
@@ -60,7 +67,7 @@ func TestRunRecordsFailedAttestorsByNameAndClass(t *testing.T) {
 		&failingAttestor{name: "denied", fail: func() error { return fmt.Errorf("%s: %w", secret, fs.ErrPermission) }},
 		&failingAttestor{name: "boom", fail: func() error { panic(secret) }},
 		&failingAttestor{name: "odd", fail: func() error { return errors.New(secret) }},
-	)
+	}, RunWithIgnoreErrors(true))
 	require.Equal(t, attestation.CollectionTypeV02, pt)
 	require.Equal(t, []attestation.FailedAttestor{
 		{Name: "boom", Class: attestation.FailureCrash},
