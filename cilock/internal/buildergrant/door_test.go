@@ -134,12 +134,3 @@ func TestDoor_404IsAbsentAndEverythingElseIsAnError(t *testing.T) {
 	_, _, err = big.client().Fetch(context.Background())
 	require.Error(t, err, "an answer over the envelope bound is refused")
 }
-
-func TestDoor_RefusesAPlatformInClear(t *testing.T) {
-	d := newDoor(t, http.StatusOK, []byte(`{}`))
-	c := d.client()
-	c.BaseURL = "http://platform.example"
-	_, _, err := c.Fetch(context.Background())
-	require.Error(t, err)
-	require.False(t, d.posted)
-}

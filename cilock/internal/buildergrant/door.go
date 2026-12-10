@@ -114,10 +114,12 @@ func (d *Door) do(ctx context.Context, method, target string, body []byte) (int,
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	c := d.HTTP
-	if c == nil {
-		c = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// A copy, so a caller's client keeps its transport and timeout but never follows a redirect, and is not changed.
+	c := http.Client{Timeout: 30 * time.Second}
+	if d.HTTP != nil {
+		c = *d.HTTP
 	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, err

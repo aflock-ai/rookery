@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -55,12 +56,15 @@ type Trust struct {
 
 // Holder is the node's current grant. The zero value holds none, with ReasonUnreadable until the first read.
 type Holder struct {
-	mu     sync.RWMutex
-	grant  *nodeevidence.NodeBuilderGrantStatement
-	reason string
+	// refresh lets one read run at a time, so an older read never lands after a newer one.
+	refresh sync.Mutex
+	mu      sync.RWMutex
+	grant   *nodeevidence.NodeBuilderGrantStatement
+	reason  string
 }
 
-// Current is the verified grant the last read produced, or false and why there is none.
+// Current is a copy of the verified grant the last read produced, or false and why there is none. The copy shares
+// nothing with the holder, so a caller cannot change what the next caller is told.
 func (h *Holder) Current() (nodeevidence.NodeBuilderGrantStatement, bool, string) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -70,12 +74,26 @@ func (h *Holder) Current() (nodeevidence.NodeBuilderGrantStatement, bool, string
 		}
 		return nodeevidence.NodeBuilderGrantStatement{}, false, h.reason
 	}
-	return *h.grant, true, ""
+	return clone(*h.grant), true, ""
+}
+
+func clone(st nodeevidence.NodeBuilderGrantStatement) nodeevidence.NodeBuilderGrantStatement {
+	p := &st.Predicate
+	p.RunnerIDs = slices.Clone(p.RunnerIDs)
+	p.GitHubGroups = slices.Clone(p.GitHubGroups)
+	p.RefAllowlist = slices.Clone(p.RefAllowlist)
+	if p.RevokedAt != nil {
+		at := *p.RevokedAt
+		p.RevokedAt = &at
+	}
+	return st
 }
 
 // Refresh reads once and replaces what the holder held with what that read established. It answers the error of a
-// read that established nothing, for the caller's log; the holder already says so.
+// read that established nothing, for the caller's log; the holder already says so. Refreshes run one at a time.
 func (h *Holder) Refresh(ctx context.Context, fetch Fetch, trust Trust) error {
+	h.refresh.Lock()
+	defer h.refresh.Unlock()
 	st, reason, err := read(ctx, fetch, trust)
 	h.mu.Lock()
 	defer h.mu.Unlock()
