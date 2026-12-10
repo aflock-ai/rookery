@@ -1,7 +1,8 @@
 // Package auth handles cilock's interactive login to a Judge platform. A
 // browser authorization-code-with-loopback flow yields a tenant-scoped session
 // JWT, stored for subsequent platform calls (Archivista reads, Fulcio
-// signing-token exchange). See docs/design/cilock-platform-identity-signing.md.
+// signing-token exchange). See cilock-platform-identity-signing (deleted design,
+// git show e67174d41b15:docs/design/archive/cilock-platform-identity-signing.md).
 //
 // The session/credential model (types, token validation, capabilities) lives in
 // the shared github.com/aflock-ai/rookery/platformauth library; the model types
