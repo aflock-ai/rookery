@@ -32,7 +32,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. Not in 4.6.2 or earlier; first in 4.7.0. |
-| `cilock pushgate init` | Print the one-page approval bundle that sets a repository up for Pushgate (`--plan`); approves nothing yet. Not in 4.13.0 or earlier. |
+| `cilock pushgate init` | Print (`--plan`) or request the one-page approval that sets a repository up for Pushgate: agent identity, connection and gate, one passkey. The request needs a platform that serves the first-run approval (judge #25387). Not in 4.13.0 or earlier. |
 | `cilock node enroll` / `status` | Register this host's TPM with the platform as an ALPS 2 node, and show what an approver compares. Experimental, internal dogfood. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
 | `cilock attest` | Record attestations without wrapping a command (sugar for `run -- true`; for consultative/at-rest attestors). |
@@ -792,10 +792,17 @@ Computes what a repository needs to be gated by Pushgate and prints it as one
 approval bundle: the repository connection, the coding agent's signing
 identity, the policy release and its assignment, and, with `--ci`, read-only
 CI trust and the CI admission policy. A person approves the bundle on one page
-with one passkey. The platform does not serve that page yet (judge #25285), so
-init only plans: without `--plan` it refuses and approves nothing. The plan
-shows the SHA-256 of the policy source; the platform hydrates the source, and
-the approval page will show the hydrated digest that is signed.
+with one passkey. `--plan` prints that bundle and stops. Without it, init sends
+the bundle to the platform and prints a link and a short code. A person opens
+the link, signs in and approves with a passkey; init waits, then stores the
+agent's credential on this machine. The credential is sealed to a key init made
+for this run, and the agent item of the bundle names that key by its SHA-256, so
+an approval is never claimed by a different enrollment. init cannot approve
+anything itself, and it needs a platform that serves the first-run approval
+(judge #25387): against one that does not, the request is refused and nothing
+is stored. The plan shows the SHA-256 of the policy source; the platform
+hydrates the source, and the approval page shows the hydrated digest that is
+signed.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -807,6 +814,9 @@ the approval page will show the hydrated digest that is signed.
 | `--tag <tag>` | `v1` | Release tag: letters, digits, `.` `_` `+` `-`, at most 128. |
 | `--mode warn\|block` | `warn` | Assignment mode. |
 | `--ttl <duration>` | `8h` | Agent signing identity lifetime, 15m to 168h. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform to ask for the approval. |
+| `--tenant <uuid>` | the `cilock login` session's tenant | Refuse an approval into any other organization. Without it and without a login session, init refuses: an approval bound to no organization is never accepted. |
+| `--approver <email>` | the `cilock login` session's email | Refuse an approval by anyone but this person. |
 | `--plan` | `false` | Print the bundle and stop. |
 | `--json` | `false` | With `--plan`, emit one JSON object (`version`, `repo`, `ledger_read` (always `false` until the platform answers, so `approval_pages` assumes nothing is granted), `approval_pages`, `grants[]`). |
 

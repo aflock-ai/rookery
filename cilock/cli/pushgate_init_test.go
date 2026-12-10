@@ -260,20 +260,6 @@ func TestPushgateInitRefusesIrregularAndHugeFiles(t *testing.T) {
 	}
 }
 
-// init never approves anything itself: without --plan it stops, because the
-// one-page approval is the platform's, and nothing local stands in for it.
-func TestPushgateInitWithoutPlanApprovesNothing(t *testing.T) {
-	policy, admission := writeInitFixture(t)
-	_, err := runCmd(t, PushgateCmd(), "init", "--repo", "acme/widget", "--policy", policy, "--ci", "github", "--admission", admission)
-	if err == nil || !strings.Contains(err.Error(), "--plan") {
-		t.Fatalf("init without --plan: err = %v, want a refusal naming --plan", err)
-	}
-	// A bare init names --plan first, not a missing flag it would need later.
-	if _, err := runCmd(t, PushgateCmd(), "init"); err == nil || !strings.Contains(err.Error(), "--plan") {
-		t.Fatalf("bare init: err = %v, want a refusal naming --plan", err)
-	}
-}
-
 func TestPushgateInitRefusesBadInput(t *testing.T) {
 	policy, admission := writeInitFixture(t)
 	dir := t.TempDir()

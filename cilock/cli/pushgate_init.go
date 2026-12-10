@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
 // `cilock pushgate init` sets a repository up for Pushgate with one approval
@@ -71,6 +73,10 @@ type initGrant struct {
 	CI              string `json:"ci,omitempty"`
 	Scope           string `json:"scope,omitempty"`
 	AdmissionSHA256 string `json:"admission_sha256,omitempty"`
+	// AgentKeySHA256 names the key the agent is enrolled with (the digest of
+	// the seal key its first-run request carries), so an approval for one key
+	// is never claimed by another. Empty in a --plan, which has no key yet.
+	AgentKeySHA256 string `json:"agent_key_sha256,omitempty"`
 	// Presets is the connect item's required checks, sorted and comma-joined so
 	// the struct stays comparable with ==. The edge fixes it, not init.
 	Presets string `json:"presets,omitempty"`
@@ -86,6 +92,9 @@ type initSetup struct {
 	Mode            string
 	CI              string
 	AdmissionSHA256 string
+	// PolicySource is the one read of the policy file whose digest is
+	// PolicySHA256: what is hashed and what is sent are the same bytes.
+	PolicySource []byte
 }
 
 // setupBundle is Bundle.lean setupBundle. CI trust is always read
@@ -147,6 +156,8 @@ type pushgateInitOpts struct {
 	release, tag, mode          string
 	ttl                         time.Duration
 	plan, json                  bool
+	platformURL                 string
+	tenant, approver            string
 }
 
 func pushgateInitCmd() *cobra.Command {
@@ -160,8 +171,12 @@ and its assignment, and, with --ci, read-only CI trust and the CI admission
 policy. A person approves all of it on one page with one passkey; init asks
 only for what is not yet granted.
 
-This version prints the bundle (--plan). The one-page approval is not served
-yet (judge #25285), so init without --plan approves nothing and says so.`,
+--plan prints the bundle and stops. Without it init sends the bundle to the
+platform and prints a link and a code: a person opens it, signs in, reads the
+bundle and approves it with one passkey. The approval enrolls this agent's
+identity (sealed to a key made on this machine), connects the repository and
+approves its gate. init waits, stores the agent's credential here, and cannot
+approve anything itself: only the person's passkey does.`,
 		Example:       `  cilock pushgate init --repo owner/name --policy .pushgate/policy.json --ci github --admission .pushgate/admission.json --plan`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -179,6 +194,9 @@ yet (judge #25285), so init without --plan approves nothing and says so.`,
 	f.StringVar(&o.tag, "tag", "v1", "Release tag")
 	f.StringVar(&o.mode, "mode", pushgateModeWarn, "Assignment mode: warn or block")
 	f.DurationVar(&o.ttl, "ttl", initDefaultTTL, "Agent signing identity lifetime (15m to 168h)")
+	f.StringVar(&o.platformURL, "platform-url", "", "TestifySec platform URL (default "+platformconfig.DefaultPlatformURL+")")
+	f.StringVar(&o.tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID (default: the tenant of this machine's cilock login session for the platform)")
+	f.StringVar(&o.approver, "approver", "", "Refuse an approval by anyone but the platform user with this email (default: the email of this machine's cilock login session)")
 	f.BoolVar(&o.plan, "plan", false, "Print the approval bundle and stop")
 	f.BoolVar(&o.json, "json", false, "With --plan, print the bundle as one JSON object")
 	return cmd
@@ -206,11 +224,11 @@ func (o *pushgateInitOpts) setup() (initSetup, error) {
 	if (o.ci == "") != (o.admission == "") {
 		return initSetup{}, errors.New("--ci and --admission go together: CI trust needs the admission policy that admits it")
 	}
-	policySum, err := initFileSHA256("--policy", o.policy)
+	policySource, policySum, err := initReadFile("--policy", o.policy)
 	if err != nil {
 		return initSetup{}, err
 	}
-	s := initSetup{Repo: repo, TTL: o.ttl, PolicySHA256: policySum, Definition: release, Tag: o.tag, Mode: o.mode, CI: o.ci}
+	s := initSetup{Repo: repo, TTL: o.ttl, PolicySHA256: policySum, PolicySource: policySource, Definition: release, Tag: o.tag, Mode: o.mode, CI: o.ci}
 	if o.admission != "" {
 		if s.AdmissionSHA256, err = initFileSHA256("--admission", o.admission); err != nil {
 			return initSetup{}, err
@@ -242,40 +260,47 @@ const initMaxPolicyBytes = 4 << 20
 // bytes read. The type is checked on the opened handle, so a FIFO or device
 // swapped in after a path check is still refused, and never read.
 func initFileSHA256(flag, path string) (string, error) {
+	_, sum, err := initReadFile(flag, path)
+	return sum, err
+}
+
+// initReadFile is initFileSHA256 that also returns the bytes it hashed: one
+// read, so the digest shown and the bytes sent cannot be two files.
+func initReadFile(flag, path string) ([]byte, string, error) {
 	if path == "" {
-		return "", fmt.Errorf("%s is required", flag)
+		return nil, "", fmt.Errorf("%s is required", flag)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscallNonblock, 0) //nolint:gosec // user-supplied policy path
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", flag, err)
+		return nil, "", fmt.Errorf("%s: %w", flag, err)
 	}
 	defer func() { _ = f.Close() }()
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s %s is not a regular file", flag, path)
+		return nil, "", fmt.Errorf("%s %s is not a regular file", flag, path)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, initMaxPolicyBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", flag, err)
+		return nil, "", fmt.Errorf("%s: %w", flag, err)
 	}
 	if len(b) > initMaxPolicyBytes {
-		return "", fmt.Errorf("%s %s is larger than %d bytes", flag, path, initMaxPolicyBytes)
+		return nil, "", fmt.Errorf("%s %s is larger than %d bytes", flag, path, initMaxPolicyBytes)
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(b, &obj); err != nil || obj == nil {
 		// JSON null decodes into a nil map without an error.
-		return "", fmt.Errorf("%s %s is not a JSON object", flag, path)
+		return nil, "", fmt.Errorf("%s %s is not a JSON object", flag, path)
 	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return b, hex.EncodeToString(sum[:]), nil
 }
 
 func runPushgateInit(cmd *cobra.Command, o *pushgateInitOpts) error {
-	if !o.plan {
-		return errors.New("the one-page setup approval is not served by the platform yet (judge #25285); run with --plan to print the bundle")
-	}
 	s, err := o.setup()
 	if err != nil {
 		return err
+	}
+	if !o.plan {
+		return runPushgateInitOpen(cmd, o, s)
 	}
 	// The granted ledger is the platform's; this slice reads none of it, so
 	// the plan is the bundle a fresh tenant would be asked for.
