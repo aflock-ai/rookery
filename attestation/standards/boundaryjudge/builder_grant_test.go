@@ -104,6 +104,27 @@ func (p grantPKI) sign(t *testing.T, payload []byte, email, uri, issuer string) 
 	return env
 }
 
+// signUnstamped is sign with no timestamp.
+func (p grantPKI) signUnstamped(t *testing.T, payload []byte, email, issuer string) dsse.Envelope {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	exts, err := certificate.Extensions{Issuer: issuer}.Render()
+	require.NoError(t, err)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "leaf"}, EmailAddresses: []string{email},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(10 * time.Minute), ExtraExtensions: exts,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, p.root, &key.PublicKey, p.key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	s, err := cryptoutil.NewX509Signer(cryptoutil.NewECDSASigner(key, crypto.SHA256), leaf, nil, []*x509.Certificate{p.root})
+	require.NoError(t, err)
+	env, err := dsse.Sign(intoto.PayloadType, bytes.NewReader(payload), dsse.SignWithSigners(s))
+	require.NoError(t, err)
+	return env
+}
+
 func grantPredicate() nodeevidence.NodeBuilderGrant {
 	return nodeevidence.NodeBuilderGrant{
 		GrantID: grantIDValue, TenantID: testTenant, NodeID: grantNodeID, Pool: "prod-gitlab", CIKind: "gitlab",
@@ -175,4 +196,16 @@ func TestVerifyBuilderGrant_Refuses(t *testing.T) {
 		require.Error(t, err, name)
 		require.False(t, errors.Is(err, ErrGrantRevoked), name)
 	}
+}
+
+// The person signature that makes a grant must itself be the timestamped one: a grant whose only timestamped
+// signature is the platform's, with an untimestamped person signature beside it, is refused.
+func TestVerifyBuilderGrant_TheTimestampedSignatureIsThePersons(t *testing.T) {
+	pki := newGrantPKI(t)
+	grant := grantPayload(t, grantRegistration, grantPredicate())
+	stamped := pki.sign(t, grant, platformSAN, "", grantIssuer)
+	person := pki.signUnstamped(t, grant, "admin@courts.example", grantIssuer)
+	stamped.Signatures = append(stamped.Signatures, person.Signatures...)
+	_, err := VerifyBuilderGrant(stamped, []*x509.Certificate{pki.root}, grantPlatform, grantTSA, grantNode)
+	require.Error(t, err)
 }

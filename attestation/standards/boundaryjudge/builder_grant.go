@@ -47,6 +47,11 @@ var ErrGrantRevoked = errors.New("the builder grant is revoked")
 // revocation is signed by the platform signer (IsPlatformSigner). A grant signed by the platform signer, or a
 // revocation signed by a person, is refused: neither path produces one. A verified revocation of node's grant returns
 // the statement and ErrGrantRevoked. Every other failure is an error and never a grant.
+//
+// What it does not establish: that the person who signed a grant may grant builders in tenant_id. The platform
+// checks that at signing (the ceremony's signer must be an owner or admin, and must be the requester the statement
+// names as granted_by), so a grant read from the platform's own fetch carries that check; a grant read from
+// anywhere else does not, and no gate may treat it as one until the statement carries evidence of that authority.
 func VerifyBuilderGrant(env dsse.Envelope, anchor []*x509.Certificate, signer Signer, tsv []timestamp.TimestampVerifier, node GrantNode) (nodeevidence.NodeBuilderGrantStatement, error) {
 	var none nodeevidence.NodeBuilderGrantStatement
 	if len(anchor) == 0 || len(tsv) == 0 || signer.SAN == "" || signer.Issuer == "" {
