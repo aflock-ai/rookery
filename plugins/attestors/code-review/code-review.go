@@ -194,6 +194,9 @@ type Approval struct {
 	// docs/design/planned/review-approval-resolves-criticals.md). Absent, the
 	// approval answers no critical; present, it answers at least one review.
 	Resolves []Resolution `json:"resolves,omitempty"`
+	// There is no self-approval field: whether the approver also pushed the head is derived by judge-reviewed-push v12 from
+	// the verified signers, never claimed. A predicate that names approval.selfApproved, with either value, is refused at Load
+	// as a field the attestor does not know.
 }
 
 // Resolution names one agent review by its findingsDigest and the ids C<n> of
