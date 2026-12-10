@@ -43,6 +43,7 @@ var goStdCache struct {
 func warmedGoCache(t *testing.T, goBin string) string {
 	t.Helper()
 	goStdCache.once.Do(func() {
+		//nolint:testtempleak // shared by every test in the package; TestMain removes it through removeWarmedGoCache
 		goStdCache.dir, goStdCache.err = os.MkdirTemp("", "commandrun-gocache-")
 		if goStdCache.err != nil {
 			return
