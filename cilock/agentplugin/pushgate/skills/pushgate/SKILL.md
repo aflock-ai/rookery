@@ -41,6 +41,31 @@ binary you have.
 If the loop stalls on one of these (for example, enrollment is refused or
 expired), stop and tell the human. Do not route around it.
 
+## The method
+
+The human's signed policy says what must be true for a push to pass. You read
+it, decide what to run, record that as signed evidence, push, and learn from
+Pushgate's answer. Pushgate is the only grader. There is no dry run: the push
+is the check, and its refusal tells you, and any other agent reading the same
+change, what is still missing.
+
+Read the gate with the platform's MCP tools. On the platform's hosted MCP
+server they are `pushgate_repo_policy` (the built-in checks and assigned
+releases, each with its mode), `pushgate_list_policies` (each release's steps
+and the attestation types they need), `pushgate_preflight` (which of those this
+commit already has; advisory, never a grade), `pushgate_explain_refusal` (who
+fixes a refusal and how) and `pushgate_needs_status` (what waits on a person).
+Through cilock's own MCP server they carry a `platform_` prefix
+(`platform_pushgate_repo_policy`, and so on) and use your enrolled agent's
+token. To use that server, start cilockd (cilock -d) and register it, for
+example `claude mcp add --scope user cilockd -- cilock mcp`.
+
+Run each step with `cilock run` (step 3 below). cilock's MCP server also lists
+`ci_steps`, `ci_run` and `ci_result`; `ci_run` answers `ci-no-runner` until
+the runner ships, so do not depend on it yet.
+<!-- TODO(pass 2, #25540): replace this paragraph with ci_run's live request
+(argv, attestors, step, env, wait_ms) and drop ci_steps once they land. -->
+
 ## The loop
 
 Before you start, run `cilock version`. If a command below is missing, your
@@ -73,7 +98,8 @@ cilock is older than this skill. Tell the human; do not improvise a substitute.
      the tool or the project's dependencies are not installed. Fix that
      before recording the step again.
 4. **Read a refusal.** A refused push prints a line containing
-   `pushgate-challenge: {...}`. Parse that JSON, not the prose above it.
+   `pushgate-challenge: {...}`. Parse that JSON, not the prose above it, or
+   hand it to `pushgate_explain_refusal`.
    - `evaluated: false`: the platform never judged you. **Push the same commit
      again.** Do not re-run cilock and do not amend.
    - `evaluated: true`: do **every** `missing_evidence` entry, then push once.
@@ -128,10 +154,11 @@ cilock is older than this skill. Tell the human; do not improvise a substitute.
    handoff block below. The human imports it on Pushgate, validates it, signs
    it on the platform with their passkey, and assigns it to the repository
    (Warn or Block). You may open links and poll read-only status. A closed
-   browser or a timeout is not success, so read the status back. No agent API
-   or cilock command reports the assignment: ask the human for the release
-   and mode the Pushgate page shows. Do not guess Pushgate API URLs. A refused
-   push also names the assigned release that refused it in `policies[]`.
+   browser or a timeout is not success, so read the status back.
+   `pushgate_repo_policy` reports the assigned releases and their mode; without
+   the MCP tools, ask the human for the release and mode the Pushgate page
+   shows. Do not guess Pushgate API URLs. A refused push also names the
+   assigned release that refused it in `policies[]`.
 7. **Push with evidence.** Once the policy is assigned, run each step through
    cilock for the commit and push. `cilock pushgate status --wait` reports
    delivery to the real remote.
