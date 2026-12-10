@@ -16,8 +16,6 @@ package runnersock
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,6 +26,7 @@ import (
 	"time"
 
 	ne "github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/canonicaljson"
 )
 
 // handleGrace is how long past its own timeout a job handle lives (§5.5).
@@ -54,7 +53,11 @@ type Jobs struct {
 	// NewHandle returns 32 lowercase hex characters from a CSPRNG.
 	NewHandle func() string
 	Now       func() time.Time
-	// Hardened decides job_begin's answer. Nil is "no grant": false.
+	// Grant is the node's builder grant (buildergrant.Holder.Current), read at
+	// every runner_hello and job_begin. Nil is "no grant".
+	Grant func() (ne.NodeBuilderGrantStatement, bool, string)
+	// Hardened, when set, decides job_begin's grant half in place of Grant
+	// (tests that exercise a hardened job's later messages). Nil uses Grant.
 	Hardened func(ne.JobBegin) (bool, string)
 	// InfraNetworks are Docker networks the node runs as infrastructure (a
 	// mirror, a proxy, a simulator), which a container may join without a
@@ -68,6 +71,9 @@ type Jobs struct {
 	containers map[string]string  // container id -> handle of the live job it is bound to
 	tokens     map[string]*create // every create_token issued, used or not
 	announced  map[string]bool    // kind/name of every resource ever announced
+	// helloDigest is the configuration digest the last runner_hello was
+	// hardened for, "" when it was not.
+	helloDigest string
 }
 
 type create struct {
@@ -125,7 +131,7 @@ func (s *Jobs) Handle(req Request) any {
 	}
 	switch m := msg.(type) {
 	case *ne.RunnerHello:
-		return s.hello(m)
+		return s.hello(m, req.Line)
 	case *ne.JobBegin:
 		return s.jobBegin(m)
 	case *ne.CacheRestore:
@@ -212,17 +218,29 @@ func (s *Jobs) withJob(handle, mode string, fn func(*job) any) any {
 	return ans
 }
 
-func (s *Jobs) hello(m *ne.RunnerHello) any {
-	cfg, err := json.Marshal(m.Config)
+// hello answers runner_hello. config_sha256 is the canonical digest of the
+// config member exactly as the runner sent it (G6), never of a re-encoding.
+func (s *Jobs) hello(m *ne.RunnerHello, line []byte) any {
+	var raw struct {
+		Config json.RawMessage `json:"config"`
+	}
+	digest := ""
+	err := json.Unmarshal(line, &raw)
+	if err == nil {
+		digest, err = canonicaljson.Digest(raw.Config)
+	}
 	if err != nil {
 		return refusal(ne.RefuseRunnerConfig, "the configuration could not be encoded")
 	}
-	sum := sha256.Sum256(cfg)
 	// The node rules come first, so an operator sees what to fix in the
 	// configuration before the grant it would need.
-	reason := strings.Join(append(helloRules(m), reasonNoGrant), "; ")
+	reasons := append(helloRules(m), s.helloGrant(digest, m.Config)...)
+	s.helloDigest = ""
+	if len(reasons) == 0 {
+		s.helloDigest = digest
+	}
 	return ne.RunnerHelloResult{V: ne.RunnerProtocolVersion, Type: result(m.Type),
-		ConfigSHA256: hex.EncodeToString(sum[:]), Hardened: false, Reason: reason}
+		ConfigSHA256: digest, Hardened: len(reasons) == 0, Reason: strings.Join(reasons, "; ")}
 }
 
 func (s *Jobs) jobBegin(m *ne.JobBegin) any {
@@ -234,7 +252,7 @@ func (s *Jobs) jobBegin(m *ne.JobBegin) any {
 	// named, the rules first (§6.3).
 	reasons := jobRules(m)
 	if s.Hardened == nil {
-		reasons = append(reasons, reasonNoGrant)
+		reasons = append(reasons, s.matchJob(m)...)
 	} else if granted, why := s.Hardened(*m); !granted {
 		reasons = append(reasons, cmp.Or(why, "the builder grant does not cover this job"))
 	}

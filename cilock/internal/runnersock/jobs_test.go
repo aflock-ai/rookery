@@ -173,8 +173,8 @@ func TestObserveNeverSigns(t *testing.T) {
 	}
 }
 
-// The server has no way to sign: its only exported fields are the three
-// hooks and the infrastructure network names below, none of which sees a statement or a key. When P7 adds a
+// The server has no way to sign: its only exported fields are the hooks
+// (Grant reads the verified builder grant, a statement it does not sign) and the infrastructure network names below, none of which sees a key. When P7 adds a
 // signer this test must change with it, in the same diff as the observe gate
 // in front of it (design note D7).
 func TestJobsHoldsNoSigner(t *testing.T) {
@@ -185,7 +185,7 @@ func TestJobsHoldsNoSigner(t *testing.T) {
 			exported = append(exported, f.Name)
 		}
 	}
-	require.Equal(t, []string{"NewHandle", "Now", "Hardened", "InfraNetworks"}, exported)
+	require.Equal(t, []string{"NewHandle", "Now", "Grant", "Hardened", "InfraNetworks"}, exported)
 }
 
 func TestOutOfOrderRequestsAreRefused(t *testing.T) {
