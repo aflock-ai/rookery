@@ -47,6 +47,14 @@ const (
 	langJS   = "javascript"
 	langPy   = "python"
 	toolSyft = "syft"
+
+	// The tools discovery recommends for a goal, by the name a person knows.
+	toolGotestsum   = "gotestsum"
+	toolJest        = "jest"
+	toolPytest      = "pytest"
+	toolStaticcheck = "staticcheck"
+	toolBiome       = "biome"
+	toolRuff        = "ruff"
 )
 
 // ModeWarn is the only mode discovery proposes: a transposed or suggested
@@ -495,8 +503,8 @@ var goalIDs = []string{goalTests, goalSecrets, goalQuality, goalSBOM}
 
 // recommended is one catalog tool per goal and language; syft reads any tree.
 var recommended = map[string]map[string]string{
-	goalTests:   {"go": "gotestsum", langJS: "jest", langPy: "pytest"},
-	goalQuality: {"go": "staticcheck", langJS: "biome", langPy: "ruff"},
+	goalTests:   {"go": toolGotestsum, langJS: toolJest, langPy: toolPytest},
+	goalQuality: {"go": toolStaticcheck, langJS: toolBiome, langPy: toolRuff},
 	goalSBOM:    {"go": toolSyft, langJS: toolSyft, langPy: toolSyft, "": toolSyft},
 }
 

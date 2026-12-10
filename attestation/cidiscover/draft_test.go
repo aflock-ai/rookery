@@ -26,6 +26,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/attestation/policy/seededrules"
 )
 
 var testDraftOptions = DraftOptions{
@@ -213,6 +214,39 @@ func TestDraftGitLabIdentity(t *testing.T) {
 	}
 }
 
+// An accepted goal adds one Warn step that runs the recommendation, with the
+// agent as its signer. Nothing is added unasked.
+func TestDraftAcceptedGoalsAddOneStepEach(t *testing.T) {
+	_, none := draftOf(t, "make", testDraftOptions)
+	if len(none.Steps) != 0 {
+		t.Fatalf("a repository with no CI and no accepted goal drafts %d steps", len(none.Steps))
+	}
+	o := testDraftOptions
+	o.Accept = []string{"tests", "secrets"}
+	_, d := draftOf(t, "make", o)
+	if len(d.Steps) != 1 {
+		t.Fatalf("want the tests step only (secrets is baseline), got %+v", d.Steps)
+	}
+	s := d.Steps[0]
+	if s.Name != "gap.tests" || !slices.Equal(s.Argv, []string{"make", "test"}) || s.Source != "Makefile:5" || s.Origin != OriginGap || s.Mode != ModeWarn {
+		t.Errorf("unexpected gap step %+v", s)
+	}
+	if s.SuggestedCommand != "cilock run --step gap.tests -- make test" {
+		t.Errorf("run line %q", s.SuggestedCommand)
+	}
+	if len(d.Policy.Steps["gap.tests"].Functionaries) != 1 {
+		t.Error("a gap step admits the enrolled agent only; there is no CI step to sign it")
+	}
+	if len(d.Omitted) != 1 || !strings.Contains(d.Omitted[0].Source, "secrets") {
+		t.Errorf("accepting a covered goal must be reported as adding nothing: %+v", d.Omitted)
+	}
+	o.Accept = []string{"coverage"}
+	rep, _ := draftOf(t, "make", testDraftOptions)
+	if _, err := rep.Draft(o); err == nil {
+		t.Error("a goal that is not an onboarding goal must be refused")
+	}
+}
+
 func TestDraftNeedsTheSigners(t *testing.T) {
 	rep, _ := draftOf(t, "make", testDraftOptions)
 	for _, o := range []DraftOptions{{}, {TrustDomain: "x"}, {TenantID: "y"}} {
@@ -335,3 +369,37 @@ func (fakeCommandRun) Type() string                                 { return typ
 func (fakeCommandRun) RunType() attestation.RunType                 { return attestation.ExecuteRunType }
 func (fakeCommandRun) Attest(*attestation.AttestationContext) error { return nil }
 func (fakeCommandRun) Schema() *jsonschema.Schema                   { return nil }
+
+// An accepted test goal asserts an outcome, not only that a command ran: its
+// step carries a test-results rule, so it is not an exit-code-only step, and a
+// command is pinned only when the person asked.
+func TestDraftAcceptedTestGoalChecksTheOutcome(t *testing.T) {
+	o := testDraftOptions
+	o.Accept = []string{"tests"}
+	_, d := draftOf(t, "make", o)
+	if len(d.Steps) != 1 {
+		t.Fatalf("want one step, got %+v", d.Steps)
+	}
+	s := d.Steps[0]
+	if s.ExitCodeOnly || !slices.Contains(s.Attestors, "test-results") {
+		t.Errorf("an accepted tests goal must check the test outcome: %+v", s)
+	}
+	hasPin := func(d *Draft) bool {
+		for _, a := range d.Policy.Steps[d.Steps[0].Name].Attestations {
+			for _, r := range a.RegoPolicies {
+				if r.Name == seededrules.RuleCommandPin {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if hasPin(d) {
+		t.Error("a gap step pins its command only when asked (Decided 16)")
+	}
+	o.PinCommands = true
+	_, pinned := draftOf(t, "make", o)
+	if !hasPin(pinned) {
+		t.Error("PinCommands must pin the accepted goal's command too")
+	}
+}

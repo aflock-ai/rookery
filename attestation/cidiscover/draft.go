@@ -56,7 +56,8 @@ const (
 	githubHost   = "github.com"
 
 	// Where each step's evidence comes from.
-	OriginCI = "ci" // a check the repository's CI already runs
+	OriginCI  = "ci"  // a check the repository's CI already runs
+	OriginGap = "gap" // a goal the person accepted
 )
 
 // literal refuses a value that would mean something other than itself inside a
@@ -116,6 +117,8 @@ type DraftOptions struct {
 	// PinCommands also pins each step's argv, for a person who wants the gate
 	// to accept only that command. Off by default (Decided 16).
 	PinCommands bool
+	// Accept are the goal ids the person said yes to; each adds a step.
+	Accept []string
 	// Expires is the policy's expiry (default: the UTC midnight a year after
 	// today, so one discovery repeated the same day yields the same bytes and
 	// the digest a validation reports is the digest a proposal shows).
@@ -126,7 +129,7 @@ type DraftOptions struct {
 type DraftStep struct {
 	Name          string            `json:"name"`
 	Origin        string            `json:"origin"`
-	Source        string            `json:"source"` // file:line of the CI command
+	Source        string            `json:"source"` // file:line of the CI command, or of the accepted target
 	Argv          []string          `json:"argv"`
 	Dir           string            `json:"working_directory"`
 	Env           map[string]string `json:"env,omitempty"`
@@ -156,9 +159,36 @@ type Omission struct {
 
 // Draft is the policy and what it carries.
 type Draft struct {
-	Policy  *policy.Policy `json:"-"`
-	Steps   []DraftStep    `json:"steps"`
-	Omitted []Omission     `json:"omitted"`
+	Policy   *policy.Policy `json:"-"`
+	Steps    []DraftStep    `json:"steps"`
+	Omitted  []Omission     `json:"omitted"`
+	Accepted []string       `json:"accepted_goals"`
+	// Questions are the goals the gate still does not check, each a yes or no
+	// for the person. A goal CI checks only with a step the draft cannot carry
+	// (an action) is asked again: the gate would not see it.
+	Questions []Question `json:"questions"`
+}
+
+// Question is one yes or no for the person about one goal.
+type Question struct {
+	Goal            string `json:"goal"`
+	Question        string `json:"question"`
+	Recommended     string `json:"recommended,omitempty"`
+	Source          string `json:"source,omitempty"`
+	Standard        string `json:"standard"`
+	CoverageUnknown bool   `json:"coverage_unknown,omitempty"`
+}
+
+// gapArgv is the argv of each tool discovery recommends for a goal. A
+// recommendation that is a standalone target ("make test") is split on spaces.
+var gapArgv = map[string][]string{
+	toolGotestsum:   {toolGotestsum},
+	toolJest:        {"npx", toolJest},
+	toolPytest:      {toolPytest},
+	toolStaticcheck: {toolStaticcheck, "./..."},
+	toolBiome:       {"npx", "@biomejs/biome", "ci", "."},
+	toolRuff:        {toolRuff, "check", "."},
+	toolSyft:        {toolSyft, "dir:.", "-o", "cyclonedx-json=sbom.cdx.json"},
 }
 
 // Draft builds the policy from the report. It never signs, publishes or
@@ -177,7 +207,7 @@ func (r *Report) Draft(o DraftOptions) (*Draft, error) {
 	if err := literal("tenant id", o.TenantID); err != nil {
 		return nil, err
 	}
-	d := &Draft{Steps: []DraftStep{}, Omitted: []Omission{}}
+	d := &Draft{Steps: []DraftStep{}, Omitted: []Omission{}, Accepted: []string{}}
 	p := &policy.Policy{
 		Expires:              metav1.NewTime(o.Expires),
 		Roots:                map[string]policy.Root{rootSentinel: {}},
@@ -201,6 +231,18 @@ func (r *Report) Draft(o DraftOptions) (*Draft, error) {
 	}
 	for _, a := range r.Actions {
 		d.Omitted = append(d.Omitted, Omission{Source: a.Source, Reason: "runs as the action " + a.Uses + ", which cilock cannot wrap: it stays a CI check outside the gate"})
+	}
+	if err := r.addGaps(p, d, o); err != nil {
+		return nil, err
+	}
+	d.Questions = r.questions(p, d)
+	for _, a := range o.Accept {
+		switch {
+		case !slices.Contains(goalIDs, a):
+			return nil, fmt.Errorf("goal %q is not an onboarding goal (want one of %s)", a, strings.Join(goalIDs, ", "))
+		case !slices.Contains(d.Accepted, a):
+			d.Omitted = append(d.Omitted, Omission{Source: "goal " + a, Reason: "accepted, but nothing was added: it is already covered, or discovery has no recommendation to run for it"})
+		}
 	}
 	return d, nil
 }
@@ -300,6 +342,9 @@ func describe(ds DraftStep) string {
 	if where == "" || where == "." {
 		where = "the repository root"
 	}
+	if ds.Origin == OriginGap {
+		return fmt.Sprintf("Added at your request (%s): %s, run from %s, exits 0.", ds.Goal, strings.Join(ds.Argv, " "), where)
+	}
 	keys := make([]string, 0, len(ds.Matrix))
 	for k := range ds.Matrix {
 		keys = append(keys, k)
@@ -388,4 +433,79 @@ func ciFunctionary(source string, repo RepoRef) (policy.Functionary, string) {
 		CommonName: policy.AllowAllConstraint, DNSNames: []string{"*"}, Emails: []string{"*"}, Organizations: []string{"*"},
 		URIs: []string{uri}, Roots: []string{rootSentinel}, Extensions: certificate.Extensions{Issuer: issuer},
 	}}, ""
+}
+
+// addGaps adds one step per accepted goal the gate does not already check.
+func (r *Report) addGaps(p *policy.Policy, d *Draft, o DraftOptions) error {
+	for _, id := range goalIDs {
+		if !slices.Contains(o.Accept, id) || r.gateChecks(id, p) {
+			continue
+		}
+		rec, src := r.recommend(id)
+		argv, ok := gapArgv[rec]
+		if !ok {
+			argv = strings.Fields(rec) // a standalone target: "make test"
+		}
+		if len(argv) == 0 {
+			continue
+		}
+		name := "gap." + id
+		if src == "" {
+			src = "catalog: " + rec
+		}
+		ds := DraftStep{
+			Name: name, Origin: OriginGap, Source: src, Argv: argv, Dir: ".", Goal: id,
+			Functionaries: []string{"agent"}, Mode: ModeWarn, SuggestedCommand: runLine(name, ".", nil, argv),
+			pin: o.PinCommands,
+		}
+		if id == goalTests {
+			// A test goal asserts an outcome, not only that a command ran.
+			ds.Attestors = []string{"test-results"}
+		}
+		if err := addStep(p, d, ds, name, []policy.Functionary{agentFunctionary(o)}); err != nil {
+			return err
+		}
+		d.Accepted = append(d.Accepted, id)
+	}
+	return nil
+}
+
+// gateChecks reports whether the gate checks a goal without being asked: the
+// baseline scans for secrets on every push, and a step of the draft that is
+// not conditional covers its own goal.
+func (r *Report) gateChecks(goal string, p *policy.Policy) bool {
+	if goal == goalSecrets {
+		return true
+	}
+	for _, g := range r.Goals {
+		if g.ID != goal {
+			continue
+		}
+		_, in := p.Steps[g.CoveredBy]
+		return g.CoveredBy != "" && in
+	}
+	return false
+}
+
+// questions are the goals still open once the draft is built. Declined goals
+// are not asked again, accepted ones are answered, and a goal that only an
+// action covers is asked, because the gate cannot run an action.
+func (r *Report) questions(p *policy.Policy, d *Draft) []Question {
+	qs := []Question{}
+	for _, g := range r.Goals {
+		if g.Declined || slices.Contains(d.Accepted, g.ID) || r.gateChecks(g.ID, p) {
+			continue
+		}
+		rec, src := r.recommend(g.ID)
+		q := Question{Goal: g.ID, Question: g.Question, Recommended: rec, Source: src, Standard: g.Standard, CoverageUnknown: g.CoverageUnknown}
+		if g.CoveredBy != "" { // covered in CI by a step the draft left out
+			q.Question = fmt.Sprintf("CI checks %s with %s, which the gate cannot run. Add a Warn step the gate can run for it?", g.ID, g.CoveredBy)
+			q.CoverageUnknown = false
+		}
+		if q.Question == "" {
+			continue
+		}
+		qs = append(qs, q)
+	}
+	return qs
 }

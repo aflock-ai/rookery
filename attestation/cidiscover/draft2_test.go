@@ -116,6 +116,46 @@ func TestGitLabFileThatYieldsNothingSaysSo(t *testing.T) {
 	}
 }
 
+// The questions are about the gate, not about CI: a goal CI checks only with an
+// action the gate cannot run is asked, with a recommendation, and accepting it
+// adds the step.
+func TestQuestionsFollowTheDraftNotTheCI(t *testing.T) {
+	files := map[string]string{
+		"go.mod": "module example.com/w\n",
+		".github/workflows/q.yml": `name: q
+on: [push]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: github/codeql-action/analyze@v3
+`}
+	rep, d := draftOfFiles(t, files, testDraftOptions)
+	var q *Question
+	for i := range d.Questions {
+		if d.Questions[i].Goal == "quality" {
+			q = &d.Questions[i]
+		}
+	}
+	if q == nil {
+		t.Fatalf("quality is checked in CI only by an action the gate cannot run, and must be asked: %+v (covered_by %v)", d.Questions, rep.Goals)
+	}
+	if !strings.Contains(q.Question, "cannot run") || q.Recommended != "staticcheck" || q.Standard == "" {
+		t.Errorf("question %+v", q)
+	}
+	o := testDraftOptions
+	o.Accept = []string{"quality"}
+	_, d2 := draftOfFiles(t, files, o)
+	if len(d2.Steps) != 1 || d2.Steps[0].Name != "gap.quality" {
+		t.Errorf("accepting it adds one step: %+v", d2.Steps)
+	}
+	for _, q := range d2.Questions {
+		if q.Goal == "quality" {
+			t.Error("an accepted goal is not asked again")
+		}
+	}
+}
+
 // One discovery repeated gives the same bytes, so the digest a validation
 // reports is the digest a proposal shows.
 func TestDraftIsDeterministic(t *testing.T) {
