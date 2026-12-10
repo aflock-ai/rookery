@@ -69,6 +69,9 @@ func ProbeOwnerSocket(ctx context.Context, s OwnerSocket, uid int) (ListenerStat
 		st.Status, st.State, st.Detail = statusFail, stateNotCilockd, "something answers "+s.Path+" without "+ProtocolHeader+": 1; it is not cilockd"
 		return st, true
 	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return serviceErrorState(st, resp.StatusCode, ProtocolHeader+" "+strconv.Itoa(ProtocolVersion)), true
+	}
 	st.Status, st.State = statusPass, stateListening
 	return st, true
 }

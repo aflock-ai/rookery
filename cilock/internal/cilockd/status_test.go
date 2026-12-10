@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,12 @@ func TestProbeListener(t *testing.T) {
 	defer cilockdSrv.Close()
 	squatter := httptest.NewServer(http.NotFoundHandler())
 	defer squatter.Close()
+	// cilockd failing the request names its protocol and must not pass (#25583).
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(ProtocolHeader, strconv.Itoa(ProtocolVersion))
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failing.Close()
 	closed, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +51,7 @@ func TestProbeListener(t *testing.T) {
 		{strings.TrimPrefix(cilockdSrv.URL, "http://"), "pass", "listening"},
 		{strings.TrimPrefix(squatter.URL, "http://"), "fail", "not-cilockd"},
 		{closedAddr, "fail", "not-listening"},
+		{strings.TrimPrefix(failing.URL, "http://"), "fail", "service-error"},
 	} {
 		if got := ProbeListener(context.Background(), tc.addr); got.Status != tc.status || got.State != tc.state {
 			t.Errorf("ProbeListener(%s) = %+v, want %s/%s", tc.addr, got, tc.status, tc.state)

@@ -287,6 +287,30 @@ func TestProbeOwnerOverConnKinds(t *testing.T) {
 			t.Errorf("a headerless %d: %+v", code, got)
 		}
 	}
+	// A server error that names this cilock's own version is the service
+	// failing too, never a pass; a 4xx with that header is still the service
+	// answering (#25583).
+	current := strconv.Itoa(ProtocolVersion)
+	for _, code := range []int{500, 503, 599} {
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(ProtocolHeader, current)
+			w.WriteHeader(code)
+		})
+		got := probeOwnerOverConn(t.Context(), st, serve(h))
+		if got.Kind != DownServiceError || got.State != stateServiceError || got.Status != statusFail ||
+			!strings.Contains(got.Detail, strconv.Itoa(code)) || strings.Contains(got.Detail, "versions") {
+			t.Errorf("a %d naming protocol %s: %+v", code, current, got)
+		}
+	}
+	for _, code := range []int{http.StatusNotFound, 499} {
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(ProtocolHeader, current)
+			w.WriteHeader(code)
+		})
+		if got := probeOwnerOverConn(t.Context(), st, serve(h)); got.Status != statusPass || got.State != stateListening || got.Kind != "" {
+			t.Errorf("a %d naming protocol %s: %+v", code, current, got)
+		}
+	}
 	skew := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(ProtocolHeader, "2")
 		w.WriteHeader(http.StatusServiceUnavailable)

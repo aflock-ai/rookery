@@ -251,12 +251,16 @@ func probeOwnerOverConn(ctx context.Context, st ListenerState, dial func(context
 	}
 	_ = resp.Body.Close()
 	got := resp.Header.Get(ProtocolHeader)
-	// A server error that names no version is the service failing, not a
-	// version skew: reinstalling would not mend it (#25520).
-	if got == "" && resp.StatusCode >= http.StatusInternalServerError {
-		st.Status, st.State, st.Kind = statusFail, stateServiceError, DownServiceError
-		st.Detail = fmt.Sprintf("cilockd answers %s with HTTP %d and no %s header: the service failed the request", st.URL, resp.StatusCode, ProtocolHeader)
-		return st
+	// A server error that names no version, or this cilock's own, is the
+	// service failing, not a version skew and never a pass: reinstalling
+	// would not mend it (#25520, #25583).
+	if resp.StatusCode >= http.StatusInternalServerError {
+		switch got {
+		case "":
+			return serviceErrorState(st, resp.StatusCode, "no "+ProtocolHeader+" header")
+		case strconv.Itoa(ProtocolVersion):
+			return serviceErrorState(st, resp.StatusCode, ProtocolHeader+" "+got)
+		}
 	}
 	// The dial verified who serves this door, so another protocol here is the
 	// service at another version, not someone else's server (#25477).

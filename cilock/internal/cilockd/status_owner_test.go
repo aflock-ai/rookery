@@ -20,7 +20,9 @@ package cilockd
 
 import (
 	"context"
+	"net/http"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -48,6 +50,22 @@ func TestProbeOwnerSocket(t *testing.T) {
 		_ = ln.Close()
 		if st, ok := ProbeOwnerSocket(context.Background(), s, uid); ok {
 			t.Fatalf("a refused connect was reported as an answer: %+v", st)
+		}
+	})
+	t.Run("cilockd failing the request is a service error, not a pass", func(t *testing.T) {
+		s := sockAt(shortBase(t))
+		ln, err := ListenOwner(context.Background(), s, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: Guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		st, ok := ProbeOwnerSocket(context.Background(), s, uid)
+		if !ok || st.Status != statusFail || st.State != stateServiceError || !strings.Contains(st.Detail, "500") {
+			t.Fatalf("%+v ok=%v", st, ok)
 		}
 	})
 	t.Run("a socket that is not the owner's is refused, not answered", func(t *testing.T) {

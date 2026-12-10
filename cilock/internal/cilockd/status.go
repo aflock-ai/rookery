@@ -17,6 +17,7 @@ package cilockd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -31,8 +32,9 @@ const (
 	// stateWrongProtocol is cilockd itself, reached through a verified door,
 	// speaking another protocol version than this cilock.
 	stateWrongProtocol = "wrong-protocol"
-	// stateServiceError is cilockd itself, reached through a verified door,
-	// failing the request with a server error.
+	// stateServiceError is cilockd itself (reached through a verified door,
+	// or naming this cilock's protocol) failing the request with a server
+	// error.
 	stateServiceError = "service-error"
 	stateListening    = "listening"
 	stateRefused      = "refused"
@@ -86,6 +88,19 @@ func ProbeListener(ctx context.Context, addr string) ListenerState {
 		st.Detail = "something answers " + addr + " without " + ProtocolHeader + ": 1; it is not cilockd"
 		return st
 	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return serviceErrorState(st, resp.StatusCode, ProtocolHeader+" "+strconv.Itoa(ProtocolVersion))
+	}
 	st.Status, st.State = statusPass, stateListening
+	return st
+}
+
+// serviceErrorState is st failed by cilockd answering with a server error
+// (code), carrying named (its protocol header, or the lack of one). A pass
+// would hide the failure and a version mismatch would send the user to
+// reinstall, which does not mend it (#25520, #25583).
+func serviceErrorState(st ListenerState, code int, named string) ListenerState {
+	st.Status, st.State, st.Kind = statusFail, stateServiceError, DownServiceError
+	st.Detail = fmt.Sprintf("cilockd answers %s with HTTP %d and %s: the service failed the request", st.URL, code, named)
 	return st
 }
