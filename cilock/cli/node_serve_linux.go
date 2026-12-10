@@ -34,6 +34,8 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodelaunch"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeshim"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/cilock/internal/workspacejob"
 	"github.com/aflock-ai/rookery/cilock/internal/workspacenode"
 	"github.com/spf13/cobra"
 )
@@ -49,6 +51,7 @@ import (
 func nodeServeCmd() *cobra.Command {
 	var device, stateDir, platformURL, socket, statusSocket string
 	var compute bool
+	var computeAgent string
 	maxLaunchConns := launchCap(nodelaunch.DefaultMaxLaunchConns)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -77,7 +80,7 @@ func nodeServeCmd() *cobra.Command {
 			// and waited for, before closeAll releases the node key.
 			roleWait := func() error { return nil }
 			if compute {
-				if roleWait, err = startComputeRole(ctx, stop, cmd, platformURL, stateDir, st.TenantID, nodeKey); err != nil {
+				if roleWait, err = startComputeRole(ctx, stop, cmd, platformURL, stateDir, st.TenantID, nodeKey, srv, computeAgent); err != nil {
 					return err
 				}
 				defer func() { stop(); _ = roleWait() }()
@@ -116,6 +119,8 @@ func nodeServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&statusSocket, "status-socket", nodeevidence.StatusSocketPath, "read-only node.status socket path (mode 0666)")
 	cmd.Flags().BoolVar(&compute, "compute", false,
 		"also serve as a Pushgate compute workspace: poll for grants for this EC2 instance's pushgate:workspace tag and serve the workspace link")
+	cmd.Flags().StringVar(&computeAgent, "compute-agent", "",
+		"with --compute, run each step as a launched box of this enabled agent account (without it the workspace runs no step)")
 	return cmd
 }
 
@@ -150,13 +155,16 @@ func serveStatus(cmd *cobra.Command, srv *nodelaunch.Server, path string) error 
 // startComputeRole starts the compute role; its end stops the whole node
 // (stop), so systemd restarts it rather than run a node without the role.
 // wait returns once the role has ended, with its error.
-func startComputeRole(ctx context.Context, stop func(), cmd *cobra.Command, platformURL, stateDir, tenant string, nodeKey crypto.Signer) (wait func() error, err error) {
+func startComputeRole(ctx context.Context, stop func(), cmd *cobra.Command, platformURL, stateDir, tenant string, nodeKey crypto.Signer,
+	srv *nodelaunch.Server, agent string,
+) (wait func() error, err error) {
 	role, err := computeRole(ctx, platformURL, stateDir, tenant, nodeKey, func(format string, args ...any) {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "cilock node serve: "+format+"\n", args...)
 	})
 	if err != nil {
 		return nil, err
 	}
+	withBoxRunner(role, srv, agent)
 	done := make(chan struct{})
 	var roleErr error
 	go func() { defer close(done); roleErr = role.Serve(ctx); stop() }()
@@ -231,4 +239,21 @@ func nodeShimCmd() *cobra.Command {
 	cmd.Flags().StringVar(&instance, "instance", "", "the agent user (%i of cilock-agent@.service)")
 	_ = cmd.MarkFlagRequired("instance")
 	return cmd
+}
+
+// computeRepoDir is a compute workspace's checkout: 0750 cilockd:<agent
+// gid>, outside /var/lib/cilockd, which the box cannot see (C6H-D2).
+const computeRepoDir = "/var/lib/pushgate/compute/repo"
+
+// withBoxRunner makes role run each step as a launched box of agent
+// (pushgate-compute/c6h.md). Without an agent the role serves the link and
+// runs no step (C6F-D5).
+func withBoxRunner(role *workspacenode.Role, srv *nodelaunch.Server, agent string) {
+	if agent == "" {
+		return
+	}
+	job := &workspacejob.Job{}
+	runner := &workspacenode.BoxRun{Job: job, Launch: srv.Launch, Agent: agent,
+		LaunchDir: filepath.Join(nodeunit.LaunchDir, agent), Repo: computeRepoDir, Cilock: nodeunit.ShimPath}
+	role.RepoDir, role.Step, role.Run, role.Results = computeRepoDir, job.Step, runner.Run, runner.Results
 }

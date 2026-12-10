@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -197,6 +198,48 @@ const minAgentUID = 1000
 func (s *Server) Handle(ctx context.Context, peer PeerCred, req Request) Result {
 	res, _ := s.handle(ctx, peer, req)
 	return res
+}
+
+// Launch is Handle for a launch the node itself asks for (a compute
+// workspace's step, pushgate-compute/c6h.md): requester is this process.
+// ended, on a launch that started, waits for the unit's invocation to end and
+// returns how it ended (nil when that was not seen) and the collections the
+// launch's sign.sock signed; stop stops the unit (its KillMode and
+// TimeoutStopSec are the group kill and the grace). Both are nil on a refusal.
+func (s *Server) Launch(ctx context.Context, req Request) (res Result, ended func(context.Context) (*nodeevidence.LaunchEnded, error), stop func(context.Context) error) {
+	res, e := s.handle(ctx, PeerCred{PID: os.Getpid(), UID: os.Getuid(), GID: os.Getgid()}, req)
+	if e == nil {
+		return res, nil, nil
+	}
+	ended = func(ctx context.Context) (*nodeevidence.LaunchEnded, error) {
+		select {
+		case <-e.done:
+			return e.end, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	// stop acts only while this launch still holds the agent's unit: the
+	// registry entry is dropped before a new launch for the agent can start,
+	// and that start needs s.mu, held here across the stop.
+	stop = func(ctx context.Context) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.live[req.User] != e {
+			return nil // ended; the unit may already be another launch's
+		}
+		if st, ok := s.Units.(unitStopper); ok {
+			return st.Stop(ctx, req.User)
+		}
+		return s.Units.Kill(ctx, req.User)
+	}
+	return res, ended, stop
+}
+
+// unitStopper stops a unit with its own grace (Systemd.Stop); a manager
+// without it is killed outright.
+type unitStopper interface {
+	Stop(ctx context.Context, user string) error
 }
 
 // handle is Handle plus the registry entry of a launch that succeeded, which

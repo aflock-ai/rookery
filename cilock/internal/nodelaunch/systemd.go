@@ -508,6 +508,24 @@ func (s *Systemd) Kill(ctx context.Context, user string) error {
 	return nil
 }
 
+// Stop asks the manager to stop user's unit: SIGTERM to its control group,
+// then SIGKILL to what remains after the unit's TimeoutStopSec. It returns
+// once the stop job is queued; the tracker sees the end.
+func (s *Systemd) Stop(ctx context.Context, user string) error {
+	unit, err := unitName(user)
+	if err != nil {
+		return err
+	}
+	c, err := s.call(ctx, nil, "StopUnit", unit, "replace")
+	if err == nil {
+		err = c.Err
+	}
+	if err != nil {
+		return fmt.Errorf("StopUnit %s: %w", unit, err)
+	}
+	return nil
+}
+
 // Running names the agent user of every cilock-agent@ instance the manager
 // reports in a state other than inactive or failed. A unit name that is not
 // exactly UnitName(user) for a valid user is refused, not skipped: the sweep

@@ -42,24 +42,11 @@ type Record struct {
 // PATH and a minimal environment. The step's exit status is the result; an
 // error means it never started.
 func (j *Job) Run(ctx context.Context, dir string, argv []string, logs io.Writer) (int, error) {
-	if err := checkArgv(argv); err != nil {
-		return 0, err
-	}
-	system, out, digest, closure, err := j.realize(ctx, dir)
+	pr, err := j.Prepare(ctx, dir, argv)
 	if err != nil {
 		return 0, err
 	}
-	want, err := pinned(dir, system)
-	if err != nil {
-		return 0, err
-	}
-	if want != digest {
-		return 0, fmt.Errorf("the realized toolchain's closure is sha256:%s, the lock pins sha256:%s", digest, want)
-	}
-	prog, err := j.program(dir, out, argv[0], closure)
-	if err != nil {
-		return 0, err
-	}
+	prog, out := pr.Program, pr.Toolchain
 	c := exec.CommandContext(ctx, prog, argv[1:]...) //nolint:gosec // prog is resolved inside the toolchain, the store or the checkout; argv came from the flake at the grant's sha
 	c.Args[0] = argv[0]
 	c.Dir = dir
@@ -70,9 +57,7 @@ func (j *Job) Run(ctx context.Context, dir string, argv []string, logs io.Writer
 		"CI=true",
 	}
 	c.Stdout, c.Stderr = logs, logs
-	j.mu.Lock()
-	rec := Record{Sha: j.next.sha, Step: j.next.step, System: system, ToolchainPath: out, ClosureSHA256: digest, ClosurePaths: len(closure)}
-	j.mu.Unlock()
+	rec := pr.Record
 	exit := 0
 	if err := c.Run(); err != nil {
 		var ee *exec.ExitError
@@ -85,6 +70,42 @@ func (j *Job) Run(ctx context.Context, dir string, argv []string, logs io.Writer
 	j.last = &rec
 	j.mu.Unlock()
 	return exit, nil
+}
+
+// Prepared is a step ready to run: argv[0] resolved and the toolchain
+// realized and checked against the lock. Nothing has run.
+type Prepared struct {
+	Program   string // argv[0] resolved: a Nix store path, or a path inside dir
+	Toolchain string // the realized toolchain's store path; its bin is the step's PATH
+	Record    Record
+}
+
+// Prepare realizes the toolchain, refuses it unless the lock pins its
+// closure, and resolves argv[0] inside the closure or the checkout. Run is
+// Prepare and an exec; a launched box runs Prepared's program itself.
+func (j *Job) Prepare(ctx context.Context, dir string, argv []string) (Prepared, error) {
+	if err := checkArgv(argv); err != nil {
+		return Prepared{}, err
+	}
+	system, out, digest, closure, err := j.realize(ctx, dir)
+	if err != nil {
+		return Prepared{}, err
+	}
+	want, err := pinned(dir, system)
+	if err != nil {
+		return Prepared{}, err
+	}
+	if want != digest {
+		return Prepared{}, fmt.Errorf("the realized toolchain's closure is sha256:%s, the lock pins sha256:%s", digest, want)
+	}
+	prog, err := j.program(dir, out, argv[0], closure)
+	if err != nil {
+		return Prepared{}, err
+	}
+	j.mu.Lock()
+	rec := Record{Sha: j.next.sha, Step: j.next.step, System: system, ToolchainPath: out, ClosureSHA256: digest, ClosurePaths: len(closure)}
+	j.mu.Unlock()
+	return Prepared{Program: prog, Toolchain: out, Record: rec}, nil
 }
 
 // program resolves argv[0]. A bare name is looked up in the toolchain's bin

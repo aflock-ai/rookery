@@ -50,7 +50,8 @@ const (
 type Role struct {
 	Poller    Poller
 	Reflector string // host:port of the platform's reflector
-	Dir       string // the role's own directory: the checkout and the used-grant log
+	Dir       string // the role's own directory: the used-grant log, and the checkout unless RepoDir names one
+	RepoDir   string // the checkout; a box runner's must be one the agent's box can read (C6H-D2)
 	Step      workspacelink.StepFunc
 	Run       workspacelink.RunFunc
 	Results   workspacelink.ResultsFunc
@@ -134,7 +135,10 @@ func (r *Role) reflect(ctx context.Context, pc net.PacketConn) (netip.AddrPort, 
 // node is the link's workspace end: a checkout under Dir (made on first
 // use), the used-grant log beside it, and the platform's grant keys.
 func (r *Role) node(ctx context.Context, linkDigest string) (*workspacelink.Node, error) {
-	repo := filepath.Join(r.Dir, "repo")
+	repo := r.RepoDir
+	if repo == "" {
+		repo = filepath.Join(r.Dir, "repo")
+	}
 	if err := os.MkdirAll(r.Dir, 0o700); err != nil {
 		return nil, err
 	}
