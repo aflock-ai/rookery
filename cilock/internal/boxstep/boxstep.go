@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -123,31 +124,41 @@ var passed = []string{"CILOCK_EXPERIMENTAL_NODE", "CILOCK_LAUNCH_ID", "CILOCK_CO
 
 // Box runs one plan in the agent's workspace.
 type Box struct {
-	Workspace string // the unit's WorkingDirectory
-	// TrustedUID owns ComputeDir: root (0) on a node, where node setup makes it.
-	TrustedUID int
-	// Immutable reports a path's immutable attribute; nil reads it (chattr +i).
-	Immutable func(path string) (bool, error)
-	Cilock    string   // the root-owned cilock the unit runs
-	Environ   []string // the box's environment, as the shim left it
+	Workspace string // the unit's WorkingDirectory; box-step reads and writes nothing there (C6H-D14)
+	// Tmp is the unit's private /var/tmp (PrivateTmp=yes privatizes /tmp and
+	// /var/tmp): new for every launch, removed by systemd when the unit
+	// stops, and disk-backed where /tmp is a tmpfs. Empty means /var/tmp.
+	Tmp     string
+	Cilock  string   // the root-owned cilock the unit runs
+	Environ []string // the box's environment, as the shim left it
 	// Exec replaces the process with argv in dir (syscall.Exec after a chdir).
 	Exec func(dir, argv0 string, argv, env []string) error
 }
 
-// Run makes <Workspace>/run a fresh copy of the plan's commit and execs
-// cilock run there. It returns only on failure.
+// Run clones the plan's commit into the unit's private /var/tmp and execs
+// cilock run there with HOME and cold Go caches beside it (C6H-D12, D13,
+// D14). It is new for every launch and systemd removes it when the unit
+// stops, so a run inherits nothing from the last: no directory an earlier
+// step could write is the copy's ancestor (a go.work, a .cargo, a config
+// file) or a cache, box-step reads nothing from the workspace and deletes
+// nothing, and no run's tree outlives its unit. It returns only on failure.
 func (b Box) Run(ctx context.Context, p Plan) error {
 	if err := p.check(); err != nil {
 		return err
 	}
-	root := b.work()
-	run := filepath.Join(root, "run")
-	if err := b.clear(); err != nil {
-		return err
+	tmp := b.tmpDir()
+	run, home := filepath.Join(tmp, "src"), filepath.Join(tmp, "home")
+	if err := os.Mkdir(home, 0o700); err != nil { // the private /var/tmp is new, so this is too
+		return fmt.Errorf("boxstep: %s: %w", home, err)
 	}
 	// --shared reads the node's objects in place; --no-checkout then a
 	// detached checkout of exactly the plan's sha.
-	if err := git(ctx, "", "-c", "safe.directory="+p.Repo, "clone", "-q", "--shared", "--no-checkout", p.Repo, run); err != nil {
+	// The checkout is cilockd's and the box runs as the agent, so git's
+	// ownership check would refuse it: trust exactly that checkout, under
+	// both names git compares (the work tree, and its .git, which a clone's
+	// source check uses), from the command line, a protected scope.
+	if err := git(ctx, "", "-c", "safe.directory="+p.Repo, "-c", "safe.directory="+filepath.Join(p.Repo, ".git"),
+		"clone", "-q", "--shared", "--no-checkout", p.Repo, run); err != nil {
 		return err
 	}
 	if err := git(ctx, run, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", p.Sha); err != nil {
@@ -160,144 +171,42 @@ func (b Box) Run(ctx context.Context, p Plan) error {
 	if head != p.Sha {
 		return fmt.Errorf("boxstep: the copy is at %s, the plan's sha is %s", head, p.Sha)
 	}
-	cache := map[string]string{
-		"GOCACHE":    filepath.Join(root, ".cache", "go-build"),
-		"GOMODCACHE": filepath.Join(root, ".cache", "go-mod"),
-		"HOME":       filepath.Join(root, ".home"),
-	}
-	env := []string{"PATH=" + p.BinDir, "LANG=C.UTF-8", "CI=true", NonceEnv + "=" + p.Nonce}
-	for k, dir := range cache {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("boxstep: cache %s: %w", dir, err)
-		}
-		env = append(env, k+"="+dir)
-	}
-	for _, kv := range b.Environ {
-		k, _, _ := strings.Cut(kv, "=")
-		for _, keep := range passed {
-			if k == keep {
-				env = append(env, kv)
-			}
-		}
+	env, err := b.env(p, home)
+	if err != nil {
+		return err
 	}
 	argv := append([]string{b.Cilock, "run", "--step", p.Step, "--env-capture-allowlist", NonceEnv,
 		"-a", "environment", "-a", "alps-evidence", "-a", "git", "--"}, p.Argv...)
 	return b.Exec(run, b.Cilock, argv, env)
 }
 
-// ComputeDir is the one directory under the agent's workspace that compute
-// runs use, and WorkDir inside it is where the run's copy, HOME and the
-// declared caches live, so an agent account that also does other work loses
-// nothing outside it (review of c6h PR 2). Node setup makes ComputeDir
-// root-owned, writable by no one else and immutable, and WorkDir owned by the
-// agent.
-// Ownership is the claim: the agent (or a checkout it makes, whatever files
-// it carries) cannot make a root-owned directory, and a step cannot remove
-// or replace WorkDir, whose parent it cannot write, nor rename ComputeDir,
-// which is immutable (review of c6h PR 2, rounds 4 to 7, which found each
-// in-workspace mark forgeable or removable; see c6h.md, Box ownership).
-const (
-	ComputeDir = "pushgate-compute"
-	WorkDir    = "work"
-)
-
-func (b Box) work() string { return filepath.Join(b.Workspace, ComputeDir, WorkDir) }
-
-// clear removes what earlier runs left in WorkDir, keeping only the declared
-// caches (C6H-D3). HOME goes too, so a step cannot leave settings (go env -w)
-// that steer the next. Nothing outside WorkDir is touched.
-func (b Box) clear() error {
-	if err := b.own(); err != nil {
-		return err
+// tmpDir is where the copy goes: Tmp, or the unit's private /var/tmp.
+func (b Box) tmpDir() string {
+	if b.Tmp == "" {
+		return "/var/tmp"
 	}
-	work := b.work()
-	if err := removeAllBut(work, map[string]bool{".cache": true}); err != nil {
-		return err
-	}
-	// .cache, if it survived, is a real directory (removeAllBut keeps no
-	// symlink), so clearing inside it stays inside WorkDir.
-	return removeAllBut(filepath.Join(work, ".cache"), map[string]bool{"go-build": true, "go-mod": true})
+	return b.Tmp
 }
 
-// own refuses unless ComputeDir is a real directory owned by TrustedUID and
-// writable by no one else, and WorkDir in it a real directory this process's
-// user owns: anything else is not what node setup made, and nothing in it
-// is cleared.
-func (b Box) own() error {
-	root := filepath.Join(b.Workspace, ComputeDir)
-	fi, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("boxstep: %s does not exist: cilock node setup makes it", root)
-	}
-	if err != nil {
-		return fmt.Errorf("boxstep: %s: %w", root, err)
-	}
-	if uid, ok := ownerUID(fi); !fi.IsDir() || !ok || uid != b.TrustedUID || fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("boxstep: %s is not what node setup made (a real directory owned by uid %d and writable by no one else); refusing to clear anything in it",
-			root, b.TrustedUID)
-	}
-	// Immutable, so the agent cannot rename it out of its own workspace and
-	// leave the node unable to run a step until setup runs again.
-	immutable := b.Immutable
-	if immutable == nil {
-		immutable = isImmutable
-	}
-	if pinned, err := immutable(root); err != nil || !pinned {
-		return fmt.Errorf("boxstep: %s is not immutable (node setup sets chattr +i): %v; refusing to run", root, err)
-	}
-	work := b.work()
-	fi, err = os.Lstat(work)
-	if err != nil {
-		return fmt.Errorf("boxstep: %s: %w (cilock node setup makes it)", work, err)
-	}
-	if uid, ok := ownerUID(fi); !fi.IsDir() || !ok || uid != os.Getuid() {
-		return fmt.Errorf("boxstep: %s is not a real directory this agent owns; refusing to clear it", work)
-	}
-	return nil
-}
-
-func removeAllBut(dir string, keep map[string]bool) error {
-	switch fi, err := os.Lstat(dir); {
-	case errors.Is(err, os.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("boxstep: clearing %s: %w", dir, err)
-	case !fi.IsDir():
-		return fmt.Errorf("boxstep: clearing %s: not a directory", dir)
-	}
-	// A step can leave dir itself read-only, and removing an entry needs
-	// write permission on it. dir is WorkDir or a real directory under it,
-	// so restoring that is safe.
-	_ = os.Chmod(dir, 0o700) // #nosec G302 -- compute's own directory, checked above to be no link
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("boxstep: clearing %s: %w", dir, err)
-	}
-	for _, e := range entries {
-		// A kept name survives only as a real directory: a step can leave a
-		// symlink (or a file) there, and following it would clear, or cache
-		// into, something outside WorkDir.
-		if keep[e.Name()] && e.Type().IsDir() {
-			continue
+// env is the step's whole environment: the plan's toolchain, the nonce, this
+// launch's HOME, cold Go caches in the launch's private /var/tmp (C6H-D14:
+// no warm cache until cilockd mounts one), and the shim's variables it keeps.
+func (b Box) env(p Plan, home string) ([]string, error) {
+	env := []string{"PATH=" + p.BinDir, "LANG=C.UTF-8", "CI=true", NonceEnv + "=" + p.Nonce, "HOME=" + home}
+	for k, sub := range map[string]string{"GOCACHE": "go-build", "GOMODCACHE": "go-mod"} {
+		cache := filepath.Join(b.tmpDir(), "cache", sub)
+		if err := os.MkdirAll(cache, 0o700); err != nil {
+			return nil, fmt.Errorf("boxstep: cache %s: %w", cache, err)
 		}
-		if err := forceRemove(filepath.Join(dir, e.Name())); err != nil {
-			return fmt.Errorf("boxstep: clearing %s: %w", dir, err)
+		env = append(env, k+"="+cache)
+	}
+	for _, kv := range b.Environ {
+		k, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(passed, k) {
+			env = append(env, kv)
 		}
 	}
-	return nil
-}
-
-// forceRemove is os.RemoveAll for a tree a step may have left read-only:
-// every directory in it (never a symlink's target) gets its owner's write
-// and search bits back first. The agent owns everything a step wrote.
-func forceRemove(path string) error {
-	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700) // #nosec G302 G122 -- the agent's own directory, about to be removed; nothing else runs in the fresh box to swap it
-		}
-		return nil
-	})
-	return os.RemoveAll(path)
+	return env, nil
 }
 
 func git(ctx context.Context, dir string, args ...string) error {

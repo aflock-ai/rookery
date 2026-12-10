@@ -97,15 +97,20 @@ func TestComputeServeUnitAddsOnlyCompute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compute, err := ComputeServeUnit("https://platform.example.com", "/var/lib/cilockd/node")
+	compute, err := ComputeServeUnit("https://platform.example.com", "/var/lib/cilockd/node", "agent1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.Replace(plain, "--state-dir /var/lib/cilockd/node\n", "--state-dir /var/lib/cilockd/node --compute\n", 1)
+	want := strings.Replace(plain, "--state-dir /var/lib/cilockd/node\n", "--state-dir /var/lib/cilockd/node --compute --compute-agent agent1\n", 1)
 	if compute != want || compute == plain {
 		t.Fatalf("compute unit:\n%s\nwant:\n%s", compute, want)
 	}
-	if _, err := ComputeServeUnit("http://platform.example.com", "/var/lib/cilockd/node"); err == nil {
+	if _, err := ComputeServeUnit("http://platform.example.com", "/var/lib/cilockd/node", "agent1"); err == nil {
 		t.Error("a plain-http platform was accepted")
+	}
+	for _, agent := range []string{"", "root", NodeUser, "a b", "agent1 --other"} {
+		if _, err := ComputeServeUnit("https://platform.example.com", "/var/lib/cilockd/node", agent); err == nil {
+			t.Errorf("agent %q was accepted", agent)
+		}
 	}
 }

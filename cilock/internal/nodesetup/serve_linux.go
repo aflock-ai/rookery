@@ -49,11 +49,12 @@ var serveRestartOwed = filepath.Join(SetupStateDir, "serve-restart-owed")
 // rerun leaves a running node alone.
 func serve(env Env, d Defaults) error {
 	h, w := env.Host, env.Out
-	render := nodeunit.ServeUnit
+	unit, err := nodeunit.ServeUnit(d.Platform.Value, NodeStateDir)
 	if d.AWSInstanceID != "" { // --tenant-from-ec2-tag: a Pushgate compute workspace
-		render = nodeunit.ComputeServeUnit
+		if err = computeDir(h, d.Agent.Value); err == nil {
+			unit, err = nodeunit.ComputeServeUnit(d.Platform.Value, NodeStateDir, d.Agent.Value)
+		}
 	}
-	unit, err := render(d.Platform.Value, NodeStateDir)
 	if err != nil {
 		return err
 	}
@@ -87,6 +88,27 @@ func serve(env Env, d Defaults) error {
 	}
 	say(w, "  ok   %s serves the node as %s (interim, until cilockd serves the node role)\n", nodeunit.ServeUnitName, nodeunit.NodeUser)
 	return nil
+}
+
+// computeTmpfiles makes nodeunit.ComputeDir at every boot.
+const computeTmpfiles = "/etc/tmpfiles.d/pushgate-compute.conf"
+
+// computeDir makes nodeunit.ComputeDir 2750, owned by the node's account and
+// the agent's group, where the node keeps its checkout and only the agent's
+// box reads it (C6H-D2). The setgid bit gives the checkout the agent's group,
+// so the box can read what cilockd writes there. The compute agent's own
+// workspace is all compute's (C6H-D10): setup made it under a parent the
+// agent cannot write, so it needs nothing more here.
+func computeDir(h nodeinstall.Host, agent string) error {
+	u, err := h.LookupUser(agent)
+	if err != nil {
+		return fmt.Errorf("the compute agent %s: %w", agent, err)
+	}
+	line := fmt.Sprintf("d %s 2750 %s %s -\n", nodeunit.ComputeDir, nodeunit.NodeUser, u.Gid)
+	if _, err := writeRootFile(h, computeTmpfiles, line); err != nil {
+		return err
+	}
+	return run(h, "systemd-tmpfiles", "--create", computeTmpfiles)
 }
 
 // oweRestart reports whether the node must restart onto unit: it differs from

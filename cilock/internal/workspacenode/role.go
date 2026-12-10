@@ -142,12 +142,7 @@ func (r *Role) node(ctx context.Context, linkDigest string) (*workspacelink.Node
 	if err := os.MkdirAll(r.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(repo, ".git")); errors.Is(err, os.ErrNotExist) {
-		out, err := exec.CommandContext(ctx, "git", "init", "-q", repo).CombinedOutput() //nolint:gosec // fixed program; the path is the role's own directory
-		if err != nil {
-			return nil, fmt.Errorf("workspacenode: git init: %w: %s", err, out)
-		}
-	} else if err != nil {
+	if err := sharedCheckout(ctx, repo); err != nil {
 		return nil, err
 	}
 	return &workspacelink.Node{
@@ -367,4 +362,23 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+// sharedCheckout makes the node's checkout group-readable and never
+// group-writable (core.sharedRepository=0640), so the agent's box can clone
+// it: a new one by git init, one an older node made by setting the config,
+// after which new objects are group-readable; objects it already holds keep
+// their modes (c6h.md).
+func sharedCheckout(ctx context.Context, repo string) error {
+	argv := []string{"-C", repo, "config", "core.sharedRepository", "0640"}
+	switch _, err := os.Stat(filepath.Join(repo, ".git")); {
+	case errors.Is(err, os.ErrNotExist):
+		argv = []string{"init", "-q", "--shared=0640", repo}
+	case err != nil:
+		return err
+	}
+	if out, err := exec.CommandContext(ctx, "git", argv...).CombinedOutput(); err != nil { //nolint:gosec // fixed program and arguments
+		return fmt.Errorf("workspacenode: git %s: %w: %s", argv[0], err, out)
+	}
+	return nil
 }

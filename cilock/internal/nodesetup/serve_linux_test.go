@@ -194,7 +194,12 @@ func TestRunHostOnAComputeWorkspaceServesTheLink(t *testing.T) {
 	require.NoError(t, err)
 	unit, err := os.ReadFile(filepath.Join(f.Root, nodeunit.ServeUnitPath))
 	require.NoError(t, err)
-	want, err := nodeunit.ComputeServeUnit("https://platform.example.com", NodeStateDir)
+	want, err := nodeunit.ComputeServeUnit("https://platform.example.com", NodeStateDir, DefaultAgent)
 	require.NoError(t, err)
 	require.Equal(t, want, string(unit))
+	tmpfiles, err := os.ReadFile(filepath.Join(f.Root, computeTmpfiles))
+	require.NoError(t, err)
+	require.Equal(t, "d /var/lib/pushgate/compute 2750 cilockd "+f.users[DefaultAgent].Gid+" -\n", string(tmpfiles))
+	require.Contains(t, f.calls, "systemd-tmpfiles --create "+computeTmpfiles)
+
 }

@@ -45,10 +45,22 @@ func ServeUnit(platformURL, stateDir string) (string, error) {
 	return serveUnit(platformURL, stateDir, "")
 }
 
+// ComputeDir holds a compute workspace's checkout, ComputeRepoDir: owned by
+// NodeUser, readable by the agent's group, outside the node's state, which
+// the agent's box cannot see (pushgate-compute/c6h.md C6H-D2).
+const (
+	ComputeDir     = "/var/lib/pushgate/compute"
+	ComputeRepoDir = ComputeDir + "/repo"
+)
+
 // ComputeServeUnit is ServeUnit for a Pushgate compute workspace: the node
-// also serves the workspace link (`node serve --compute`, c6f.md).
-func ComputeServeUnit(platformURL, stateDir string) (string, error) {
-	return serveUnit(platformURL, stateDir, " --compute")
+// also serves the workspace link and runs each step as a launched box of
+// agent (`node serve --compute --compute-agent`, c6f.md, c6h.md).
+func ComputeServeUnit(platformURL, stateDir, agent string) (string, error) {
+	if err := validUser(agent); err != nil {
+		return "", err
+	}
+	return serveUnit(platformURL, stateDir, " --compute --compute-agent "+agent)
 }
 
 func serveUnit(platformURL, stateDir, extra string) (string, error) {

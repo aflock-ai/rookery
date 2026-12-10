@@ -201,6 +201,19 @@ func computeRole(ctx context.Context, platformURL, stateDir, tenant string, node
 	}, nil
 }
 
+// withBoxRunner makes role run each step as a launched box of agent
+// (pushgate-compute/c6h.md). Without an agent the role serves the link and
+// runs no step (C6F-D5).
+func withBoxRunner(role *workspacenode.Role, srv *nodelaunch.Server, agent string) {
+	if agent == "" {
+		return
+	}
+	job := &workspacejob.Job{}
+	runner := &workspacenode.BoxRun{Job: job, Launch: srv.Launch, Agent: agent,
+		LaunchDir: filepath.Join(nodeunit.LaunchDir, agent), Repo: nodeunit.ComputeRepoDir, Cilock: nodeunit.ShimPath}
+	role.RepoDir, role.Step, role.Run, role.Results = nodeunit.ComputeRepoDir, job.Step, runner.Run, runner.Results
+}
+
 // launchCap is --max-launch-conns: an int refused as it is parsed when it is
 // under 1, so a bad value is a usage error before anything is opened.
 type launchCap int
@@ -239,21 +252,4 @@ func nodeShimCmd() *cobra.Command {
 	cmd.Flags().StringVar(&instance, "instance", "", "the agent user (%i of cilock-agent@.service)")
 	_ = cmd.MarkFlagRequired("instance")
 	return cmd
-}
-
-// computeRepoDir is a compute workspace's checkout: 0750 cilockd:<agent
-// gid>, outside /var/lib/cilockd, which the box cannot see (C6H-D2).
-const computeRepoDir = "/var/lib/pushgate/compute/repo"
-
-// withBoxRunner makes role run each step as a launched box of agent
-// (pushgate-compute/c6h.md). Without an agent the role serves the link and
-// runs no step (C6F-D5).
-func withBoxRunner(role *workspacenode.Role, srv *nodelaunch.Server, agent string) {
-	if agent == "" {
-		return
-	}
-	job := &workspacejob.Job{}
-	runner := &workspacenode.BoxRun{Job: job, Launch: srv.Launch, Agent: agent,
-		LaunchDir: filepath.Join(nodeunit.LaunchDir, agent), Repo: computeRepoDir, Cilock: nodeunit.ShimPath}
-	role.RepoDir, role.Step, role.Run, role.Results = computeRepoDir, job.Step, runner.Run, runner.Results
 }
