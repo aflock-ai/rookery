@@ -51,6 +51,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -524,10 +525,14 @@ type jevCase struct {
 	byName   map[string]genAnswer
 }
 
-func jevDiffServer(t *testing.T, cur **jevCase) *httptest.Server {
+// jevDiffServer answers each request with the case cur holds. cur is atomic
+// because the test goroutine stores the next case while the handler goroutine
+// of the previous request may still be running, and the response travels back
+// over a socket, which gives the race detector no happens-before edge (#25578).
+func jevDiffServer(t *testing.T, cur *atomic.Pointer[jevCase]) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		c := *cur
+		c := cur.Load()
 		var body struct {
 			Model     string                     `json:"model"`
 			Questions map[string]json.RawMessage `json:"questions"`
@@ -577,7 +582,7 @@ func TestFormalDifferentialAI(t *testing.T) {
 	bin := diffOracle(t)
 	r := rand.New(rand.NewPCG(uint64(diffEnvInt("FORMAL_DIFF_SEED", 1)), 11))
 	n := diffEnvInt("FORMAL_DIFF_N", 600)
-	var cur *jevCase
+	var cur atomic.Pointer[jevCase]
 	srv := jevDiffServer(t, &cur)
 	defer srv.Close()
 	provider := NewJevProvider("differential-key")
@@ -634,7 +639,7 @@ func TestFormalDifferentialAI(t *testing.T) {
 			}
 			items = append(items, aiItemJSON{Policy: g.json, Reply: reply})
 		}
-		cur = c
+		cur.Store(c)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		resps, err := EvaluateAIPolicyWithProvider(ctx, att, pols, srv.URL, provider)
 		cancel()
