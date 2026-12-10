@@ -59,6 +59,18 @@ const (
 	OriginCI = "ci" // a check the repository's CI already runs
 )
 
+// literal refuses a value that would mean something other than itself inside a
+// certificate-constraint pattern (policy.CertPatternLiteral: * ? [ ] { } and the
+// escape, as the matcher defines them). Every value interpolated into a signer
+// pattern goes through it, so a workflow named ci[12].yml cannot admit ci1.yml
+// and ci2.yml, and a name the matcher would read as a glob is never a signer.
+func literal(what, v string) error {
+	if !policy.CertPatternLiteral(v) {
+		return fmt.Errorf("%s %q holds a character a certificate pattern would read as a glob, so it cannot name a signer", what, v)
+	}
+	return nil
+}
+
 // RepoRef names the repository the draft is for, for the CI identity a
 // CI-only step admits. Host is the forge's host name and Path its project
 // path: "github.com" and "owner/name", or "gitlab.com" and "group/sub/project".
@@ -158,6 +170,12 @@ func (r *Report) Draft(o DraftOptions) (*Draft, error) {
 	}
 	if o.Expires.IsZero() {
 		o.Expires = time.Now().UTC().Truncate(24*time.Hour).AddDate(1, 0, 0)
+	}
+	if err := literal("trust domain", strings.ToLower(o.TrustDomain)); err != nil {
+		return nil, err
+	}
+	if err := literal("tenant id", o.TenantID); err != nil {
+		return nil, err
 	}
 	d := &Draft{Steps: []DraftStep{}, Omitted: []Omission{}}
 	p := &policy.Policy{
@@ -349,6 +367,10 @@ func ciFunctionary(source string, repo RepoRef) (policy.Functionary, string) {
 	switch {
 	case repo.Host == "" || repo.Path == "":
 		return policy.Functionary{}, "the draft was not told which repository it is for"
+	case literal("repository host", repo.Host) != nil || literal("repository path", repo.Path) != nil:
+		return policy.Functionary{}, "the repository " + repo.Host + "/" + repo.Path + " holds a character a certificate pattern would read as a glob"
+	case literal("workflow file", file) != nil:
+		return policy.Functionary{}, "its file name " + file + " holds a character a certificate pattern would read as a glob (such as * ? [ ] { } or a backslash), so no signer can be named for it without admitting other files"
 	case strings.HasPrefix(file, workflowDir+"/"):
 		if repo.Host != githubHost {
 			return policy.Functionary{}, "a GitHub workflow cannot sign for a repository on " + repo.Host

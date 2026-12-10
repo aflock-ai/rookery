@@ -226,3 +226,37 @@ func globClass(p []rune, open int) (int, string, error) {
 func writeLiteral(b *strings.Builder, r rune) {
 	b.WriteString(regexp.QuoteMeta(string(r)))
 }
+
+// CertPatternLiteral reports whether s, written into a certificate-constraint
+// pattern, matches exactly s and nothing else. It is the one place that
+// answers "is this value safe to interpolate into a pattern": a value is
+// literal when the pattern translator emits nothing but the escaped literal
+// for it, so it is derived from the matcher and cannot drift from it. A
+// character the grammar gives a meaning (* ? [ ] { } and the \ escape, today)
+// makes the pattern something other than s, so any code that builds a pattern
+// from a repository, a file name, a trust domain or an id refuses such a value
+// instead of widening who may sign. The empty string is not a literal.
+func CertPatternLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	if _, err := glob.Compile(s); err != nil {
+		return false
+	}
+	for _, sep := range []rune{0, '@'} {
+		got, err := globToRegexp(s, sep)
+		if err != nil {
+			return false
+		}
+		var want strings.Builder
+		want.WriteString(`\A(?s:`)
+		for _, r := range s {
+			writeLiteral(&want, r)
+		}
+		want.WriteString(`)\z`)
+		if got != want.String() {
+			return false
+		}
+	}
+	return true
+}
