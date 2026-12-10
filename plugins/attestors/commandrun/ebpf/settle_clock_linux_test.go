@@ -170,3 +170,43 @@ func TestSettleForRead_UnreadableStampClockRefuses(t *testing.T) {
 		t.Fatalf("slept %s before refusing, want at most %s: a zero clock must not stall the trace", slept, limit)
 	}
 }
+
+// TestSettleForRead_WaitsOutAStampClockStall: on the rocky8 (4.18) cell the
+// stamp clock was measured standing still for up to 220 ms (#25247), and its
+// settle window is the 10 ms floor. Six waits of the rest of that window spent
+// 60 ms inside one stall, so a quiet file written just before it was refused
+// with ErrWillNotSettle (kernel matrix run 48401775366: three digest tests,
+// 0.06 s each). A wait through which the clock did not move must be long
+// enough that the attempts outlast such a stall.
+func TestSettleForRead_WaitsOutAStampClockStall(t *testing.T) {
+	withProbe(t, func(string, uint64) (time.Duration, error) { return time.Millisecond, nil }) // the 10 ms floor, as HZ=1000 measures
+	path := filepath.Join(t.TempDir(), "quiet")
+	if err := os.WriteFile(path, []byte("quiet\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: test fixture path
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctime := ctimeOf(t, fi)
+	const stall = 220 * time.Millisecond // the longest measured on rocky8
+	var slept time.Duration
+	t.Cleanup(SetSettleClockForTesting(
+		func() time.Time {
+			if slept < stall {
+				return ctime // the clock stands still from the write on
+			}
+			return ctime.Add(slept)
+		},
+		func(d time.Duration) { slept += d },
+	))
+
+	if _, err := SettleForRead(f); err != nil {
+		t.Fatalf("SettleForRead = %v after %s of waiting, want the stat once the %s stall ends: the file was written once and never again", err, slept, stall)
+	}
+}

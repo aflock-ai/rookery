@@ -106,6 +106,12 @@ const SettleWindow = 50 * time.Millisecond
 // settleAttempts bounds the wait. A file being rewritten in a loop never
 // settles, and a hasher that waits forever on it stalls the trace, so the
 // wait is capped and the read is refused instead.
+//
+// A wait through which the stamp clock did not move is the full SettleWindow
+// rather than the rest of the file's window, so the cap outlasts a stall of up
+// to settleAttempts * SettleWindow (300 ms). On the rocky8 (4.18) cell, whose
+// window is the 10 ms floor, six partial waits spanned 60 ms, and a quiet file
+// written just before a stall was refused (kernel matrix run 48401775366).
 const settleAttempts = 6
 
 // ErrWillNotSettle reports a file whose ctime kept moving through
@@ -138,6 +144,7 @@ func EffectiveSettleWindow(f *os.File) (time.Duration, error) {
 // case: a build mostly reads files it wrote long ago or never wrote at all.
 func SettleForRead(f *os.File) (os.FileInfo, error) {
 	c := clock.Load()
+	var prev time.Time
 	for attempt := 0; ; attempt++ {
 		at := c.now()
 		fi, err := f.Stat()
@@ -167,6 +174,14 @@ func SettleForRead(f *os.File) (os.FileInfo, error) {
 		if wait <= 0 {
 			return fi, nil
 		}
+		if attempt > 0 && !at.After(prev) {
+			// The stamp clock has not ticked through the last wait: it has
+			// stalled (#25247). Waiting the rest of a small window only
+			// spends the attempts inside the stall; wait the ceiling, so the
+			// attempts cover a stall of up to settleAttempts * SettleWindow.
+			wait = SettleWindow
+		}
+		prev = at
 		if attempt >= settleAttempts {
 			return nil, ErrWillNotSettle
 		}
