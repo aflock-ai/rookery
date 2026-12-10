@@ -35,6 +35,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
+	"github.com/aflock-ai/rookery/cilock/internal/sessionupload"
 	agentsession "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
 )
 
@@ -65,6 +66,10 @@ type pendingCheckpoint struct {
 	st      agentevent.Store
 	harness string
 	release func()
+	// up sends segment, the segment cp names (or nil), once the collection
+	// is written (session_upload.go).
+	up      *sessionUploader
+	segment *sessionupload.Request
 }
 
 func (p pendingCheckpoint) attestor() attestation.Attestor {
@@ -98,12 +103,17 @@ func (p pendingCheckpoint) resolve(outcome collectionOutcome) {
 		return
 	}
 	defer p.release()
+	defer p.up.deliver(p.st, p.harness, p.cp.Epoch, p.segment, outcome)
 	if outcome == collectionUnknown {
 		log.Warnf("agent-session: whether this action's collection was stored is unknown; the session's next checkpoint starts a new epoch")
 		return
 	}
 	written := outcome == collectionWritten
-	if err := p.st.ResolveCheckpoint(p.harness, p.cp.Epoch, agentevent.Head(p.cp.TreeHead), written); err != nil {
+	segment := ""
+	if p.segment != nil {
+		segment = p.segment.SHA256
+	}
+	if err := p.st.ResolveCheckpoint(p.harness, p.cp.Epoch, agentevent.Head(p.cp.TreeHead), written, segment); err != nil {
 		log.Warnf("agent-session: recording the outcome of this action's checkpoint: %v; the next action starts a new epoch", err)
 	}
 }
@@ -122,7 +132,7 @@ func sessionCheckpoint(ctx context.Context, ro options.RunOptions, attestors []a
 	}
 	p, err := buildSessionCheckpoint(ctx, principal, action, func(ctx context.Context, id string, epoch int) (*agentevent.Head, uint64, error) {
 		return fetchAdmitted(ctx, ro.PlatformURL, id, epoch)
-	})
+	}, func() *sessionUploader { return newSessionUploader(ro) })
 	if err != nil {
 		if !errors.Is(err, agentevent.ErrNoLiveSession) && !errors.Is(err, agentevent.ErrSessionEnded) {
 			// Loud, in the command's own output: a gate in block mode refuses
@@ -217,7 +227,9 @@ var ErrNoCaptureTier = errors.New("the session's capture tier is unknown (it was
 // epoch: nil and revision 0 when it has none.
 type admittedHeadFunc func(ctx context.Context, session string, epoch int) (*agentevent.Head, uint64, error)
 
-func buildSessionCheckpoint(ctx context.Context, principal, action string, admitted admittedHeadFunc) (pendingCheckpoint, error) {
+// uploader, when not nil, is called once a live session is found, for the
+// uploader of the checkpoint's segment.
+func buildSessionCheckpoint(ctx context.Context, principal, action string, admitted admittedHeadFunc, uploader func() *sessionUploader) (pendingCheckpoint, error) {
 	st, err := agentSessionStore(principal)
 	if err != nil {
 		return pendingCheckpoint{}, err
@@ -231,60 +243,83 @@ func buildSessionCheckpoint(ctx context.Context, principal, action string, admit
 	}
 	st.Adapter = adapter
 	h, _, err := st.Live(os.Getenv("CILOCK_SESSION_ID"), harness)
+	if errors.Is(err, agentevent.ErrOtherAgent) {
+		// Another enrolled agent (perhaps of another tenant) acted inside
+		// this harness session: its records are in the transcript, so the
+		// owning agent's session may upload none of them.
+		markForeign(st, harness)
+	}
 	if err != nil {
 		return pendingCheckpoint{}, err
 	}
+	var up *sessionUploader
+	if uploader != nil {
+		up = uploader()
+	}
+	// The platform is checked as soon as the live session is found, before
+	// the checkpoint is taken (another action may hold it), the transcript
+	// read or the admitted head fetched, so an action against another
+	// platform withholds the session however the rest of it fails.
+	up.observe(st, h)
+	up.lookupRepository()
 	release, err := st.HoldCheckpoint(h)
 	if err != nil {
 		return pendingCheckpoint{}, err
 	}
-	cp, err := heldCheckpoint(ctx, st, h, adapter, action, admitted)
+	cp, segment, err := heldCheckpoint(ctx, st, h, adapter, action, admitted, up)
 	if err != nil {
 		release()
 		return pendingCheckpoint{}, err
 	}
-	return pendingCheckpoint{cp: cp, st: st, harness: h, release: release}, nil
+	return pendingCheckpoint{cp: cp, st: st, harness: h, release: release, up: up, segment: segment}, nil
 }
 
-// heldCheckpoint builds the record while the action holds the checkpoint.
-func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action string, admitted admittedHeadFunc) (*agentsession.Attestor, error) {
+// heldCheckpoint builds the record, and the segment it names, while the
+// action holds the checkpoint.
+func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action string, admitted admittedHeadFunc, up *sessionUploader) (*agentsession.Attestor, *sessionupload.Request, error) {
 	synced, err := st.Checkpoint(h)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The session as the sync read it, under the same lock: a resume by hand
 	// since Live has cleared the tier.
 	s := synced.Session
 	var cp *agentsession.Attestor
+	var segment *sessionupload.Request
 	if s.Tier == "" {
 		err = ErrNoCaptureTier
 	} else {
-		cp, err = checkpointRecord(ctx, h, adapter, s, action, synced, admitted)
+		cp, segment, err = checkpointRecord(ctx, st, h, adapter, s, action, synced, admitted, up)
 	}
 	if err != nil {
 		// No collection carries this take: drop it.
-		return nil, errors.Join(err, st.ResolveCheckpoint(h, synced.State.Epoch, synced.State.Head, false))
+		return nil, nil, errors.Join(err, st.ResolveCheckpoint(h, synced.State.Epoch, synced.State.Head, false, ""))
 	}
-	return cp, nil
+	return cp, segment, nil
 }
 
 // checkpointRecord is the record of synced for action: previous is the
-// session's last checkpoint, or for a push the platform's admitted head.
-func checkpointRecord(ctx context.Context, h, adapter string, s agentevent.Session, action string, synced agentevent.Synced, admitted admittedHeadFunc) (*agentsession.Attestor, error) {
+// session's last checkpoint, or for a push the platform's admitted head. Its
+// segment is the one up plans, or none.
+func checkpointRecord(ctx context.Context, st agentevent.Store, h, adapter string, s agentevent.Session, action string, synced agentevent.Synced, admitted admittedHeadFunc, up *sessionUploader) (*agentsession.Attestor, *sessionupload.Request, error) {
 	prev := synced.Previous
 	var revision *uint64
 	if action == actionPush {
 		head, rev, err := admitted(ctx, s.ID, synced.State.Epoch)
 		if err != nil {
-			return nil, fmt.Errorf("reading the platform's admitted head: %w", err)
+			return nil, nil, fmt.Errorf("reading the platform's admitted head: %w", err)
 		}
 		prev, revision = head, &rev
 	}
 	consistency, err := proveFrom(synced, prev)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	adapterName := firstNonEmpty(s.Adapter, adapter)
+	segment, err := up.plan(st, h, s, adapterName, synced, prev)
+	if err != nil {
+		return nil, nil, err
+	}
 	rec := agentsession.Attestor{
 		Session: agentsession.Session{
 			ID: s.ID, Agent: s.Agent, Node: s.Node, StartedAt: s.StartedAt, Nonce: s.Nonce, Parent: s.Parent,
@@ -296,12 +331,17 @@ func checkpointRecord(ctx context.Context, h, adapter string, s agentevent.Sessi
 		Consistency:      consistency,
 		Epoch:            synced.State.Epoch,
 		Capture:          agentsession.Capture{Tier: s.Tier, Adapter: adapterName},
+		Segment:          segmentOf(segment),
 	}
 	if prev != nil {
 		p := agentsession.Head(*prev)
 		rec.Previous = &p
 	}
-	return agentsession.NewCheckpoint(rec)
+	cp, err := agentsession.NewCheckpoint(rec)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cp, segment, nil
 }
 
 // proveFrom is the consistency proof from prev to the synced head. prev must

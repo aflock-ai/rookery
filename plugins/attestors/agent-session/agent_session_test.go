@@ -85,9 +85,11 @@ func TestAnHonestCheckpointBuildsInEveryShape(t *testing.T) {
 	push.AdmittedRevision = &rev
 	seg := valid()
 	seg.Segment = &Segment{SHA256: strings.Repeat("ab", 32), From: 3, To: 7, Bytes: 100}
+	resent := valid()
+	resent.Segment = &Segment{SHA256: strings.Repeat("ab", 32), From: 1, To: 7, Bytes: 100}
 	same := valid()
 	same.Previous, same.Consistency = &same.TreeHead, nil
-	for name, a := range map[string]Attestor{"run": valid(), "first": first, "push": push, "segment": seg, "unchanged": same} {
+	for name, a := range map[string]Attestor{"run": valid(), "first": first, "push": push, "segment": seg, "segment from before previous": resent, "unchanged": same} {
 		got, err := NewCheckpoint(a)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -131,7 +133,11 @@ func TestEveryForgedDimensionIsRefused(t *testing.T) {
 		"a proof without previous":     func(a *Attestor) { a.Previous = nil },
 		"no proof for a grown head":    func(a *Attestor) { a.Consistency = nil },
 		"size 0 with a root":           func(a *Attestor) { p := Head{0, a.TreeHead.Root}; a.Previous, a.Consistency = &p, nil },
-		"segment from elsewhere":       func(a *Attestor) { a.Segment = &Segment{strings.Repeat("ab", 32), 2, 7, 1} },
+		"segment starting at the head": func(a *Attestor) { a.Segment = &Segment{strings.Repeat("ab", 32), 7, 7, 1} },
+		"segment on an unchanged head": func(a *Attestor) {
+			a.Previous, a.Consistency = &a.TreeHead, nil
+			a.Segment = &Segment{strings.Repeat("ab", 32), 3, 7, 1}
+		},
 		"segment past the head":        func(a *Attestor) { a.Segment = &Segment{strings.Repeat("ab", 32), 3, 8, 1} },
 		"segment digest malformed":     func(a *Attestor) { a.Segment = &Segment{"ab", 3, 7, 1} },
 		"segment empty":                func(a *Attestor) { a.Segment = &Segment{strings.Repeat("ab", 32), 3, 7, 0} },

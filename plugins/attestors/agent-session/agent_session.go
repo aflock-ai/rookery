@@ -347,15 +347,17 @@ func (a *Attestor) checkSegment() error {
 	if g == nil {
 		return nil
 	}
-	from := uint64(0)
-	if a.Previous != nil {
-		from = a.Previous.Size
-	}
+	// The segment ends at the head; it starts where the platform last
+	// acknowledged the epoch's records, which may be before previous (an
+	// upload that failed is sent again in a later segment) or after it (a
+	// push's previous is the platform's admitted head).
 	switch {
 	case !hex64RE.MatchString(g.SHA256):
 		return errors.New("segment sha256 is not 64 lowercase hex")
-	case g.From != from || g.To != a.TreeHead.Size || g.From >= g.To:
-		return fmt.Errorf("segment [%d, %d) is not the records from previous to treeHead [%d, %d)", g.From, g.To, from, a.TreeHead.Size)
+	case g.To != a.TreeHead.Size || g.From >= g.To:
+		return fmt.Errorf("segment [%d, %d) is not a non-empty range ending at treeHead size %d", g.From, g.To, a.TreeHead.Size)
+	case a.Previous != nil && a.Previous.Size == a.TreeHead.Size:
+		return errors.New("segment on a checkpoint whose head did not grow since previous")
 	case g.Bytes <= 0:
 		return errors.New("segment bytes is not positive")
 	}

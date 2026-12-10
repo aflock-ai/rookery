@@ -169,7 +169,7 @@ func TestAPushCheckpointProvesFromTheAdmittedHead(t *testing.T) {
 		"the platform cannot answer": {nil, 0, errors.New("503"), false, true},
 	} {
 		p, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, "push",
-			func(context.Context, string, int) (*agentevent.Head, uint64, error) { return c.head, c.rev, c.readErr })
+			func(context.Context, string, int) (*agentevent.Head, uint64, error) { return c.head, c.rev, c.readErr }, nil)
 		if c.fails {
 			require.Error(t, err, name)
 			continue
@@ -309,7 +309,7 @@ func TestAnUnsignedCheckpointIsNoOnesPrevious(t *testing.T) {
 
 	appendLine(t, path, "{\"c\":3}\n")
 	_, err = buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionPush,
-		func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, errors.New("503") })
+		func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, errors.New("503") }, nil)
 	require.Error(t, err)
 
 	appendLine(t, path, "{\"d\":4}\n")
@@ -389,16 +389,16 @@ func TestAnUnknownOutcomeStartsANewEpoch(t *testing.T) {
 	_, _, err := startHooked(t)
 	require.NoError(t, err)
 	none := func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, nil }
-	one, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
+	one, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none, nil)
 	require.NoError(t, err)
 	one.resolve(collectionWritten)
 	appendLine(t, path, "{\"c\":3}\n")
-	two, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
+	two, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none, nil)
 	require.NoError(t, err)
 	require.NotNil(t, two.cp.Previous)
 	two.resolve(collectionUnknown)
 	appendLine(t, path, "{\"d\":4}\n")
-	three, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
+	three, err := buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none, nil)
 	require.NoError(t, err)
 	defer three.resolve(collectionUnwritten)
 	require.Nil(t, three.cp.Previous, "a previous was named across an unknown outcome")
@@ -414,7 +414,7 @@ func TestOverlappingActionsAreCheckpointedOneAtATime(t *testing.T) {
 	require.NoError(t, err)
 	none := func(context.Context, string, int) (*agentevent.Head, uint64, error) { return nil, 0, nil }
 	build := func() (pendingCheckpoint, error) {
-		return buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none)
+		return buildSessionCheckpoint(context.Background(), sessionTestPrincipal, actionRun, none, nil)
 	}
 	one, err := build()
 	require.NoError(t, err)

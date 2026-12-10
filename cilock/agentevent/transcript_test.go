@@ -313,7 +313,7 @@ func TestCheckpointReturnsTheEpochsLastCheckpoint(t *testing.T) {
 	if err != nil || first.Previous != nil {
 		t.Fatalf("first checkpoint: previous %+v, %v", first.Previous, err)
 	}
-	if err := f.st.ResolveCheckpoint(f.harness, first.State.Epoch, first.State.Head, true); err != nil {
+	if err := f.st.ResolveCheckpoint(f.harness, first.State.Epoch, first.State.Head, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.append(t, "b\n")
@@ -321,7 +321,7 @@ func TestCheckpointReturnsTheEpochsLastCheckpoint(t *testing.T) {
 	if err != nil || unsigned.Previous == nil || *unsigned.Previous != first.State.Head {
 		t.Fatalf("unsigned checkpoint: previous %+v, %v", unsigned.Previous, err)
 	}
-	if err := f.st.ResolveCheckpoint(f.harness, unsigned.State.Epoch, unsigned.State.Head, false); err != nil {
+	if err := f.st.ResolveCheckpoint(f.harness, unsigned.State.Epoch, unsigned.State.Head, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.sync(t)
@@ -368,14 +368,14 @@ func TestResolveCheckpointResolvesOnlyItsOwnTake(t *testing.T) {
 		{one.State.Epoch + 7, one.State.Head},
 		{one.State.Epoch, HeadOf([]Hash{{9}})},
 	} {
-		if err := f.st.ResolveCheckpoint(f.harness, c.epoch, c.head, true); err != nil {
+		if err := f.st.ResolveCheckpoint(f.harness, c.epoch, c.head, true, ""); err != nil {
 			t.Fatal(err)
 		}
 		if l := logOf(t, f.st, f.harness); l.Checkpoint != nil || l.Pending == nil {
 			t.Fatalf("a resolve of epoch %d head %+v moved the log: %+v", c.epoch, c.head, l)
 		}
 	}
-	if err := f.st.ResolveCheckpoint(f.harness, one.State.Epoch, one.State.Head, true); err != nil {
+	if err := f.st.ResolveCheckpoint(f.harness, one.State.Epoch, one.State.Head, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.append(t, "b\n")
@@ -391,7 +391,7 @@ func TestResolveCheckpointResolvesOnlyItsOwnTake(t *testing.T) {
 func TestAnUnresolvedTakeStartsTheNextEpoch(t *testing.T) {
 	f := newLogFixture(t, "a\n")
 	one, _ := f.st.Checkpoint(f.harness)
-	if err := f.st.ResolveCheckpoint(f.harness, one.State.Epoch, one.State.Head, true); err != nil {
+	if err := f.st.ResolveCheckpoint(f.harness, one.State.Epoch, one.State.Head, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.append(t, "b\n")

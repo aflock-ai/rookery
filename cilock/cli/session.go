@@ -224,6 +224,15 @@ func startSession(cmd *cobra.Command, f *sessionFlags) error {
 	if got.Capped {
 		return agentevent.ErrCapped
 	}
+	if got.Minted {
+		// The consent baseline is read before any of the session's records
+		// can be uploaded (session_upload.go, consent).
+		platform := f.platformURL
+		if platform == "" && !cmd.Flags().Changed("platform-url") {
+			platform = config.DefaultPlatformURL
+		}
+		recordStartCapture(st, f.harness, platform, got.Synced.State.Transcript)
+	}
 	return printSessionReport(cmd, st, f.harness, got.Session, got.Synced)
 }
 

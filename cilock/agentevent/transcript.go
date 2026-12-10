@@ -56,6 +56,9 @@ type LogState struct {
 	Offset int64 `json:"offset"`
 	// Checkpoint is the head of the epoch's last signed checkpoint.
 	Checkpoint *Head `json:"checkpoint,omitempty"`
+	// CheckpointSegment is the sha256 of the segment that checkpoint names,
+	// "" when it names none; written with Checkpoint, in the same record.
+	CheckpointSegment string `json:"checkpointSegment,omitempty"`
 	// Pending is the head of the checkpoint an action took, written before
 	// its collection is, until the action resolves it (ResolveCheckpoint).
 	Pending *Head `json:"pending,omitempty"`
@@ -316,14 +319,14 @@ func (st Store) advance(harness string, s *Session, checkpoint bool) (Synced, er
 		next.Head, next.Offset, out.Leaves = HeadOf(leaves), offset, leaves
 		if !extendsHead(prev.Head, leaves) {
 			next.Epoch++
-			next.Checkpoint, next.Pending = nil, nil
+			next.Checkpoint, next.CheckpointSegment, next.Pending = nil, "", nil
 			out.Rewrote = true
 		}
 	}
 	if checkpoint {
 		if next.Pending != nil {
 			next.Epoch++
-			next.Checkpoint = nil
+			next.Checkpoint, next.CheckpointSegment = nil, ""
 			out.Rewrote = true
 		}
 		if next.Checkpoint != nil {
@@ -365,10 +368,11 @@ func (st Store) HoldCheckpoint(harness string) (release func(), err error) {
 }
 
 // ResolveCheckpoint resolves the pending take of head in epoch: written, its
-// collection was written and head becomes the epoch's signed checkpoint;
-// otherwise it is dropped. A take the log has left (another epoch, another
+// collection was written and head becomes the epoch's signed checkpoint, with
+// segment the sha256 of the segment it names ("" for none); otherwise it is
+// dropped. A take the log has left (another epoch, another
 // head) resolves nothing.
-func (st Store) ResolveCheckpoint(harness string, epoch int, head Head, written bool) error {
+func (st Store) ResolveCheckpoint(harness string, epoch int, head Head, written bool, segment string) error {
 	rec, err := st.path(harness)
 	if err != nil {
 		return err
@@ -386,7 +390,7 @@ func (st Store) ResolveCheckpoint(harness string, epoch int, head Head, written 
 			return nil
 		}
 		if written {
-			l.Checkpoint = &head
+			l.Checkpoint, l.CheckpointSegment = &head, segment
 		}
 		l.Pending = nil
 		return writeRecord(st, rec, s)

@@ -44,8 +44,10 @@ cilock run --step test -- go test ./...      # carries agent-session/v0.2
   (for a push, the head the platform last admitted, and `admittedRevision`)
   and the RFC 6962 consistency proof from it to `treeHead`. A session's first
   checkpoint omits `previous` and carries `"consistency": []`.
-- `segment`: the digest and range of the uploaded records, when a segment was
-  uploaded.
+- `segment`: the digest, size and range of the segment object the client
+  uploads for this checkpoint once its collection is written: records from the
+  size the platform last acknowledged to `treeHead.size`. Omitted when capture
+  is off, nothing new was logged, or an earlier segment is still being sent.
 - `epoch`: increases when the harness rewrote its transcript.
 - `capture`: the tier (`hooks`, `plugin`, `launcher`, `git`) and the adapter.
 

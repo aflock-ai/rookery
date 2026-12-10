@@ -53,6 +53,12 @@ type Request struct {
 	Nonce      string   `json:"nonce"`
 	SHA256     string   `json:"sha256"`
 	Object     []byte   `json:"object"`
+	// CaptureRevision is the tenant's capture revision the session first
+	// read (X-Capture-Revision); the platform refuses another with 403.
+	CaptureRevision *int64 `json:"captureRevision,omitempty"`
+	// EndOffset is the transcript bytes records [0, To) take, newlines
+	// included; it is never sent.
+	EndOffset int64 `json:"endOffset,omitempty"`
 }
 
 // Result is what became of an upload.
@@ -80,6 +86,10 @@ func (r Result) String() string {
 
 // Put sends r to the platform at base as the agent holding bearer.
 func Put(ctx context.Context, c *http.Client, base, bearer string, r *Request) (Result, error) {
+	if r.CaptureRevision == nil {
+		// No consent revision, no transcript bytes on the wire.
+		return Refused, errors.New("the segment carries no capture revision; not sent")
+	}
 	u := fmt.Sprintf("%s/api/agent-sessions/%s/epochs/%d/segments/%d-%d",
 		strings.TrimSuffix(base, "/"), url.PathEscape(r.Session), r.Epoch, r.From, r.To)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(r.Object))
@@ -98,6 +108,7 @@ func Put(ctx context.Context, c *http.Client, base, bearer string, r *Request) (
 	req.Header.Set("X-Session-Node", r.Node)
 	req.Header.Set("X-Session-Started-At", r.StartedAt)
 	req.Header.Set("X-Session-Nonce", r.Nonce)
+	req.Header.Set("X-Capture-Revision", strconv.FormatInt(*r.CaptureRevision, 10))
 	resp, err := c.Do(req)
 	if err != nil {
 		return Retry, err
@@ -128,19 +139,31 @@ func classify(status int) Result {
 }
 
 // State is what the client keeps of one session's uploads: in Epoch, records
-// [0, Uploaded) are acknowledged; Owed is a segment a written checkpoint
-// names that the platform has not acknowledged, sent again before any new
-// segment is named; Platform and Repository are where the session's segments
-// go, kept across epochs; Withheld stops the session's uploads (the
-// destination changed, a segment was refused, or a backlog is over the size
-// cap), since the platform serves only a chain from record 0.
+// [0, Uploaded) are acknowledged; Platform is where the session's segments
+// go, kept across epochs; Withheld stops the session's uploads (the platform
+// changed, a segment was not acknowledged, capture was off or changed, or a
+// backlog is over the size cap), since the platform serves only a chain from
+// record 0.
 type State struct {
-	Epoch      int      `json:"epoch"`
-	Uploaded   uint64   `json:"uploaded"`
-	Owed       *Request `json:"owed,omitempty"`
-	Platform   string   `json:"platform,omitempty"`
-	Repository string   `json:"repository,omitempty"`
-	Withheld   bool     `json:"withheld,omitempty"`
+	Epoch    int    `json:"epoch"`
+	Uploaded uint64 `json:"uploaded"`
+	// UploadedOffset is the transcript bytes the acknowledged records take.
+	UploadedOffset int64  `json:"uploadedOffset,omitempty"`
+	Platform       string `json:"platform,omitempty"`
+	Withheld       bool   `json:"withheld,omitempty"`
+	// CaptureRevision is the tenant's capture revision read when the session
+	// started, its consent baseline; any other later withholds the session.
+	CaptureRevision *int64 `json:"captureRevision,omitempty"`
+	// Owed is a segment sent with no answer, kept byte for byte (its key is
+	// its session, epoch, from, to and sha256) and sent again before anything
+	// new; OwedAttempts counts its sends, OwedWait the actions to skip first.
+	Owed         *Request `json:"owed,omitempty"`
+	OwedAttempts int      `json:"owedAttempts,omitempty"`
+	OwedWait     int      `json:"owedWait,omitempty"`
+	// Staged is the segment a checkpoint names, written here before the
+	// checkpoint names it and until the action records its collection's
+	// outcome: written, it becomes Owed; not written, it is dropped.
+	Staged *Request `json:"staged,omitempty"`
 }
 
 // LoadState reads the state at path; a missing file is the zero state.
