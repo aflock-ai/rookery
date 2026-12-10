@@ -1,0 +1,50 @@
+{"slice": "sbom", "in": ["container", "sha256:3b2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"], "out": "3b2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"}
+{"slice": "sbom", "in": ["library", "sha256:3b2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"], "out": null}
+{"slice": "sbom", "in": ["", "sha256:3b2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"], "out": null}
+{"slice": "sbom", "in": ["container", "sha256:abc"], "out": null}
+{"slice": "sbom", "in": ["container", "sha256:3B2B8E1F9A0C4D5E6F708192A3B4C5D6E7F8091A2B3C4D5E6F708192A3B4C5D6"], "out": null}
+{"slice": "sbom", "in": ["container", "sha256:gb2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"], "out": null}
+{"slice": "sbom", "in": ["container", "sha512:3b2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"], "out": null}
+{"slice": "sbom", "in": ["container", "sha256:3b2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6 x"], "out": null}
+{"slice": "sbom", "in": ["container", "3.24"], "out": null}
+{"slice": "sbom", "in": ["container", "sha256:é2b8e1f9a0c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"], "out": null}
+{"slice": "windows-exe-path", "in": ["C:\\work", "tool.exe"], "out": "C:\\work\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "bin\\tool.exe"], "out": "C:\\work\\bin\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "\\tools\\tool.exe"], "out": "C:\\tools\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "/tools/tool.exe"], "out": "C:/tools/tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "C:tool.exe"], "out": "C:\\work\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "c:tool.exe"], "out": "C:\\work\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "D:tool.exe"], "out": "D:\\dcwd\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "D:\\bin\\tool.exe"], "out": "D:\\bin\\tool.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", "\\\\srv\\share\\t.exe"], "out": "\\\\srv\\share\\t.exe"}
+{"slice": "windows-exe-path", "in": ["C:\\work", ""], "out": null}
+{"slice": "windows-exe-path", "in": ["C:\\work", "C:"], "out": null}
+{"slice": "windows-exe-path", "in": ["\\\\srv\\share\\work", "tool.exe"], "out": null}
+{"slice": "setid", "in": [true, false, "error"], "out": true}
+{"slice": "setid", "in": [false, true, "present"], "out": true}
+{"slice": "setid", "in": [false, true, "enodata"], "out": false}
+{"slice": "setid", "in": [false, true, "eopnotsupp"], "out": false}
+{"slice": "setid", "in": [false, true, "error"], "out": null}
+{"slice": "setid", "in": [false, false, "enodata"], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "bash build.sh"], false], "out": ["bash", "build.sh"]}
+{"slice": "sh-c-words", "in": [["/bin/sh", "-c", "./build.sh"], false], "out": ["./build.sh"]}
+{"slice": "sh-c-words", "in": [["sh", "-c", "  make \tall  "], false], "out": ["make", "all"]}
+{"slice": "sh-c-words", "in": [["sh", "-c", "printf hi"], false], "out": ["printf", "hi"]}
+{"slice": "sh-c-words", "in": [["bash", "-c", "bash build.sh"], false], "out": null}
+{"slice": "sh-c-words", "in": [["dash", "-c", "bash build.sh"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-x", "-c", "bash build.sh"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "bash build.sh", "x"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "a | b"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "bash $F"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "bash 'a b'"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "bash b.sh # c"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "A=1 ./x.sh"], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "   "], false], "out": null}
+{"slice": "sh-c-words", "in": [["sh", "-c", "bash build.sh"], true], "out": null}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "curl -H s3cr3tvalue1 x"], "out": true}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "echo short7x"], "out": false}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "cd /home/runner"], "out": false}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "echo ghp_AAAAAAAAAAAAAAAA"], "out": true}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "make all"], "out": false}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "echo éééé"], "out": true}
+{"slice": "script-guard", "in": [["API_TOKEN=s3cr3tvalue1", "GITHUB_PAT=short7x", "HOME=/home/runner", "DB_PASSWORD=éééé", "SESSION_TOKEN=éééx"], "echo éééx"], "out": false}

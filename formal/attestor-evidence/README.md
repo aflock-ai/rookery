@@ -51,10 +51,16 @@ theorem; all depend only on `propext`, `Quot.sound` and `Classical.choice`. No
   assumption about the shell, not a theorem. #10139's test runs those words
   through a real `/bin/sh` and compares.
 
-No `// formal:differential attestor-evidence` Go test exists yet, so nothing
-replays the vectors through the Go functions. The planned targets were
-`backRefsFromExtraction` (`plugins/attestors/sbom/sbom.go`), `fileCapabilityOf`
-(`plugins/attestors/commandrun/program_platform_linux.go`) and `shCommandWords`
-(`plugins/attestors/commandrun/script_operands.go`); `windowsJoinExeDir` and
-`scriptguard.Check` do not exist in the tree. Until such tests land, the
-theorems are about the model, not the shipping Go.
+The rows are committed as `vectors/attestor-evidence.json` (`lake exe attestor-evidence-eval > vectors/attestor-evidence.json`
+regenerates it) and the lake build fails when the file is stale. Three Go tests replay them:
+
+| Slice | Replayed by | Through |
+| --- | --- | --- |
+| `sbom` | `plugins/attestors/sbom/formal_attestor_evidence_differential_test.go` | `containerDigestFromVersion` |
+| `sh-c-words` | `plugins/attestors/commandrun/formal_attestor_evidence_sh_differential_test.go` | `shCommandWords` |
+| `setid` | `plugins/attestors/commandrun/formal_attestor_evidence_setid_linux_differential_test.go` | `fileCapabilityOf`, the descriptor read stubbed to each answer |
+
+Not replayed: the `windows-exe-path` and `script-guard` rows (`windowsJoinExeDir` and `scriptguard.Check` do not exist in the
+tree; the theorems about them are about the model only), and the `setid` rows the mode bit or a missing descriptor decide
+(`programFileFacts`, not `fileCapabilityOf`). The model's `fns` flag covers a shell function in the environment; Go's
+`shCommandWords` also refuses an `IFS` variable, which the model does not see.

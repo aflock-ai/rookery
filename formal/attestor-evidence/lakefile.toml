@@ -2,8 +2,18 @@ name = "attestor_evidence"
 version = "0.1.0"
 defaultTargets = ["AttestorEvidence", "attestor-evidence-eval"]
 
+# The committed vector rows are a build INPUT: editing the file re-runs its staleness gate
+# (AttestorEvidence/VectorsGate.lean), which fails when it no longer equals what the model generates.
+# The Go differential tests replay it (plugins/attestors/{sbom,commandrun}).
+[[input_file]]
+name = "vectors"
+path = "vectors/attestor-evidence.json"
+text = true
+
 [[lean_lib]]
 name = "AttestorEvidence"
+roots = ["AttestorEvidence", "AttestorEvidence.VectorsGate"]
+needs = ["vectors"]
 
 [[lean_exe]]
 name = "attestor-evidence-eval"
