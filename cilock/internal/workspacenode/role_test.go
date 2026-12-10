@@ -379,3 +379,28 @@ func TestKeyCacheFailedForcedReadDropsTheSet(t *testing.T) {
 		t.Fatalf("after the platform answered again: %v", err)
 	}
 }
+
+// A forced read cancelled while it waits out the interval read nothing, so
+// the set it would have replaced still verifies a good grant at once.
+func TestKeyCacheCancelledWaitKeepsTheSet(t *testing.T) {
+	p := &platform{key: mldsaKey(t), kid: "k1"}
+	srv := p.serve(t)
+	r := &Role{Poller: Poller{PlatformURL: srv.URL, HTTP: srv.Client()}}
+	ft := &fakeTime{now: time.Unix(1_800_000_000, 0)}
+	kc := &keyCache{now: ft.clock, fetch: r.jwks, pause: func(context.Context, time.Duration) bool { return false }}
+	cl := map[string]any{"jti": "g", "workspace_id": workspaceID, "node_key_digest": linkDigest, "agent_key_digest": linkDigest,
+		"agent_endpoint": "198.51.100.9:50000", "sha": strings.Repeat("a", 40), "step": "test", "exp": float64(time.Now().Add(time.Hour).Unix())}
+	good := p.grant(t, cl)
+	if _, err := kc.Verify(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	forged := (&platform{key: mldsaKey(t), kid: "k1"}).grant(t, cl)
+	if _, err := kc.Verify(ctx, forged); err == nil {
+		t.Fatal("the forged grant verified")
+	}
+	if _, err := kc.Verify(context.Background(), good); err != nil {
+		t.Fatalf("a good grant after a cancelled wait: %v", err)
+	}
+}

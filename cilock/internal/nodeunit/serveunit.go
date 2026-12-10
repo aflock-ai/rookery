@@ -42,6 +42,16 @@ var (
 // account reaches the TPM through the device's group, which install gives
 // it (#15156).
 func ServeUnit(platformURL, stateDir string) (string, error) {
+	return serveUnit(platformURL, stateDir, "")
+}
+
+// ComputeServeUnit is ServeUnit for a Pushgate compute workspace: the node
+// also serves the workspace link (`node serve --compute`, c6f.md).
+func ComputeServeUnit(platformURL, stateDir string) (string, error) {
+	return serveUnit(platformURL, stateDir, " --compute")
+}
+
+func serveUnit(platformURL, stateDir, extra string) (string, error) {
 	u, err := url.Parse(platformURL)
 	if err != nil || !servePlatformURL.MatchString(platformURL) || u.Host == "" {
 		return "", fmt.Errorf("platform URL %q cannot go in %s: it must be a plain https URL", platformURL, ServeUnitName)
@@ -60,7 +70,7 @@ After=network-online.target
 Type=exec
 User=` + NodeUser + `
 Environment=CILOCK_EXPERIMENTAL_NODE=1
-ExecStart=` + ShimPath + ` node serve --platform-url ` + platformURL + ` --state-dir ` + stateDir + `
+ExecStart=` + ShimPath + ` node serve --platform-url ` + platformURL + ` --state-dir ` + stateDir + extra + `
 RuntimeDirectory=cilockd
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

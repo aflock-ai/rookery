@@ -49,7 +49,11 @@ var serveRestartOwed = filepath.Join(SetupStateDir, "serve-restart-owed")
 // rerun leaves a running node alone.
 func serve(env Env, d Defaults) error {
 	h, w := env.Host, env.Out
-	unit, err := nodeunit.ServeUnit(d.Platform.Value, NodeStateDir)
+	render := nodeunit.ServeUnit
+	if d.AWSInstanceID != "" { // --tenant-from-ec2-tag: a Pushgate compute workspace
+		render = nodeunit.ComputeServeUnit
+	}
+	unit, err := render(d.Platform.Value, NodeStateDir)
 	if err != nil {
 		return err
 	}

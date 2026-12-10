@@ -89,3 +89,23 @@ func TestServeUnitRefusesWhatSystemdWouldReinterpret(t *testing.T) {
 		t.Errorf("a port and a path are plain https: %v", err)
 	}
 }
+
+// A compute workspace's unit is the same unit with --compute and nothing
+// else, and it refuses what ServeUnit refuses.
+func TestComputeServeUnitAddsOnlyCompute(t *testing.T) {
+	plain, err := ServeUnit("https://platform.example.com", "/var/lib/cilockd/node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compute, err := ComputeServeUnit("https://platform.example.com", "/var/lib/cilockd/node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(plain, "--state-dir /var/lib/cilockd/node\n", "--state-dir /var/lib/cilockd/node --compute\n", 1)
+	if compute != want || compute == plain {
+		t.Fatalf("compute unit:\n%s\nwant:\n%s", compute, want)
+	}
+	if _, err := ComputeServeUnit("http://platform.example.com", "/var/lib/cilockd/node"); err == nil {
+		t.Error("a plain-http platform was accepted")
+	}
+}

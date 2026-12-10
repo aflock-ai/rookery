@@ -284,9 +284,16 @@ func (k *keyCache) set(ctx context.Context, force bool) (workspacelink.KeySet, b
 	ch := make(chan struct{})
 	k.inflight = ch
 	k.mu.Unlock()
-	keys, err := k.read(ctx, gap)
+	keys, fetched, err := k.read(ctx, gap)
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if !fetched {
+		// Cancelled while waiting out the interval: nothing was read, so
+		// nothing is known about the set, which stays as it was.
+		k.inflight = nil
+		close(ch)
+		return nil, false, err
+	}
 	if err != nil {
 		// A read that failed leaves no set behind: the platform may have
 		// withdrawn a key in it, and the node now knows it cannot tell.
@@ -316,17 +323,18 @@ func (k *keyCache) join(ctx context.Context, ch <-chan struct{}) (workspacelink.
 
 // read waits out gap, without the lock, then fetches. Only the holder of
 // inflight calls it.
-func (k *keyCache) read(ctx context.Context, gap time.Duration) (workspacelink.KeySet, error) {
+func (k *keyCache) read(ctx context.Context, gap time.Duration) (keys workspacelink.KeySet, fetched bool, err error) {
 	if gap > 0 && !k.wait(ctx, gap) {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return nil, context.Canceled
+		return nil, false, context.Canceled
 	}
 	k.mu.Lock()
 	k.tried = k.clock()
 	k.mu.Unlock()
-	return k.fetch(ctx)
+	keys, err = k.fetch(ctx)
+	return keys, true, err
 }
 
 func (k *keyCache) Verify(ctx context.Context, token string) (workspacelink.Grant, error) {

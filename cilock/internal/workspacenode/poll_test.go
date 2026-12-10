@@ -142,6 +142,11 @@ func TestPollAnswers(t *testing.T) {
 				t.Fatalf("401: %v", err)
 			}
 		}},
+		{name: "a refusal with a body over the cap is still a refusal", status: http.StatusUnauthorized, body: strings.Repeat("x", maxAnswer+10), check: func(t *testing.T, _ string, _ bool, err error) {
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("401 with a large body: %v", err)
+			}
+		}},
 		{name: "not entitled", status: http.StatusForbidden, body: `{"error":"not_entitled"}`, check: func(t *testing.T, _ string, _ bool, err error) {
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("403: %v", err)

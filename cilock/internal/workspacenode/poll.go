@@ -146,6 +146,12 @@ func (p Poller) Poll(ctx context.Context, endpoint netip.AddrPort, linkDigest st
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 		return "", false, &RetryAfter{Wait: retryAfter(resp.Header.Get("Retry-After"))}
 	}
+	// A refusal is the status; its body's code is only a detail, so a body
+	// this node will not read never hides it.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		raw, _ := readCapped(resp) //nolint:errcheck // the code is optional
+		return "", false, fmt.Errorf("%w: HTTP %d %s", ErrRefused, resp.StatusCode, errorCode(raw))
+	}
 	raw, err := readCapped(resp)
 	if err != nil {
 		return "", false, err
@@ -156,8 +162,6 @@ func (p Poller) Poll(ctx context.Context, endpoint netip.AddrPort, linkDigest st
 		return token, err == nil, err
 	case http.StatusNoContent:
 		return "", false, nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return "", false, fmt.Errorf("%w: HTTP %d %s", ErrRefused, resp.StatusCode, errorCode(raw))
 	}
 	return "", false, fmt.Errorf("workspacenode: the poll answered HTTP %d %s", resp.StatusCode, errorCode(raw))
 }

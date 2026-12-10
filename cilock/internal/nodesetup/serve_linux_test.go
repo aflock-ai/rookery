@@ -183,3 +183,18 @@ func TestWriteRootFileIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "no temp file is left behind")
 }
+
+// Setup from an instance's tags (--tenant-from-ec2-tag) installs the compute
+// node: the same unit, serving the workspace link too (c6f.md).
+func TestRunHostOnAComputeWorkspaceServesTheLink(t *testing.T) {
+	f := newHost(t)
+	d := defaults()
+	d.AWSInstanceID = "i-053c359ab31c43198"
+	_, err := runSetup(t, f, d)
+	require.NoError(t, err)
+	unit, err := os.ReadFile(filepath.Join(f.Root, nodeunit.ServeUnitPath))
+	require.NoError(t, err)
+	want, err := nodeunit.ComputeServeUnit("https://platform.example.com", NodeStateDir)
+	require.NoError(t, err)
+	require.Equal(t, want, string(unit))
+}
