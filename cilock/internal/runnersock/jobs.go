@@ -74,6 +74,8 @@ type Jobs struct {
 	// helloDigest is the configuration digest the last runner_hello was
 	// hardened for, "" when it was not.
 	helloDigest string
+	// helloRunners are the runner ids that runner_hello served.
+	helloRunners []string
 }
 
 type create struct {
@@ -235,9 +237,12 @@ func (s *Jobs) hello(m *ne.RunnerHello, line []byte) any {
 	// The node rules come first, so an operator sees what to fix in the
 	// configuration before the grant it would need.
 	reasons := append(helloRules(m), s.helloGrant(digest, m.Config)...)
-	s.helloDigest = ""
+	s.helloDigest, s.helloRunners = "", nil
 	if len(reasons) == 0 {
 		s.helloDigest = digest
+		for _, r := range m.Config.Runners {
+			s.helloRunners = append(s.helloRunners, r.ID)
+		}
 	}
 	return ne.RunnerHelloResult{V: ne.RunnerProtocolVersion, Type: result(m.Type),
 		ConfigSHA256: digest, Hardened: len(reasons) == 0, Reason: strings.Join(reasons, "; ")}

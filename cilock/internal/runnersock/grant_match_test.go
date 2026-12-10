@@ -133,6 +133,11 @@ func TestMatchJob_TheGrantsRules(t *testing.T) {
 		"a runner not granted":  {`"runner_id":"12"`, `"runner_id":"14"`, "runner-grant: runner 14 is not in the grant"},
 		"a branch not allowed":  {`"ref":"main"`, `"ref":"dev"`, "runner-ref: refs/heads/dev is not on the grant's ref allowlist"},
 		"a tag as a branch ref": {`"ref":"main"`, `"ref":"v1"`, "runner-ref: refs/heads/v1 is not on the grant's ref allowlist"},
+		// GitLab sends the short name; a branch named like a full ref stays a branch.
+		"a branch named refs/tags/v1":    {`"ref":"main"`, `"ref":"refs/tags/v1"`, "runner-ref: refs/heads/refs/tags/v1 is not on the grant's ref allowlist"},
+		"a branch named refs/heads/main": {`"ref":"main"`, `"ref":"refs/heads/main"`, "runner-ref: refs/heads/refs/heads/main is not on the grant's ref allowlist"},
+		"a ref of no known type":         {`"ref_type":"branch"`, `"ref_type":"merge_request"`, "runner-ref: ref main names neither a branch nor a tag"},
+		"a tag flag on a branch":         {`"tag":false`, `"tag":true`, "runner-ref: ref main names neither a branch nor a tag"},
 	} {
 		r = h.send(jobVector, "", "", `"id":"123"`, `"id":"`+name+`"`, c.from, c.to).(ne.JobBeginResult)
 		require.False(t, r.Hardened, name)
@@ -147,6 +152,18 @@ func TestMatchJob_TheGrantsRules(t *testing.T) {
 		return testGrant(strings.Repeat("1", 64)), true, ""
 	}
 	r = h.send(jobVector, "", "", `"id":"123"`, `"id":"moved"`).(ne.JobBeginResult)
+	require.Equal(t, "runner-grant: no runner_hello was hardened under this grant; "+reasonJobUnverified, r.Reason)
+
+	// The grant moved after the hello and dropped a runner the hello served, under the same digest: a fresh hello
+	// would fail, so the cached one no longer counts either.
+	two := testGrant(digest)
+	two.Predicate.RunnerIDs = []string{"12", "14"}
+	h2 := granted(t, two)
+	require.True(t, h2.send(helloFull, "", "").(ne.RunnerHelloResult).Hardened)
+	dropped := testGrant(digest)
+	dropped.Predicate.RunnerIDs = []string{"14"}
+	h2.s.Grant = func() (ne.NodeBuilderGrantStatement, bool, string) { return dropped, true, "" }
+	r = h2.send(jobVector, "", "", `"runner_id":"12"`, `"runner_id":"14"`).(ne.JobBeginResult)
 	require.Equal(t, "runner-grant: no runner_hello was hardened under this grant; "+reasonJobUnverified, r.Reason)
 
 	// The grant went away (revoked, or unreadable): its reason, nothing else from the grant.

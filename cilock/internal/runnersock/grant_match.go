@@ -18,7 +18,6 @@ import (
 	"cmp"
 	"path"
 	"slices"
-	"strings"
 
 	ne "github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
@@ -75,7 +74,7 @@ func (s *Jobs) matchJob(m *ne.JobBegin) []string {
 		return []string{why}
 	}
 	var out []string
-	if s.helloDigest == "" || s.helloDigest != g.RunnerConfigSHA256 {
+	if !s.helloCovered(g) {
 		out = append(out, "runner-grant: no runner_hello was hardened under this grant")
 	}
 	if m.CI != ciGitLab || g.CIKind != ciGitLab {
@@ -84,25 +83,40 @@ func (s *Jobs) matchJob(m *ne.JobBegin) []string {
 	if !slices.Contains(g.RunnerIDs, m.RunnerID) {
 		out = append(out, "runner-grant: runner "+m.RunnerID+" is not in the grant")
 	}
-	if ref := fullRef(m.Job); !refAllowed(g.RefAllowlist, ref) {
+	if ref, ok := fullRef(m.Job); !ok {
+		out = append(out, "runner-ref: ref "+m.Job.Ref+" names neither a branch nor a tag")
+	} else if !refAllowed(g.RefAllowlist, ref) {
 		out = append(out, "runner-ref: "+ref+" is not on the grant's ref allowlist")
 	}
 	return append(out, reasonJobUnverified)
 }
 
-// fullRef spells the job's ref as a full ref: GitLab sends a branch or tag name with its ref_type. A ref that is
-// already full, or of any other type, is kept as sent, so it matches no allowlist entry (validRefAllowlist admits
-// only refs/heads/ and refs/tags/ patterns, and a merge-request ref is neither).
-func fullRef(j ne.JobFacts) string {
+// helloCovered is whether the last hardened runner_hello still holds under g: its configuration digest is g's, and
+// every runner it served is still granted. A grant replaced under the same digest can drop a runner; a fresh hello
+// would then fail, so the cached one does not count either.
+func (s *Jobs) helloCovered(g ne.NodeBuilderGrant) bool {
+	if s.helloDigest == "" || s.helloDigest != g.RunnerConfigSHA256 {
+		return false
+	}
+	for _, id := range s.helloRunners {
+		if !slices.Contains(g.RunnerIDs, id) {
+			return false
+		}
+	}
+	return true
+}
+
+// fullRef spells the job's ref as a full ref under the namespace its ref_type names. GitLab sends the short name, so
+// the namespace is always prefixed: a branch named "refs/tags/v1" is refs/heads/refs/tags/v1 and never matches a tag
+// pattern. A ref_type and tag flag that do not agree on a branch or a tag is no ref the allowlist can admit.
+func fullRef(j ne.JobFacts) (string, bool) {
 	switch {
-	case strings.HasPrefix(j.Ref, "refs/"):
-		return j.Ref
 	case j.RefType == "tag" && j.Tag:
-		return "refs/tags/" + j.Ref
+		return "refs/tags/" + j.Ref, true
 	case j.RefType == "branch" && !j.Tag:
-		return "refs/heads/" + j.Ref
+		return "refs/heads/" + j.Ref, true
 	default:
-		return j.Ref
+		return "", false
 	}
 }
 
