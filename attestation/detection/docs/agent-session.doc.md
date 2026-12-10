@@ -62,15 +62,14 @@ and run a third: its `epoch` is one higher and it has no `previous`.
 
 It satisfies no policy requirement by itself and is never an identity. The
 Pushgate session built-in may require it present on an agent push, checks
-that it names the commit's `Agent-Session:` trailer and the pushing agent,
-and checks continuity from heads alone (O(log n) hashes); it never reads the
-transcript.
+that it names the pushing agent, and checks continuity from heads alone
+(O(log n) hashes); it never reads the transcript. The session is bound to the
+pushed head by the collection this record rides, whose Git observation names
+that head; earlier commits are covered by ancestry, so attribution is per
+push, not per commit.
 
 ## Notes
 
-- `cilock session hook install` adds a `prepare-commit-msg` hook that runs
-  `cilock session trailer`, which (in a later release) stamps the commit's
-  `Agent-Session: <session id>` trailer.
 - A transcript is Observed (harness) at best: the harness wrote it.
 
 ## Gotchas

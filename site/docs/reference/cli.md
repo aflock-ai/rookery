@@ -475,7 +475,7 @@ cilock session current
 
 > New; not yet in a released CI/lock.
 
-End the session of this harness session: no child starts under it, and no action is checkpointed in it, until the harness resumes it. Sessions are independent, so a child session ends with its own harness. An end that began before the session's current opening (a resume landed while it waited) closes nothing. The end reads no transcript: the log stays at the last head a start, `cilock session current` or an attested action recorded, so lines the harness wrote after that are not in it unless the session resumes.
+End the session of this harness session: no child starts under it, and no action is checkpointed in it, until the harness resumes it. Sessions are independent, so a child session ends with its own harness. An end that began before the session's current opening (a resume landed while it waited) closes nothing. The end first reads the transcript's new lines into the log, so the head it closes the session at carries the final turn; the read and the close are one write. An end that cannot finish that read within 2s (Codex gives SessionEnd at most 3s) leaves the session open rather than closing it at a stale head: an end is optional, and an open session is valid.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -486,34 +486,6 @@ End the session of this harness session: no child starts under it, and no action
 
 ```bash
 cilock session end --hook --adapter claude-code < payload.json
-```
-
-### `cilock session hook install`
-
-> New; not yet in a released CI/lock.
-
-Install a `prepare-commit-msg` hook in the repository's hooks directory (`core.hooksPath` when set, including one set through `GIT_CONFIG_COUNT`, else the common git directory's, which every linked worktree shares). The hook runs `cilock session trailer "$1" "$2"`, which stamps the `Agent-Session:` trailer of a commit made in a live agent session; that command lands in the next release of this feature, and until then the hook does nothing. The hook never stops a commit: it runs `cilock` only when it is installed and always exits 0. A `prepare-commit-msg` hook cilock did not write, or one it wrote that was since edited, is never replaced, and a symbolic link in its place is refused; to keep your own hook (or jade's), add this line near its top, before any command that can reject the commit: `{ command -v cilock >/dev/null 2>&1 && cilock session trailer "$1" "${2-}"; } || :`. An installed hook that lost its executable bit is made executable again. Running it again changes nothing.
-
-| Flag | Default | Description |
-|---|---|---|
-| `--workingdir <dir>` | `.` | A directory inside the repository. |
-
-```bash
-cilock session hook install
-```
-
-### `cilock session hook uninstall`
-
-> New; not yet in a released CI/lock.
-
-Remove the hook `install` wrote, and nothing else: a `prepare-commit-msg` hook cilock did not write, or one that was edited since, is left alone. Running it again changes nothing.
-
-| Flag | Default | Description |
-|---|---|---|
-| `--workingdir <dir>` | `.` | A directory inside the repository. |
-
-```bash
-cilock session hook uninstall
 ```
 
 ### `cilock trust`

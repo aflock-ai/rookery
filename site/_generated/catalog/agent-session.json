@@ -55,12 +55,12 @@
     {
       "slug": "how-a-verifier-consumes-this",
       "title": "How a verifier consumes this",
-      "markdown": "## How a verifier consumes this\n\nIt satisfies no policy requirement by itself and is never an identity. The\nPushgate session built-in may require it present on an agent push, checks\nthat it names the commit's `Agent-Session:` trailer and the pushing agent,\nand checks continuity from heads alone (O(log n) hashes); it never reads the\ntranscript."
+      "markdown": "## How a verifier consumes this\n\nIt satisfies no policy requirement by itself and is never an identity. The\nPushgate session built-in may require it present on an agent push, checks\nthat it names the pushing agent, and checks continuity from heads alone\n(O(log n) hashes); it never reads the transcript. The session is bound to the\npushed head by the collection this record rides, whose Git observation names\nthat head; earlier commits are covered by ancestry, so attribution is per\npush, not per commit."
     },
     {
       "slug": "notes",
       "title": "Notes",
-      "markdown": "## Notes\n\n- `cilock session hook install` adds a `prepare-commit-msg` hook that runs\n  `cilock session trailer`, which (in a later release) stamps the commit's\n  `Agent-Session: <session id>` trailer.\n- A transcript is Observed (harness) at best: the harness wrote it."
+      "markdown": "## Notes\n\n- A transcript is Observed (harness) at best: the harness wrote it."
     },
     {
       "slug": "gotchas",

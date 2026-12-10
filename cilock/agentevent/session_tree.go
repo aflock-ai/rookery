@@ -17,6 +17,7 @@ package agentevent
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -296,9 +297,9 @@ func (st Store) closeAt(path, harness, openedAt string, endedAt time.Time) (pend
 	return pending, nil
 }
 
-// endOne records the end of o at endedAt. The end reads no transcript: a
-// session's log is the heads its starts, syncs and checkpoints recorded, and
-// it is frozen at the last of them. Nothing can keep a session open. An end of
+// endOne records the end of o at endedAt. It reads no transcript itself:
+// EndSynced advances the log first, and End closes it at the last head a
+// start, sync, checkpoint or synced end recorded. An end of
 // a session that already ended still moves EndedAt forward, never back, so a
 // start that began before this end reopens nothing.
 func (st Store) endOne(o *Owned, endedAt time.Time) error {
@@ -411,6 +412,70 @@ func (st Store) End(harness string, sent time.Time) error {
 		}
 		return st.endOne(&Owned{Harness: harness, Session: s}, sent)
 	})
+}
+
+// ErrEndDeadline is returned by EndSynced when the transcript could not be
+// read into the log before the deadline: the session is left open, never
+// closed at a head that omits the final turn.
+var ErrEndDeadline = errors.New("the transcript was not synced before the end's deadline; the session is left open")
+
+// EndSynced is End that first reads the transcript's new lines into the log,
+// so the closed head carries the final turn: the head and the end are one
+// write of the record under the store lock. If the sync fails, or finishes
+// after deadline, nothing is written and the session stays open (an end is
+// optional, and a dangling session is valid). No pending checkpoint is taken:
+// no collection is signed by an end, so the closed head is the log's head.
+func (st Store) EndSynced(harness string, sent, deadline time.Time) error {
+	path, err := st.path(harness)
+	if err != nil {
+		return err
+	}
+	return st.locked(func() error {
+		s, err := readSession(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return st.closeUnminted(path, sent)
+		} else if err != nil {
+			return err
+		}
+		if s, err = st.mine(s); err != nil {
+			return err
+		}
+		if openedAfter(s, sent) {
+			return ErrStaleEnd
+		}
+		if !s.Ended {
+			if err := st.syncForEnd(harness, path, &s, deadline); err != nil {
+				return err
+			}
+		}
+		return st.endOne(&Owned{Harness: harness, Session: s}, sent)
+	})
+}
+
+// syncForEnd advances open session s's log from its transcript, in memory,
+// for the end's write; it fails, and the end writes nothing, when the read
+// fails or finishes after deadline. A session with no transcript bound yet
+// has no log to advance.
+func (st Store) syncForEnd(harness, path string, s *Session, deadline time.Time) error {
+	// An end that spent its budget waiting for the lock reads nothing under it.
+	if st.now().After(deadline) {
+		return ErrEndDeadline
+	}
+	var err error
+	if s.Log == nil {
+		if s.Log, err = sidecarLog(path); err != nil {
+			return err
+		}
+	}
+	if s.Log != nil {
+		if _, err := st.advance(harness, s, false); err != nil {
+			return fmt.Errorf("syncing the transcript before the end: %w; the session is left open", err)
+		}
+	}
+	if st.now().After(deadline) {
+		return ErrEndDeadline
+	}
+	return nil
 }
 
 // laterStamp is the later of the RFC 3339 stamp cur and t, as a stamp; a

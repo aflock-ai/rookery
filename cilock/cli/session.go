@@ -51,7 +51,7 @@ CODEX_THREAD_ID (Codex); CILOCK_SESSION_ID selects a session when neither names
 one. A session belongs to the enrolled agent that started it.`,
 		PersistentPostRun: func(*cobra.Command, []string) {},
 	}
-	cmd.AddCommand(sessionStartCmd(), sessionCurrentCmd(), sessionEndCmd(), sessionHookCmd())
+	cmd.AddCommand(sessionStartCmd(), sessionCurrentCmd(), sessionEndCmd())
 	return cmd
 }
 
@@ -87,10 +87,10 @@ func (f *sessionFlags) resolve(cmd *cobra.Command) error {
 		f.transcript = firstNonEmpty(f.transcript, p.TranscriptPath)
 	}
 	if f.adapter == "" || f.harness == "" {
-		// Both harness ids set is refused, never resolved through
-		// CILOCK_SESSION_ID: that would name the outer harness's session for
-		// an action the inner one runs.
-		a, h, err := agentevent.HarnessFromEnv(os.Getenv)
+		// Both harness ids set is decided by the nearest harness ancestor,
+		// never resolved through CILOCK_SESSION_ID: that would name the outer
+		// harness's session for an action the inner one runs.
+		a, h, err := harnessFromEnv()
 		if err != nil {
 			return err
 		}
@@ -258,12 +258,16 @@ It exits non-zero when no live session of the enrolled agent is found.`,
 	return cmd
 }
 
+// endSyncBudget is how long an end may spend syncing the transcript before
+// it gives up and leaves the session open; tests shorten it.
+var endSyncBudget = 2 * time.Second
+
 func sessionEndCmd() *cobra.Command {
 	f := &sessionFlags{}
 	cmd := &cobra.Command{
 		Use:     "end",
 		Short:   "End the session of this harness session",
-		Long:    "end closes the session: no attested action carries it, and no child starts under it, until the harness resumes it.",
+		Long:    "end reads the transcript's new lines into the log and closes the session at that head: no attested action carries it, and no child starts under it, until the harness resumes it. An end that cannot sync within 2s leaves the session open.",
 		Example: "  # from a Claude Code SessionEnd hook\n  cilock session end --hook --adapter claude-code",
 		Args:    cobra.NoArgs,
 		RunE: sessionAction("end", f, func(*cobra.Command) error {
@@ -274,11 +278,13 @@ func sessionEndCmd() *cobra.Command {
 			if err := f.sameAdapter(st); err != nil {
 				return err
 			}
-			// The log stays at the last head a start, a current or a
-			// checkpoint recorded; the end reads no transcript.
+			// The end reads the transcript's new lines first, so the closed
+			// head carries the final turn, within endSyncBudget of when the
+			// end began: Codex gives SessionEnd at most 3s. Past it the
+			// session is left open rather than closed at a stale head.
 			// A resume that opened the session after this end began (before
 			// its payload was read) makes the end stale: it closes nothing.
-			return st.End(f.harness, f.began)
+			return st.EndSynced(f.harness, f.began, f.began.Add(endSyncBudget))
 		}),
 		PersistentPostRun: func(*cobra.Command, []string) {},
 	}

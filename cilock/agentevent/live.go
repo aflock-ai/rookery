@@ -16,6 +16,7 @@ package agentevent
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
 
@@ -24,18 +25,36 @@ import (
 var ErrNoLiveSession = errors.New("no live session of the enrolled agent is named by this process's environment")
 
 // HarnessFromEnv names the harness session a process runs in: Claude Code's
-// CLAUDE_CODE_SESSION_ID or Codex's CODEX_THREAD_ID. Both set (one harness
-// started inside the other) is ambiguous: the environment cannot say which
-// is innermost, so neither is guessed.
-func HarnessFromEnv(getenv func(string) string) (adapter, harness string, err error) {
+// CLAUDE_CODE_SESSION_ID or Codex's CODEX_THREAD_ID. Both set means one
+// harness started inside the other, and the inner one inherited the outer
+// one's variable. The environment cannot say which is innermost, so the
+// observed process ancestry decides: nearest names the adapter of the nearest
+// ancestor process that is a known harness binary ("" when there is none),
+// and that harness's own variable names the session. No harness ancestor, or
+// a nearest harness with no session variable here (opencode), is refused:
+// neither id is guessed. nearest is read only when both are set. Live then
+// requires the chosen session to be a live record of the store's agent.
+func HarnessFromEnv(getenv func(string) string, nearest func() (string, error)) (adapter, harness string, err error) {
 	c, x := getenv("CLAUDE_CODE_SESSION_ID"), getenv("CODEX_THREAD_ID")
 	switch {
 	case c != "" && x != "":
-		return "", "", errors.New("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set; name the session with --adapter and --harness-session")
+		a, err := nearest()
+		if err != nil {
+			return "", "", fmt.Errorf("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set and the process ancestry could not be read: %w; name the session with --adapter and --harness-session", err)
+		}
+		switch a {
+		case AdapterClaudeCode:
+			return a, c, nil
+		case AdapterCodex:
+			return a, x, nil
+		case "":
+			return "", "", errors.New("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set and no ancestor process is a known harness; name the session with --adapter and --harness-session")
+		}
+		return "", "", fmt.Errorf("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set and the nearest harness ancestor is %s, whose session variable is not set; name the session with --adapter and --harness-session", a)
 	case c != "":
-		return "claude-code", c, nil
+		return AdapterClaudeCode, c, nil
 	case x != "":
-		return "codex", x, nil
+		return AdapterCodex, x, nil
 	}
 	return "", "", nil
 }

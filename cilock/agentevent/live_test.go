@@ -344,19 +344,34 @@ func TestABeginThatCannotReadLeavesNoSession(t *testing.T) {
 
 func TestHarnessFromEnvNeverGuessesBetweenTwoHarnesses(t *testing.T) {
 	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	both := map[string]string{"CLAUDE_CODE_SESSION_ID": "c", "CODEX_THREAD_ID": "x"}
 	for _, c := range []struct {
+		name             string
 		env              map[string]string
+		nearest          string
+		nearestErr       error
 		adapter, harness string
 		fails            bool
 	}{
-		{map[string]string{"CLAUDE_CODE_SESSION_ID": "c"}, "claude-code", "c", false},
-		{map[string]string{"CODEX_THREAD_ID": "x"}, "codex", "x", false},
-		{map[string]string{"CLAUDE_CODE_SESSION_ID": "c", "CODEX_THREAD_ID": "x"}, "", "", true},
-		{nil, "", "", false},
+		{"claude alone", map[string]string{"CLAUDE_CODE_SESSION_ID": "c"}, "", nil, AdapterClaudeCode, "c", false},
+		{"codex alone", map[string]string{"CODEX_THREAD_ID": "x"}, "", nil, AdapterCodex, "x", false},
+		// A single variable is never second-guessed by the ancestry.
+		{"claude alone, codex ancestor", map[string]string{"CLAUDE_CODE_SESSION_ID": "c"}, AdapterCodex, nil, AdapterClaudeCode, "c", false},
+		{"codex inside claude", both, AdapterCodex, nil, AdapterCodex, "x", false},
+		{"claude inside codex", both, AdapterClaudeCode, nil, AdapterClaudeCode, "c", false},
+		{"both, no harness ancestor", both, "", nil, "", "", true},
+		{"both, nearest harness has no variable", both, "opencode", nil, "", "", true},
+		{"both, ancestry unreadable", both, "", errors.New("no such process"), "", "", true},
+		{"neither", nil, "", nil, "", "", false},
 	} {
-		a, h, err := HarnessFromEnv(env(c.env))
+		asked := false
+		nearest := func() (string, error) { asked = true; return c.nearest, c.nearestErr }
+		a, h, err := HarnessFromEnv(env(c.env), nearest)
 		if a != c.adapter || h != c.harness || (err != nil) != c.fails {
-			t.Errorf("%v: %q %q %v", c.env, a, h, err)
+			t.Errorf("%s: %q %q %v", c.name, a, h, err)
+		}
+		if asked != (len(c.env) == 2) {
+			t.Errorf("%s: ancestry read %v, want it read only when both are set", c.name, asked)
 		}
 	}
 }

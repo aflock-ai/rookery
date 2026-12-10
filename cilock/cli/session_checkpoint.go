@@ -215,9 +215,10 @@ func buildSessionCheckpoint(ctx context.Context, principal, action string, admit
 	if err != nil {
 		return pendingCheckpoint{}, err
 	}
-	// Both harness ids set names no session: CILOCK_SESSION_ID would name the
-	// outer harness's session for an action the inner one runs.
-	adapter, harness, err := agentevent.HarnessFromEnv(os.Getenv)
+	// Both harness ids set is decided by the nearest harness ancestor, never
+	// by CILOCK_SESSION_ID: that would name the outer harness's session for
+	// an action the inner one runs.
+	adapter, harness, err := harnessFromEnv()
 	if err != nil {
 		return pendingCheckpoint{}, err
 	}

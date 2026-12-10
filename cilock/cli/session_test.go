@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/agentevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -164,8 +165,30 @@ func TestSessionCurrentRefusesAnAmbiguousHarness(t *testing.T) {
 	require.NoError(t, err)
 	t.Setenv("CILOCK_SESSION_ID", parent.Session)
 	t.Setenv("CODEX_THREAD_ID", "00000000-0000-4000-8000-0000000000c2")
+	// No ancestor is a harness binary, so nothing decides between the two.
+	withProcessTree(t, procTree{os.Getpid(): {9, "/opt/cilock"}, 9: {1, "/bin/sh"}, 1: {0, "/sbin/init"}})
 	got, _, err := runSession(t, "", "current")
 	require.Error(t, err, "current named %q for a process two harnesses claim", got.Session)
+}
+
+// A Codex session started inside Claude Code inherits CLAUDE_CODE_SESSION_ID.
+// The nearest harness ancestor decides: under codex the codex thread, which
+// has no record, names no live session; under claude the claude session does.
+func TestSessionCurrentFollowsTheNearestHarnessAncestor(t *testing.T) {
+	sessionEnv(t, sessionTestPrincipal)
+	parent, _, err := runSession(t, "", "start")
+	require.NoError(t, err)
+	t.Setenv("CODEX_THREAD_ID", "00000000-0000-4000-8000-0000000000c2")
+	self := os.Getpid()
+
+	withProcessTree(t, procTree{self: {9, "/opt/cilock"}, 9: {8, "/usr/local/bin/codex"}, 8: {1, "/usr/local/bin/claude"}, 1: {0, "/sbin/init"}})
+	_, _, err = runSession(t, "", "current")
+	require.Error(t, err, "the codex thread has no session record, so the outer claude session must not be named")
+
+	withProcessTree(t, procTree{self: {9, "/opt/cilock"}, 9: {8, "/usr/local/bin/claude"}, 8: {1, "/usr/local/bin/codex"}, 1: {0, "/sbin/init"}})
+	got, _, err := runSession(t, "", "current")
+	require.NoError(t, err)
+	require.Equal(t, parent.Session, got.Session)
 }
 
 func TestAnAdapterTheEnvironmentDoesNotNameIsRefused(t *testing.T) {
@@ -364,4 +387,55 @@ func TestAFailedResumeLeavesTheSessionEnded(t *testing.T) {
 	for _, e := range entries {
 		require.NotContains(t, e.Name(), "0000000000c9", "a session was minted for a start that failed")
 	}
+}
+
+// A final turn the harness writes just before its SessionEnd is in the head
+// the end closes the session at.
+func TestSessionEndClosesAtTheFinalTurn(t *testing.T) {
+	path := sessionEnv(t, sessionTestPrincipal)
+	started, _, err := runSession(t, "", "start")
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), started.TreeHead.Size)
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- test temp file
+	require.NoError(t, err)
+	_, err = f.WriteString("{\"final\":3}\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	_, _, err = runSession(t, "", "end")
+	require.NoError(t, err)
+	st, err := agentSessionStore(sessionTestPrincipal)
+	require.NoError(t, err)
+	s, err := st.Lookup(sessionTestHarness)
+	require.NoError(t, err)
+	require.True(t, s.Ended)
+	require.NotNil(t, s.Log)
+	require.Equal(t, uint64(3), s.Log.Head.Size, "the end closed the session at a head without the final turn")
+}
+
+// An end that cannot sync within its budget leaves the session open, at the
+// head it had, rather than closing it at a stale one.
+func TestSessionEndPastItsDeadlineLeavesTheSessionOpen(t *testing.T) {
+	path := sessionEnv(t, sessionTestPrincipal)
+	started, _, err := runSession(t, "", "start")
+	require.NoError(t, err)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- test temp file
+	require.NoError(t, err)
+	_, err = f.WriteString("{\"final\":3}\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	prev := endSyncBudget
+	endSyncBudget = -time.Second
+	t.Cleanup(func() { endSyncBudget = prev })
+	_, _, err = runSession(t, "", "end")
+	require.ErrorIs(t, err, agentevent.ErrEndDeadline)
+
+	st, err := agentSessionStore(sessionTestPrincipal)
+	require.NoError(t, err)
+	s, err := st.Lookup(sessionTestHarness)
+	require.NoError(t, err)
+	require.False(t, s.Ended, "an end past its deadline closed the session")
+	require.Equal(t, started.TreeHead.Size, s.Log.Head.Size, "an end past its deadline wrote a head")
 }

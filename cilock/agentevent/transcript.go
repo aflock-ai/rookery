@@ -87,8 +87,8 @@ var ErrNoTranscript = errors.New("no transcript is attached to the session")
 // checkpoint, an end) is made under the store's one lock and written as one
 // replacement of the session's record, so each is wholly before or after any
 // other and none is half done: no head is recorded for a session after its
-// end, and the end reads no transcript, so a session's log stays at the last
-// head a start, a sync or a checkpoint recorded.
+// end. An end (EndSynced) reads the transcript into the log in the same
+// write that closes it, so the closed head carries the final turn.
 
 // Begun is what Begin did.
 type Begun struct {
