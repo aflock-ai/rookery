@@ -507,7 +507,7 @@ func CheckTranscript(adapter, harness, path string) error {
 	if !ok || (adapter == AdapterCodex && !codexDay.MatchString(filepath.ToSlash(rel))) {
 		return fmt.Errorf("transcript %s is not inside %s where the harness writes it", path, root)
 	}
-	fi, err := os.Lstat(path)
+	fi, err := os.Lstat(path) // #nosec G703 -- path was bound above to adapter's transcript directory and file name
 	if err != nil {
 		return err
 	}

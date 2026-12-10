@@ -21,9 +21,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// agentHookAgents are the harnesses `agent hook` can install for. Codex
-// follows once its hooks.json shape is verified against its documentation.
-var agentHookAgents = []string{"claude-code"}
+// agentHookAgents are the harnesses `agent hook` can install for.
+var agentHookAgents = []string{agenthook.AdapterClaudeCode, agenthook.AdapterCodex}
+
+// codexTrustNote is printed after every Codex install, changed or not: Codex
+// skips a hook until each user trusts it (/hooks), so a hooks file someone
+// else committed is as untrusted as a new one, and cilock never trusts one
+// for them.
+const codexTrustNote = "Codex runs a new or changed hook only after you trust it: run /hooks in Codex and trust the two cilock session hooks."
 
 // AgentHookCmd groups the repository-scoped hook installer.
 func AgentHookCmd() *cobra.Command {
@@ -32,13 +37,13 @@ func AgentHookCmd() *cobra.Command {
 		Short: "Install or remove the agent-session hooks in a repository",
 		Long: `hook manages the hooks that start and end the agent's session log
 (cilock session start and end) from a coding agent. They are
-repository-scoped: they go in the repository's .claude/settings.json, never in
-a home directory.`,
+repository-scoped: they go in the repository's .claude/settings.json (Claude
+Code) or .codex/hooks.json (Codex), never in a home directory.`,
 		PersistentPostRun: func(*cobra.Command, []string) {},
 	}
-	cmd.AddCommand(agentHookActionCmd("install", "Add the agent-session hooks to this repository's Claude Code settings",
-		"adds a synchronous `cilock session start` hook on SessionStart and `cilock session end` on SessionEnd to\n.claude/settings.json, removes the `cilock agent event` hooks an older install added, and leaves every\nother setting and hook alone. Running it again changes nothing.", agenthook.Install))
-	cmd.AddCommand(agentHookActionCmd("uninstall", "Remove the agent-session hooks from this repository's Claude Code settings",
+	cmd.AddCommand(agentHookActionCmd("install", "Add the agent-session hooks to this repository's harness hook file",
+		"adds a synchronous `cilock session start` hook on SessionStart and `cilock session end` on SessionEnd to\n.claude/settings.json (Claude Code) or .codex/hooks.json (Codex), removes the `cilock agent event` hooks an\nolder install added, and leaves every other setting and hook alone. Running it again changes nothing.\nCodex runs the hooks only after you trust them with /hooks; cilock never trusts them for you.", agenthook.Install))
+	cmd.AddCommand(agentHookActionCmd("uninstall", "Remove the agent-session hooks from this repository's harness hook file",
 		"removes only the hooks install added (and an older install's `cilock agent event` hooks), and any\nevent or group that leaves empty. Running it again changes nothing.", agenthook.Uninstall))
 	return cmd
 }
@@ -68,11 +73,14 @@ func agentHookActionCmd(name, short, long string, act func(dir, adapter string) 
 			} else {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: already up to date\n", path)
 			}
+			if err == nil && name == "install" && agent == agenthook.AdapterCodex {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), codexTrustNote)
+			}
 			return err
 		},
 		PersistentPostRun: func(*cobra.Command, []string) {},
 	}
-	cmd.Flags().StringVar(&agent, "agent", "claude-code", "the coding agent to install for: claude-code")
+	cmd.Flags().StringVar(&agent, "agent", "claude-code", "the coding agent to install for: claude-code or codex")
 	cmd.Flags().StringVar(&dir, "workingdir", ".", "a directory inside the repository")
 	return cmd
 }

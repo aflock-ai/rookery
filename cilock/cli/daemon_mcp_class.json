@@ -5,11 +5,11 @@
   },
   "agent hook install": {
     "class": "deferred",
-    "reason": "writes the repository's .claude/settings.json (cli/agent_hook.go)"
+    "reason": "writes the repository's .claude/settings.json or .codex/hooks.json (cli/agent_hook.go)"
   },
   "agent hook uninstall": {
     "class": "deferred",
-    "reason": "writes the repository's .claude/settings.json (cli/agent_hook.go)"
+    "reason": "writes the repository's .claude/settings.json or .codex/hooks.json (cli/agent_hook.go)"
   },
   "agent federation-proof": {
     "class": "deferred",

@@ -380,15 +380,16 @@ cilock agent bearer --platform-url https://platform.example.com | program-that-r
 
 > New; not yet in a released CI/lock.
 
-Add a synchronous [`cilock session start --hook`](#cilock-session-start) hook on `SessionStart` and [`cilock session end --hook`](#cilock-session-end) on `SessionEnd` to the repository's `.claude/settings.json`, and remove the `cilock agent event` hooks an older install added on five events. Every other setting and hook is left alone; the file is rewritten with two-space indentation and sorted keys. Running it again changes nothing. It never writes a home directory, refuses to write through a symbolic link, and refuses a settings file whose `hooks` it would have to overwrite.
+Add a synchronous [`cilock session start --hook`](#cilock-session-start) hook on `SessionStart` and [`cilock session end --hook`](#cilock-session-end) on `SessionEnd` to the repository's `.claude/settings.json` (Claude Code) or `.codex/hooks.json` (Codex), and remove the `cilock agent event` hooks an older install added on five events. Every other setting and hook is left alone; the file is rewritten with two-space indentation and sorted keys. Running it again changes nothing. It never writes a home directory (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.codex`, `$CODEX_HOME`), refuses to write through a symbolic link, and refuses a settings file whose `hooks` it would have to overwrite. Codex's `SessionEnd` hook gets 3 seconds, the most Codex allows. Codex runs a new or changed hook only after you trust it with `/hooks`; cilock never trusts it for you, and every Codex install says so, even when the file was already up to date.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--agent <name>` | `claude-code` | The coding agent to install for: `claude-code`. |
+| `--agent <name>` | `claude-code` | The coding agent to install for: `claude-code` or `codex`. |
 | `--workingdir <dir>` | `.` | A directory inside the repository. |
 
 ```bash
 cilock agent hook install --agent claude-code
+cilock agent hook install --agent codex
 ```
 
 ### `cilock agent hook uninstall`
@@ -399,7 +400,7 @@ Remove only the hooks `install` added (and an older install's `cilock agent even
 
 | Flag | Default | Description |
 |---|---|---|
-| `--agent <name>` | `claude-code` | The coding agent to remove the hooks for: `claude-code`. |
+| `--agent <name>` | `claude-code` | The coding agent to remove the hooks for: `claude-code` or `codex`. |
 | `--workingdir <dir>` | `.` | A directory inside the repository. |
 
 ```bash

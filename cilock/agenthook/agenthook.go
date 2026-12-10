@@ -13,8 +13,10 @@
 // limitations under the License.
 
 // Package agenthook installs and removes the `cilock session` hooks in a
-// repository's Claude Code project settings (.claude/settings.json): start the
-// agent's session log when the harness session starts, end it when it ends
+// repository's harness hook file: Claude Code's project settings
+// (.claude/settings.json) or Codex's project hooks (.codex/hooks.json), which
+// share one shape. The hooks start the agent's session log when the harness
+// session starts and end it when it ends
 // (docs/design/planned/agent-sessions.md section 4).
 //
 // It is repo-scoped by design: it never touches a user's home settings. It
@@ -61,6 +63,45 @@ const legacyPrefix = "cilock agent event --adapter "
 // Timeout is each hook's budget in seconds.
 const Timeout = 60
 
+// codexEndTimeout is the budget of Codex's SessionEnd hook: Codex allows a
+// SessionEnd hook at most 3 seconds (https://learn.chatgpt.com/docs/hooks,
+// "Timeout"). cilock session end reads no transcript, so it fits; an end
+// Codex cuts short leaves the session open, which the next start of the same
+// harness session reopens as a resume.
+const codexEndTimeout = 3
+
+// The harnesses whose hook files agenthook writes.
+const (
+	AdapterClaudeCode = "claude-code"
+	AdapterCodex      = "codex"
+)
+
+// target is where an adapter keeps its hooks: file inside dir at the
+// repository root, and, for the user, inside homeDir under the home directory
+// or the directory env names. A repository's hook file is never the user's.
+type target struct{ dir, file, homeDir, env string }
+
+var targets = map[string]target{
+	AdapterClaudeCode: {".claude", "settings.json", ".claude", "CLAUDE_CONFIG_DIR"},
+	AdapterCodex:      {".codex", "hooks.json", ".codex", "CODEX_HOME"},
+}
+
+func targetOf(adapter string) (target, error) {
+	t, ok := targets[adapter]
+	if !ok {
+		return target{}, fmt.Errorf("adapter %q has no hook file agenthook writes", adapter)
+	}
+	return t, nil
+}
+
+// timeoutOf is the budget of adapter's hook on event.
+func timeoutOf(adapter, event string) int {
+	if adapter == AdapterCodex && event == eventEnd {
+		return codexEndTimeout
+	}
+	return Timeout
+}
+
 // Sync are the events whose hook runs synchronously, so the harness orders a
 // session's start and end against each other and against a resume
 // (sessions-by-observation.md 1.1, hook order). Every other hook runs async,
@@ -86,8 +127,19 @@ func Command(adapter, event string) string {
 	return "cilock session " + verb + " --hook --adapter " + adapter
 }
 
-// SettingsPath is the project settings file under root.
-func SettingsPath(root string) string { return filepath.Join(root, ".claude", "settings.json") }
+// SettingsPath is the Claude Code project settings file under root.
+func SettingsPath(root string) string { return hookPath(root, targets[AdapterClaudeCode]) }
+
+// HookPath is adapter's hook file under root.
+func HookPath(root, adapter string) (string, error) {
+	t, err := targetOf(adapter)
+	if err != nil {
+		return "", err
+	}
+	return hookPath(root, t), nil
+}
+
+func hookPath(root string, t target) string { return filepath.Join(root, t.dir, t.file) }
 
 // Merge adds the adapter's hooks to settings, a JSON object (empty input is an
 // empty object). It reports whether anything changed.
@@ -106,10 +158,10 @@ func Merge(settings []byte, adapter string) ([]byte, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		if hasCommand(groups, cmd, ev) {
+		if hasCommand(groups, adapter, cmd, ev) {
 			continue
 		}
-		hooks[ev] = append(groups, map[string]any{"hooks": []any{entry(cmd, ev)}})
+		hooks[ev] = append(groups, map[string]any{"hooks": []any{entry(adapter, cmd, ev)}})
 		changed = true
 	}
 	if !changed {
@@ -132,7 +184,7 @@ func Remove(settings []byte, adapter string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	for _, ev := range Events {
-		dropped, err := drop(hooks, ev, Command(adapter, ev))
+		dropped, err := drop(hooks, adapter, ev, Command(adapter, ev))
 		if err != nil {
 			return nil, false, err
 		}
@@ -151,10 +203,15 @@ func Remove(settings []byte, adapter string) ([]byte, bool, error) {
 }
 
 // dropLegacy removes the `cilock agent event` hooks of every legacy event.
+// Only Claude Code ever had them: the old installer wrote no other harness, so
+// a Codex hook running that command is the user's own and is left alone.
 func dropLegacy(hooks map[string]any, adapter string) (bool, error) {
+	if adapter != AdapterClaudeCode {
+		return false, nil
+	}
 	changed := false
 	for _, ev := range legacyEvents {
-		dropped, err := drop(hooks, ev, legacyCommand(adapter))
+		dropped, err := drop(hooks, adapter, ev, legacyCommand(adapter))
 		if err != nil {
 			return false, err
 		}
@@ -164,12 +221,12 @@ func dropLegacy(hooks map[string]any, adapter string) (bool, error) {
 }
 
 // drop removes cmd's managed entries on ev, and ev when that leaves it empty.
-func drop(hooks map[string]any, ev, cmd string) (bool, error) {
+func drop(hooks map[string]any, adapter, ev, cmd string) (bool, error) {
 	groups, err := groupsOf(hooks, ev)
 	if err != nil {
 		return false, err
 	}
-	kept, removed := prune(groups, cmd, ev)
+	kept, removed := prune(groups, adapter, cmd, ev)
 	if !removed {
 		return false, nil
 	}
@@ -182,7 +239,7 @@ func drop(hooks map[string]any, ev, cmd string) (bool, error) {
 }
 
 // prune drops cmd's entries from each group, and a group they leave empty.
-func prune(groups []any, cmd, event string) ([]any, bool) {
+func prune(groups []any, adapter, cmd, event string) ([]any, bool) {
 	var kept []any
 	removed := false
 	for _, g := range groups {
@@ -192,7 +249,7 @@ func prune(groups []any, cmd, event string) ([]any, bool) {
 			continue
 		}
 		entries, _ := gm["hooks"].([]any)
-		left := withoutCommand(entries, cmd, event)
+		left := withoutCommand(entries, adapter, cmd, event)
 		if len(left) == len(entries) {
 			kept = append(kept, g)
 			continue
@@ -207,13 +264,14 @@ func prune(groups []any, cmd, event string) ([]any, bool) {
 }
 
 // entry is the one hook Merge writes for cmd on event: async unless event is
-// in Sync. The timeout is a json.Number so it compares equal to the same entry
-// decoded back by load.
-func entry(cmd, event string) map[string]any {
+// in Sync, with adapter's budget for event. The timeout is a json.Number so it
+// compares equal to the same entry decoded back by load.
+func entry(adapter, cmd, event string) map[string]any {
 	e := asyncEntry(cmd)
 	if isSync(event) {
 		delete(e, "async")
 	}
+	e["timeout"] = json.Number(strconv.Itoa(timeoutOf(adapter, event)))
 	return e
 }
 
@@ -226,8 +284,8 @@ func asyncEntry(cmd string) map[string]any {
 // for the legacy `cilock agent event` command only, the async form an older
 // install wrote on every event. A user's own async hook for a current command
 // is theirs: Merge never wrote that form, so uninstall leaves it.
-func own(e any, cmd, event string) bool {
-	return same(e, entry(cmd, event)) || (strings.HasPrefix(cmd, legacyPrefix) && same(e, asyncEntry(cmd)))
+func own(e any, adapter, cmd, event string) bool {
+	return same(e, entry(adapter, cmd, event)) || (strings.HasPrefix(cmd, legacyPrefix) && same(e, asyncEntry(cmd)))
 }
 
 // same reports an entry identical to want: every key, no others.
@@ -244,10 +302,10 @@ func same(e any, want map[string]any) bool {
 	return true
 }
 
-func withoutCommand(entries []any, cmd, event string) []any {
+func withoutCommand(entries []any, adapter, cmd, event string) []any {
 	var left []any
 	for _, e := range entries {
-		if own(e, cmd, event) {
+		if own(e, adapter, cmd, event) {
 			continue
 		}
 		left = append(left, e)
@@ -314,7 +372,7 @@ func managed(gm map[string]any) bool {
 }
 
 // hasCommand reports the current entry for cmd on event in a managed group.
-func hasCommand(groups []any, cmd, event string) bool {
+func hasCommand(groups []any, adapter, cmd, event string) bool {
 	for _, g := range groups {
 		gm, _ := g.(map[string]any)
 		if !managed(gm) {
@@ -322,7 +380,7 @@ func hasCommand(groups []any, cmd, event string) bool {
 		}
 		entries, _ := gm["hooks"].([]any)
 		for _, e := range entries {
-			if same(e, entry(cmd, event)) {
+			if same(e, entry(adapter, cmd, event)) {
 				return true
 			}
 		}
@@ -355,16 +413,20 @@ func apply(dir, adapter string, op func([]byte, string) ([]byte, bool, error)) (
 	if err != nil {
 		return "", false, err
 	}
-	path := SettingsPath(root)
+	t, err := targetOf(adapter)
+	if err != nil {
+		return "", false, err
+	}
+	path := hookPath(root, t)
 	for _, p := range []string{filepath.Dir(path), path} {
 		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 			return path, false, fmt.Errorf("%s is a symbolic link; refusing to write through it", p)
 		}
 	}
-	if err := refuseGlobal(path); err != nil {
+	if err := refuseGlobal(path, t); err != nil {
 		return path, false, err
 	}
-	cur, err := os.ReadFile(path) // #nosec G304 -- <repo root>/.claude/settings.json, symlinks refused above
+	cur, err := os.ReadFile(path) // #nosec G304 -- <repo root>/<harness dir>/<hook file>, symlinks refused above
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return path, false, err
 	}
@@ -390,7 +452,7 @@ func repoRoot(dir string) (string, error) {
 	for {
 		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
 			if same, err := samePath(cur, home); home != "" && (err != nil || same) {
-				return "", fmt.Errorf("the repository holding %s is rooted at the home directory; its .claude/settings.json is the user's own settings, so the hooks would apply to every project", dir)
+				return "", fmt.Errorf("the repository holding %s is rooted at the home directory; its hook file is the user's own, so the hooks would apply to every project", dir)
 			}
 			return cur, nil
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -404,29 +466,30 @@ func repoRoot(dir string) (string, error) {
 	}
 }
 
-// refuseGlobal refuses a settings file that is, or sits in a directory that
-// is, a Claude Code user configuration directory: ~/.claude, and
-// $CLAUDE_CONFIG_DIR when set. A dotfiles repository whose .claude is the
-// target of either would otherwise put the hooks in every project. Without a
-// home directory it cannot rule that out, so it refuses.
-func refuseGlobal(path string) error {
+// refuseGlobal refuses a hook file that is, or sits in a directory that is,
+// the harness's user configuration directory: ~/.claude and
+// $CLAUDE_CONFIG_DIR for Claude Code, ~/.codex and $CODEX_HOME for Codex. A
+// dotfiles repository whose .claude or .codex is the target of one would
+// otherwise put the hooks in every project. Without a home directory it
+// cannot rule that out, so it refuses.
+func refuseGlobal(path string, t target) error {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return fmt.Errorf("cannot locate the home directory to rule out writing the user's own Claude Code settings: %v", err)
+		return fmt.Errorf("cannot locate the home directory to rule out writing the user's own hook file: %v", err)
 	}
-	dirs := []string{filepath.Join(home, ".claude")}
-	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+	dirs := []string{filepath.Join(home, t.homeDir)}
+	if d := os.Getenv(t.env); d != "" {
 		dirs = append(dirs, d)
 	}
 	for _, d := range dirs {
-		global := filepath.Join(d, "settings.json")
+		global := filepath.Join(d, t.file)
 		for _, pair := range [][2]string{{filepath.Dir(path), d}, {path, global}} {
 			same, err := samePath(pair[0], pair[1])
 			if err != nil {
-				return fmt.Errorf("cannot rule out that %s is the user's own Claude Code settings (%s): %w", path, global, err)
+				return fmt.Errorf("cannot rule out that %s is the user's own hook file (%s): %w", path, global, err)
 			}
 			if same {
-				return fmt.Errorf("%s is the user's own Claude Code settings (%s); the hooks are repository-scoped", path, global)
+				return fmt.Errorf("%s is the user's own hook file (%s); the hooks are repository-scoped", path, global)
 			}
 		}
 	}
