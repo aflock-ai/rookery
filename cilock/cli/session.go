@@ -51,7 +51,7 @@ CODEX_THREAD_ID (Codex); CILOCK_SESSION_ID selects a session when neither names
 one. A session belongs to the enrolled agent that started it.`,
 		PersistentPostRun: func(*cobra.Command, []string) {},
 	}
-	cmd.AddCommand(sessionStartCmd(), sessionCurrentCmd(), sessionEndCmd())
+	cmd.AddCommand(sessionStartCmd(), sessionCurrentCmd(), sessionEndCmd(), sessionHookCmd())
 	return cmd
 }
 

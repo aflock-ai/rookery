@@ -341,6 +341,14 @@
     "class": "deferred",
     "reason": "mints a session for the enrolled agent and binds the caller's harness transcript (cli/session.go)"
   },
+  "session hook install": {
+    "class": "deferred",
+    "reason": "writes the repository's prepare-commit-msg hook (cli/session_hook.go)"
+  },
+  "session hook uninstall": {
+    "class": "deferred",
+    "reason": "removes the repository's prepare-commit-msg hook (cli/session_hook.go)"
+  },
   "sign": {
     "class": "deferred",
     "reason": "loads a signer and signs (cli/sign.go:93)"

@@ -76,8 +76,9 @@ transcript.
 
 ## Notes
 
-- The commit carries `Agent-Session: <session id>` from a
-  `prepare-commit-msg` hook.
+- `cilock session hook install` adds a `prepare-commit-msg` hook that runs
+  `cilock session trailer`, which (in a later release) stamps the commit's
+  `Agent-Session: <session id>` trailer.
 - A transcript is Observed (harness) at best: the harness wrote it.
 
 ## Gotchas

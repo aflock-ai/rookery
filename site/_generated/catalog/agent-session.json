@@ -60,7 +60,7 @@
     {
       "slug": "notes",
       "title": "Notes",
-      "markdown": "## Notes\n\n- The commit carries `Agent-Session: <session id>` from a\n  `prepare-commit-msg` hook.\n- A transcript is Observed (harness) at best: the harness wrote it."
+      "markdown": "## Notes\n\n- `cilock session hook install` adds a `prepare-commit-msg` hook that runs\n  `cilock session trailer`, which (in a later release) stamps the commit's\n  `Agent-Session: <session id>` trailer.\n- A transcript is Observed (harness) at best: the harness wrote it."
     },
     {
       "slug": "gotchas",

@@ -487,6 +487,34 @@ End the session of this harness session: no child starts under it, and no action
 cilock session end --hook --adapter claude-code < payload.json
 ```
 
+### `cilock session hook install`
+
+> New; not yet in a released CI/lock.
+
+Install a `prepare-commit-msg` hook in the repository's hooks directory (`core.hooksPath` when set, including one set through `GIT_CONFIG_COUNT`, else the common git directory's, which every linked worktree shares). The hook runs `cilock session trailer "$1" "$2"`, which stamps the `Agent-Session:` trailer of a commit made in a live agent session; that command lands in the next release of this feature, and until then the hook does nothing. The hook never stops a commit: it runs `cilock` only when it is installed and always exits 0. A `prepare-commit-msg` hook cilock did not write, or one it wrote that was since edited, is never replaced, and a symbolic link in its place is refused; to keep your own hook (or jade's), add this line near its top, before any command that can reject the commit: `{ command -v cilock >/dev/null 2>&1 && cilock session trailer "$1" "${2-}"; } || :`. An installed hook that lost its executable bit is made executable again. Running it again changes nothing.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--workingdir <dir>` | `.` | A directory inside the repository. |
+
+```bash
+cilock session hook install
+```
+
+### `cilock session hook uninstall`
+
+> New; not yet in a released CI/lock.
+
+Remove the hook `install` wrote, and nothing else: a `prepare-commit-msg` hook cilock did not write, or one that was edited since, is left alone. Running it again changes nothing.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--workingdir <dir>` | `.` | A directory inside the repository. |
+
+```bash
+cilock session hook uninstall
+```
+
 ### `cilock trust`
 
 Register an OIDC **federated** identity the platform will trust for keyless attestation upload — the CI complement to [`cilock run`](#cilock-run-cmd). It creates an OIDC credential only; cilock never mints a long-lived API-token secret. Run it as a tenant admin after `cilock login --allow-trust` (the `oidc:write` scope is opt-in). The audience defaults to the same `${platform}/archivista` that `cilock run` uploads to, and the subject is templated from the provider's claim convention, so trust and run can't drift. Providers: `github`, `gitlab` (or `--issuer` + `--subject` for any other); on-prem GHES / self-hosted GitLab add `--host`.
