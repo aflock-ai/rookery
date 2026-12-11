@@ -7,6 +7,8 @@
 package agentplugin
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,6 +82,19 @@ func TestSkillCarriesEscalationRules(t *testing.T) {
 		}
 		at += j + len(bullet)
 	}
+	// A person's word never stands in for the platform's answer to an
+	// approve or grant ask; for choose, do and sign_in the agent may act on it.
+	word := section(t, "\n"+text, "### A person's word and the platform's answer")
+	for _, w := range []string{
+		"never stands in for the platform's answer",
+		"`approve`", "`grant`", "`risky_action`", "`spend`", "`code_review`", "`design_signoff`", "`permission_denied`",
+		"stay blocked", "`pushgate_human_review`", "item page", "shows `approved`", "`rejected`",
+		"`choose`", "`do`", "`sign_in`", "may act on the human's word", "leave the item",
+	} {
+		if !strings.Contains(word, w) {
+			t.Errorf("%s: \"A person's word and the platform's answer\" does not say %q", escalationRef, w)
+		}
+	}
 	if !strings.Contains(text, "## Never") {
 		t.Errorf("%s has no Never list", escalationRef)
 	}
@@ -116,8 +131,19 @@ func TestPluginRegistersCilockMCPServer(t *testing.T) {
 	// Decoded as plain maps so every key is seen: a key this test does not
 	// expect (env, headers, url, ...) fails it, whatever its value. Failures
 	// name keys only, never values, so a credential is not copied into a log.
+	raw, err := os.ReadFile(filepath.Join(PluginDir, ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// encoding/json keeps the last of two equal keys, so a duplicate could
+	// hide a value the checks below never see. Refuse duplicates first.
+	for _, dup := range duplicateKeys(t, raw) {
+		t.Errorf(".mcp.json repeats the key %s", dup)
+	}
 	var cfg map[string]any
-	readJSON(t, filepath.Join(PluginDir, ".mcp.json"), &cfg)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf(".mcp.json: %v", err)
+	}
 	onlyKeys(t, ".mcp.json", cfg, "mcpServers")
 	servers, ok := cfg["mcpServers"].(map[string]any)
 	if !ok {
@@ -176,6 +202,75 @@ func onlyKeys(t *testing.T, where string, m map[string]any, want ...string) {
 	for k := range m {
 		if !allowed[k] {
 			t.Errorf("%s has unexpected key %q; only %v are allowed", where, k, want)
+		}
+	}
+}
+
+// duplicateKeys walks a JSON document token by token and returns the path of
+// every object key that appears twice in the same object, at any depth. It
+// names paths only, never values.
+func duplicateKeys(t *testing.T, data []byte) []string {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var dups []string
+	var walk func(path string) error
+	walk = func(path string) error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := k.(string)
+				p := path + "." + key
+				if seen[key] {
+					dups = append(dups, p)
+				}
+				seen[key] = true
+				if err := walk(p); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token() // }
+			return err
+		case json.Delim('['):
+			for i := 0; dec.More(); i++ {
+				if err := walk(fmt.Sprintf("%s[%d]", path, i)); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token() // ]
+			return err
+		}
+		return nil
+	}
+	if err := walk("$"); err != nil {
+		t.Fatalf("read JSON: %v", err)
+	}
+	return dups
+}
+
+func TestDuplicateKeysFindsRepeatsAtAnyDepth(t *testing.T) {
+	cases := []struct {
+		doc  string
+		want []string
+	}{
+		{`{"a":1,"b":{"c":[1,{"d":2}]}}`, nil},
+		{`{"a":1,"a":2}`, []string{"$.a"}},
+		{`{"m":{"s":{"args":["x"],"args":["mcp"]}}}`, []string{"$.m.s.args"}},
+		{`{"l":[{"k":1,"k":2}]}`, []string{"$.l[0].k"}},
+	}
+	for _, c := range cases {
+		got := duplicateKeys(t, []byte(c.doc))
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("duplicateKeys(%s) = %v, want %v", c.doc, got, c.want)
 		}
 	}
 }

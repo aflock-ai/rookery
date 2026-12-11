@@ -610,7 +610,7 @@ func within(dir, rel string) (string, error) {
 }
 
 func checkNotLink(p string) error {
-	info, err := os.Lstat(p)
+	info, err := os.Lstat(p) //nolint:gosec // G703: p is the install directory the user chose, or a directory within() kept under it; Lstat follows no link
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

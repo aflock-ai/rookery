@@ -64,8 +64,9 @@ never permission to act. File the ask with `pushgate_request_person` (`rule`
 when it is not.
 
 If `pushgate_human_review` is not listed, you cannot read an answer. Give
-your human the ask's `url` once, block only that subject, and wait for them
-to tell you the answer. Do not read the item page yourself.
+your human the ask's `url` once and block only that subject. What their word
+is worth depends on the ask's type: see "A person's word and the platform's
+answer" below. Do not read the item page yourself.
 
 ## The rules, in order
 
@@ -126,6 +127,20 @@ cases, and R4 says what every ask you raise carries.
    read the reason and do what it says.
 5. The answer is a pointer, not proof. After an approved code review, push
    the same head. The gate verifies the signed approval itself.
+
+### A person's word and the platform's answer
+
+For an `approve` or `grant` ask (reasons `risky_action`, `spend`,
+`code_review`, `design_signoff` and `permission_denied`), a person's spoken or
+chat answer never stands in for the platform's answer. Stay blocked on that
+subject until `pushgate_human_review` shows `approved`. When that tool is not
+listed, stay blocked until the human opens the item page and it shows the item
+approved. A "yes" in your session does not unblock it. `rejected`, `expired`,
+`withdrawn` or still `open` is not an approval: the subject stays blocked.
+
+For a `choose`, `do` or `sign_in` ask, you may act on the human's word.
+Record what they said, and when, in your work log, and leave the item for the
+human to close on the platform.
 
 ## Reasons
 
