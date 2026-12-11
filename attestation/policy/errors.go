@@ -368,6 +368,10 @@ type ErrPolicyDenied struct {
 	// author's assertion, never a platform fact (Decided 4), and it never changes
 	// the decision: any non-empty deny denies.
 	Denials []Denial
+	// AttestorType is the attestation type whose rego module denied, "" when
+	// the denial came from no rego module (an AI assertion). It lets a reader
+	// tell which attestation of a collection a policy refused.
+	AttestorType string
 }
 
 func (e ErrPolicyDenied) Error() string {

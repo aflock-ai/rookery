@@ -105,7 +105,7 @@ type EvalResult struct {
 // refuseUndefinedReads return today; nil when admitted.
 func (r EvalResult) Err(attestorType string) error {
 	if r.Denied {
-		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: r.Deny, Denials: r.Denials})
+		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: r.Deny, Denials: r.Denials, AttestorType: attestorType})
 	}
 	if len(r.Missing) == 0 {
 		return nil

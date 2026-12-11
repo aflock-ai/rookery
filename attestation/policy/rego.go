@@ -304,7 +304,7 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 	}
 
 	if len(allDenyReasons) > 0 || sawDenyElement {
-		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: allDenyReasons, Denials: denials})
+		return fmt.Errorf("rego policy evaluation failed for attestor type %s: %w", attestorType, ErrPolicyDenied{Reasons: allDenyReasons, Denials: denials, AttestorType: attestorType})
 	}
 
 	return nil

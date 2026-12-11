@@ -1,4 +1,4 @@
--- cite: attestation/policy/rego.go:63-311 sha256:c7c2e0acd457673557abcdd1471a6957bd862a54f88bc832d1e02e3d20481624
+-- cite: attestation/policy/rego.go:63-311 sha256:b5570579aec96282e2ae73cc81f73b19e1985404066cfbc6b287c20b639c0e58
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:129 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
 -- cite: attestation/policy/rego.go:247-261 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
@@ -130,7 +130,7 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:247-261 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 -- cite: attestation/policy/rego.go:268-270 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:300-301 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
--- cite: attestation/policy/rego.go:306-307 sha256:0f92e079176d4b14b7181528632fcb6767c73eedd57ae533d98462809b0ea9bb
+-- cite: attestation/policy/rego.go:306-307 sha256:462b8f338e11e7c055507a40da9824ffca28c95ee4272d24fab1e51987498f69
 -- cite: attestation/policy/rego.go:159-173 sha256:2ede75a1235d45a16c344e63d15ff1f3639b5e1b1bdc04d868de27b7a68e369a
 -- cite: attestation/policy/regostrict.go:153-175 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
@@ -302,7 +302,7 @@ theorem scalar_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hs; cases hs
 
--- cite: attestation/policy/rego.go:274-307 sha256:e932131b2de90c5d928cbf6729bf3d55d9f3e4fdfc97e36ffac0b91c4eaa1e32
+-- cite: attestation/policy/rego.go:274-307 sha256:5083cd68f0e8f359cc7bbf2ed76c5ddbb633c9093c08a56ec4e8d582cc97ecff
 /-- Any element in any queried `deny` rejects, whatever the element is
 (`deny[42]`; rego.go). -/
 theorem nonempty_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
