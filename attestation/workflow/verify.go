@@ -77,6 +77,7 @@ type verifyOptions struct {
 	reachableFromMain            policy.MainReachability
 	servedMain                   policy.ServedMain
 	mergeBase                    policy.MergeBase
+	diffIdentity                 policy.DiffIdentity
 	classScope                   *policy.ClassScope
 	change                       *policy.ChangeContext
 	materialManifests            map[string][]byte
@@ -247,6 +248,16 @@ func VerifyWithMergeBase(f policy.MergeBase) VerifyOption {
 	}
 }
 
+// VerifyWithDiffIdentity supplies policy.WithDiffIdentity: the diff
+// identities of the commit under evaluation and of the earlier commits a
+// review of which may stand for it, as the caller holds them. An attestor that
+// cannot take them verifies without them, which binds the exact commit only.
+func VerifyWithDiffIdentity(f policy.DiffIdentity) VerifyOption {
+	return func(vo *verifyOptions) {
+		vo.diffIdentity = f
+	}
+}
+
 // VerifyWithChange supplies policy.WithChange: the change a policy's
 // additions and waivers are judged against. An attestor that cannot take it
 // refuses rather than verify as if no change was named.
@@ -379,6 +390,11 @@ func applyMainAnswers(att attestation.Attestor, vo *verifyOptions) error {
 			return fmt.Errorf("policyverify attestor %T cannot take a merge base; refusing to verify without it", att)
 		}
 		mb.SetMergeBase(vo.mergeBase)
+	}
+	// Written on every call, nil included, so a reused attestor never keeps the
+	// previous verify's facts: no facts means a review of the exact head only.
+	if di, ok := att.(interface{ SetDiffIdentity(policy.DiffIdentity) }); ok {
+		di.SetDiffIdentity(vo.diffIdentity)
 	}
 	// Written on every call, nil included, so a reused attestor never keeps
 	// the previous verify's change.

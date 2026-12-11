@@ -75,6 +75,7 @@ type Attestor struct {
 	reachableFromMain  policy.MainReachability
 	servedMain         policy.ServedMain
 	mergeBase          policy.MergeBase
+	diffIdentity       policy.DiffIdentity
 	classScope         *policy.ClassScope
 	change             *policy.ChangeContext
 	materialManifests  map[string][]byte
@@ -199,6 +200,12 @@ func (a *Attestor) SetServedMain(f policy.ServedMain) {
 // (policy.WithMergeBase).
 func (a *Attestor) SetMergeBase(f policy.MergeBase) {
 	a.mergeBase = f
+}
+
+// SetDiffIdentity supplies the diff identities an external with
+// diffIdentity reads (policy.WithDiffIdentity).
+func (a *Attestor) SetDiffIdentity(f policy.DiffIdentity) {
+	a.diffIdentity = f
 }
 
 // SetChange supplies the change a policy's additions and waivers are judged
@@ -414,6 +421,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	}
 	if a.mergeBase != nil {
 		opts = append(opts, policy.WithMergeBase(a.mergeBase))
+	}
+	if a.diffIdentity != nil {
+		opts = append(opts, policy.WithDiffIdentity(a.diffIdentity))
 	}
 	if a.servedMain != nil {
 		opts = append(opts, policy.WithServedMain(a.servedMain))

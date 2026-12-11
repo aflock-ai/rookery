@@ -54,4 +54,5 @@ var VerifyWithClassScope = workflow.VerifyWithClassScope
 var VerifyWithReachableFromMain = workflow.VerifyWithReachableFromMain
 var VerifyWithServedMain = workflow.VerifyWithServedMain
 var VerifyWithMergeBase = workflow.VerifyWithMergeBase
+var VerifyWithDiffIdentity = workflow.VerifyWithDiffIdentity
 var VerifyWithChange = workflow.VerifyWithChange

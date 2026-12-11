@@ -108,3 +108,17 @@ func TestDiffIdentity_FactsAreCleaned(t *testing.T) {
 		assert.NotEqual(t, head, r.Commit)
 	}
 }
+
+// input.diffIdentity carries the pushed repository as the verifier names it
+// and each commit's verified pushers, so a release can refuse a review signed
+// for another repository's copy of the commit, or by whoever pushed it.
+func TestDiffIdentity_InputNamesRepositoryAndPushers(t *testing.T) {
+	d := &DiffIdentityFacts{Algo: "pdi/1", Repository: "github.com/testifysec/judge",
+		Head: DiffIdentityFact{Commit: strings.Repeat("1", 40), Identity: "pdi/1:" + strings.Repeat("a", 64), MergeBase: strings.Repeat("2", 40)}}
+	bound := DiffIdentityFact{Commit: strings.Repeat("c", 40), Identity: "pdi/1:" + strings.Repeat("a", 64), MergeBase: strings.Repeat("3", 40), Pushers: []string{"spiffe://x/agent/1"}}
+	in := d.input(&bound)
+	assert.Equal(t, "github.com/testifysec/judge", in["repository"])
+	assert.Equal(t, []interface{}{"spiffe://x/agent/1"}, in["bound"].(map[string]interface{})["pushers"])
+	assert.Equal(t, []interface{}{}, in["head"].(map[string]interface{})["pushers"], "no pushers is an empty list, never null")
+	assert.Nil(t, (&DiffIdentityFacts{Algo: "pdi/1", Head: d.Head}).input(nil)["repository"], "an unnamed repository is null")
+}

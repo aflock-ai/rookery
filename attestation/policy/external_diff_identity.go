@@ -44,14 +44,22 @@ type DiffIdentityFact struct {
 	Commit    string
 	Identity  string
 	MergeBase string
+	// Pushers are the verified identities that pushed Commit to the
+	// repository, as the verifier's push records hold them (a SPIFFE URI or
+	// an email). A release can refuse a reviewer that pushed the reviewed
+	// commit itself.
+	Pushers []string
 }
 
 // DiffIdentityFacts is the verifier's answer for one verify: the commit under
 // evaluation and the earlier commits a review of which may stand for it.
 type DiffIdentityFacts struct {
-	Algo     string
-	Head     DiffIdentityFact
-	Reviewed []DiffIdentityFact
+	Algo string
+	// Repository is the repository the push is to, as the verifier names it
+	// (host/owner/name), never as a push or a predicate names it.
+	Repository string
+	Head       DiffIdentityFact
+	Reviewed   []DiffIdentityFact
 }
 
 // DiffIdentity answers the facts. An error is no answer.
@@ -138,7 +146,7 @@ func diffIdentityFor(ctx context.Context, vo *verifyOptions, externals map[strin
 		}
 		return x
 	}
-	out := &DiffIdentityFacts{Algo: f.Algo, Head: clean(f.Head)}
+	out := &DiffIdentityFacts{Algo: f.Algo, Repository: f.Repository, Head: clean(f.Head)}
 	seen := map[string]bool{f.Head.Commit: true}
 	for _, r := range f.Reviewed {
 		r = clean(r)
@@ -244,9 +252,13 @@ func (d *DiffIdentityFacts) input(bound *DiffIdentityFact) map[string]interface{
 		return s
 	}
 	fact := func(f DiffIdentityFact) map[string]interface{} {
-		return map[string]interface{}{commitInputKey: f.Commit, "identity": orNull(f.Identity), "mergeBase": orNull(f.MergeBase)}
+		pushers := make([]interface{}, 0, len(f.Pushers))
+		for _, p := range f.Pushers {
+			pushers = append(pushers, p)
+		}
+		return map[string]interface{}{commitInputKey: f.Commit, "identity": orNull(f.Identity), "mergeBase": orNull(f.MergeBase), "pushers": pushers}
 	}
-	in := map[string]interface{}{"algo": d.Algo, "head": fact(d.Head), "bound": nil}
+	in := map[string]interface{}{"algo": d.Algo, "repository": orNull(d.Repository), "head": fact(d.Head), "bound": nil}
 	if bound != nil {
 		in["bound"] = fact(*bound)
 	}
