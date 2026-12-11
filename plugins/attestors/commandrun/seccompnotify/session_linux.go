@@ -78,6 +78,42 @@ const (
 	recvTimeout       = 15 * time.Second // how long the shim has to hand over the listener
 )
 
+// queued is a notification with its place in the reader's order. Kernel IDs are
+// random and four workers handle notifications concurrently, so handling order
+// says nothing about which came first: seq is the reader's receive order, and
+// prev is the seq of the previous notification from the same thread (0: none),
+// which is what a restart follows.
+type queued struct {
+	notif
+	seq  uint64
+	prev uint64
+}
+
+// restartKey names a syscall as the kernel would restart it: the same thread,
+// number and register arguments, and the same bytes in the memory those arguments
+// point at (fp). Registers alone do not say a later call is the interrupted one:
+// a thread that takes EINTR can reuse its path buffer for a different call.
+type restartKey struct {
+	tid  uint32
+	nr   int32
+	args [6]uint64
+	fp   string
+}
+
+// Bounds on the restart bookkeeping. Past either, a loss is a gap at once and an
+// answered notification is forgotten: both only ever make the read set less
+// complete, never more.
+const (
+	maxLost     = 1 << 12
+	maxAnswered = 1 << 16
+)
+
+// lostNote is an observed notification whose tracee left the wait.
+type lostNote struct {
+	key  restartKey
+	prev uint64
+}
+
 type named struct {
 	name string
 	spec spec
@@ -97,6 +133,21 @@ type Session struct {
 	seen   map[string]struct{}
 	events []Event
 	gaps   map[string]int
+
+	// A notification whose tracee left the wait after we read its arguments is kept in
+	// lost until the session ends. It is not a gap only if the thread's very next
+	// notification has the same key and was answered, which is the kernel restarting
+	// the syscall and us reading its arguments afresh (see settleLosses).
+	seqs     uint64            // reader only
+	lastSeq  map[uint32]uint64 // reader only: last seq per thread
+	lostSeen atomic.Int64      // observed notifications whose tracee left the wait (tests)
+	rmu      sync.Mutex
+	answered map[uint64]restartKey // answered notifications, by the seq of the thread's previous one
+	lost     map[uint64]lostNote   // observed notifications lost, by seq
+	maxLost  int                   // 0: maxLost
+
+	idValid func(id uint64) bool       // SECCOMP_IOCTL_NOTIF_ID_VALID; replaced in tests
+	send    func(id uint64) unix.Errno // SECCOMP_IOCTL_NOTIF_SEND with CONTINUE; replaced in tests
 }
 
 // Start runs cmd under the recorder; ExtraFiles must be empty (the shim claims
@@ -147,6 +198,8 @@ func Start(cmd *exec.Cmd) (*Session, error) {
 			s.byNR[e.nr] = named{e.name, sp}
 		}
 	}
+	s.lastSeq = map[uint32]uint64{}
+	s.idValid, s.send = s.kernelValid, s.kernelSend
 	go s.run()
 	return s, nil
 }
@@ -254,7 +307,7 @@ func ioctlRetry(fd int, req uintptr, p unsafe.Pointer) (e unix.Errno) {
 func (s *Session) run() {
 	defer close(s.over)
 	defer func() { _ = unix.Close(s.fd) }()
-	work := make(chan notif, 64)
+	work := make(chan queued, 64)
 	var pool sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		pool.Add(1)
@@ -282,7 +335,9 @@ loop:
 			switch e := ioctl(s.fd, unix.SECCOMP_IOCTL_NOTIF_RECV, unsafe.Pointer(&nt)); e {
 			case 0:
 				s.queued.Add(1)
-				work <- nt
+				s.seqs++
+				work <- queued{nt, s.seqs, s.lastSeq[nt.PID]}
+				s.lastSeq[nt.PID] = s.seqs
 			case unix.ENOENT, unix.EINTR, unix.EAGAIN:
 			default:
 				s.gap(GapCollectorFailed)
@@ -297,23 +352,22 @@ loop:
 	}
 	close(work)
 	pool.Wait()
+	s.settleLosses()
 }
 
-func (s *Session) respond(n notif) {
-	r := notifResp{ID: n.ID, Flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE}
-	if e := ioctlRetry(s.fd, unix.SECCOMP_IOCTL_NOTIF_SEND, unsafe.Pointer(&r)); e != 0 {
-		s.gap(GapNotificationLost) // ENOENT: the tracee died or was signalled while we worked
-	}
+func (s *Session) kernelSend(id uint64) unix.Errno {
+	r := notifResp{ID: id, Flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE}
+	return ioctlRetry(s.fd, unix.SECCOMP_IOCTL_NOTIF_SEND, unsafe.Pointer(&r))
 }
 
-func (s *Session) valid(n notif) bool {
-	id := n.ID
+func (s *Session) kernelValid(id uint64) bool {
 	return ioctlRetry(s.fd, ioctlNotifIDValid, unsafe.Pointer(&id)) != unix.ENOENT // any other failure: answer anyway, never strand the tracee
 }
 
 // handle records one notification and lets the syscall run. Each one ends in a
-// response or a lost-notification gap.
-func (s *Session) handle(n notif) {
+// response, a lost-notification gap, or a loss parked until its restart.
+func (s *Session) handle(q queued) {
+	n := q.notif
 	nm, known := s.byNR[uint32(n.NR)]
 	switch {
 	case n.Arch != s.abi.audit || (s.abi.x32 && uint32(n.NR)&x32SyscallBit != 0):
@@ -323,35 +377,130 @@ func (s *Session) handle(n notif) {
 	case nm.spec.kind == "gap":
 		s.gap(GapIOUring)
 	default:
-		s.observe(n, nm)
-		if !s.valid(n) {
-			s.gap(GapNotificationLost)
-			return
+		fp, ok := s.observe(n, nm)
+		// ENOENT here (at the check or at the reply) means the tracee left the wait
+		// before we answered, a signal being the usual reason. The kernel then never
+		// ran the syscall under this notification: it restarts it, and the restart
+		// files a new notification whose arguments are read afresh. Keep the loss
+		// until the session ends; one with no answered restart behind it is a gap.
+		switch {
+		case !s.idValid(n.ID):
+			s.lose(q, fp, ok)
+		default:
+			switch e := s.send(n.ID); e {
+			case 0:
+				if ok {
+					s.answer(q, fp)
+				}
+			case unix.ENOENT:
+				s.lose(q, fp, ok)
+			default: // not a tracee leaving the wait: nothing to restart
+				s.gap(GapNotificationLost)
+			}
 		}
+		return
 	}
-	s.respond(n)
+	if s.send(n.ID) != 0 {
+		s.gap(GapNotificationLost) // ENOENT: the tracee died or was signalled while we worked
+	}
 }
 
-func (s *Session) observe(n notif, nm named) {
+func keyOf(n notif, fp string) restartKey { return restartKey{n.PID, n.NR, n.Args, fp} }
+
+// lose keeps an observed notification that was lost, to be settled when the
+// session ends. A loss whose observation failed (its gap is recorded), or one past
+// the bound, is a gap now.
+func (s *Session) lose(q queued, fp string, observed bool) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	limit := s.maxLost
+	if limit == 0 {
+		limit = maxLost
+	}
+	if !observed || len(s.lost) >= limit {
+		s.gap(GapNotificationLost)
+		return
+	}
+	if s.lost == nil {
+		s.lost = map[uint64]lostNote{}
+	}
+	s.lostSeen.Add(1)
+	s.lost[q.seq] = lostNote{keyOf(q.notif, fp), q.prev}
+}
+
+// answer remembers an answered notification under the notification before it on
+// the same thread: that predecessor is the loss it may be the restart of.
+func (s *Session) answer(q queued, fp string) {
+	if q.prev == 0 {
+		return
+	}
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	if len(s.answered) >= maxAnswered {
+		clear(s.answered)
+	}
+	if s.answered == nil {
+		s.answered = map[uint64]restartKey{}
+	}
+	s.answered[q.prev] = keyOf(q.notif, fp)
+}
+
+// settleLosses turns every loss no restart covers into a gap. A loss is covered
+// when the thread's next notification carries the same key and was answered, or
+// is itself a loss that is covered the same way (a signal can interrupt the
+// restart too). Anything else, including another call from the thread in between,
+// leaves the loss a gap. Call it once no notification is in flight.
+func (s *Session) settleLosses() {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	next := make(map[uint64]uint64, len(s.lost)) // lost seq -> seq of the lost notification that follows it
+	for seq, l := range s.lost {
+		if l.prev != 0 {
+			next[l.prev] = seq
+		}
+	}
+	for seq, l := range s.lost {
+		covered := false
+		for cur := seq; ; {
+			if k, ok := s.answered[cur]; ok {
+				covered = k == l.key
+				break
+			}
+			n, ok := next[cur]
+			if !ok || s.lost[n].key != l.key {
+				break
+			}
+			cur = n
+		}
+		if !covered {
+			s.gap(GapNotificationLost)
+		}
+	}
+	clear(s.lost)
+}
+
+func (s *Session) observe(n notif, nm named) (string, bool) {
 	pid, sp := int(n.PID), nm.spec
 	p, err := notifPath(pid, n.Args, sp)
 	if err != nil {
 		s.gap(GapPathUnreadable)
-		return
+		return "", false
 	}
 	if p == "" {
-		return // ENOENT, nothing to record
+		return "", true // ENOENT, nothing to record
 	}
 	ev := Event{PID: pid, Syscall: nm.name, Kind: sp.kind, Path: p, Write: sp.write}
+	fp := p
 	if sp.flags >= 0 && sp.kind == "open" {
 		flags := n.Args[sp.flags]
 		if sp.openHow { // struct open_how: flags is the first u64
 			f, rerr := readU64(pid, flags)
 			if rerr != nil {
 				s.gap(GapPathUnreadable)
-				return
+				return "", false
 			}
 			flags = f
+			fp += "\x00" + strconv.FormatUint(f, 16)
 		}
 		ev.Write = isWriteOpen(flags)
 	}
@@ -362,6 +511,8 @@ func (s *Session) observe(n notif, nm named) {
 			s.gap(GapPathRace)
 			ev.Path = again
 			s.record(ev)
+			return "", false
 		}
 	}
+	return fp, true
 }
