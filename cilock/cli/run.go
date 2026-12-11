@@ -542,12 +542,10 @@ func splitCaptureModeSuffix(s string) (mode, backend string) {
 // each with what cilock does now whatever its value. A run that still sets
 // one says so once (design CLI-10: nothing disappears silently). An entry, and
 // its `cilock help environment` row, goes once a GA release has carried it.
-var retiredSwitches = []struct{ name, now string }{
-	{"CILOCK_DEV_DISABLE_SURVIVOR_WALK", "the walk for product files that outlive the traced command always runs"},
-	{"CILOCK_FANO_IGNORE_ONCE", "fanotify hashes a file the build cannot rewrite once, and again after it is modified"},
-	{"CILOCK_PTRACE_ASYNC_HASH", "the ptrace tracer hashes off its own thread, with the process held"},
-	{"CILOCK_SETTLE_PROBE", "the settle window is measured on each filesystem, and is the full 50 ms where it cannot be"},
-}
+// Empty since 2026-12-11: CILOCK_DEV_DISABLE_SURVIVOR_WALK,
+// CILOCK_FANO_IGNORE_ONCE, CILOCK_PTRACE_ASYNC_HASH and CILOCK_SETTLE_PROBE,
+// retired 2026-11-30, warned from v4.11.0 through v4.15.0 and are gone.
+var retiredSwitches = []struct{ name, now string }{}
 
 // renamedSwitches are environment names cilock still reads under an old
 // spelling, each with the name to set instead. A run that sets the old one says

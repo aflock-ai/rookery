@@ -204,15 +204,21 @@ func TestRetiredSwitchesWarnAndAreListed(t *testing.T) {
 		require.NoError(t, err)
 		return logs.snapshot()
 	}
-	require.NotEmpty(t, retiredSwitches)
 	purpose := map[string]string{}
 	for _, v := range envRegistry {
 		purpose[v.Name] = v.Purpose
 	}
 	for _, s := range retiredSwitches {
+		require.True(t, strings.HasPrefix(purpose[s.name], "Retired: no effect."), "%s: envRegistry says %q", s.name, purpose[s.name])
+	}
+	// The list is empty between retirements, so the warning is held on a
+	// stand-in switch as well as on every real one.
+	listed := retiredSwitches
+	retiredSwitches = append(append(retiredSwitches[:0:0], listed...), struct{ name, now string }{"CILOCK_TEST_RETIRED_SWITCH", "nothing reads it"})
+	t.Cleanup(func() { retiredSwitches = listed })
+	for _, s := range retiredSwitches {
 		t.Setenv(s.name, "")
 		require.NoError(t, os.Unsetenv(s.name))
-		require.True(t, strings.HasPrefix(purpose[s.name], "Retired: no effect."), "%s: envRegistry says %q", s.name, purpose[s.name])
 	}
 	require.NotContains(t, strings.Join(warnings(t), "\n"), "is no longer read")
 	for _, s := range retiredSwitches {
