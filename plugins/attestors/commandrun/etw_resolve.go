@@ -461,5 +461,7 @@ func (r etwResolver) sameFile(a, b string) bool {
 		// The answer that keeps ErrDot is the one that refuses (review round 4 of the core).
 		return a == b
 	}
-	return strings.EqualFold(a, b)
+	// No identity callback at all: nothing says two spellings are one file, and in a case-sensitive directory
+	// C:\work and C:\WORK are two. The spelling itself is the only evidence (issue 25634).
+	return a == b
 }

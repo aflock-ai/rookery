@@ -138,6 +138,9 @@ func TestTreeUnknownPidExpiresAsUnlinked(t *testing.T) {
 	if r.Stats.UnlinkedEvents != 2 || r.Stats.UnlinkedPIDs != 1 {
 		t.Fatalf("stats: %+v", r.Stats)
 	}
+	if len(r.UnlinkedPIDSet) != 1 || r.UnlinkedPIDSet[0] != 777 {
+		t.Fatalf("unlinked pids %v, want [777]: the set the count is of", r.UnlinkedPIDSet)
+	}
 	if len(find(t, r, 100).Opens) != 0 {
 		t.Fatal("an unlinked open was credited to the root")
 	}

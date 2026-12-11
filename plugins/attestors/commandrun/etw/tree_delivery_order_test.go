@@ -473,6 +473,11 @@ func checkOrdersOf(t *testing.T, maxUnits int, caps Options, keep func(dHistory)
 		histories++
 		want := h.oracle()
 		units := h.units()
+		// exact is decided from the history alone: an unbounded tree, a trace that lost nothing, no tie and no
+		// shared address. On such a history nothing may be missing, whatever the tree counted as orphaned, so a
+		// regression that turns a valid completion into an orphan cannot also skip the check (review 15, issue
+		// 25634 item 7).
+		exact := !bounded && !h.lost && !h.tie && !h.tieCreate && h.inter == 0 && !h.sharedIrp
 		inOrder := runDelivery(t, h, units, caps)
 		failed := map[string]bool{}
 		permutations(units, func(order []dUnit) {
@@ -494,7 +499,22 @@ func checkOrdersOf(t *testing.T, maxUnits int, caps Options, keep func(dHistory)
 					note("over-report")
 				}
 			}
-			over, silent := h.readViolations(got.reads, got.readSettled, got.orphans, h.lost)
+			// A file the build made is an observed write on a trace that lost nothing and is not ambiguous: the
+			// create, its completion and its CreateNewFile record are all there, in whatever order they came.
+			// The oracle used to skip these lives, so a tree that dropped every one of them passed (issue 25634).
+			if exact {
+				for i, l := range h.lives {
+					path := fmt.Sprintf(`C:\p%d`, i)
+					if l.openIf && !l.pipe && !l.dir && !got.wrote[path] {
+						note("silent loss")
+					}
+				}
+			}
+			readOrphans := got.orphans
+			if exact {
+				readOrphans = 0 // what may be missing is decided from the history, not from what the tree counted
+			}
+			over, silent := h.readViolations(got.reads, got.readSettled, readOrphans, h.lost)
 			if over {
 				note("read over-report")
 			}
@@ -505,7 +525,7 @@ func checkOrdersOf(t *testing.T, maxUnits int, caps Options, keep func(dHistory)
 				switch {
 				case got.attempts[path] && !w:
 					note("over-report")
-				case !got.attempts[path] && w && got.orphans == 0:
+				case !got.attempts[path] && w && (exact || got.orphans == 0):
 					note("silent loss")
 				}
 			}

@@ -124,6 +124,8 @@ type Stats struct {
 	HeldEvicted uint64
 	// BoundHits counts, by name, each time a bound of the retention was reached.
 	BoundHits map[string]uint64
+	// LossKnown: the tree knew of a loss (the session's, or a refused record) when it settled its opens.
+	LossKnown bool
 	// BoundsEvicted: closes and foreign creates dropped because the bounds buffer was full (the oldest
 	// first). An open whose end was one of them may keep an operation that is the next life's: it is
 	// declared with the held events dropped.
@@ -1410,6 +1412,11 @@ func (t *Tree) fileCreate(ev Event) {
 	r := &rec{p: p, path: path, first: ev.Time, fo: ev.FileObject, dir: dir, wrote: w, createWrote: w, read: !w && !dir, irp: ev.Irp, tid: ev.TID, openIf: disposition(ev.CreateOptions) == 3}
 	if len(t.recs) >= t.maxRecs() {
 		t.stats.HeldEvicted++ // an open past the cap is a loss, declared like any held event dropped
+		// It is still a request on its IRP: it retires the request before it, as a pipe's create does, so a
+		// completion later on the IRP is not taken for that earlier request's (issue 25634).
+		if ev.Irp != 0 {
+			t.note(ev.Irp, entry{at: ev.Time, kind: entRequest, tid: ev.TID, id: 12, ek: KindFileCreate})
+		}
 		return
 	}
 	if !earlier {
@@ -2203,6 +2210,9 @@ func (t *Tree) sweep(final bool) {
 type Result struct {
 	Procs []Proc
 	Stats Stats
+	// UnlinkedPIDSet is the distinct pids Stats.UnlinkedPIDs counts, sorted, so a reader that adds pids of
+	// its own counts the union and not the sum (review 15, issue 25634 item 6).
+	UnlinkedPIDSet []uint32
 }
 
 // Finish ends the trace: records still open are finalized and every held
@@ -2241,5 +2251,11 @@ func (t *Tree) Finish() Result {
 	t.stats.Processes = uint64(len(out))
 	s := t.stats
 	s.UnlinkedPIDs = uint64(len(t.unlinked))
-	return Result{Procs: out, Stats: s}
+	s.LossKnown = t.lost()
+	pids := make([]uint32, 0, len(t.unlinked))
+	for pid := range t.unlinked {
+		pids = append(pids, pid)
+	}
+	slices.Sort(pids)
+	return Result{Procs: out, Stats: s, UnlinkedPIDSet: pids}
 }

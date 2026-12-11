@@ -121,6 +121,7 @@ func buildETWTree(in etwBuildInput) ([]ProcessInfo, *WindowsETWDiagnostics) {
 		}
 	}
 	kept := make([]etw.Proc, 0, len(in.Result.Procs))
+	withheldPIDs := map[int]struct{}{}
 	for _, p := range in.Result.Procs {
 		if lost && !p.Root && (p.ParentSeq == 0 || !proven[p.ParentSeq] || bySeq[p.ParentSeq] != p.ParentPID) {
 			// No proof the process is the tree's: it is not listed (its pid and its parent's would be
@@ -128,6 +129,7 @@ func buildETWTree(in etwBuildInput) ([]ProcessInfo, *WindowsETWDiagnostics) {
 			// counted with the events never linked. Filtered once, before anything reads the list
 			// (review round 3 of the core).
 			dd.Unlinked++
+			withheldPIDs[int(p.PID)] = struct{}{}
 			if dd.Processes > 0 {
 				dd.Processes--
 			}
@@ -135,6 +137,16 @@ func buildETWTree(in etwBuildInput) ([]ProcessInfo, *WindowsETWDiagnostics) {
 		}
 		kept = append(kept, p)
 	}
+	// The withheld processes' pids are unlinked pids too (issue 25634); one the tree already counted is
+	// counted once (review 15, item 6).
+	for _, pid := range in.Result.UnlinkedPIDSet {
+		delete(withheldPIDs, int(pid))
+	}
+	dd.UnlinkedPIDs += uint64(len(withheldPIDs))
+	// Loss that only the session's final counters report came after the tree settled its opens: what it
+	// settled as confirmed is not signed as confirmed (issue 25634). A tree that knew of the loss settled with it.
+	treeKnewLoss := st.LossKnown || st.LostEvents > 0 || st.LostBuffers > 0 || st.Undecodable > 0
+	demote := lost && !treeKnewLoss
 	// A descendant that outlived the root is read from the trace's own process
 	// lifetimes, so a job that was empty by the first poll does not hide it.
 	var root *etw.Proc
@@ -236,6 +248,13 @@ func buildETWTree(in etwBuildInput) ([]ProcessInfo, *WindowsETWDiagnostics) {
 			// completion settled may have failed: it is listed (a read) or counted apart
 			// (a write attempt), and is under the gap for opens whose completion was
 			// never seen, never in these counts.
+			if demote && (o.Confirmed || o.Wrote || o.ConfirmedRead) {
+				o.Confirmed, o.ConfirmedRead = false, false
+				if o.Wrote {
+					o.Wrote, o.WriteAttempted = false, true
+				}
+				dd.OrphanFileOps++ // settled before the loss was known: counted with the opens no completion settled
+			}
 			if o.Confirmed {
 				dd.Opens++
 			}
