@@ -48,3 +48,18 @@ func TestAliasKeysABinaryByContentNotPath(t *testing.T) {
 		t.Fatalf("same bytes: %v, other bytes: %v", a == b, a == c)
 	}
 }
+
+// Nested aliases (a test binary built under the ring's run root) name a path by
+// the deeper one, whatever order the map yields.
+func TestDeeperAliasWinsWhenTwoHoldAPath(t *testing.T) {
+	s := spec(t.TempDir())
+	s.Alias = map[string]string{"/r/jr-1": "$RINGTMP", "/r/jr-1/jade-ring-shard-9": "$BIN"}
+	for i := 0; i < 50; i++ { // map order is random: repeat
+		if got := s.norm("/r/jr-1/jade-ring-shard-9/unit.test"); got != "$BIN/unit.test" {
+			t.Fatalf("norm = %s", got)
+		}
+	}
+	if got := s.norm("/r/jr-1"); got != "$RINGTMP" {
+		t.Fatalf("norm of the root = %s", got)
+	}
+}

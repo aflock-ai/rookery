@@ -50,10 +50,16 @@ func under(p, dir string) bool {
 
 // norm cuts Base from p, so equal trees at different paths share a key.
 func (s Spec) norm(p string) string {
-	for dir, name := range s.Alias {
-		if under(p, dir) {
-			return name + strings.TrimPrefix(p, strings.TrimSuffix(dir, "/"))
+	// Two aliases can hold one path (a test binary built under the ring's run
+	// root): the deepest wins, so the answer never depends on map order.
+	best := ""
+	for dir := range s.Alias {
+		if under(p, dir) && len(dir) > len(best) {
+			best = dir
 		}
+	}
+	if best != "" {
+		return s.Alias[best] + strings.TrimPrefix(p, strings.TrimSuffix(best, "/"))
 	}
 	if s.Base == "" {
 		return p
