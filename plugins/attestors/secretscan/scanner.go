@@ -457,8 +457,8 @@ func (a *Attestor) scanProducts(ctx *attestation.AttestationContext, _ string, d
 			continue
 		}
 
-		// Set location for all findings to identify which product they came from
-		a.setProductLocation(read.Findings, path)
+		// Locate every finding by the bytes read, never by the product's name.
+		setReadLocation(read.Findings, "product:"+path)
 
 		// Add findings to collection (if any)
 		if len(read.Findings) > 0 { // Keep the log statement conditional
@@ -480,7 +480,7 @@ func (a *Attestor) scanProducts(ctx *attestation.AttestationContext, _ string, d
 		if !productDigestAgrees(product.Digest, read.Digests) {
 			log.Warnf("(attestation/secretscan) %s is not the bytes the product attestor recorded; publishing the scanned digest and recording the disagreement. %s", path, changedProductHint(read.ownStream))
 			a.productDigestMismatches = append(a.productDigestMismatches, ProductDigestMismatch{
-				Path:     path,
+				key:      "product:" + path,
 				Recorded: product.Digest,
 				Scanned:  read.Digests,
 			})
@@ -696,7 +696,7 @@ func classifyReport(path string, content []byte, product attestation.Product) (C
 	if err := json.Unmarshal(content, &doc); err != nil || doc.Version == "" || len(doc.Runs) == 0 {
 		return ConsumedReport{}, nil, false
 	}
-	rep := ConsumedReport{Path: path, SHA256: parsed}
+	rep := ConsumedReport{SHA256: parsed, path: path}
 	rules := map[string]bool{}
 	for _, run := range doc.Runs {
 		if rep.Driver == "" {
@@ -729,11 +729,11 @@ func (a *Attestor) dedupeReportEchoes() {
 		return f.RuleID + "|" + f.Fingerprint
 	}
 	reportLoc := func(f Finding) (string, bool) {
-		p := strings.TrimPrefix(f.Location, "product:")
-		if p == f.Location {
+		p, ok := strings.CutPrefix(f.source, "product:")
+		if !ok {
 			return "", false
 		}
-		_, ok := a.reportRules[p]
+		_, ok = a.reportRules[p]
 		return p, ok
 	}
 	elsewhere := map[string]bool{}
@@ -753,7 +753,7 @@ func (a *Attestor) dedupeReportEchoes() {
 	}
 	a.Findings = kept
 	for i := range a.ConsumedReports {
-		a.ConsumedReports[i].Deduplicated = dropped[a.ConsumedReports[i].Path]
+		a.ConsumedReports[i].Deduplicated = dropped[a.ConsumedReports[i].path]
 	}
 }
 
@@ -774,7 +774,7 @@ func (a *Attestor) scanScope(spec scopeSpec, baseCommit string) *ScanScope {
 	}
 	if spec.Files == ScopeDiff {
 		s.Lines = LinesAdded
-		s.Baselines = a.baselines
+		s.Baselines = a.locatedBaselines
 	}
 	return s
 }
@@ -858,6 +858,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	}
 	a.filesScanned = 0
 	a.scannedDigests = nil
+	a.locatedBaselines = nil
 	a.productDigestMismatches = nil
 	a.Scope = nil
 	a.ownOutputSkips = nil
@@ -888,9 +889,14 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// Products are iterated from a map, so the disagreements come out in
 	// whatever order Go felt like. This goes into a SIGNED predicate, which
 	// must not differ run to run over the same inputs.
+	// Sorted by the product key, which is unique, so no order of the run can
+	// reach the predicate through a tie.
 	sort.Slice(a.productDigestMismatches, func(i, j int) bool {
-		return a.productDigestMismatches[i].Path < a.productDigestMismatches[j].Path
+		return a.productDigestMismatches[i].key < a.productDigestMismatches[j].key
 	})
+
+	// Name every read by its kind and place, never its path (location.go).
+	a.locate()
 
 	// A disagreement has to be reportable even on a wholly default scan, or the
 	// one configuration where nobody set an option is the one where the

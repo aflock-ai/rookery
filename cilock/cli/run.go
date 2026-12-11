@@ -2084,7 +2084,14 @@ func stampSecretScan(s *options.RunSummary, attestors []attestation.Attestor) {
 		}
 		r := &options.SecretScanReport{}
 		for _, f := range ss.Findings {
-			r.Findings = append(r.Findings, options.SecretScanFinding{RuleID: f.RuleID, Location: f.Location, Line: f.Line})
+			// The summary is this process's output, like the attestor's own
+			// log, so it names the file; the predicate carries only the
+			// location (#25595).
+			at := f.Source()
+			if at == "" {
+				at = f.Location
+			}
+			r.Findings = append(r.Findings, options.SecretScanFinding{RuleID: f.RuleID, Location: at, Line: f.Line})
 		}
 		s.SecretScan = r
 	}

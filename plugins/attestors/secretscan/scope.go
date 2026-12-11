@@ -135,11 +135,11 @@ type ScanScope struct {
 	// finding of every subject was reported, which is a products or tree
 	// scan, or a diff scan by a producer older than this field.
 	Lines string `json:"lines,omitempty"`
-	// Baselines maps a subject key to the git blob ids whose findings that
-	// subject did not report again: the same path at BaseCommit, and nothing
-	// else. A subject not listed reported every finding (a path the base does
-	// not hold, a product, or one whose base copy is binary or over the size
-	// limit and so was never itself scanned).
+	// Baselines maps a read's location (location.go, never its path) to the
+	// git blob ids whose findings that read did not report again: the same
+	// path at BaseCommit, and nothing else. A read not listed reported every
+	// finding (a path the base does not hold, a product, or one whose base
+	// copy is binary or over the size limit and so was never itself scanned).
 	Baselines map[string][]string `json:"baselines,omitempty"`
 }
 
@@ -186,9 +186,11 @@ func (a *Attestor) scanConfig() *ScanConfig {
 // can see exactly what disagreed rather than being told only that something
 // did.
 type ProductDigestMismatch struct {
-	// Path is the product key, so the entry lines up with the "product:<path>"
-	// subject and with the product attestor's own record.
+	// Path is the product's location, "product:<n>", never its file name
+	// (location.go). Scanned is the subject's digest.
 	Path string `json:"path"`
+	// key is the product's subject key; never serialized.
+	key string
 	// Recorded is the digest the product attestor published for this path.
 	Recorded cryptoutil.DigestSet `json:"recordedDigest,omitempty"`
 	// Scanned is the digest of the bytes secretscan read, which is also what
@@ -1662,9 +1664,7 @@ func (a *Attestor) scanContent(ctx *attestation.AttestationContext, key, path, s
 		findings = withoutBaselineFindings(findings, counts, old)
 	}
 	a.recordBaselines(key, used)
-	for i := range findings {
-		findings[i].Location = key
-	}
+	setReadLocation(findings, key)
 	a.Findings = append(a.Findings, findings...)
 	a.subjects[key] = digests
 	a.recordScannedDigests(path, digests, used...)

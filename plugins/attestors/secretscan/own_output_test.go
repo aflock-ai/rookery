@@ -92,7 +92,7 @@ func diffRepo(t *testing.T) (dir, base string) {
 
 func hasFindingAt(a *Attestor, rel string) bool {
 	for _, f := range a.Findings {
-		if strings.HasSuffix(f.Location, ":"+rel) {
+		if strings.HasSuffix(f.source, ":"+rel) {
 			return true
 		}
 	}
@@ -265,7 +265,7 @@ func TestOwnStreamThatGitTracksIsStillScanned(t *testing.T) {
 	require.True(t, hasFindingAt(scan, rel), "findings=%v", findingLocations(scan))
 	require.NotNil(t, scan.Scope)
 	require.Len(t, scan.Scope.ProductDigestMismatches, 1)
-	require.Equal(t, rel, scan.Scope.ProductDigestMismatches[0].Path)
+	require.Equal(t, "product:1", scan.Scope.ProductDigestMismatches[0].Path)
 }
 
 // A staged file is what the next commit carries, so it is tracked: even as

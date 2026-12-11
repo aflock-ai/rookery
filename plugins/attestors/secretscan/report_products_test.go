@@ -56,14 +56,14 @@ func runScan(t *testing.T, dir string, opts ...Option) *Attestor {
 func locations(a *Attestor) []string {
 	out := make([]string, 0, len(a.Findings))
 	for _, f := range a.Findings {
-		out = append(out, f.Location+" ("+f.RuleID+")")
+		out = append(out, f.source+" ("+f.RuleID+")")
 	}
 	return out
 }
 
 func hasFindingIn(a *Attestor, file string) bool {
 	for _, f := range a.Findings {
-		if strings.Contains(f.Location, file) {
+		if strings.Contains(f.source, file) {
 			return true
 		}
 	}
@@ -99,7 +99,7 @@ func TestScannerReportEchoesAreDeduplicated(t *testing.T) {
 
 	require.Len(t, scan.ConsumedReports, 1)
 	rep := scan.ConsumedReports[0]
-	require.Equal(t, "gitleaks.sarif", rep.Path)
+	require.Equal(t, "product:2", rep.Path, "the second product subject in key order, after config.yaml")
 	require.Equal(t, "gitleaks", rep.Driver)
 	require.Equal(t, 1, rep.Results)
 	require.Equal(t, 1, rep.Deduplicated)

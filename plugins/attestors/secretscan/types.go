@@ -76,13 +76,17 @@ var (
 // elsewhere is dropped as an echo rather than double-counted. SHA256 is the
 // digest of the bytes actually parsed, checked against the product digest;
 // Driver is what the report claims; Results is how many results it lists;
-// Deduplicated is how many echoes were dropped.
+// Deduplicated is how many echoes were dropped. Path is the report's
+// location, "product:<n>", never its file name (location.go).
 type ConsumedReport struct {
 	Path         string `json:"path"`
 	SHA256       string `json:"sha256"`
 	Driver       string `json:"driver"`
 	Results      int    `json:"results"`
 	Deduplicated int    `json:"deduplicated"`
+
+	// path is the product key, for matching echoes; never serialized.
+	path string
 }
 
 type Attestor struct {
@@ -115,6 +119,12 @@ type Attestor struct {
 	// which fingerprints it may compare: within this attestation only, for
 	// the per-run key.
 	Fingerprints FingerprintScope `json:"fingerprints"`
+
+	// Locations says how Finding.Location and the other read locations name
+	// a read: "subject-ordinal" (location.go, ResolveLocation). Absent means a
+	// producer older than this field, whose locations are the subject key
+	// itself, path included; "product:1" then names the file "1".
+	Locations string `json:"locations,omitempty"`
 	// fingerprintKey is the per-run HMAC key. It is never serialized
 	// (unexported) and is cleared when Attest returns; see digest.go.
 	fingerprintKey []byte
@@ -129,7 +139,7 @@ type Attestor struct {
 	// document from a secret scanner (gitleaks, trufflehog, ...). Such a
 	// report quotes every secret it found, so scanning it again would
 	// report each one a second time. Identified by parsing the product,
-	// never by filename, and recorded (path + digest) so the signed
+	// never by filename, and recorded (location + digest) so the signed
 	// evidence states exactly which bytes were excluded and why.
 	ConsumedReports []ConsumedReport `json:"consumedReports,omitempty"`
 	// reportRules maps a parsed report's product path to the lower-cased
@@ -156,8 +166,10 @@ type Attestor struct {
 	scannedDigests map[string][]scannedRecord
 
 	// baselines maps a subject key to the git blobs whose lines a diff scan
-	// did not report for it; see ScanScope.Baselines.
-	baselines map[string][]string
+	// did not report for it; locatedBaselines is the same keyed by location,
+	// which ScanScope.Baselines publishes.
+	baselines        map[string][]string
+	locatedBaselines map[string][]string
 	// occurrenceCounts, while countedScan runs, counts every match by finding
 	// identity before duplicates are collapsed; nil otherwise.
 	occurrenceCounts map[string]int
@@ -204,11 +216,19 @@ type Finding struct {
 	// Description provides a human-readable explanation of the finding
 	Description string `json:"description"`
 
-	// Location indicates where the secret was found in the form:
-	// "attestation:attestor-name", "product:/path/to/file", or
-	// "file:path/to/file" for a working-tree file read under a diff or tree
-	// scope that is not a product
+	// Location indicates where the secret was found: "attestation:<attestor
+	// name>" inside a prior attestor, or the kind of read and its place among
+	// this attestor's subjects of that kind in sorted key order:
+	// "product:<n>", "file:<n>" for a working-tree file a diff or tree scope
+	// read, "index:<n>", or "commit:<sha>:<n>". Never a path or a digest of
+	// the bytes: a build chooses its file names and contents, and either can
+	// carry a credential (#25595, location.go).
 	Location string `json:"location"`
+
+	// source is the subject key the finding was read under ("product:<path>",
+	// "file:<rel>", ...), for this process's own log and echo matching. It is
+	// unexported, so it is never serialized.
+	source string
 
 	// Line indicates the line number where the secret was found
 	Line int `json:"startLine"`
@@ -229,6 +249,13 @@ type Finding struct {
 	// This is true for secrets found in decoded content since the
 	// original line number cannot be precisely determined
 	LocationApproximate bool `json:"locationApproximate,omitempty"`
+}
+
+// Source is the subject key the finding was read under, path included, for
+// this process's own output (cilock's run summary); empty on a decoded
+// predicate. Never put it in signed evidence: that is what Location is for.
+func (f Finding) Source() string {
+	return f.source
 }
 
 // AllowList defines patterns that should be ignored during secret scanning.

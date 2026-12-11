@@ -192,7 +192,7 @@ func TestAllowlist_DefaultConfigManual(t *testing.T) {
 	// trivially and hide a filtering regression.
 	foundTestSecret := false
 	for _, finding := range findings {
-		if strings.Contains(finding.Location, "secret.txt") {
+		if strings.Contains(finding.source, "secret.txt") {
 			foundTestSecret = true
 			break
 		}
@@ -345,7 +345,7 @@ func TestAllowlistConfig(t *testing.T) {
 	// a plaintext check would pass trivially and mask an allowlist regression.
 	foundAWS := false
 	for _, finding := range secretscanAttestor.Findings {
-		if strings.Contains(finding.Location, "secret-file.txt") {
+		if strings.Contains(finding.source, "secret-file.txt") {
 			foundAWS = true
 			break
 		}
@@ -405,7 +405,7 @@ func TestAllowlistStopWords(t *testing.T) {
 	// a plaintext check would pass trivially and mask a stop-word regression.
 	foundStopWord := false
 	for _, finding := range secretscanAttestor.Findings {
-		if strings.Contains(finding.Location, "secret-file.txt") {
+		if strings.Contains(finding.source, "secret-file.txt") {
 			foundStopWord = true
 			t.Logf("Found finding at %s (rule %s)", finding.Location, finding.RuleID)
 		}
@@ -973,7 +973,7 @@ func TestLocationUpdate(t *testing.T) {
 			name:             "Product source",
 			tempFilePath:     filepath.Join(tempDir, "temp_file2.json"),
 			sourceID:         "product:/path/to/product.txt",
-			expectedLocation: "product:/path/to/product.txt",
+			expectedLocation: "product:1",
 			ruleID:           "test-rule-2",
 			findingID:        "fedcba4321",
 		},
@@ -1014,10 +1014,12 @@ func TestLocationUpdate(t *testing.T) {
 			attestorName := strings.TrimPrefix(tc.sourceID, "attestation:")
 			attestor.setAttestationLocation(attestor.Findings[i:i+1], attestorName)
 		} else if strings.HasPrefix(tc.sourceID, "product:") {
-			productPath := strings.TrimPrefix(tc.sourceID, "product:")
-			attestor.setProductLocation(attestor.Findings[i:i+1], productPath)
+			setReadLocation(attestor.Findings[i:i+1], tc.sourceID)
+			attestor.subjects[tc.sourceID] = cryptoutil.DigestSet{}
 		}
 	}
+
+	attestor.locate()
 
 	// Verify the Location field in findings has been updated correctly
 	for i, tc := range testCases {

@@ -73,10 +73,10 @@ func TestDiffScopeDoesNotReportUnchangedLinesOfAnEditedFile(t *testing.T) {
 	commit := gitRun(t, dir, "rev-parse", "HEAD")
 	baseBlob := gitRun(t, dir, "rev-parse", base+":go.sum")
 	require.Equal(t, map[string][]string{
-		"commit:" + commit + ":go.sum": {baseBlob},
-		"index:go.sum":                 {baseBlob},
-		"file:go.sum":                  {baseBlob},
-	}, scan.Scope.Baselines, "each subject names the blobs it was compared against")
+		"commit:" + commit + ":1": {baseBlob},
+		"index:1":                 {baseBlob},
+		"file:1":                  {baseBlob},
+	}, scan.Scope.Baselines, "each read names the blobs it was compared against")
 }
 
 // TestDiffScopeReportsASecretAddedToAnEditedFileAtItsLine: the new secret is
@@ -111,7 +111,7 @@ func TestDiffScopeReportsASecretAddedInARenamedFile(t *testing.T) {
 	scan := runScanOnly(t, dir, WithScope("diff:"+base), WithScanAttestations(false))
 	require.Equal(t, []string{"file:new/name.env"}, findingLocations(scan))
 	require.Equal(t, []int{21}, findingLines(scan))
-	require.NotContains(t, scan.Scope.Baselines, "file:new/name.env", "a new path has no baseline: every finding was reported")
+	require.Empty(t, scan.Scope.Baselines, "a new path has no baseline: every finding was reported")
 }
 
 // TestDiffScopeBinaryFiles: a binary result is skipped as it always was, and a
@@ -132,7 +132,7 @@ func TestDiffScopeBinaryFiles(t *testing.T) {
 	require.Equal(t, []string{"file:blob.dat"}, findingLocations(scan),
 		"the binary baseline was never scanned, so it vouches for nothing; the new binary is skipped")
 	require.NotContains(t, subjectKeys(scan), "file:new.bin")
-	require.NotContains(t, scan.Scope.Baselines, "file:blob.dat", "an unscannable baseline is not recorded as one")
+	require.Empty(t, scan.Scope.Baselines, "an unscannable baseline is not recorded as one")
 }
 
 // TestDiffScopeReportsAReplacedPrivateKey: a multi-line secret whose BEGIN and
@@ -175,7 +175,7 @@ func TestDiffScopeEncodedSecrets(t *testing.T) {
 	scan = runScanOnly(t, dir, WithScope("diff:"+base), WithScanAttestations(false))
 	require.NotEmpty(t, scan.Findings, "an encoded secret on an added line is found")
 	for _, f := range scan.Findings {
-		require.Equal(t, "file:data.txt", f.Location)
+		require.Equal(t, "file:data.txt", f.source)
 	}
 }
 

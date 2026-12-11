@@ -68,7 +68,7 @@ func subjectKeys(a *Attestor) []string {
 func findingLocations(a *Attestor) []string {
 	out := make([]string, 0, len(a.Findings))
 	for _, f := range a.Findings {
-		out = append(out, f.Location)
+		out = append(out, f.source)
 	}
 	sort.Strings(out)
 	return out
@@ -76,7 +76,7 @@ func findingLocations(a *Attestor) []string {
 
 func hasLocation(a *Attestor, loc string) bool {
 	for _, f := range a.Findings {
-		if f.Location == loc {
+		if f.source == loc {
 			return true
 		}
 	}
@@ -1268,7 +1268,7 @@ func TestProductSubjectCarriesTheBytesWeRead(t *testing.T) {
 	require.NotNil(t, scan.Scope, "a disagreement is recorded even when every scope option is default")
 	require.Len(t, scan.Scope.ProductDigestMismatches, 1)
 	got := scan.Scope.ProductDigestMismatches[0]
-	require.Equal(t, abs, got.Path)
+	require.Equal(t, "product:1", got.Path, "located by its place among the subjects, never the name")
 	require.Equal(t, recorded, got.Recorded, "what the product attestor said")
 	require.Equal(t, scannedDigest, got.Scanned, "what we read")
 }

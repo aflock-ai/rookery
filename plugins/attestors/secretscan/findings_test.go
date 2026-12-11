@@ -220,7 +220,7 @@ func TestSetAttestationLocation(t *testing.T) {
 	}
 }
 
-func TestSetProductLocation(t *testing.T) {
+func TestSetReadLocation(t *testing.T) {
 	// Create test findings
 	findings := []Finding{
 		{
@@ -235,13 +235,12 @@ func TestSetProductLocation(t *testing.T) {
 		},
 	}
 
-	// Set product location
-	attestor := New()
-	attestor.setProductLocation(findings, "/path/to/product.txt")
+	setReadLocation(findings, "product:/path/to/product.txt")
 
-	// Verify location format
+	// The first-pass location is cleared; locate sets it from the bytes, and
+	// only the process keeps the path.
 	for _, finding := range findings {
-		assert.Equal(t, "product:/path/to/product.txt", finding.Location,
-			"Location should be formatted as product:path")
+		assert.Empty(t, finding.Location)
+		assert.Equal(t, "product:/path/to/product.txt", finding.source)
 	}
 }

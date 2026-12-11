@@ -115,13 +115,17 @@ func (a *Attestor) createSecureFinding(
 func (a *Attestor) setAttestationLocation(findings []Finding, attestorName string) {
 	for i := range findings {
 		findings[i].Location = fmt.Sprintf("attestation:%s", attestorName)
+		findings[i].source = findings[i].Location
 	}
 }
 
-// setProductLocation updates the location field for findings from products
-// Format: "product:<product-path>"
-func (a *Attestor) setProductLocation(findings []Finding, productPath string) {
+// setReadLocation marks findings as read under a subject key. Their location
+// is cleared of the first-pass file path here and set from the bytes read by
+// locate (location.go) once the whole scan is done; only this process sees
+// the key.
+func setReadLocation(findings []Finding, key string) {
 	for i := range findings {
-		findings[i].Location = fmt.Sprintf("product:%s", productPath)
+		findings[i].Location = ""
+		findings[i].source = key
 	}
 }

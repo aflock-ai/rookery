@@ -235,10 +235,13 @@ func TestScanProducts(t *testing.T) {
 	}
 
 	productPath := "test-product.txt"
-	secretAtt.setProductLocation(mockFindings, productPath)
-	// Check that Location is updated correctly
-	assert.Equal(t, "product:"+productPath, mockFindings[0].Location,
-		"setProductLocation should properly set the location prefix")
+	secretAtt.Findings = mockFindings
+	setReadLocation(secretAtt.Findings, "product:"+productPath)
+	secretAtt.subjects["product:"+productPath] = cryptoutil.DigestSet{}
+	secretAtt.locate()
+	assert.Equal(t, "product:1", secretAtt.Findings[0].Location,
+		"the first of the two product subjects in key order; never the name")
+	assert.Equal(t, "product:"+productPath, secretAtt.Findings[0].source)
 }
 
 // TestScanForEnvVarNames verifies that the attestor detects environment variable names

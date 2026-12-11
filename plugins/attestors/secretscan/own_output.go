@@ -437,7 +437,7 @@ func (a *Attestor) logFindingLocations(ctx *attestation.AttestationContext) {
 	}
 	counts := map[string]int{}
 	for _, f := range a.Findings {
-		counts[f.Location]++
+		counts[f.source]++
 	}
 	locs := make([]string, 0, len(counts))
 	for l := range counts {
