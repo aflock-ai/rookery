@@ -136,7 +136,7 @@ func checkNodeKeyApproval(f *failures, reg NodeRegistration, p Policy) {
 		f.add(CheckTPMAttested, `the App-Attested registration names no "approval"`)
 		return
 	}
-	if ap.Subject != SubjectNodeKey || !validNodeIDPart(ap.IdentityID) || (ap.AAL != "aal2" && ap.AAL != "aal3") ||
+	if ap.Subject != SubjectNodeKey || !validNodeIDPart(ap.IdentityID) || (ap.AAL != assuranceAAL2 && ap.AAL != "aal3") ||
 		ap.ApprovedAt.IsZero() || ap.ApprovedAt.After(reg.Challenge.ActivatedAt) {
 		f.add(CheckTPMAttested, "the node key approval %+v does not name the node key, an approver, aal2 or aal3, and a time before activation", *ap)
 	}

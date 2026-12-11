@@ -182,7 +182,7 @@ func (p NodeBuilderGrant) validate() error {
 	switch {
 	case p.GrantedAt.IsZero() || p.GrantedAt.Location() != time.UTC:
 		return errors.New("node-builder-grant: granted_at is not a UTC time")
-	case p.GrantedAAL != "aal2":
+	case p.GrantedAAL != assuranceAAL2:
 		return errors.New("node-builder-grant: a grant is made only at aal2")
 	case p.GrantedAttestation != GrantAttestationAdminOwnedRunner:
 		return errors.New("node-builder-grant: granted_attestation is not admin-owned-runner")

@@ -24,6 +24,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 )
 
 // `cilock mcp` as an agent launches it: stdin to the daemon `cilock -d` serves
@@ -33,7 +35,7 @@ import (
 func TestMCPCmdRelaysToTheOwnerSocket(t *testing.T) {
 	s := startOwner(t) // sets the runtime directory both sides read
 	_ = s
-	t.Setenv("CILOCK_STATE_DIR", t.TempDir())
+	t.Setenv("CILOCK_STATE_DIR", testhome.OwnedDir(t))
 	cmd := MCPCmd()
 	var out, errb bytes.Buffer
 	cmd.SetIn(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}` + "\n" +

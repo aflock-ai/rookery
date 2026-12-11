@@ -16,10 +16,11 @@ package testhome
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
-// OwnedDir returns t.TempDir() made readable and writable by its owner alone.
+// OwnedDir returns t.TempDir() made readable and writable by its owner alone, by its canonical path.
 // t.TempDir makes the directory with os.Mkdir(dir, 0o777), so its mode is
 // whatever the umask leaves: 0755 under 022 but 0775 under Ubuntu's 0002,
 // which cilock's owner-only checks correctly refuse (#24722). A test that
@@ -31,5 +32,12 @@ func OwnedDir(t testing.TB) string {
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a directory needs its search bit; 0700 is owner-only
 		t.Fatalf("owner-only temp directory: %v", err)
 	}
-	return dir
+	// On macOS the temp root is under /var, a symlink to /private/var, and
+	// CILOCK_STATE_DIR refuses a path that traverses one (auth/statepath.go),
+	// so a test that hands this to such a check takes the canonical path.
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("canonical temp directory: %v", err)
+	}
+	return canonical
 }
