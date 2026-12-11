@@ -364,16 +364,29 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// sharedCheckout makes the node's checkout group-readable and never
-// group-writable (core.sharedRepository=0640), so the agent's box can clone
-// it: a new one by git init, one an older node made by setting the config,
-// after which new objects are group-readable; objects it already holds keep
+// sharedCheckout makes the node's checkout readable and never writable by
+// anyone but cilockd (core.sharedRepository=0644), so the agent's box can
+// clone it: a new one by git init, one an older node made by setting the
+// config, after which new objects are readable; objects it already holds keep
 // their modes (c6h.md).
 func sharedCheckout(ctx context.Context, repo string) error {
-	argv := []string{"-C", repo, "config", "core.sharedRepository", "0640"}
+	// The checkout root takes the agent's group from its setgid parent
+	// (nodeunit.ComputeDir, 2751 cilockd:<agent gid>) and is 0750: the agent
+	// gets in through the group, no other account at all (the fill's user
+	// can search the parent, never this). Inside, git keeps what it writes
+	// readable by others (core.sharedRepository=0644), which only accounts
+	// past this root reach: cilockd is not in the agent's group, so a group
+	// scheme inside would lose setgid on its chmods.
+	if err := os.MkdirAll(repo, 0o750); err != nil {
+		return err
+	}
+	if err := os.Chmod(repo, 0o750); err != nil { // #nosec G302 -- the agent's group (from the setgid parent) reads; others, the fill's user included, do not
+		return err
+	}
+	argv := []string{"-C", repo, "config", "core.sharedRepository", "0644"}
 	switch _, err := os.Stat(filepath.Join(repo, ".git")); {
 	case errors.Is(err, os.ErrNotExist):
-		argv = []string{"init", "-q", "--shared=0640", repo}
+		argv = []string{"init", "-q", "--shared=0644", repo}
 	case err != nil:
 		return err
 	}

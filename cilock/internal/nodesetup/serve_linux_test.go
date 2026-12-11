@@ -199,7 +199,11 @@ func TestRunHostOnAComputeWorkspaceServesTheLink(t *testing.T) {
 	require.Equal(t, want, string(unit))
 	tmpfiles, err := os.ReadFile(filepath.Join(f.Root, computeTmpfiles))
 	require.NoError(t, err)
-	require.Equal(t, "d /var/lib/pushgate/compute 2750 cilockd "+f.users[DefaultAgent].Gid+" -\n", string(tmpfiles))
+	require.Equal(t, "d /var/lib/pushgate/compute 2751 cilockd "+f.users[DefaultAgent].Gid+" -\n"+
+		"d /var/lib/pushgate/compute/fill 2750 cilockd pushgate-fill -\n"+
+		"d /var/lib/pushgate/compute/fill-out 2750 pushgate-fill cilockd -\n"+
+		"d /var/lib/pushgate/compute/modcache 2710 pushgate-fill "+f.users[DefaultAgent].Gid+" -\n", string(tmpfiles))
+	require.Contains(t, f.calls, "useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group pushgate-fill")
 	require.Contains(t, f.calls, "systemd-tmpfiles --create "+computeTmpfiles)
 
 }

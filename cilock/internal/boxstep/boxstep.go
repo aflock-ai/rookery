@@ -52,6 +52,9 @@ type Plan struct {
 	BinDir string   `json:"bin_dir"` // the toolchain's bin, the step's whole PATH
 	Nonce  string   `json:"nonce"`
 	Repo   string   `json:"repo"` // the node's checkout, cloned read-only
+	// ModCache is the Go module cache the node filled for this launch (C6H-D18),
+	// read-only in the box; empty means a cold one in the private /var/tmp.
+	ModCache string `json:"mod_cache,omitempty"`
 }
 
 var (
@@ -103,8 +106,8 @@ func (p Plan) check() error {
 		return fmt.Errorf("boxstep: bin dir %q is not in the Nix store", p.BinDir)
 	case !nonceRE.MatchString(p.Nonce):
 		return errors.New("boxstep: the nonce is not 32 to 128 lowercase hex digits")
-	case !filepath.IsAbs(p.Repo) || filepath.Clean(p.Repo) != p.Repo:
-		return fmt.Errorf("boxstep: repo %q is not a clean absolute path", p.Repo)
+	case !cleanAbs(p.Repo) || p.ModCache != "" && !cleanAbs(p.ModCache):
+		return fmt.Errorf("boxstep: repo %q and module cache %q must be clean absolute paths", p.Repo, p.ModCache)
 	}
 	for _, a := range p.Argv {
 		if strings.IndexByte(a, 0) >= 0 {
@@ -113,6 +116,8 @@ func (p Plan) check() error {
 	}
 	return nil
 }
+
+func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }
 
 func inStore(p string) bool {
 	return filepath.IsAbs(p) && filepath.Clean(p) == p && strings.HasPrefix(p, storePrefix) && len(p) > len(storePrefix)
@@ -192,8 +197,17 @@ func (b Box) tmpDir() string {
 // launch's HOME, cold Go caches in the launch's private /var/tmp (C6H-D14:
 // no warm cache until cilockd mounts one), and the shim's variables it keeps.
 func (b Box) env(p Plan, home string) ([]string, error) {
-	env := []string{"PATH=" + p.BinDir, "LANG=C.UTF-8", "CI=true", NonceEnv + "=" + p.Nonce, "HOME=" + home}
-	for k, sub := range map[string]string{"GOCACHE": "go-build", "GOMODCACHE": "go-mod"} {
+	// GOTOOLCHAIN=local: the step runs the plan's toolchain and never one go
+	// would switch to (from the cache or anywhere).
+	env := []string{"PATH=" + p.BinDir, "LANG=C.UTF-8", "CI=true", NonceEnv + "=" + p.Nonce, "HOME=" + home, "GOTOOLCHAIN=local"}
+	caches := map[string]string{"GOCACHE": "go-build", "GOMODCACHE": "go-mod"}
+	if p.ModCache != "" {
+		// The node's module cache, which the box cannot write: every module
+		// comes from it, and nothing is fetched (C6H-D18).
+		delete(caches, "GOMODCACHE")
+		env = append(env, "GOMODCACHE="+p.ModCache, "GOPROXY=off")
+	}
+	for k, sub := range caches {
 		cache := filepath.Join(b.tmpDir(), "cache", sub)
 		if err := os.MkdirAll(cache, 0o700); err != nil {
 			return nil, fmt.Errorf("boxstep: cache %s: %w", cache, err)

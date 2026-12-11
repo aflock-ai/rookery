@@ -51,6 +51,9 @@ func ServeUnit(platformURL, stateDir string) (string, error) {
 const (
 	ComputeDir     = "/var/lib/pushgate/compute"
 	ComputeRepoDir = ComputeDir + "/repo"
+	// ComputeModCacheDir is the node-filled Go module cache the box reads
+	// (pushgate-compute/c6h.md C6H-D15).
+	ComputeModCacheDir = ComputeDir + "/modcache"
 )
 
 // ComputeServeUnit is ServeUnit for a Pushgate compute workspace: the node

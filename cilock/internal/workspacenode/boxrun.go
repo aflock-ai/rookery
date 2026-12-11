@@ -71,10 +71,20 @@ type BoxRun struct {
 	LaunchDir string // that agent's launch directory, which the box sees read-only
 	Repo      string // the node's checkout, which the box clones
 	Cilock    string // the root-owned cilock the unit runs
+	// ModCache, when set, fills a module cache of this launch's own for the
+	// grant's sha before the box launches, and removes it once the box has
+	// ended (C6H-D18).
+	ModCache *ModCache
 
-	run  sync.Mutex // one Run at a time: the plan file and the agent's unit are single
-	mu   sync.Mutex
-	last *Record
+	run sync.Mutex // one Run at a time: the plan file and the agent's unit are single
+	// cleaned is set once a clean removed every launch's cache and cleared
+	// when a fill may have made one: a box launches only after a clean this
+	// process saw succeed, so no box reaches a cache an earlier launch was
+	// given (C6H-D18). False at start: what a node left before a restart is
+	// unknown.
+	cleaned bool
+	mu      sync.Mutex
+	last    *Record
 }
 
 // Run prepares the step, writes the plan, launches the box, and waits for
@@ -110,6 +120,13 @@ func (b *BoxRun) Run(ctx context.Context, dir string, argv []string, logs io.Wri
 	}
 	plan := boxstep.Plan{Sha: pr.Record.Sha, Step: pr.Record.Step, Argv: append([]string{argv0}, argv[1:]...),
 		BinDir: filepath.Join(pr.Toolchain, "bin"), Nonce: hex.EncodeToString(nonce), Repo: b.Repo}
+	release, err := b.cacheFor(ctx, pr, &plan, logs)
+	if err != nil {
+		return 0, err
+	}
+	// However the run ends (the box's end, a cancel, a launch refused): no
+	// cache outlives its launch.
+	defer release()
 	path, err := b.writePlan(plan)
 	if err != nil {
 		return 0, err
@@ -196,4 +213,74 @@ func refusalText(res nodeevidence.LaunchResult) string {
 		return "no launch"
 	}
 	return strings.ToValidUTF8(res.Refusal.Code+": "+res.Refusal.Message, "")
+}
+
+// fillCache fills this launch's module cache and names it in the plan
+// (C6H-D18). Best-effort: what it could not fill is named on the run's
+// output, and the step's offline build shows what is missing.
+func (b *BoxRun) fillCache(ctx context.Context, pr workspacejob.Prepared, plan *boxstep.Plan, logs io.Writer) error {
+	if b.ModCache == nil {
+		return nil
+	}
+	cache, failed, err := b.ModCache.Fill(ctx, pr.Record.Sha)
+	if ctx.Err() != nil {
+		return ctx.Err() // the run was cancelled: launch nothing
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(logs, "cilockd: the module cache could not be filled (%v); the step builds without it\n", err)
+		return nil
+	}
+	// Only a cache this fill verified for this grant: on every other outcome
+	// the fill removed it, and the box builds with its own cold cache.
+	plan.ModCache = cache
+	for _, f := range failed {
+		_, _ = fmt.Fprintf(logs, "cilockd: the module cache could not be filled for %s\n", f)
+	}
+	return nil
+}
+
+// claimCache cleans unless a clean this process saw succeed came last, and
+// refuses the launch when it cannot; release cleans after the run.
+func (b *BoxRun) claimCache(ctx context.Context, logs io.Writer) (release func(), err error) {
+	if b.ModCache == nil {
+		return func() {}, nil
+	}
+	if !b.cleaned {
+		b.cleanCache(ctx, logs)
+	}
+	if !b.cleaned {
+		return nil, errors.New("the module caches of earlier launches could not be removed: no box launches until they are")
+	}
+	b.cleaned = false
+	return func() { b.cleanCache(ctx, logs) }, nil
+}
+
+// cacheFor claims the module cache and fills it for this launch (C6H-D18);
+// release cleans after the run, and runs at once when the run stops here.
+func (b *BoxRun) cacheFor(ctx context.Context, pr workspacejob.Prepared, plan *boxstep.Plan, logs io.Writer) (release func(), err error) {
+	release, err = b.claimCache(ctx, logs)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.fillCache(ctx, pr, plan, logs); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// cleanWait bounds the fill unit's removal of a launch's cache.
+const cleanWait = 2 * time.Minute
+
+// cleanCache removes every launch's cache once the box has ended (or was
+// never launched). A failure is named on the run's output; the next fill
+// removes what is left before it fills anything.
+func (b *BoxRun) cleanCache(ctx context.Context, logs io.Writer) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanWait)
+	defer cancel()
+	if err := b.ModCache.Clean(cctx); err != nil {
+		_, _ = fmt.Fprintf(logs, "cilockd: the launches' module caches could not be removed (%v); no box launches until they are\n", err)
+		return
+	}
+	b.cleaned = true
 }

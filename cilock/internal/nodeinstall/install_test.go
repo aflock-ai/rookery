@@ -214,7 +214,8 @@ func TestInstallRefusesNonRootContainersAndNoSystemd(t *testing.T) {
 	require.ErrorContains(t, Install(f.Host), "nss down")
 }
 
-// The rule names one action, one account, the template's instances and five verbs, no others.
+// The rule names one action, one account, the template's instances and five verbs, and the
+// compute fill's one unit with start and stop (c6h.md C6H-D16), no others.
 func TestPolkitRuleIsScopedToTheTemplateAndTheNode(t *testing.T) {
 	for _, want := range []string{
 		`action.id !== "org.freedesktop.systemd1.manage-units"`,
@@ -222,11 +223,12 @@ func TestPolkitRuleIsScopedToTheTemplateAndTheNode(t *testing.T) {
 		`/^cilock-agent@[a-z_][a-z0-9_-]{0,31}\.service$/.test(unit)`,
 		`typeof unit === "string"`,
 		`verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed" || verb === "ref"`,
+		`unit === "pushgate-fill.service" && (verb === "start" || verb === "stop")`,
 	} {
 		require.Contains(t, PolkitRule, want)
 	}
 	require.Equal(t, 2, strings.Count(PolkitRule, "polkit.Result.NOT_HANDLED"))
-	require.Equal(t, 1, strings.Count(PolkitRule, "polkit.Result.YES"))
+	require.Equal(t, 2, strings.Count(PolkitRule, "polkit.Result.YES"))
 	require.NotContains(t, PolkitRule, "set-property")
 	require.NotContains(t, PolkitRule, "restart")
 	require.NotContains(t, PolkitRule, "isInGroup")

@@ -47,6 +47,7 @@ func nodeCmd() *cobra.Command {
 		nodeRunnerServeCmd(),
 		nodeShimCmd(),
 		nodeBoxStepCmd(),
+		nodeModFillCmd(),
 	)
 	return cmd
 }

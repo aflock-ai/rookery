@@ -39,7 +39,10 @@ import (
 const PolkitRulePath = "/etc/polkit-1/rules.d/50-cilockd.rules"
 
 // PolkitRule authorises org.freedesktop.systemd1.manage-units for the
-// cilockd account on cilock-agent@<name>.service only. systemd passes "unit" and "verb"
+// cilockd account on cilock-agent@<name>.service, and start and stop on
+// pushgate-fill.service, the compute module-cache fill (pushgate-compute/c6h.md
+// C6H-D16), whose unit file is root's, so a transient unit of that name is
+// refused as an instance's is. systemd passes "unit" and "verb"
 // for StartUnit, StopUnit, KillUnit, ResetFailedUnit and Unit.Ref (src/core/dbus-unit.c,
 // dbus-util.c at v255.4). Ref only keeps an instance loaded while the node's bus connection
 // holds it, so the exit of an agent that ended 0 can still be read (#15243); Unref needs no
@@ -49,7 +52,7 @@ const PolkitRulePath = "/etc/polkit-1/rules.d/50-cilockd.rules"
 // fragment, which is why install writes this rule last and uninstall removes it first, after
 // stopping the node. SetUnitProperties ("set-property") and restart are not among the verbs.
 const PolkitRule = `// cilock node: lets cilockd start, stop, kill and hold cilock-agent@<name>.service
-// instances and nothing else. Installed by "cilock node install"; do not edit.
+// instances, and start and stop pushgate-fill.service, and nothing else. Installed by "cilock node install"; do not edit.
 polkit.addRule(function(action, subject) {
     if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "cilockd") {
         return polkit.Result.NOT_HANDLED;
@@ -58,6 +61,9 @@ polkit.addRule(function(action, subject) {
     var verb = action.lookup("verb");
     if (typeof unit === "string" && /^cilock-agent@[a-z_][a-z0-9_-]{0,31}\.service$/.test(unit) &&
         (verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed" || verb === "ref")) {
+        return polkit.Result.YES;
+    }
+    if (unit === "pushgate-fill.service" && (verb === "start" || verb === "stop")) {
         return polkit.Result.YES;
     }
     return polkit.Result.NOT_HANDLED;
@@ -336,6 +342,13 @@ func Install(h Host) error {
 	}{
 		{nodeunit.ShimPath, string(bin), 0o755},
 		{nodeunit.TemplatePath, nodeunit.Template, 0o644},
+		// The fill's unit goes in with the template, before the rule that
+		// lets cilockd start it, on every node: polkit grants by name, and
+		// only a fragment of that name keeps a transient unit called
+		// pushgate-fill.service (which would run as root) from being started.
+		// Without its account, on a node setup never made a compute
+		// workspace, it starts nothing.
+		{nodeunit.FillUnitPath, nodeunit.FillUnit, 0o644},
 		{tmpfilesNode, "d " + nodeunit.LaunchDir + " 0755 root root -\n", 0o644},
 	} {
 		if err := h.writeFile(f.path, []byte(f.data), f.mode); err != nil {
@@ -373,7 +386,7 @@ func Uninstall(h Host, w io.Writer, purge bool) error {
 	}
 	// The agent drop-ins stay: without the template and the rule they launch nothing, and they
 	// are the root-owned record of which agents exist, which purge needs on a later run.
-	gone := []string{nodeunit.TemplatePath, tmpfilesNode}
+	gone := []string{nodeunit.TemplatePath, nodeunit.FillUnitPath, tmpfilesNode}
 	if !shared {
 		gone = append(gone, nodeunit.ShimPath)
 	}

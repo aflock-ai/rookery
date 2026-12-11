@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -210,7 +211,9 @@ func withBoxRunner(role *workspacenode.Role, srv *nodelaunch.Server, agent strin
 	}
 	job := &workspacejob.Job{}
 	runner := &workspacenode.BoxRun{Job: job, Launch: srv.Launch, Agent: agent,
-		LaunchDir: filepath.Join(nodeunit.LaunchDir, agent), Repo: nodeunit.ComputeRepoDir, Cilock: nodeunit.ShimPath}
+		LaunchDir: filepath.Join(nodeunit.LaunchDir, agent), Repo: nodeunit.ComputeRepoDir, Cilock: nodeunit.ShimPath,
+		ModCache: &workspacenode.ModCache{Repo: nodeunit.ComputeRepoDir, Tree: nodeunit.FillTreeDir, Request: nodeunit.FillRequest,
+			Out: nodeunit.FillOutDir, Dir: nodeunit.ComputeModCacheDir, Run: startFill}}
 	role.RepoDir, role.Step, role.Run, role.Results = nodeunit.ComputeRepoDir, job.Step, runner.Run, runner.Results
 }
 
@@ -252,4 +255,19 @@ func nodeShimCmd() *cobra.Command {
 	cmd.Flags().StringVar(&instance, "instance", "", "the agent user (%i of cilock-agent@.service)")
 	_ = cmd.MarkFlagRequired("instance")
 	return cmd
+}
+
+// startFill runs pushgate-fill.service and returns once it has ended
+// (systemctl start waits for a oneshot unit), stopping it when ctx ends.
+// polkit lets cilockd start and stop that one unit (nodeinstall.PolkitRule).
+func startFill(ctx context.Context) error {
+	c := exec.CommandContext(ctx, "systemctl", "start", nodeunit.FillUnitName) // #nosec G204 -- fixed program and unit
+	c.Cancel = func() error {
+		_ = exec.Command("systemctl", "stop", nodeunit.FillUnitName).Run() // #nosec G204 -- fixed program and unit
+		return c.Process.Kill()
+	}
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl start %s: %w: %s", nodeunit.FillUnitName, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

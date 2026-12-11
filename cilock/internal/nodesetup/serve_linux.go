@@ -104,10 +104,31 @@ func computeDir(h nodeinstall.Host, agent string) error {
 	if err != nil {
 		return fmt.Errorf("the compute agent %s: %w", agent, err)
 	}
-	line := fmt.Sprintf("d %s 2750 %s %s -\n", nodeunit.ComputeDir, nodeunit.NodeUser, u.Gid)
-	if _, err := writeRootFile(h, computeTmpfiles, line); err != nil {
+	// The fill's own account (C6H-D16).
+	if _, err = h.LookupUser(nodeunit.FillUser); err != nil {
+		if err = run(h, "useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "--user-group", nodeunit.FillUser); err != nil {
+			return err
+		}
+	}
+	// ComputeDir 2751: the agent's group gets in and lists; others (the
+	// fill's user) only search, to reach the cache and the fill's
+	// directories, never the checkout (0750 inside, C6H-D2).
+	lines := fmt.Sprintf("d %s 2751 %s %s -\n", nodeunit.ComputeDir, nodeunit.NodeUser, u.Gid) +
+		fmt.Sprintf("d %s 2750 %s %s -\n", nodeunit.FillDir, nodeunit.NodeUser, nodeunit.FillUser) +
+		// The fill's result names the launch's cache: the fill writes it, and
+		// cilockd alone reads it, through the group (setgid).
+		fmt.Sprintf("d %s 2750 %s %s -\n", nodeunit.FillOutDir, nodeunit.FillUser, nodeunit.NodeUser) +
+		// The parent of every launch's cache (C6H-D18): the fill's, setgid to
+		// the agent's group, so a launch's cache, once the fill verified it
+		// and gave its group read, is the agent's to read and no one else's.
+		// The group searches it and never lists it: a box reaches only the
+		// cache its plan names (128 random bits), never another launch's
+		// that a failed clean left.
+		fmt.Sprintf("d %s 2710 %s %s -\n", nodeunit.ComputeModCacheDir, nodeunit.FillUser, u.Gid)
+	if _, err = writeRootFile(h, computeTmpfiles, lines); err != nil {
 		return err
 	}
+	// The fill's unit is install's (with the template, before the polkit rule).
 	return run(h, "systemd-tmpfiles", "--create", computeTmpfiles)
 }
 

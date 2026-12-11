@@ -258,3 +258,135 @@ func TestBoxRunNestedCollectionWithAFailedOuterSigningIsNoPass(t *testing.T) {
 		t.Fatalf("record %s: %v", raw, err)
 	}
 }
+
+// A fill that failed (the proxy down past the unit's timeout, or a unit
+// systemd would not start), or that verified nothing, leaves the box no
+// cache path; whatever the fill did, the run asks for every launch's cache
+// to be removed once the box has ended (C6H-D18). A cancelled run launches
+// nothing and still cleans.
+func TestBoxRunGetsTheCacheOnlyFromAVerifyingFill(t *testing.T) {
+	repo, sha := commitApp(t, map[string]string{"go.mod": "module example.com/app\n"})
+	for name, fill := range map[string]func(*ModCache) error{
+		"a failed fill":                func(*ModCache) error { return errors.New("timed out") },
+		"a fill that verified nothing": func(m *ModCache) error { return writeResult(m, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &fakeLauncher{end: make(chan *nodeevidence.LaunchEnded, 1)}
+			pr := prepared("")
+			pr.Record.Sha = sha
+			b, dir := boxRun(t, fakeJob{pr: pr}, l)
+			m, asked := stubFill(t, repo, fill)
+			b.ModCache = m
+			l.end <- &nodeevidence.LaunchEnded{Collections: []string{"gitoid:c1"}}
+			if _, err := b.Run(context.Background(), dir, []string{"go"}, &bytes.Buffer{}); err != nil {
+				t.Fatalf("the step was refused: %v", err)
+			}
+			// A first run cleans before it fills (what an earlier process left
+			// is unknown), then cleans after the box.
+			if got := asked(); len(got) != 3 || got[0] != "clean" || got[1] != "fill" || got[2] != "clean" {
+				t.Fatalf("the run asked the fill unit for %v, want a clean, a fill, then a clean", got)
+			}
+			if l.plan.ModCache != "" {
+				t.Fatalf("the plan names %q after %s", l.plan.ModCache, name)
+			}
+		})
+	}
+	l := &fakeLauncher{end: make(chan *nodeevidence.LaunchEnded, 1)}
+	b, dir := boxRun(t, fakeJob{pr: prepared("")}, l)
+	m, asked := stubFill(t, repo, func(m *ModCache) error { return writeResult(m, true) })
+	b.ModCache = m
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.Run(ctx, dir, []string{"go"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("a cancelled run launched")
+	}
+	if got := asked(); len(got) == 0 || got[len(got)-1] != "clean" {
+		t.Fatalf("a cancelled run asked for %v, want a clean last", got)
+	}
+}
+
+// stubFill is a ModCache whose fill unit is fill, answering a clean as
+// Download would; asked lists what each run of the unit was asked for.
+func stubFill(t *testing.T, repo string, fill func(*ModCache) error) (*ModCache, func() []string) {
+	t.Helper()
+	var got []string
+	m := &ModCache{Tree: filepath.Join(t.TempDir(), "tree"), Request: filepath.Join(t.TempDir(), "r.json"),
+		Out: t.TempDir(), Dir: t.TempDir(), Repo: repo}
+	m.Run = func(context.Context) error {
+		raw, err := os.ReadFile(m.Request)
+		if err != nil {
+			return err
+		}
+		var req fillResult
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return err
+		}
+		if req.Clean {
+			got = append(got, "clean")
+			return writeResult(m, false)
+		}
+		got = append(got, "fill")
+		return fill(m)
+	}
+	return m, func() []string { return got }
+}
+
+// writeResult writes the fill's result for m's request, as Download would.
+func writeResult(m *ModCache, verified bool) error {
+	raw, err := os.ReadFile(m.Request)
+	if err != nil {
+		return err
+	}
+	var req fillResult
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return err
+	}
+	out, _ := json.Marshal(fillResult{Nonce: req.Nonce, ID: req.ID, Failed: []string{}, Verified: verified})
+	return os.WriteFile(filepath.Join(m.Out, ResultName), out, 0o600)
+}
+
+// No box launches until a clean has succeeded: after a failed clean (the
+// fill unit will not start) the next run refuses, and so does a first run
+// whose clean fails (what an earlier process left is unknown).
+func TestBoxRunLaunchesOnlyAfterACleanSucceeded(t *testing.T) {
+	repo, sha := commitApp(t, map[string]string{"go.mod": "module example.com/app\n"})
+	broken := false
+	m, _ := stubFill(t, repo, func(m *ModCache) error { return writeResult(m, true) })
+	run := m.Run
+	m.Run = func(ctx context.Context) error {
+		if broken {
+			return errors.New("the unit will not start")
+		}
+		return run(ctx)
+	}
+	l := &fakeLauncher{end: make(chan *nodeevidence.LaunchEnded, 1)}
+	pr := prepared("")
+	pr.Record.Sha = sha
+	b, dir := boxRun(t, fakeJob{pr: pr}, l)
+	b.ModCache = m
+	broken = true
+	if _, err := b.Run(context.Background(), dir, []string{"go"}, &bytes.Buffer{}); err == nil || l.plan.Argv != nil {
+		t.Fatalf("a first run whose clean failed launched: %v", err)
+	}
+	broken = false
+	l.end <- &nodeevidence.LaunchEnded{Collections: []string{"gitoid:c1"}}
+	if _, err := b.Run(context.Background(), dir, []string{"go"}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("a run after a good clean: %v", err)
+	}
+	// The unit stops starting: this run's own clean fails, so the next refuses.
+	b.ModCache.Run = func(ctx context.Context) error {
+		raw, _ := os.ReadFile(m.Request)
+		if strings.Contains(string(raw), `"clean":true`) {
+			return errors.New("the unit will not start")
+		}
+		return run(ctx)
+	}
+	l.end <- &nodeevidence.LaunchEnded{Collections: []string{"gitoid:c2"}}
+	if _, err := b.Run(context.Background(), dir, []string{"go"}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("the run itself: %v", err)
+	}
+	l.plan = boxstep.Plan{}
+	if _, err := b.Run(context.Background(), dir, []string{"go"}, &bytes.Buffer{}); err == nil || l.plan.Argv != nil {
+		t.Fatalf("a run after a failed clean launched: %v", err)
+	}
+}

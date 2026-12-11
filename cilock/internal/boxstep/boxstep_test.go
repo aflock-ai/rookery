@@ -184,7 +184,7 @@ func TestRunCopiesTheCommitAndExecsCilockRun(t *testing.T) {
 	wantEnv := []string{"CILOCK_COLLECTION_DIR=" + filepath.Join(ws, ".cilock/launches/l1"), "CILOCK_EXPERIMENTAL_NODE=1", "CILOCK_LAUNCH_ID=l1",
 		"CILOCK_NODE_SIGN_SOCKET=/run/cilock-launch/a/sign.sock", "CI=true", NonceEnv + "=" + nonce,
 		"GOCACHE=" + filepath.Join(tmp, "cache", "go-build"), "GOMODCACHE=" + filepath.Join(tmp, "cache", "go-mod"),
-		"HOME=" + filepath.Join(tmp, "home"), "LANG=C.UTF-8", "PATH=/nix/store/abc-toolchain/bin"}
+		"GOTOOLCHAIN=local", "HOME=" + filepath.Join(tmp, "home"), "LANG=C.UTF-8", "PATH=/nix/store/abc-toolchain/bin"}
 	env := slices.Clone(got.envs)
 	slices.Sort(env)
 	slices.Sort(wantEnv)
