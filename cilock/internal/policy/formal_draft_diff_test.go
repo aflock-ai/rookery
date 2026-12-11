@@ -158,7 +158,12 @@ func TestFormalDraftSlots(t *testing.T) {
 		// A number no float64 holds, in a member the typed decode ignores:
 		// the slots beside it are still named.
 		draftSlotBase("__FILL__ cn", json.RawMessage(`1e1000`)),
-		draftSlotBase("*", json.RawMessage(`[1e1000,"__FILL__",-1e999999]`)),
+		// The exponent stays under 100000: Lean's Json.parse refuses a larger one
+		// ("exponent too large", since 4.37.0-rc2), so the oracle cannot answer a
+		// case past it. -1e100000 is still a number no float64 (max ~1.8e308) holds;
+		// the larger exponent is pinned on the Go side alone, in
+		// TestDraftSlotsSurviveAHugeExponent.
+		draftSlotBase("*", json.RawMessage(`[1e1000,"__FILL__",-1e100000]`)),
 		draftSlotBase("*", json.RawMessage(`1e1000`)),
 	}
 	for i := 0; i < *formalDraftN; i++ {
@@ -196,6 +201,25 @@ func TestFormalDraftSlots(t *testing.T) {
 	// Non-vacuity: the generator must reach both verdicts.
 	if slotted == 0 || slotted == len(cases) {
 		t.Fatalf("%d of %d cases carried a slot; the generator does not exercise both verdicts", slotted, len(cases))
+	}
+}
+
+// An exponent past 100000 never reaches the Lean oracle (its JSON parser refuses
+// one), so Go's handling of it is pinned here alone: the number is skipped like
+// any other float64 overflow and the slots beside it are still named.
+func TestDraftSlotsSurviveAHugeExponent(t *testing.T) {
+	doc, err := json.Marshal(draftSlotBase("__FILL__ cn", json.RawMessage(`[1e999999,"__FILL__",-1e999999]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, res := range map[string]*ValidationResult{
+		"raw":      ValidateRawPolicy(context.Background(), doc),
+		"envelope": ValidatePolicy(context.Background(), dsse.Envelope{PayloadType: ExpectedPolicyTypeAflock, Payload: doc}, nil),
+	} {
+		want := []string{"steps.build.functionaries[0].certConstraint.commonname", "x[1]"}
+		if got := goSlotPaths(res); !slices.Equal(got, want) || res.Valid {
+			t.Errorf("%s: slots %q valid=%v, want %q and invalid\n%v", name, got, res.Valid, want, res.Errors)
+		}
 	}
 }
 

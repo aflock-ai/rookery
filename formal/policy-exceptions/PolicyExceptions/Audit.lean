@@ -30,7 +30,7 @@ open PolicyExceptions
 #guard_msgs in
 #print axioms no_waiver_no_waive
 
-/-- info: 'PolicyExceptions.exception_soundness' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'PolicyExceptions.exception_soundness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms exception_soundness
 
@@ -66,23 +66,25 @@ open PolicyExceptions
 #guard_msgs in
 #print axioms incomplete_never_held
 
-/-- info: 'PolicyExceptions.machine_exception_inert' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'PolicyExceptions.machine_exception_inert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms machine_exception_inert
 
-/-- info: 'PolicyExceptions.machine_evidence_cannot_satisfy_person_step' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'PolicyExceptions.machine_evidence_cannot_satisfy_person_step' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs in
 #print axioms machine_evidence_cannot_satisfy_person_step
 
-/-- info: 'PolicyExceptions.addition_scoped' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'PolicyExceptions.addition_scoped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms addition_scoped
 
-/-- info: 'PolicyExceptions.exception_ttl_capped' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'PolicyExceptions.exception_ttl_capped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms exception_ttl_capped
 
-/-- info: 'PolicyExceptions.separation_of_duties' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'PolicyExceptions.separation_of_duties' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms separation_of_duties
 

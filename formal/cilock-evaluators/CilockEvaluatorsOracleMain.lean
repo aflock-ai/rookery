@@ -4,7 +4,7 @@ import CilockEvaluators.Oracle
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
   if line.isEmpty then return
-  let l := line.trimRight
+  let l := line.trimAsciiEnd.toString
   if !l.isEmpty then
     stdout.putStrLn (CilockEvaluators.Oracle.runCase l)
     stdout.flush
