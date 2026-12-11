@@ -386,6 +386,9 @@ func externalRegoInput(attestorData interface{}, ctx map[string]interface{}, col
 	if mb, ok := ctx[mergeBaseContextKey]; ok {
 		in["mergeBase"] = mb
 	}
+	if di, ok := ctx[diffIdentityContextKey]; ok {
+		in["diffIdentity"] = di
+	}
 	if rel, ok := ctx[relatedContextKey]; ok {
 		in["related"] = rel
 		in["self"] = ctx[relatedSelfContextKey]
@@ -401,6 +404,15 @@ func externalRegoInput(attestorData interface{}, ctx map[string]interface{}, col
 // into its rego input as input.servedMain.
 const servedMainContextKey = "__servedMain__"
 
+// engineOnlyContextKeys are the reserved entries an external's or step's own
+// input carries; none of them is a step's data.
+var engineOnlyContextKeys = map[string]bool{
+	preparedStepsContextKey: true, signersContextKey: true, servedMainContextKey: true,
+	mergeBaseContextKey: true, diffIdentityContextKey: true, stepSignersContextKey: true,
+	stepAttestationsContextKey: true, relatedContextKey: true, relatedSelfContextKey: true,
+	peersContextKey: true,
+}
+
 // splitStepAndExternalContext separates the cross-step entries from the
 // external-attestation entry (stored under externalAttestationsContextKey) and
 // the current collection's entry (under currentCollectionContextKey).
@@ -413,7 +425,7 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			}
 			continue
 		}
-		if k == preparedStepsContextKey || k == signersContextKey || k == servedMainContextKey || k == mergeBaseContextKey || k == stepSignersContextKey || k == stepAttestationsContextKey || k == relatedContextKey || k == relatedSelfContextKey || k == peersContextKey {
+		if engineOnlyContextKeys[k] {
 			continue
 		}
 		if k == externalAttestationsContextKey {

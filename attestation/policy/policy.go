@@ -291,6 +291,10 @@ type verifyOptions struct {
 	// every one that does (WithMergeBase).
 	mergeBase MergeBase
 
+	// diffIdentity answers an external that declares diffIdentity; nil binds
+	// such an external to the commit under evaluation only (WithDiffIdentity).
+	diffIdentity DiffIdentity
+
 	// gateMemo, set by verifySteps for an attestationsFrom policy, replays gate
 	// verdicts across fixed-point rounds; stepGate is that memo scoped to the
 	// step and context currently being gated (withStepGate). Both nil means
@@ -2026,6 +2030,9 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 	// One related search per key for the whole verify (external_related.go).
 	related := newRelatedCache()
 
+	// The verifier's diff-identity facts, asked once (external_diff_identity.go).
+	diff := diffIdentityFor(ctx, vo, p.ExternalAttestations)
+
 	// Name order: the first failing required external is the one reported,
 	// and a map range named a different one on every run.
 	for _, name := range sortedNames(p.ExternalAttestations) {
@@ -2058,7 +2065,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 		envelopes, ok := searched[searchKey]
 		if !ok {
 			var err error
-			envelopes, err = searchExternal(ctx, vo, externalPredicateTypes(ext.PredicateType), declared)
+			envelopes, err = searchExternal(ctx, diff.searchOptions(vo, p.ExternalAttestations, searchKey, attestation.ResolveLegacyType), externalPredicateTypes(ext.PredicateType), declared)
 			if err != nil {
 				return results, fmt.Errorf("%w: failed to search external attestation %q: %w", ErrEvidenceUnavailable, name, err)
 			}
@@ -2071,8 +2078,30 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			peers, peersErr = admittedPeers(vo, name, ext, envelopes, declared, trustBundles, now)
 		}
 
+		// Listed commits are tried only when no candidate is about the head itself.
+		carry := diff.forExternal(vo, name, ext, envelopes, declared, trustBundles, now)
+		// Peers of a candidate bound to a listed commit are that commit's.
+		boundPeers := map[string][]peerEntry{}
+		boundPeersErr := map[string]error{}
+		peersOf := func(bound *DiffIdentityFact, candVO *verifyOptions) ([]peerEntry, error) {
+			if bound == nil {
+				return peers, peersErr
+			}
+			if _, ok := boundPeers[bound.Commit]; !ok {
+				boundPeers[bound.Commit], boundPeersErr[bound.Commit] = admittedPeers(candVO, name, ext, envelopes, declared, trustBundles, now)
+			}
+			return boundPeers[bound.Commit], boundPeersErr[bound.Commit]
+		}
+
 		for _, env := range envelopes {
 			validFunctionaries, at, unbound, err := admitCandidate(vo, name, ext, env, declared, trustBundles, now)
+			candVO, bound := vo, (*DiffIdentityFact)(nil)
+			if unbound {
+				if b := carry.rebind(vo, name, ext, env, declared, trustBundles, now); b != nil {
+					validFunctionaries, at, unbound, err = b.valid, b.at, false, b.err
+					candVO, bound = b.vo, &b.fact
+				}
+			}
 			if unbound {
 				er.Unbound = append(er.Unbound, RejectedExternal{Envelope: env, Reason: err})
 				continue
@@ -2118,21 +2147,29 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			if mergeBase != nil {
 				regoCtx[mergeBaseContextKey] = mergeBase
 			}
+			if ext.DiffIdentity && diff != nil {
+				regoCtx[diffIdentityContextKey] = diff.input(bound)
+			}
+			if bound != nil {
+				// The merge base of the commit this candidate is bound to.
+				regoCtx[mergeBaseContextKey] = map[string]interface{}{commitInputKey: bound.MergeBase}
+			}
 			if err := stepAttestationsInto(ext, steps, regoCtx); err != nil {
 				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				mark(false)
 				continue
 			}
 			if ext.Peers {
-				if peersErr != nil {
-					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: peersErr})
+				ps, psErr := peersOf(bound, candVO)
+				if psErr != nil {
+					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: psErr})
 					mark(false)
 					continue
 				}
-				peersInto(env, peers, regoCtx)
+				peersInto(env, ps, regoCtx)
 			}
 			if ext.Related != nil {
-				if err := related.into(ctx, vo, name, ext, env, envelopes, trustBundles, regoCtx); err != nil {
+				if err := related.into(ctx, candVO, name, ext, env, envelopes, trustBundles, regoCtx); err != nil {
 					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 					mark(false)
 					continue

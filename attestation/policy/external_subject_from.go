@@ -158,6 +158,9 @@ func (p Policy) validateSubjectFrom() error { //nolint:gocognit,gocyclo // one r
 	if err := p.validateMergeBase(); err != nil {
 		return err
 	}
+	if err := p.validateDiffIdentity(); err != nil {
+		return err
+	}
 	for _, name := range sortedNames(p.ExternalAttestations) {
 		ext := p.ExternalAttestations[name]
 		sf := ext.SubjectFrom

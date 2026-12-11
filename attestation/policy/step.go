@@ -251,6 +251,13 @@ type ExternalAttestation struct {
 	// the answer refuses the policy.
 	MergeBase bool `json:"mergeBase,omitempty" jsonschema:"title=Merge Base,description=When true the external's Rego reads the verifier's merge base of the commit under evaluation and main as input.mergeBase.commit; requires signerInput, and a verify with no answer is refused"`
 
+	// DiffIdentity lets a review of an earlier commit the verifier lists stand
+	// for the commit under evaluation, and hands the external's Rego the
+	// verifier's diff identities as input.diffIdentity
+	// (external_diff_identity.go). The Rego decides; it needs commitSubject,
+	// signerInput and mergeBase.
+	DiffIdentity bool `json:"diffIdentity,omitempty" jsonschema:"title=Diff Identity,description=When true a review of an earlier commit the verifier lists may stand for the commit under evaluation; the external's Rego reads the verifier's diff identities as input.diffIdentity and decides; requires commitSubject signerInput and mergeBase"`
+
 	// Peers hands this external's Rego every other candidate the engine admits
 	// for the same verify, as input.peers, and the candidate's own place as
 	// input.self (external_peers.go). It needs SignerInput and a nested

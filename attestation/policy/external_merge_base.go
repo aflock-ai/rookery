@@ -78,5 +78,5 @@ func externalMergeBase(ctx context.Context, vo *verifyOptions, name string, ext 
 	if !objectID.MatchString(sha) {
 		return nil, fmt.Errorf("%w: external attestation %q: the merge base %q is not a full lower-case object id", ErrEvidenceUnavailable, name, sha)
 	}
-	return map[string]interface{}{"commit": sha}, nil
+	return map[string]interface{}{commitInputKey: sha}, nil
 }
