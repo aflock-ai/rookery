@@ -123,6 +123,16 @@ var deliberateExclusionsWhitelist = map[string]struct{}{
 	// name different paths, and the node's store is fixed by its image. Job.StoreDir sets it for tests.
 	"defaultStore": {},
 
+	// plugins/attestors/commandrun/etw: the in-memory tree's per-open operation log and remembered-opens
+	// bounds. They ARE settable, by Options.OpLogMax and Options.FoRecsMax (the tests and the bound
+	// sweep set them), but the tree is built by cilock's Windows tracer, not by a flag or an
+	// environment variable: an operator who could raise or lower a bound could change what a trace
+	// attributes, and the sweep proves the attribution at each bound the tree can reach.
+	"defaultOpLogMax":        {},
+	"defaultFoRecsMax":       {},
+	"defaultLostNotesMax":    {},
+	"defaultForeignNotesMax": {},
+
 	// cilock/internal/nodesetup: the dedicated agent account `cilock node
 	// setup` creates. It IS overridable, by `--agent`, but the flag lives in
 	// cilock/cli (node_setup_linux.go) and the default lives beside Resolve so

@@ -1,7 +1,9 @@
 // jade:ring local
 package etw
 
-import "testing"
+import (
+	"testing"
+)
 
 // The root can start before the launcher names it, and its parent is a
 // foreign process (the launcher itself): it must not be classified away.
@@ -93,12 +95,5 @@ func TestTreeOpensComeOutSorted(t *testing.T) {
 		if p.Opens[i-1].Path > p.Opens[i].Path {
 			t.Fatalf("not sorted: %+v", p.Opens)
 		}
-	}
-}
-
-func TestDecodeRealTimeLossGUID(t *testing.T) {
-	ev, err := Decode(hdr(ProviderRTLost, 0, 32, 0), MapProps{})
-	if err != nil || ev.Kind != KindLost {
-		t.Fatalf("%+v %v", ev, err)
 	}
 }

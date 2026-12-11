@@ -93,11 +93,21 @@ func TestDecodeFileEvents(t *testing.T) {
 }
 
 func TestDecodeLostAndUnknown(t *testing.T) {
-	if ev, err := Decode(hdr(ProviderEventTrace, 0, 32, 0), MapProps{}); err != nil || ev.Kind != KindLost || ev.Lost != 1 {
+	if ev, err := Decode(hdr(ProviderRTLost, 0, 32, 0), MapProps{}); err != nil || ev.Kind != KindLost || ev.Lost != 1 {
 		t.Fatalf("%+v %v", ev, err)
 	}
-	if ev, err := Decode(hdr(ProviderEventTrace, 0, 33, 0), MapProps{}); err != nil || ev.Kind != KindLostBuffer {
+	if ev, err := Decode(hdr(ProviderRTLost, 0, 33, 0), MapProps{}); err != nil || ev.Kind != KindLostBuffer {
 		t.Fatalf("%+v %v", ev, err)
+	}
+	// Recorded on Windows Server 2025: the session header (opcodes 5, 8, 32)
+	// and the configuration rundown (opcodes 10-37) are not losses and not
+	// activity; they are counted, never decoded.
+	for _, p := range []string{ProviderEventTrace, ProviderSystemConfig} {
+		for _, op := range []uint8{5, 8, 32, 14} {
+			if ev, err := Decode(hdr(p, 0, op, 0), MapProps{}); err != nil || ev.Kind != KindNonActivity {
+				t.Fatalf("%s op %d: %+v %v", p, op, ev, err)
+			}
+		}
 	}
 	// An unknown provider is an error, not an ignore: it would hide a
 	// session that enabled something this package cannot read.

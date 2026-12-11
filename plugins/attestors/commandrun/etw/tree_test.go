@@ -158,7 +158,7 @@ func TestTreeWatermarkExpiresBeforeFinish(t *testing.T) {
 	}
 }
 
-func TestTreeChildOpenIsRecorded(t *testing.T) {
+func TestTreeLateLinkAfterWindowIsStillUnlinked(t *testing.T) {
 	tr := newTree()
 	tr.SetRoot(100)
 	tr.Ingest(start(100, 1, 10, "cmd.exe", "cmd", true))
@@ -183,7 +183,7 @@ func TestTreeWriteClassification(t *testing.T) {
 		{"overwrite", dispOverwrite, false, false, false, true},
 		{"supersede", dispSupersede, false, false, false, true},
 		{"create-new-file", dispOpen, true, false, false, true},
-		{"open-then-write", dispOpen, false, true, true, true},
+		{"open-then-write", dispOpen, false, true, true, false}, // a write event alone is an attempt, not a write
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -191,13 +191,23 @@ func TestTreeWriteClassification(t *testing.T) {
 			tr.SetRoot(100)
 			tr.Ingest(start(100, 1, 10, "cmd.exe", "cmd", true))
 			ev := create(100, 0x1, 20, `C:\f`, c.opts)
-			ev.New = c.isNew
+			ev.Irp = 0xaa
 			tr.Ingest(ev)
-			if c.laterWrite {
-				tr.Ingest(fileOp(KindFileWrite, 100, 0x1, 21))
+			tr.Ingest(opEnd(0xaa, 0, 21)) // a completion confirms the open: only then is a write a write
+			if c.isNew {
+				// CreateNewFile is its own record, logged after the create it completes
+				note := create(100, 0x1, 21, `C:\f`, c.opts)
+				note.New = true
+				tr.Ingest(note)
 			}
-			tr.Ingest(fileOp(KindFileClose, 100, 0x1, 22))
+			if c.laterWrite {
+				tr.Ingest(fileOp(KindFileWrite, 100, 0x1, 22))
+			}
+			tr.Ingest(fileOp(KindFileClose, 100, 0x1, 23))
 			o, ok := openOf(find(t, tr.Finish(), 100), `C:\f`)
+			if c.laterWrite && (!ok || !o.WriteAttempted) {
+				t.Fatalf("a write event must mark WriteAttempted: %+v", o)
+			}
 			if !ok || o.Read != c.read || o.Wrote != c.wrote {
 				t.Fatalf("got %+v ok=%v, want read=%v wrote=%v", o, ok, c.read, c.wrote)
 			}

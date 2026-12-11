@@ -32,6 +32,9 @@ import (
 // is added here with its reason, and a site started while a group is open
 // must go through startWithoutCollector, which sets the parent death signal.
 var forkSites = map[string]string{
+	"etw_resolve.go:etwCommand": "Windows: the build's exec.Cmd with the resolved path and the caller's argv[0]; it " +
+		"starts nothing: newCommand hands it to runCmd, which starts it only through startWithoutCollector, and " +
+		"Windows has no fanotify group",
 	"commandrun.go:runCmd": "the build: started only through startWithoutCollector, which sets " +
 		"Pdeathsig while a group is open (dieWithTheGroup)",
 	"ebpf/rebuild_linux.go:rebuildBPFAgainstHostKernel": "eBPF setup, in preStartTracingSetup, before " +

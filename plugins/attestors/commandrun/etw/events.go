@@ -30,7 +30,8 @@ const (
 	ProviderKernelProcess  = "22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716" // Microsoft-Windows-Kernel-Process
 	ProviderKernelFile     = "edd08927-9cc4-4e65-b970-c2560fb5c289" // Microsoft-Windows-Kernel-File
 	ProviderClassicProcess = "3d6fa8d0-fe05-11d0-9dda-00c04fd7ba7c" // classic kernel Process class (has the command line)
-	ProviderEventTrace     = "68fdd900-4a3e-11d1-84f4-0000f80464e3" // the session's own records
+	ProviderEventTrace     = "68fdd900-4a3e-11d1-84f4-0000f80464e3" // EventTraceGuid: the session's header records (not activity)
+	ProviderSystemConfig   = "01853a65-418f-4f36-aefc-dc0f1d2fd235" // EventTraceConfigGuid: system configuration rundown (not activity)
 	ProviderRTLost         = "6a399ae0-4bc6-4de9-870b-3657f8947e7e" // LostEventGuid: real-time loss records
 )
 
@@ -123,8 +124,17 @@ const (
 	KindFileSetInfo
 	KindFileRename
 	KindFileDelete
+	KindFileOpEnd // an IRP completed: its status says whether a create succeeded
+	// KindFileRequest: any other Kernel-File request that begins with an IRP (a
+	// query, a directory enumeration, a flush...). It has no use of its own; it
+	// competes with a create for the completion of a reused IRP.
+	KindFileRequest
 	KindLost       // the session's real-time delivery dropped an event (RT_LostEvent)
 	KindLostBuffer // ... a whole buffer (RT_LostBuffer)
+	// KindNonActivity: a record of a provider that says nothing about the
+	// build (the session header, the system configuration rundown). Counted,
+	// not decoded, so a provider this package does not know still errors.
+	KindNonActivity
 )
 
 // Event is one decoded event. Only the fields of its Kind are set.
@@ -132,6 +142,8 @@ type Event struct {
 	Kind     Kind
 	PID, TID uint32
 	Time     uint64
+	// ID is the manifest event id of a Kernel-File event (0 for the rest).
+	ID uint16
 
 	// Processes.
 	ParentPID      uint32
@@ -142,6 +154,8 @@ type Event struct {
 
 	// Files.
 	FileObject, FileKey uint64
+	Irp                 uint64 // the request a create and its OperationEnd share
+	Status              uint32 // NTSTATUS of an OperationEnd
 	Path                string
 	CreateOptions       uint32
 	New                 bool // CreateNewFile
@@ -163,6 +177,7 @@ const (
 	fileRenamePath    = 27
 	fileSetLinkPath   = 28
 	fileCreateNewFile = 30
+	fileOpEnd         = 24
 )
 
 // Decode reads one event. An event of a provider or shape it does not know, or
@@ -178,7 +193,10 @@ func Decode(h Header, p Props) (Event, error) {
 		return decodeClassicProcess(h, p, ev)
 	case ProviderKernelFile:
 		return decodeKernelFile(h, p, ev)
-	case ProviderEventTrace, ProviderRTLost:
+	case ProviderEventTrace, ProviderSystemConfig:
+		ev.Kind = KindNonActivity
+		return ev, nil
+	case ProviderRTLost:
 		switch h.Opcode {
 		case 32:
 			ev.Kind, ev.Lost = KindLost, 1
@@ -264,6 +282,7 @@ func decodeClassicProcess(h Header, p Props, ev Event) (Event, error) {
 }
 
 func decodeKernelFile(h Header, p Props, ev Event) (Event, error) {
+	ev.ID = h.ID
 	kinds := map[uint16]Kind{
 		fileCleanup: KindFileCleanup, fileClose: KindFileClose, fileRead: KindFileRead, fileWrite: KindFileWrite,
 		fileSetInfo: KindFileSetInfo, fileDelete: KindFileDelete, fileRename: KindFileRename,
@@ -282,14 +301,34 @@ func decodeKernelFile(h Header, p Props, ev Event) (Event, error) {
 		if ev.Path, ok = p.WStr("FileName"); !ok {
 			return ev, missing(h, "FileName")
 		}
+		ev.Irp, _ = p.U64("Irp")
+		return ev, nil
+	case fileOpEnd:
+		ev.Kind = KindFileOpEnd
+		var ok bool
+		if ev.Irp, ok = p.U64("Irp"); !ok {
+			return ev, missing(h, "Irp")
+		}
+		if ev.Status, ok = p.U32("NtStatus"); !ok {
+			if ev.Status, ok = p.U32("Status"); !ok {
+				return ev, missing(h, "NtStatus")
+			}
+		}
 		return ev, nil
 	}
 	k, ok := kinds[h.ID]
 	if !ok {
+		// Not one this tree reads, but a request all the same when it has an IRP.
 		ev.Kind = KindIgnored
+		if h.ID != 10 && h.ID != 11 { // the name events have no request
+			if irp, has := p.U64("Irp"); has && irp != 0 {
+				ev.Kind, ev.Irp = KindFileRequest, irp
+			}
+		}
 		return ev, nil
 	}
 	ev.Kind = k
+	ev.Irp, _ = p.U64("Irp")
 	fo, ok := p.U64("FileObject")
 	if !ok {
 		return ev, missing(h, "FileObject")
