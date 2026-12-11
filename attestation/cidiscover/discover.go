@@ -48,6 +48,9 @@ const (
 	langPy   = "python"
 	toolSyft = "syft"
 
+	// attCommandRun is the short name of the command-run attestor.
+	attCommandRun = "command-run"
+
 	// The tools discovery recommends for a goal, by the name a person knows.
 	toolGotestsum   = "gotestsum"
 	toolJest        = "jest"
@@ -447,7 +450,7 @@ func (d *discovery) noteInvoked(c shellCmd) {
 
 // attestors: command-run plus what the catalog says the tool emits.
 func (d *discovery) attestors(tool string) []string {
-	out := []string{"command-run"}
+	out := []string{attCommandRun}
 	det, _, err := d.reg.Lookup(tool)
 	if err != nil || det == nil {
 		return out

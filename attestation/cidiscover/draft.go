@@ -51,6 +51,13 @@ const (
 	typeGit         = "https://aflock.ai/attestations/git/v0.1"
 	typeTestResults = "https://aflock.ai/attestations/test-results/v0.1"
 	typeSARIF       = "https://aflock.ai/attestations/sarif/v0.1"
+	// The types of the collection entry the sbom attestor writes, by the format
+	// of the SBOM (measured with cilock 4.10 and syft: `cilock run -a sbom --
+	// syft dir:. -o <format>=<file>` records the SBOM's own predicate type, not
+	// an aflock.ai one).
+	typeSBOM     = "https://cyclonedx.org/bom"
+	typeSBOMSPDX = "https://spdx.dev/Document"
+	typeSBOMSyft = "https://aflock.ai/attestations/sbom/syft-json/v0.1"
 
 	githubIssuer = "https://token.actions.githubusercontent.com"
 	githubHost   = "github.com"
@@ -147,7 +154,8 @@ type DraftStep struct {
 	Attestors    []string `json:"attestors"` // what the evidence must carry
 	Mode         string   `json:"mode"`
 
-	pin bool // pin the argv (DraftOptions.PinCommands)
+	pin   bool   // pin the argv (DraftOptions.PinCommands)
+	needs string // what the command must do for the gate to be satisfiable, shown in Rules
 }
 
 // Omission is a discovered check the draft does not carry, with the reason.
@@ -182,14 +190,18 @@ type Question struct {
 // gapArgv is the argv of each tool discovery recommends for a goal. A
 // recommendation that is a standalone target ("make test") is split on spaces.
 var gapArgv = map[string][]string{
-	toolGotestsum:   {toolGotestsum},
+	toolGotestsum:   {toolGotestsum, "--junitfile", "junit.xml", "./..."},
 	toolJest:        {"npx", toolJest},
-	toolPytest:      {toolPytest},
+	toolPytest:      {toolPytest, "--junitxml=junit.xml"},
 	toolStaticcheck: {toolStaticcheck, "./..."},
 	toolBiome:       {"npx", "@biomejs/biome", "ci", "."},
 	toolRuff:        {toolRuff, "check", "."},
 	toolSyft:        {toolSyft, "dir:.", "-o", "cyclonedx-json=sbom.cdx.json"},
 }
+
+// writesTestReport are the recommended test tools whose argv in gapArgv writes
+// a JUnit report into the working directory.
+var writesTestReport = map[string]bool{toolGotestsum: true, toolPytest: true}
 
 // Draft builds the policy from the report. It never signs, publishes or
 // assigns: the bytes are a proposal for the server to validate and a person
@@ -282,7 +294,7 @@ func stepFor(s Step, o DraftOptions) (DraftStep, []policy.Functionary, string) {
 	}
 	return DraftStep{
 		Name: s.Name, Origin: OriginCI, Source: s.Source, Argv: s.Argv, Dir: s.Dir, Env: s.Env, Matrix: s.Matrix, Goal: s.Goal,
-		Functionaries: who, Mode: ModeWarn, SuggestedCommand: runLine(s.Name, s.Dir, s.Env, s.Argv),
+		Functionaries: who, Mode: ModeWarn,
 		Attestors: s.Attestors, pin: o.PinCommands,
 	}, fns, ""
 }
@@ -309,7 +321,7 @@ func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy
 		{Type: typeCommandRun, RegoPolicies: cmdRules},
 	}
 	ds.ExitCodeOnly = true
-	names := []string{"git", "command-run"}
+	names := []string{"git", attCommandRun}
 	if slices.Contains(ds.Attestors, "test-results") {
 		names = append(names, "test-results")
 		atts = append(atts, policy.Attestation{Type: typeTestResults, RegoPolicies: []policy.RegoPolicy{{
@@ -326,7 +338,25 @@ func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy
 		ds.Rules = append(ds.Rules, "the scanner reported no result at level error (sarif)")
 		ds.ExitCodeOnly = false
 	}
+	if slices.Contains(ds.Attestors, "sbom") {
+		// Presence is the requirement: the sbom attestor records the SBOM a
+		// command wrote, under the SBOM format's own type, so a command that
+		// exited 0 without writing one leaves the step unsatisfied. A command
+		// whose format is not known gets no requirement, and says so.
+		if t, ok := sbomType(ds.Argv); ok {
+			names = append(names, "sbom")
+			atts = append(atts, policy.Attestation{Type: t})
+			ds.Rules = append(ds.Rules, "an SBOM was recorded ("+t+")")
+			ds.ExitCodeOnly = false
+		} else {
+			ds.Rules = append(ds.Rules, "SBOM format not recognised; recorded as exit-code only")
+		}
+	}
+	if ds.needs != "" {
+		ds.Rules = append(ds.Rules, ds.needs)
+	}
 	ds.Attestors = names
+	ds.SuggestedCommand = runLine(name, ds.Dir, ds.Env, ds.Argv, names)
 	p.Steps[name] = policy.Step{
 		Name:          name,
 		Description:   describe(ds),
@@ -366,7 +396,7 @@ func describe(ds DraftStep) string {
 
 // runLine is the command that records a step's evidence: the pinned argv
 // wrapped by cilock under the step's name, from the step's directory.
-func runLine(name, dir string, env map[string]string, argv []string) string {
+func runLine(name, dir string, env map[string]string, argv []string, attestors []string) string {
 	var b strings.Builder
 	if dir != "" && dir != "." {
 		b.WriteString("cd " + shellWord(dir) + " && ")
@@ -379,11 +409,55 @@ func runLine(name, dir string, env map[string]string, argv []string) string {
 	for _, k := range keys {
 		b.WriteString(k + "=" + shellWord(env[k]) + " ")
 	}
-	b.WriteString("cilock run --step " + name + " --")
+	b.WriteString("cilock run --step " + name)
+	// An explicit -a list is exact: it replaces cilock's defaults. A step whose
+	// gate requires evidence beyond the git commit and the command (test
+	// results, a scan, an SBOM) names each one, and git, which every step needs.
+	if extra := evidenceFlags(attestors); len(extra) > 0 {
+		b.WriteString(" -a git")
+		for _, a := range extra {
+			b.WriteString(" -a " + a)
+		}
+	}
+	b.WriteString(" --")
 	for _, a := range argv {
 		b.WriteString(" " + shellWord(a))
 	}
 	return b.String()
+}
+
+// sbomForms are the only SBOM commands whose collection type is known. Each
+// was run for real (cilock 4.10, syft, `cilock run --step s -a git -a sbom --
+// <argv>`, 2026-12-10), and the collection held the one SBOM type listed. The
+// match is on the whole argv, byte for byte: discovery does not parse the flags
+// of arbitrary tools to guess where an SBOM goes or in what format, because each
+// guess that was tried (a first format, a format with no file, a second output)
+// was wrong for some command. Any other command is an exit-code step.
+var sbomForms = map[string]string{
+	argvKey("syft", "dir:.", "-o", "cyclonedx-json=sbom.cdx.json"):            typeSBOM,     // measured, also the form the draft writes for an accepted goal
+	argvKey("syft", "dir:.", "-o", "cyclonedx-json=sbom.cyclonedx-json.json"): typeSBOM,     // measured
+	argvKey("syft", "dir:.", "-o", "spdx-json=sbom.spdx-json.json"):           typeSBOMSPDX, // measured
+	argvKey("syft", "dir:.", "-o", "syft-json=sbom.syft-json.json"):           typeSBOMSyft, // measured
+}
+
+func argvKey(argv ...string) string { return strings.Join(argv, "\x00") }
+
+// sbomType is the collection type recorded for an SBOM command in sbomForms.
+func sbomType(argv []string) (string, bool) {
+	t, ok := sbomForms[argvKey(argv...)]
+	return t, ok
+}
+
+// evidenceFlags are the attestors a step's gate requires beyond git and the
+// command itself, which cilock records for every run.
+func evidenceFlags(attestors []string) []string {
+	var out []string
+	for _, a := range attestors {
+		if a != "git" && a != attCommandRun && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 var plainWordRE = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
@@ -455,12 +529,25 @@ func (r *Report) addGaps(p *policy.Policy, d *Draft, o DraftOptions) error {
 		}
 		ds := DraftStep{
 			Name: name, Origin: OriginGap, Source: src, Argv: argv, Dir: ".", Goal: id,
-			Functionaries: []string{"agent"}, Mode: ModeWarn, SuggestedCommand: runLine(name, ".", nil, argv),
-			pin: o.PinCommands,
+			Functionaries: []string{"agent"}, Mode: ModeWarn, pin: o.PinCommands,
 		}
-		if id == goalTests {
-			// A test goal asserts an outcome, not only that a command ran.
+		switch id {
+		case goalTests:
+			// A test goal asserts an outcome, so the gate requires the test
+			// results. The test-results attestor reads a JUnit or CTRF report the
+			// command writes (measured with cilock 4.10: gotestsum --junitfile
+			// and pytest --junitxml do; a bare go test, a make target or jest
+			// without jest-junit write none, and with -a test-results those runs
+			// fail). For a command not known to write one the gate stays
+			// unsatisfiable until it does, which fails closed and is warn mode,
+			// and the draft names what the command must write.
 			ds.Attestors = []string{"test-results"}
+			if !writesTestReport[rec] {
+				ds.needs = "the command must write a JUnit XML or CTRF JSON test report (for example junit.xml): discovery cannot tell that `" + strings.Join(argv, " ") + "` does"
+			}
+		case goalSBOM:
+			// An SBOM goal asserts an SBOM exists, not only that a command ran.
+			ds.Attestors = []string{"sbom"}
 		}
 		if err := addStep(p, d, ds, name, []policy.Functionary{agentFunctionary(o)}); err != nil {
 			return err

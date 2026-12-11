@@ -231,7 +231,7 @@ func TestDraftAcceptedGoalsAddOneStepEach(t *testing.T) {
 	if s.Name != "gap.tests" || !slices.Equal(s.Argv, []string{"make", "test"}) || s.Source != "Makefile:5" || s.Origin != OriginGap || s.Mode != ModeWarn {
 		t.Errorf("unexpected gap step %+v", s)
 	}
-	if s.SuggestedCommand != "cilock run --step gap.tests -- make test" {
+	if s.SuggestedCommand != "cilock run --step gap.tests -a git -a test-results -- make test" {
 		t.Errorf("run line %q", s.SuggestedCommand)
 	}
 	if len(d.Policy.Steps["gap.tests"].Functionaries) != 1 {
@@ -370,19 +370,15 @@ func (fakeCommandRun) RunType() attestation.RunType                 { return att
 func (fakeCommandRun) Attest(*attestation.AttestationContext) error { return nil }
 func (fakeCommandRun) Schema() *jsonschema.Schema                   { return nil }
 
-// An accepted test goal asserts an outcome, not only that a command ran: its
-// step carries a test-results rule, so it is not an exit-code-only step, and a
-// command is pinned only when the person asked.
-func TestDraftAcceptedTestGoalChecksTheOutcome(t *testing.T) {
+// A command is pinned only when the person asked, for an accepted goal as for
+// a discovered check (the outcome an accepted goal asserts is tested in
+// outcome_test.go against the real verifier).
+func TestDraftAcceptedGoalPinsOnlyWhenAsked(t *testing.T) {
 	o := testDraftOptions
 	o.Accept = []string{"tests"}
 	_, d := draftOf(t, "make", o)
 	if len(d.Steps) != 1 {
 		t.Fatalf("want one step, got %+v", d.Steps)
-	}
-	s := d.Steps[0]
-	if s.ExitCodeOnly || !slices.Contains(s.Attestors, "test-results") {
-		t.Errorf("an accepted tests goal must check the test outcome: %+v", s)
 	}
 	hasPin := func(d *Draft) bool {
 		for _, a := range d.Policy.Steps[d.Steps[0].Name].Attestations {
