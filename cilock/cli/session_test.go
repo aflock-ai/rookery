@@ -40,7 +40,13 @@ const (
 func sessionEnv(t *testing.T, principal string) string {
 	t.Helper()
 	cfg := t.TempDir()
-	t.Setenv("CILOCK_STATE_DIR", t.TempDir())
+	// the state directory must not traverse a symlink, and on macOS the temp
+	// directory is under /var, itself a link to /private/var
+	state := t.TempDir()
+	if real, err := filepath.EvalSymlinks(state); err == nil {
+		state = real
+	}
+	t.Setenv("CILOCK_STATE_DIR", state)
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", sessionTestHarness)
 	t.Setenv("CODEX_THREAD_ID", "")
