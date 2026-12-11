@@ -19,8 +19,12 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/stretchr/testify/require"
 )
 
 // A test that does not choose its own credential store must not see the
@@ -58,4 +62,24 @@ func TestMainIsolatesTheAmbientCredentialStore(t *testing.T) {
 			t.Fatalf("the default cilock store under %s already holds %q before any test wrote one", cfg, e.Name())
 		}
 	}
+}
+
+// Keep the macOS /var -> /private/var case live even when the local ring
+// selects this package only on Linux (#25626).
+func TestCLITempDirTraversesSymlink(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux simulates a symlinked temp root")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	t.Setenv("CILOCK_STATE_DIR", dir)
+	_, err := auth.AgentStorePath()
+	require.ErrorContains(t, err, "CILOCK_STATE_DIR must not traverse symlinks")
+}
+
+func TestSessionEnvSuppliesPrivateState(t *testing.T) {
+	sessionEnv(t, sessionTestPrincipal)
+	store, err := auth.AgentStorePath()
+	require.NoError(t, err)
+	require.Equal(t, os.Getenv("CILOCK_STATE_DIR"), filepath.Dir(store))
 }

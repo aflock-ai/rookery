@@ -38,6 +38,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodesetup"
 	"github.com/aflock-ai/rookery/cilock/internal/nodestatus"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +73,7 @@ type verifyRig struct {
 
 func newVerifyRig(t *testing.T, st *nodeenroll.State) *verifyRig {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "node")
+	dir := filepath.Join(testhome.OwnedDir(t), "node")
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	if st != nil {
 		b, err := json.Marshal(st)

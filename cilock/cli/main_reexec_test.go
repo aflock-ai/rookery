@@ -19,6 +19,8 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/egressguard"
@@ -46,12 +48,20 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// Set TMPDIR before Isolate: it recognises a re-executed test by its
+	// isolated HOME being directly under the same temporary directory.
+	cleanTemp, err := symlinkTempRoot()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "symlink test temp root:", err)
+		os.Exit(1)
+	}
 	// No test sees the machine's credential store unless it sets one itself:
 	// an ambient session (a remote mint streams the lane's into the worker's
 	// default store) made cilock call the platform and send telemetry. This
 	// is testhome.Main with the re-exec prelude above it.
 	home, cleanup, err := testhome.Isolate()
 	if err != nil {
+		cleanTemp()
 		fmt.Fprintln(os.Stderr, "isolate credential store:", err)
 		os.Exit(1)
 	}
@@ -61,8 +71,44 @@ func TestMain(m *testing.M) {
 	// that made it passed (#12318).
 	code := egressguard.Run(m)
 	cleanup()
+	cleanTemp()
 	os.Exit(code)
 }
 
 // isolatedHome is the HOME every test in this package starts with.
 var isolatedHome string
+
+// A portable cli test can run only on Linux even in a mint with a Darwin
+// leg. Give every such test the macOS /var symlink condition (#25626), so
+// using a raw t.TempDir() as CILOCK_STATE_DIR fails in the real store.
+// Keep an existing symlinked root, including the one a child inherits.
+func symlinkTempRoot() (func(), error) {
+	if runtime.GOOS != "linux" {
+		return func() {}, nil
+	}
+	tmp := os.TempDir()
+	real, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		return nil, err
+	}
+	if real != filepath.Clean(tmp) {
+		return func() {}, nil
+	}
+	root, err := os.MkdirTemp(tmp, "c")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(root) }
+	link := filepath.Join(root, "var")
+	if err = os.Mkdir(filepath.Join(root, "tmp"), 0o700); err == nil {
+		err = os.Symlink("tmp", link)
+	}
+	if err == nil {
+		err = os.Setenv("TMPDIR", link)
+	}
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	return cleanup, nil
+}

@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,9 +43,6 @@ import (
 func saveCachedAgent(t *testing.T, platform string) {
 	t.Helper()
 	isolateAgentConfig(t)
-	if dir := os.Getenv("CILOCK_STATE_DIR"); dir != "" {
-		require.NoError(t, os.Chmod(dir, 0o700)) // #nosec G302 -- the state dir must be 0700
-	}
 	auth.ResetAgentExchangeCache()
 	t.Cleanup(auth.ResetAgentExchangeCache)
 	require.NoError(t, auth.SaveAgent(auth.AgentCredential{
