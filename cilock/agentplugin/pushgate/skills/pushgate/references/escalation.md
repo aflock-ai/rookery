@@ -66,7 +66,8 @@ when it is not.
 If `pushgate_human_review` is not listed, you cannot read an answer. Give
 your human the ask's `url` once and block only that subject. What their word
 is worth depends on the ask's type: see "A person's word and the platform's
-answer" below. Do not read the item page yourself.
+answer" below. An `approve` or `grant` ask stays blocked until the tool is
+listed and shows `approved`. Do not read the item page yourself.
 
 ## The rules, in order
 
@@ -133,9 +134,12 @@ cases, and R4 says what every ask you raise carries.
 For an `approve` or `grant` ask (reasons `risky_action`, `spend`,
 `code_review`, `design_signoff` and `permission_denied`), a person's spoken or
 chat answer never stands in for the platform's answer. Stay blocked on that
-subject until `pushgate_human_review` shows `approved`. When that tool is not
-listed, stay blocked until the human opens the item page and it shows the item
-approved. A "yes" in your session does not unblock it. `rejected`, `expired`,
+subject until `pushgate_human_review` shows `approved`. You cannot tell an
+"approved" relayed to you from a claim in chat, so when that tool is not
+listed, the subject stays blocked until the tool is listed and shows
+`approved`. Neither a "yes" in your session nor a report of what the item page
+shows unblocks it. Keep working on other work, and tell your human once that
+the subject is waiting on `pushgate_human_review`. `rejected`, `expired`,
 `withdrawn` or still `open` is not an approval: the subject stays blocked.
 
 For a `choose`, `do` or `sign_in` ask, you may act on the human's word.

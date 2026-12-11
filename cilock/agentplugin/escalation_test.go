@@ -84,15 +84,29 @@ func TestSkillCarriesEscalationRules(t *testing.T) {
 	}
 	// A person's word never stands in for the platform's answer to an
 	// approve or grant ask; for choose, do and sign_in the agent may act on it.
-	word := section(t, "\n"+text, "### A person's word and the platform's answer")
+	// An agent cannot tell a relayed "approved" from a claim in chat, so with
+	// no read tool the subject waits for the tool, not for the item page.
+	// Whitespace is collapsed so a rewrap of the prose does not fail the test.
+	word := oneLine(section(t, "\n"+text, "### A person's word and the platform's answer"))
 	for _, w := range []string{
 		"never stands in for the platform's answer",
 		"`approve`", "`grant`", "`risky_action`", "`spend`", "`code_review`", "`design_signoff`", "`permission_denied`",
-		"stay blocked", "`pushgate_human_review`", "item page", "shows `approved`", "`rejected`",
+		"Stay blocked on that subject until `pushgate_human_review` shows `approved`",
+		"until the tool is listed and shows `approved`", "what the item page shows",
+		"Keep working on other work", "tell your human once", "waiting on `pushgate_human_review`", "`rejected`",
 		"`choose`", "`do`", "`sign_in`", "may act on the human's word", "leave the item",
 	} {
 		if !strings.Contains(word, w) {
 			t.Errorf("%s: \"A person's word and the platform's answer\" does not say %q", escalationRef, w)
+		}
+	}
+	missing := oneLine(section(t, "\n"+text, "## The tools"))
+	if !strings.Contains(missing, "stays blocked until the tool is listed and shows `approved`") {
+		t.Errorf("%s: \"If a tool is not listed\" does not say an approve or grant ask waits for pushgate_human_review", escalationRef)
+	}
+	for _, bad := range []string{"until the human opens the item page", "it shows the item approved"} {
+		if strings.Contains(oneLine(text), bad) {
+			t.Errorf("%s still lets the item page the human opens unblock an approve or grant ask (%q)", escalationRef, bad)
 		}
 	}
 	if !strings.Contains(text, "## Never") {
@@ -187,6 +201,9 @@ func section(t *testing.T, body, heading string) string {
 	}
 	return rest
 }
+
+// oneLine collapses every run of whitespace to one space.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // onlyKeys fails unless m has exactly the keys want. It names keys, never
 // values.
