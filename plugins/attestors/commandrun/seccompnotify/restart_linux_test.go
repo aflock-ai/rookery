@@ -226,6 +226,37 @@ func TestBufferReuseWithSameBytesIsARestart(t *testing.T) {
 	wantGaps(t, s, 0)
 }
 
+// A loss waits for its restart however many other notifications come between
+// (a real run has hundreds of thousands).
+func TestLossStillCoveredAfterManyOtherNotifications(t *testing.T) {
+	s := fakeSession(lostSet(1))
+	s.gen = 4
+	p := cstr("/etc/hostname")
+	s.handle(openatNotif(s, 1, 0, tid, p))
+	for i := uint64(0); i < 100; i++ { // an unrelated chain, answered
+		s.handle(openatNotif(s, 100+i, 99+i, tid, cstr("/etc/hosts")))
+	}
+	s.handle(openatNotif(s, 2, 1, tid, p))
+	s.settleLosses()
+	if g := s.Gaps(); len(g) != 0 {
+		t.Fatalf("gaps = %v, want none", g)
+	}
+}
+
+// The vouching notification can age out of the two-generation memory before a slow
+// worker notices the loss. That is a gap, never a silent cover.
+func TestLossNoticedAfterItsVouchAgedOutIsAGap(t *testing.T) {
+	s := fakeSession(lostSet(1))
+	s.gen = 4
+	p := cstr("/etc/hostname")
+	s.handle(openatNotif(s, 2, 1, tid, p)) // the restart, answered first
+	for i := uint64(0); i < 100; i++ {
+		s.handle(openatNotif(s, 100+i, 99+i, tid, cstr("/etc/hosts")))
+	}
+	s.handle(openatNotif(s, 1, 0, tid, p)) // the loss, noticed last
+	wantGaps(t, s, 1)
+}
+
 // A loss on a notification we never observed (unknown syscall) has nothing a
 // restart could stand in for; it is a gap at once.
 func TestLossOfAnUnobservedNotificationIsAGapAtOnce(t *testing.T) {
@@ -266,8 +297,8 @@ func TestLossesPastTheBoundAreGaps(t *testing.T) {
 	s.maxLost = 1
 	p, q := cstr("/etc/hostname"), cstr("/etc/hosts")
 	s.handle(openatNotif(s, 1, 0, tid, p))
+	s.handle(openatNotif(s, 3, 0, tid+0, q)) // second pending loss: over the bound
 	s.handle(openatNotif(s, 2, 1, tid, p))
-	s.handle(openatNotif(s, 3, 2, tid, q))
 	s.handle(openatNotif(s, 4, 3, tid, q))
 	wantGaps(t, s, 1)
 }

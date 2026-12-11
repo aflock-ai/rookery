@@ -100,12 +100,14 @@ type restartKey struct {
 	fp   string
 }
 
-// Bounds on the restart bookkeeping. Past either, a loss is a gap at once and an
-// answered notification is forgotten: both only ever make the read set less
+// Bounds on the restart bookkeeping. Past maxLost a loss is a gap at once. The
+// answered-notification memory is two generations of coverGen entries, so a loss
+// must be noticed within coverGen..2*coverGen later answers (the queue holds 64);
+// one noticed later finds nothing and is a gap. Both only make the read set less
 // complete, never more.
 const (
-	maxLost     = 1 << 12
-	maxAnswered = 1 << 16
+	maxLost  = 1 << 12
+	coverGen = 1 << 12
 )
 
 // lostNote is an observed notification whose tracee left the wait.
@@ -135,16 +137,22 @@ type Session struct {
 	gaps   map[string]int
 
 	// A notification whose tracee left the wait after we read its arguments is kept in
-	// lost until the session ends. It is not a gap only if the thread's very next
-	// notification has the same key and was answered, which is the kernel restarting
-	// the syscall and us reading its arguments afresh (see settleLosses).
+	// lost. It is not a gap only if the thread's very next notification has the same
+	// key and was answered, which is the kernel restarting the syscall and us reading
+	// its arguments afresh; or is itself a loss covered the same way (a signal can
+	// interrupt the restart too). cover records, under the seq of a notification, the
+	// key of the one that followed it on its thread and vouches for it: an answered
+	// notification, or a covered loss. Losses and covers arrive in any order (four
+	// workers), so each side checks the other when it is recorded.
 	seqs     uint64            // reader only
 	lastSeq  map[uint32]uint64 // reader only: last seq per thread
 	lostSeen atomic.Int64      // observed notifications whose tracee left the wait (tests)
 	rmu      sync.Mutex
-	answered map[uint64]restartKey // answered notifications, by the seq of the thread's previous one
-	lost     map[uint64]lostNote   // observed notifications lost, by seq
+	cover    map[uint64]restartKey // current generation
+	coverOld map[uint64]restartKey // previous generation
+	lost     map[uint64]lostNote   // observed notifications lost and not yet covered, by seq
 	maxLost  int                   // 0: maxLost
+	gen      int                   // 0: coverGen
 
 	idValid func(id uint64) bool       // SECCOMP_IOCTL_NOTIF_ID_VALID; replaced in tests
 	send    func(id uint64) unix.Errno // SECCOMP_IOCTL_NOTIF_SEND with CONTINUE; replaced in tests
@@ -407,9 +415,10 @@ func (s *Session) handle(q queued) {
 
 func keyOf(n notif, fp string) restartKey { return restartKey{n.PID, n.NR, n.Args, fp} }
 
-// lose keeps an observed notification that was lost, to be settled when the
-// session ends. A loss whose observation failed (its gap is recorded), or one past
-// the bound, is a gap now.
+// lose records an observed notification that was lost. A loss whose observation
+// failed (its gap is recorded), one past the bound, or one noticed after its
+// vouching notification aged out is a gap now; one already vouched for is covered;
+// the rest wait for their restart.
 func (s *Session) lose(q queued, fp string, observed bool) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
@@ -417,68 +426,81 @@ func (s *Session) lose(q queued, fp string, observed bool) {
 	if limit == 0 {
 		limit = maxLost
 	}
-	if !observed || len(s.lost) >= limit {
+	k := keyOf(q.notif, fp)
+	switch {
+	case !observed:
 		s.gap(GapNotificationLost)
-		return
+	case s.covered(q.seq) == k:
+		s.lostSeen.Add(1)
+		s.setCover(q.prev, k)
+	case len(s.lost) >= limit:
+		s.gap(GapNotificationLost)
+	default:
+		s.lostSeen.Add(1)
+		if s.lost == nil {
+			s.lost = map[uint64]lostNote{}
+		}
+		s.lost[q.seq] = lostNote{k, q.prev}
 	}
-	if s.lost == nil {
-		s.lost = map[uint64]lostNote{}
-	}
-	s.lostSeen.Add(1)
-	s.lost[q.seq] = lostNote{keyOf(q.notif, fp), q.prev}
 }
 
-// answer remembers an answered notification under the notification before it on
-// the same thread: that predecessor is the loss it may be the restart of.
+// answer vouches for the notification before q on its thread: q is its restart.
 func (s *Session) answer(q queued, fp string) {
-	if q.prev == 0 {
-		return
-	}
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
-	if len(s.answered) >= maxAnswered {
-		clear(s.answered)
-	}
-	if s.answered == nil {
-		s.answered = map[uint64]restartKey{}
-	}
-	s.answered[q.prev] = keyOf(q.notif, fp)
+	s.setCover(q.prev, keyOf(q.notif, fp))
 }
 
-// settleLosses turns every loss no restart covers into a gap. A loss is covered
-// when the thread's next notification carries the same key and was answered, or
-// is itself a loss that is covered the same way (a signal can interrupt the
-// restart too). Anything else, including another call from the thread in between,
-// leaves the loss a gap. Call it once no notification is in flight.
+func (s *Session) covered(seq uint64) restartKey {
+	if k, ok := s.cover[seq]; ok {
+		return k
+	}
+	return s.coverOld[seq]
+}
+
+// setCover records that the notification seq is vouched for by one with key k,
+// and settles the pending loss at seq, if there is one: it is covered, so it
+// vouches for the notification before it in turn. rmu held.
+func (s *Session) setCover(seq uint64, k restartKey) {
+	for seq != 0 {
+		s.putCover(seq, k)
+		l, ok := s.lost[seq]
+		if !ok || l.key != k {
+			return
+		}
+		delete(s.lost, seq)
+		seq = l.prev
+	}
+}
+
+func (s *Session) putCover(seq uint64, k restartKey) {
+	gen := s.gen
+	if gen == 0 {
+		gen = coverGen
+	}
+	if len(s.cover) >= gen {
+		s.coverOld, s.cover = s.cover, nil
+	}
+	if s.cover == nil {
+		s.cover = make(map[uint64]restartKey, gen)
+	}
+	s.cover[seq] = k
+}
+
+// settleLosses turns every loss still waiting for a restart into a gap. Call it
+// once no notification is in flight.
 func (s *Session) settleLosses() {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
-	next := make(map[uint64]uint64, len(s.lost)) // lost seq -> seq of the lost notification that follows it
-	for seq, l := range s.lost {
-		if l.prev != 0 {
-			next[l.prev] = seq
-		}
-	}
-	for seq, l := range s.lost {
-		covered := false
-		for cur := seq; ; {
-			if k, ok := s.answered[cur]; ok {
-				covered = k == l.key
-				break
-			}
-			n, ok := next[cur]
-			if !ok || s.lost[n].key != l.key {
-				break
-			}
-			cur = n
-		}
-		if !covered {
-			s.gap(GapNotificationLost)
-		}
+	for range s.lost {
+		s.gap(GapNotificationLost)
 	}
 	clear(s.lost)
 }
 
+// observe records the path a notification asks about. It returns the fingerprint
+// of what it read (the resolved path, plus the open flags when they sit in memory)
+// and whether the observation is whole: false when a gap was recorded instead.
 func (s *Session) observe(n notif, nm named) (string, bool) {
 	pid, sp := int(n.PID), nm.spec
 	p, err := notifPath(pid, n.Args, sp)
