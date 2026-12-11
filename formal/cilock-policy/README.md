@@ -294,6 +294,13 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   the flag is not covered. Nested externals are out of the flag's scope in the
   engine and out of this model. Rego that reads `input.collection.tsaTime`
   is the author's own rule and is not covered.
+- Two lines the conformance baseline found no vector or package test pinning, both left unmodelled on purpose because
+  neither changes a verdict (2026-12-11): the artifact-pruning loop's fall-through when nothing was pruned
+  (`policy.go` `verifyArtifactsPrune`, the `continue` after `len(surviving) == len(result.Passed)`), which on a step with no
+  passing collections would add a spurious aggregate rejection entry, not change pass or fail; and the dedupe key's
+  binding of the source reference for an empty envelope (`policy.go`, the `len(env.Payload) == 0 && len(env.Signatures) == 0`
+  arm), which can only under-merge candidates (a duplicate survives), never grant. Pin them if rejection text or
+  deduplication ever becomes a contract.
 - Step map key ≠ Step.Name (refused under EnforceStepNameCoherence). The model
   takes them equal. RejectDuplicateRegoPackage is a Rego concern.
 - Cert globs without `@`: `*` and `?` only; `{…}` and `[…]` are literal. A
