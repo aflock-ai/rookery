@@ -13,6 +13,7 @@
     lake env lean --run SigningTrust/Vectors.lean > vectors/signing-trust.json
 -/
 import SigningTrust.Tsp
+import SigningTrust.RsaChains
 
 namespace SigningTrust.Vectors
 
@@ -135,8 +136,46 @@ def genTsp (s : Nat) : String × Nat :=
 def tspCases : List String :=
   ((List.range 400).foldl (fun (acc, s) _ => let (v, s) := genTsp s; (acc ++ [v], s)) ([], 3161)).1
 
+/-! ## RSA chain admission (rsa_floor.go AdmitRSAChains) -/
+
+open SigningTrust.RsaChains in
+def linkJ (l : Link) : String :=
+  "{\"child\":" ++ jnat l.child ++ ",\"issuer\":" ++ jnat l.issuer ++ ",\"rsa\":" ++ jbool l.rsa ++ ",\"bits\":" ++ jnat l.bits ++ "}"
+
+open SigningTrust.RsaChains in
+def verdictJ : Verdict → String
+  | .noChain => "{\"verdict\":\"noChain\"}"
+  | .admitted => "{\"verdict\":\"admitted\"}"
+  | .refused l => "{\"verdict\":\"refused\",\"child\":" ++ jnat l.child ++ ",\"issuer\":" ++ jnat l.issuer ++ "}"
+
+open SigningTrust.RsaChains in
+def rsaRow (chains : List Chain) : String :=
+  "{\"chains\":" ++ jarr (chains.map fun c => jarr (c.map linkJ)) ++ ",\"out\":" ++ verdictJ (floorVerdict chains) ++ "}"
+
+/-- What a link's issuer key can be: not RSA, or RSA at the sizes around the floor. -/
+def rsaVariants : List (Bool × Nat) := [(false, 0), (true, 1024), (true, 2047), (true, 2048), (true, 3072)]
+
+open SigningTrust.RsaChains in
+/-- A chain of `links` links in chain slot `j`: every certificate and every link has an identity of its own. -/
+def mkChain (j : Nat) (vs : List (Bool × Nat)) : Chain :=
+  (vs.zipIdx.map fun ((r, b), i) => (⟨100 * (j + 1) + i, 100 * (j + 1) + i + 1, r, b⟩ : Link))
+
+def chainShapes : List (List (Bool × Nat)) :=
+  [[]] ++ rsaVariants.map (fun a => [a]) ++ rsaVariants.flatMap (fun a => rsaVariants.map fun b => [a, b])
+
+open SigningTrust.RsaChains in
+def rsaCases : List String :=
+  [rsaRow []] ++
+  chainShapes.map (fun s => rsaRow [mkChain 0 s]) ++
+  chainShapes.flatMap (fun s => chainShapes.map fun t => rsaRow [mkChain 0 s, mkChain 1 t]) ++
+  -- three chains: a clean one anywhere admits; with none clean, the refusal is the FIRST chain's first refused link
+  [rsaRow [mkChain 0 [(true, 1024)], mkChain 1 [(true, 2047)], mkChain 2 [(true, 3072)]],
+   rsaRow [mkChain 0 [(true, 1024)], mkChain 1 [(true, 2047)], mkChain 2 [(true, 1024)]],
+   rsaRow [mkChain 0 [(true, 1024), (true, 3072)], mkChain 1 [(false, 0), (true, 2047)], mkChain 2 [(true, 2047)]],
+   rsaRow [mkChain 0 [(true, 3072), (true, 1024), (true, 2047)], mkChain 1 [(true, 2047)]]]
+
 def vectorsJson : String :=
-  "{\"x509\":[\n" ++ ",\n".intercalate x509Cases ++ "\n],\n\"tsp\":[\n" ++ ",\n".intercalate tspCases ++ "\n]}\n"
+  "{\"x509\":[\n" ++ ",\n".intercalate x509Cases ++ "\n],\n\"tsp\":[\n" ++ ",\n".intercalate tspCases ++ "\n],\n\"rsaChains\":[\n" ++ ",\n".intercalate rsaCases ++ "\n]}\n"
 
 /- Staleness gate: the committed vectors must be exactly this model's.
    Run by the model's Gate module; nothing skips it (#13969). -/

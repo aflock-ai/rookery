@@ -5,6 +5,7 @@
   `sorryAx` or `Lean.ofReduceBool` in any line is a failure.
 -/
 import SigningTrust.Counterexamples
+import SigningTrust.RsaChains
 
 namespace SigningTrust
 
@@ -31,5 +32,15 @@ namespace SigningTrust
 #print axioms token_ess_naming_other_cert_refused
 #print axioms go_refuses_more_on_anchor
 #print axioms leaf_pinning_breaks_reissue
+
+-- how the RSA floor combines the links of the returned chains
+#print axioms RsaChains.no_chain_admits_nothing
+#print axioms RsaChains.firstRefused_none_iff
+#print axioms RsaChains.admitted_iff
+#print axioms RsaChains.refused_means_every_chain_refuses
+#print axioms RsaChains.non_rsa_never_refused
+#print axioms RsaChains.floor_boundary
+#print axioms RsaChains.good_chain_admits
+#print axioms RsaChains.witness
 
 end SigningTrust

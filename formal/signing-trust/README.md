@@ -107,3 +107,14 @@ lake env lean --run SigningTrust/Vectors.lean > vectors/signing-trust.json
 The spec is the asset: if the code changes, the as-built half can be rebuilt
 from the cited lines in a day, and the proofs then say whether it still
 conforms.
+
+## RSA chain admission (`SigningTrust/RsaChains.lean`)
+
+How the RSA modulus floor (`attestation/cryptoutil/rsa_floor.go`, #24608) combines the links of the chains crypto/x509
+returned. A link is refused when its issuer's key is RSA and below 2048 bits; a chain is refused at its first refused link
+(the root's own self-signature is never a link); the chains are admitted when at least one has no refused link, nothing is
+admitted with no chain, and a refusal names the first chain's first refused link. The per-signature floor itself is the
+crypto-agility model's. The vectors' `rsaChains` section (997 rows) is replayed by
+`attestation/cryptoutil/formal_rsa_chains_differential_test.go` through bare certificate structs with a synthetic modulus.
+Not modelled: the scheme label, the per-link verdict cache and the verification counters.
+
