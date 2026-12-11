@@ -51,6 +51,10 @@ const (
 	// attCommandRun is the short name of the command-run attestor.
 	attCommandRun = "command-run"
 
+	// attTestResults and attSARIF are the short names of the report attestors.
+	attTestResults = "test-results"
+	attSARIF       = "sarif"
+
 	// The tools discovery recommends for a goal, by the name a person knows.
 	toolGotestsum   = "gotestsum"
 	toolJest        = "jest"

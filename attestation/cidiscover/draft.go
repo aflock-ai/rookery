@@ -322,6 +322,7 @@ func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy
 	}
 	ds.ExitCodeOnly = true
 	names := []string{"git", attCommandRun}
+	dropUnwrittenReports(&ds)
 	if slices.Contains(ds.Attestors, "test-results") {
 		names = append(names, "test-results")
 		atts = append(atts, policy.Attestation{Type: typeTestResults, RegoPolicies: []policy.RegoPolicy{{
@@ -338,20 +339,7 @@ func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy
 		ds.Rules = append(ds.Rules, "the scanner reported no result at level error (sarif)")
 		ds.ExitCodeOnly = false
 	}
-	if slices.Contains(ds.Attestors, "sbom") {
-		// Presence is the requirement: the sbom attestor records the SBOM a
-		// command wrote, under the SBOM format's own type, so a command that
-		// exited 0 without writing one leaves the step unsatisfied. A command
-		// whose format is not known gets no requirement, and says so.
-		if t, ok := sbomType(ds.Argv); ok {
-			names = append(names, "sbom")
-			atts = append(atts, policy.Attestation{Type: t})
-			ds.Rules = append(ds.Rules, "an SBOM was recorded ("+t+")")
-			ds.ExitCodeOnly = false
-		} else {
-			ds.Rules = append(ds.Rules, "SBOM format not recognised; recorded as exit-code only")
-		}
-	}
+	names, atts = addSBOM(&ds, names, atts)
 	if ds.needs != "" {
 		ds.Rules = append(ds.Rules, ds.needs)
 	}
@@ -365,6 +353,52 @@ func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy
 	}
 	d.Steps = append(d.Steps, ds)
 	return nil
+}
+
+// dropUnwrittenReports removes, from a discovered step, the report evidence the
+// tool registry says its tool CAN emit. Discovery reads the command, not what it
+// writes: a report's path can come from a flag, a config file or an environment
+// variable (every spelling table tried here was wrong for some command, the last
+// one for a linter whose config file names the SARIF path), and requiring a
+// report the command never writes makes the step unsatisfiable. So a discovered
+// step asserts only what it can know, that the command exited 0, and says so. The
+// steps whose command discovery writes itself (an accepted goal) keep their
+// required evidence. Decided 20 in docs/design/planned/pushgate-policy-discovery.md.
+func dropUnwrittenReports(ds *DraftStep) {
+	if ds.Origin != OriginCI {
+		return
+	}
+	keep := make([]string, 0, len(ds.Attestors))
+	for _, a := range ds.Attestors {
+		if a == attTestResults || a == attSARIF {
+			ds.Rules = append(ds.Rules, a+" evidence is not required: discovery cannot tell what this command writes; recorded as exit-code only for that part")
+			continue
+		}
+		keep = append(keep, a)
+	}
+	ds.Attestors = keep
+}
+
+// addSBOM adds the SBOM requirement of a step that has one. Presence is the
+// requirement: the sbom attestor records the SBOM a command wrote, under the
+// SBOM format's own type, so a command that exited 0 without writing one leaves
+// the step unsatisfied. A command that is not a form that was run for real gets
+// no requirement, and the step says so.
+func addSBOM(ds *DraftStep, names []string, atts []policy.Attestation) ([]string, []policy.Attestation) {
+	if !slices.Contains(ds.Attestors, "sbom") {
+		return names, atts
+	}
+	if t, ok := sbomType(ds.Argv); ok {
+		ds.Rules = append(ds.Rules, "an SBOM was recorded ("+t+")")
+		ds.ExitCodeOnly = false
+		return append(names, "sbom"), append(atts, policy.Attestation{Type: t})
+	}
+	if ds.ExitCodeOnly {
+		ds.Rules = append(ds.Rules, "SBOM format not recognised; recorded as exit-code only")
+	} else {
+		ds.Rules = append(ds.Rules, "SBOM format not recognised; recorded as exit-code only for the SBOM part")
+	}
+	return names, atts
 }
 
 func describe(ds DraftStep) string {

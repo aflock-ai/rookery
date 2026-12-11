@@ -84,7 +84,9 @@ func TestDraftIsALoadablePolicyOfOutcomeSteps(t *testing.T) {
 		if len(types) < 2 || types[0] != typeGit || types[1] != typeCommandRun {
 			t.Fatalf("step %s: evidence must be bound to the commit (git) and carry command-run first, got %v", ds.Name, types)
 		}
-		wantOutcome := slices.Contains(s.Attestors, "test-results") || slices.Contains(s.Attestors, "sarif")
+		// The registry lists what a tool can emit, not what this command writes: a
+		// discovered step asserts no outcome (Decided 20), whatever the registry says.
+		wantOutcome := false
 		if wantOutcome == ds.ExitCodeOnly || (len(types) > 2) != wantOutcome {
 			t.Errorf("step %s: outcome attestors %v, exit-code-only=%v, types %v", ds.Name, s.Attestors, ds.ExitCodeOnly, types)
 		}
@@ -281,19 +283,22 @@ func TestParseRepo(t *testing.T) {
 // uses. The exit rule alone accepts `true`: that is the weakness the outcome
 // rules and the optional pin exist for, so it is asserted, not hidden.
 func TestDraftRulesAcceptAndRefuseWhatTheySay(t *testing.T) {
-	_, d := draftOf(t, "actions", testDraftOptions)
-	var ds DraftStep
-	for _, c := range d.Steps {
-		if slices.Contains(c.Attestors, "test-results") {
-			ds = c
-			break
+	// A discovered `go test ./...` writes no report, so it is an exit-code step
+	// (see TestDiscoveredStepRequiresReportEvidenceOnlyForARunForm); the rules of
+	// an outcome step are exercised on a command that does write one.
+	mk := func(pin bool) (*policy.Policy, DraftStep) {
+		p := &policy.Policy{Steps: map[string]policy.Step{}}
+		d := &Draft{}
+		in := DraftStep{Name: "t", Origin: OriginGap, Argv: []string{"gotestsum", "--junitfile", "junit.xml", "./..."},
+			Attestors: []string{attCommandRun, "test-results"}, pin: pin}
+		if err := addStep(p, d, in, "t", nil); err != nil {
+			t.Fatal(err)
 		}
+		return p, d.Steps[0]
 	}
-	if ds.Name == "" {
-		t.Fatal("the actions fixture runs go test, which must draft a test-results step")
-	}
+	pol, ds := mk(false)
 	by := map[string][]policy.RegoPolicy{}
-	for _, a := range d.Policy.Steps[ds.Name].Attestations {
+	for _, a := range pol.Steps[ds.Name].Attestations {
 		by[a.Type] = a.RegoPolicies
 	}
 	runCmd := func(cmd []string, exit int) error {
@@ -320,11 +325,9 @@ func TestDraftRulesAcceptAndRefuseWhatTheySay(t *testing.T) {
 		}
 	}
 	// The person asks for a pin: now `true` and any changed argv are refused.
-	o := testDraftOptions
-	o.PinCommands = true
-	_, pinned := draftOf(t, "actions", o)
+	pinned, _ := mk(true)
 	var pinRules []policy.RegoPolicy
-	for _, a := range pinned.Policy.Steps[ds.Name].Attestations {
+	for _, a := range pinned.Steps[ds.Name].Attestations {
 		if a.Type == typeCommandRun {
 			pinRules = a.RegoPolicies
 		}

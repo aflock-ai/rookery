@@ -35,6 +35,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/policy"
 	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
+	"github.com/aflock-ai/rookery/attestation/policy/seededrules"
 	"github.com/aflock-ai/rookery/attestation/source"
 )
 
@@ -326,5 +327,116 @@ func TestAcceptedSBOMGoalFailsWithoutAnSBOM(t *testing.T) {
 	}
 	if !strings.Contains(s.SuggestedCommand, "-a sbom") {
 		t.Errorf("the suggested command must record the SBOM the gate requires: %q", s.SuggestedCommand)
+	}
+}
+
+// A discovered step asserts no outcome. The tool registry says what a tool CAN
+// emit (test-results for gotestsum, sarif for gosec), but whether a command
+// writes the report depends on flags, a config file and the environment, which
+// discovery does not read. Requiring a report the command never writes makes
+// the gate unsatisfiable, and each table of spellings that was tried was wrong
+// for some command. So a discovered step is an exit-code step that says so, for
+// every command, and the steps discovery writes itself keep their evidence
+// (TestAccepted* above). Decided 20.
+//
+// Measured when the table was tried (cilock 4.10.0, scratch repos on dfw1,
+// 2026-12-11): bare `gotestsum ./...`, bare `pytest`, bare `gosec ./...` record no
+// evidence; `gotestsum --junitfile junit.xml`, `pytest --junitxml=report.xml`,
+// `gosec -fmt sarif -out results.sarif` and `golangci-lint run
+// --output.sarif.path=results.sarif` do. Those are the commands a person can ask
+// for as an accepted goal, where discovery writes the command.
+func TestDiscoveredStepAssertsNoOutcomeWhateverTheRegistrySays(t *testing.T) {
+	for name, argv := range map[string][]string{
+		"bare gotestsum":           {"gotestsum", "./..."},
+		"gotestsum with a report":  {"gotestsum", "--junitfile", "junit.xml", "./..."},
+		"pytest with a report":     {"pytest", "--junitxml=report.xml"},
+		"gosec with sarif":         {"gosec", "-fmt", "sarif", "-out", "results.sarif", "./..."},
+		"golangci with sarif path": {"golangci-lint", "run", "--output.sarif.path=results.sarif", "./..."},
+		"golangci with a config":   {"golangci-lint", "run", "--issues-exit-code=0"},
+		"go test":                  {"go", "test", "./..."},
+		"a shell string":           {"sh", "-c", "gotestsum --junitfile junit.xml ./..."},
+		"empty":                    nil,
+	} {
+		for _, att := range []string{"test-results", "sarif"} {
+			p := &policy.Policy{Steps: map[string]policy.Step{}}
+			d := &Draft{}
+			ds := DraftStep{Name: "s", Origin: OriginCI, Argv: argv, Attestors: []string{attCommandRun, att}}
+			if err := addStep(p, d, ds, "s", nil); err != nil {
+				t.Fatal(err)
+			}
+			s := d.Steps[0]
+			if slices.Contains(s.Attestors, att) || strings.Contains(s.SuggestedCommand, "-a ") {
+				t.Errorf("%s: a discovered step must not require %s: %+v", name, att, s)
+			}
+			if !s.ExitCodeOnly {
+				t.Errorf("%s: must read as an exit-code step", name)
+			}
+			rules := strings.Join(s.Rules, "\n")
+			if !strings.Contains(rules, att+" evidence is not required: discovery cannot tell what this command writes; recorded as exit-code only") {
+				t.Errorf("%s: the draft must say why no %s is required: %v", name, att, s.Rules)
+			}
+			if !verdict(t, *p, "s", gitEvidence(), commandEvidence(0)) {
+				t.Errorf("%s: a step that requires nothing beyond the command passes on exit 0", name)
+			}
+			if verdict(t, *p, "s", gitEvidence(), commandEvidence(1)) {
+				t.Errorf("%s: a non-zero exit must fail", name)
+			}
+		}
+	}
+	// End to end: every step the actions fixture discovers is an exit-code step.
+	_, d := draftOf(t, "actions", testDraftOptions)
+	for _, ds := range d.Steps {
+		if !ds.ExitCodeOnly {
+			t.Errorf("discovered step %s asserts an outcome: %+v", ds.Name, ds)
+		}
+	}
+}
+
+// A step that requires other evidence and has an unrecognised SBOM command says
+// that only the SBOM part is exit-code only. Discovered steps no longer carry
+// report evidence, so the mixed step is built here as an accepted-goal step is.
+func TestUnrecognisedSBOMInAMixedStepSaysOnlyTheSBOMPartIsExitCodeOnly(t *testing.T) {
+	p := &policy.Policy{Steps: map[string]policy.Step{}}
+	d := &Draft{}
+	ds := DraftStep{Name: "s", Origin: OriginGap, Argv: []string{"gosec", "-fmt", "sarif", "-out", "results.sarif", "./..."},
+		Attestors: []string{attCommandRun, "sarif", "sbom"}}
+	if err := addStep(p, d, ds, "s", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := d.Steps[0]
+	rules := strings.Join(s.Rules, "\n")
+	if s.ExitCodeOnly || !slices.Contains(s.Attestors, "sarif") {
+		t.Errorf("the step requires a scanner result, so it is not exit-code only as a whole: %+v", s)
+	}
+	if !strings.Contains(rules, "SBOM format not recognised; recorded as exit-code only for the SBOM part") {
+		t.Errorf("the SBOM part must be described as exit-code only for that part: %v", s.Rules)
+	}
+}
+
+// The public option, not the internal field, is what makes a discovered step
+// pin its command: a draft made with PinCommands pins every discovered step's
+// argv, and one made without it pins none.
+func TestPinCommandsOptionPinsDiscoveredSteps(t *testing.T) {
+	pinned := func(o DraftOptions) (pins, steps int) {
+		_, d := draftOf(t, "actions", o)
+		for _, ds := range d.Steps {
+			steps++
+			for _, a := range d.Policy.Steps[ds.Name].Attestations {
+				for _, r := range a.RegoPolicies {
+					if r.Name == seededrules.RuleCommandPin {
+						pins++
+					}
+				}
+			}
+		}
+		return pins, steps
+	}
+	if pins, steps := pinned(testDraftOptions); steps == 0 || pins != 0 {
+		t.Errorf("without PinCommands no step is pinned: %d pins over %d steps", pins, steps)
+	}
+	o := testDraftOptions
+	o.PinCommands = true
+	if pins, steps := pinned(o); pins != steps {
+		t.Errorf("with PinCommands every discovered step is pinned: %d pins over %d steps", pins, steps)
 	}
 }
