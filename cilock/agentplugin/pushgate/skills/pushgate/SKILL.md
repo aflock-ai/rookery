@@ -1,6 +1,6 @@
 ---
 name: pushgate
-description: Push through Pushgate with cilock. Enroll this agent, record signed evidence with `cilock run`, act on a `pushgate-challenge` refusal, and draft and prove a Pushgate policy for a human to sign. Use when a git push is refused by Pushgate, when a repository pushes through Pushgate (pushgate.dev), when asked to attest tests or scans with cilock, or when asked to create a Pushgate or cilock policy draft. Do not use it to sign, publish, or activate a policy; those are a human's acts.
+description: Push through Pushgate with cilock, and in a repository that pushes through Pushgate ask a person only through the Pushgate MCP. Enroll this agent, record signed evidence with `cilock run`, act on a `pushgate-challenge` refusal, draft and prove a Pushgate policy for a human to sign, and file an ask when you need a person's decision, approval or review. Use when a git push is refused by Pushgate, when a repository pushes through Pushgate (pushgate.dev), when asked to attest tests or scans with cilock, when asked to create a Pushgate or cilock policy draft, or, in such a repository, before you ask a person anything (a decision, an approval, a code review, a credential) or act outside your lane. Do not use it to sign, publish, or activate a policy; those are a human's acts.
 ---
 
 # Pushgate with cilock
@@ -37,6 +37,12 @@ binary you have.
 5. **Never print credentials.** A Pushgate remote URL can carry a push
    credential. Do not print `git remote -v` unredacted, paste a remote URL, or
    echo a token.
+6. **Ask a person only through the Pushgate MCP.** In a repository that
+   pushes through Pushgate, file every ask (a decision, an approval, a
+   review, a credential) with the Pushgate tools and read the answer there.
+   There, never open a pull request, an issue, a chat message or an email to
+   get a person's attention. In any other repository, follow your human's
+   instructions and send nothing to the tools.
 
 If the loop stalls on one of these (for example, enrollment is refused or
 expired), stop and tell the human. Do not route around it.
@@ -57,14 +63,29 @@ commit already has; advisory, never a grade), `pushgate_explain_refusal` (who
 fixes a refusal and how) and `pushgate_needs_status` (what waits on a person).
 Through cilock's own MCP server they carry a `platform_` prefix
 (`platform_pushgate_repo_policy`, and so on) and use your enrolled agent's
-token. To use that server, start cilockd (cilock -d) and register it, for
-example `claude mcp add --scope user cilockd -- cilock mcp`.
+token. To use that server, start cilockd (cilock -d). The Claude Code plugin
+registers it for you as `cilockd`. Installed with `cilock skill install`,
+register it yourself, for example
+`claude mcp add --scope user cilockd -- cilock mcp`.
 
 Run each step with `cilock run` (step 3 below). cilock's MCP server also lists
 `ci_steps`, `ci_run` and `ci_result`; `ci_run` answers `ci-no-runner` until
 the runner ships, so do not depend on it yet.
 <!-- TODO(pass 2, #25540): replace this paragraph with ci_run's live request
 (argv, attestors, step, env, wait_ms) and drop ci_steps once they land. -->
+
+## When you need a person
+
+In a repository that pushes through Pushgate, before an action outside your
+lane (a land, a production change, anything a person outside receives, a
+spend, a delete, a grant), call
+`pushgate_needs_person` with the facts of the action. File what it returns.
+For a call you cannot make yourself, file one ask with `pushgate_request_person`
+(or `pushgate_request_human_review` for a code review) that carries your
+recommended answer. Then keep working on other work, and read the answer with
+`pushgate_human_review`. `pushgate_needs_status` lists what already waits on a
+person. When and how to ask, the reasons, and what you never do:
+[references/escalation.md](references/escalation.md).
 
 ## The loop
 
