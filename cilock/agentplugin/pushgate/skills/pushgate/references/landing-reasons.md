@@ -72,6 +72,9 @@ a `pushgate-challenge:` instead: read [refusals.md](refusals.md).
 | `generated-hand-edit` | Generated files changed without any of their sources | Fix the change and push a new head to `refs/for/main/<name>` | agent | no |
 | `attributes-need-a-person` | A .gitattributes change needs a person to approve this head | Needs a person: approve the .gitattributes change on Needs you, then push the same head again | human | no |
 | `attributes-unreadable` | A .gitattributes line cannot be read exactly | Fix the change and push a new head to `refs/for/main/<name>` | agent | no |
+| `fixup-not-on-tip` | A builder's fix-up must have main's tip as its only parent | Regenerate on main's new tip and push that fix-up | agent | no |
+| `fixup-not-generated` | A builder's push may change generated files only | A builder pushes fix-ups only: drop every hand-written and attribute-file change | agent | no |
+| `fixup-rule-off` | The builder rule is off on this Pushgate: a builder's push cannot land | Nothing to push until the operator turns the builder rule back on | report | no |
 | `object-too-large` | An object is over the size Pushgate reads | Push a new head without the object it names, or show the refusal to a person | agent | no |
 | `object-unreadable` | A stored object did not verify | Pushgate needs an operator: show the refusal to a person | report | no |
 | `tree-unsupported` | A tree holds a name Pushgate cannot merge | Rename the path it names in a new head, or show the refusal to a person | agent | no |
