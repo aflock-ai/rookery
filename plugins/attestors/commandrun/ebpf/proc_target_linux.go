@@ -64,7 +64,8 @@ func (c *Consumer) readProcStats() ([procStatSlots]uint64, error) {
 	}
 	per := make([]uint64, ncpu)
 	for slot := uint32(0); slot < procStatSlots; slot++ {
-		if err := c.procStats.Lookup(&slot, &per); err != nil {
+		c.mapCmd(func() { err = c.procStats.Lookup(&slot, &per) })
+		if err != nil {
 			return sums, fmt.Errorf("lookup %s[%d]: %w", procStatsMap, slot, err)
 		}
 		for _, v := range per {

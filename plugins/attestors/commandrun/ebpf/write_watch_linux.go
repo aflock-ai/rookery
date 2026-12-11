@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
 
 	"github.com/cilium/ebpf"
 )
@@ -123,6 +125,13 @@ func (c *Consumer) ArmWriteWatch(dev, ino uint64) (count uint64, armed bool, err
 	if m == nil || on == nil {
 		return 0, false, fmt.Errorf("write watch: maps not loaded")
 	}
+	// The fanotify handler arms while the build runs (mapCmd, #25548).
+	c.mapCmd(func() { count, armed, err = c.armWriteWatch(m, on, dev, ino) })
+	return count, armed, err
+}
+
+// armWriteWatch is ArmWriteWatch's map commands; it runs only inside mapCmd.
+func (c *Consumer) armWriteWatch(m, on *ebpf.Map, dev, ino uint64) (uint64, bool, error) {
 	if !c.watchOn.Load() {
 		// Before the first entry: a hook that finds the switch off looks up
 		// nothing.
@@ -136,7 +145,7 @@ func (c *Consumer) ArmWriteWatch(dev, ino uint64) (count uint64, armed bool, err
 	if m.Lookup(&k, &n) == nil {
 		return n, true, nil
 	}
-	err = m.Update(&k, uint64(0), ebpf.UpdateNoExist)
+	err := m.Update(&k, uint64(0), ebpf.UpdateNoExist)
 	if err == nil {
 		return 0, true, nil
 	}
@@ -191,6 +200,7 @@ func (c *Consumer) snapshotWriteWatch() {
 	}
 	attached := make(map[string]bool, len(c.watchHooks))
 	misses := make(map[string]uint64, len(c.watchHooks))
+	var served []string // the program behind each hook that skipped, for the log
 	linkInfo := probeMissedFromLinkInfo()
 	for role, p := range c.watchHooks {
 		attached[role] = true
@@ -198,18 +208,23 @@ func (c *Consumer) snapshotWriteWatch() {
 		if err != nil {
 			continue
 		}
+		var ln uint64
 		if p.link != nil {
-			ln, ok := twinLinkMissed(p.link, linkInfo)
-			if !ok {
+			var ok bool
+			if ln, ok = twinLinkMissed(p.link, linkInfo); !ok {
 				continue
 			}
-			n += ln
 		}
-		misses[role] = n
+		misses[role] = n + ln
+		if n+ln > 0 {
+			served = append(served, fmt.Sprintf("%s by %s: %d recursion, %d link", role, strings.TrimPrefix(p.label, "tracing:"), n, ln))
+		}
 	}
 	c.watchSound, c.watchWhy = writeWatchHealth(attached, misses, versionReportsRecursionMisses(c.kver))
 	if !c.watchSound {
-		fmt.Fprintf(os.Stderr, "cilock-ebpf: write watch: %s; no read of a watched file is credited its fanotify digest\n", c.watchWhy)
+		sort.Strings(served)
+		fmt.Fprintf(os.Stderr, "cilock-ebpf: write watch: %s %v (kernel preemption: %s; %s); no read of a watched file is credited its fanotify digest\n",
+			c.watchWhy, served, c.kernelPreempt.Reason, mapCommandsUnpreempted(c.kernelPreempt.Preemptible))
 	}
 	m := c.coll.Maps["fan_watch"]
 	if m == nil {
@@ -217,13 +232,17 @@ func (c *Consumer) snapshotWriteWatch() {
 		return
 	}
 	snap := map[watchKey]uint64{}
-	var k watchKey
-	var n uint64
-	it := m.Iterate()
-	for it.Next(&k, &n) {
-		snap[k] = n
-	}
-	if err := it.Err(); err != nil {
+	var err error
+	c.mapCmd(func() { // every Next is a map command, made while the hooks count
+		var k watchKey
+		var n uint64
+		it := m.Iterate()
+		for it.Next(&k, &n) {
+			snap[k] = n
+		}
+		err = it.Err()
+	})
+	if err != nil {
 		c.watchSound, c.watchWhy = false, "fan_watch not read: "+err.Error()
 		return
 	}

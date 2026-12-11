@@ -326,7 +326,9 @@ func (c *Consumer) OpenCaptureCounters() (OpenCaptureCounters, error) {
 	}
 	sum := func(key uint32) (uint64, error) {
 		var per []uint64
-		if err := m.Lookup(key, &per); err != nil {
+		var err error
+		c.mapCmd(func() { err = m.Lookup(key, &per) })
+		if err != nil {
 			return 0, fmt.Errorf("open_capture_counters[%d]: %w", key, err)
 		}
 		var n uint64

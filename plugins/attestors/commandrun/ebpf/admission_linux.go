@@ -61,7 +61,8 @@ func (c *Consumer) readAdmissionStats(a *AdmissionCapture) error {
 		admForksMarked:    &a.ForksMarked,
 		admForksHeuristic: &a.ForksHeuristic,
 	} {
-		if err := c.admissionStats.Lookup(&slot, &per); err != nil {
+		c.mapCmd(func() { err = c.admissionStats.Lookup(&slot, &per) })
+		if err != nil {
 			return fmt.Errorf("lookup %s[%d]: %w", admissionStatsMap, slot, err)
 		}
 		for _, v := range per {

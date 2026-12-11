@@ -860,6 +860,7 @@ func Open() (*Consumer, error) {
 	}
 
 	c := &Consumer{coll: coll, preempt: preempt, kernelPreempt: kernelPreemptionFact()}
+	startMapCommands(c.kernelPreempt.Preemptible)
 	if kverErr == nil {
 		c.kver = kver
 	}
@@ -956,8 +957,12 @@ func Open() (*Consumer, error) {
 		c.bornCfgErr = "kernel version unknown: " + kverErr.Error()
 	default:
 		n, known := funcArgs("do_dentry_open")
-		if err := cfg.Put(uint32(0), struct{ PFIOWorker, StackedABI uint32 }{bornPFIOWorker(kver), bornStackedABI(n, known)}); err != nil {
-			c.bornCfgErr = err.Error()
+		var perr error
+		c.mapCmd(func() {
+			perr = cfg.Put(uint32(0), struct{ PFIOWorker, StackedABI uint32 }{bornPFIOWorker(kver), bornStackedABI(n, known)})
+		})
+		if perr != nil {
+			c.bornCfgErr = perr.Error()
 		}
 	}
 
@@ -1255,8 +1260,10 @@ func Open() (*Consumer, error) {
 			// The sys_mmap entry probe now only marks the call; the
 			// file is read where mmap holds it (#15576).
 			if m, ok := coll.Maps["mmap_via_vm"]; ok {
-				if err := m.Put(uint32(1), uint32(1)); err != nil {
-					return nil, fmt.Errorf("enable vm_mmap_pgoff naming: %w", err)
+				var perr error
+				c.mapCmd(func() { perr = m.Put(uint32(1), uint32(1)) })
+				if perr != nil {
+					return nil, fmt.Errorf("enable vm_mmap_pgoff naming: %w", perr)
 				}
 			}
 		}
@@ -1406,9 +1413,11 @@ func Open() (*Consumer, error) {
 	if cfg, ok := coll.Maps["kname_cfg_map"]; ok {
 		kc := knameCfg{MountLock: prefetch.MountLockAddr(), SimpleDname: prefetch.SimpleDnameAddr()}
 		if kc != (knameCfg{}) {
-			if err := cfg.Put(uint32(0), kc); err != nil {
+			var perr error
+			c.mapCmd(func() { perr = cfg.Put(uint32(0), kc) })
+			if perr != nil {
 				_ = c.Close()
-				return nil, fmt.Errorf("kname_cfg_map: %w", err)
+				return nil, fmt.Errorf("kname_cfg_map: %w", perr)
 			}
 		}
 	}
@@ -1863,14 +1872,16 @@ func (c *Consumer) RingbufDrops() (openatDrops, readTapDrops uint64, err error) 
 	}
 	per := make([]uint64, ncpu)
 	var k uint32 = 0
-	if err := c.ringbufDrops.Lookup(&k, &per); err != nil {
+	c.mapCmd(func() { err = c.ringbufDrops.Lookup(&k, &per) })
+	if err != nil {
 		return 0, 0, fmt.Errorf("lookup drops[openat]: %w", err)
 	}
 	for _, v := range per {
 		openatDrops += v
 	}
 	k = 1
-	if err := c.ringbufDrops.Lookup(&k, &per); err != nil {
+	c.mapCmd(func() { err = c.ringbufDrops.Lookup(&k, &per) })
+	if err != nil {
 		return 0, 0, fmt.Errorf("lookup drops[readtap]: %w", err)
 	}
 	for _, v := range per {
@@ -1900,7 +1911,8 @@ func (c *Consumer) RingbufDropCauses() (map[string]uint64, error) {
 	by := map[string]uint64{}
 	for i, name := range dropCauses {
 		k := uint32(2 + i)
-		if err := c.ringbufDrops.Lookup(&k, &per); err != nil {
+		c.mapCmd(func() { err = c.ringbufDrops.Lookup(&k, &per) })
+		if err != nil {
 			return nil, fmt.Errorf("lookup drops[%s]: %w", name, err)
 		}
 		var n uint64
@@ -1980,7 +1992,8 @@ func (c *Consumer) OpenWitness() OpenWitness {
 	var sums [witnessBuckets]uint64
 	per := make([]uint64, ncpu)
 	for k := uint32(0); k < witnessBuckets; k++ {
-		if err := c.openWitness.Lookup(&k, &per); err != nil {
+		c.mapCmd(func() { err = c.openWitness.Lookup(&k, &per) })
+		if err != nil {
 			return OpenWitness{}
 		}
 		for _, v := range per {
@@ -2009,7 +2022,9 @@ func (c *Consumer) SetRootParentTgid(tgid uint32) error {
 		return fmt.Errorf("consumer not initialized")
 	}
 	zero := uint32(0)
-	return c.rootParentTgid.Update(&zero, &tgid, ebpf.UpdateAny)
+	var err error
+	c.mapCmd(func() { err = c.rootParentTgid.Update(&zero, &tgid, ebpf.UpdateAny) })
+	return err
 }
 
 // prSetDumpable mirrors CILOCK_PR_SET_DUMPABLE in openat_kprobe.bpf.c. cilock
@@ -2052,7 +2067,9 @@ func (c *Consumer) BootstrapRoot() error {
 			nonce = 1 // never the map's "unset" value
 		}
 		zero := uint32(0)
-		if err := c.sentinelNonce.Update(&zero, &nonce, ebpf.UpdateAny); err == nil {
+		var perr error
+		c.mapCmd(func() { perr = c.sentinelNonce.Update(&zero, &nonce, ebpf.UpdateAny) })
+		if perr == nil {
 			// The (expected) EINVAL is irrelevant — the kprobe fires on syscall
 			// entry, before the kernel validates the argument.
 			_, _ = unix.PrctlRetInt(prSetDumpable, uintptr(nonce), 0, 0, 0) //nolint:gosec // nonce->uintptr is 64-bit on supported targets
@@ -2080,6 +2097,8 @@ type CloseWatch struct {
 	l        link.Link
 	records  *ebpf.Map
 	overflow *ebpf.Map
+	// preemptible: the kernel can preempt a map command (unpreempted).
+	preemptible bool
 }
 
 // CloserSeen is what the watch recorded for one (file, closer tgid).
@@ -2111,7 +2130,7 @@ func (c *Consumer) TakeCloseWatch() *CloseWatch {
 		_ = r.Close()
 		return nil
 	}
-	w := &CloseWatch{l: c.closeLink, records: r, overflow: o}
+	w := &CloseWatch{l: c.closeLink, records: r, overflow: o, preemptible: c.kernelPreempt.Preemptible}
 	c.closeLink = nil
 	return w
 }
@@ -2130,7 +2149,8 @@ func (w *CloseWatch) Lookup(dev, ino uint64, tgid int) (seen CloserSeen, ok bool
 		NsTgid uint32
 	}{ino, kernelDev(dev), uint32(tgid)} //nolint:gosec // a tgid fits u32
 	var v struct{ Build, Other uint32 }
-	if err := w.records.Lookup(&key, &v); err != nil {
+	unpreempted(w.preemptible, func() { err = w.records.Lookup(&key, &v) })
+	if err != nil {
 		if errors.Is(err, ebpf.ErrKeyNotExist) {
 			return seen, false, nil
 		}
@@ -2147,7 +2167,9 @@ func (w *CloseWatch) Overflowed() (uint64, error) {
 	}
 	var n uint64
 	zero := uint32(0)
-	if err := w.overflow.Lookup(&zero, &n); err != nil {
+	var err error
+	unpreempted(w.preemptible, func() { err = w.overflow.Lookup(&zero, &n) })
+	if err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -2192,7 +2214,10 @@ func (c *Consumer) BindFanotifyOpen(nsTid int, seq, dev, ino uint64) error {
 		Seq, Ino, Ts uint64
 		Dev, Pad     uint32
 	}{seq, ino, uint64(ts.Nano()), kernelDev(dev), 0} //nolint:gosec // a monotonic time is positive
-	return m.Update(uint32(nsTid), &v, ebpf.UpdateAny) //nolint:gosec // a thread id fits u32
+	// The fanotify handler binds while the build runs (unpreempted, #25548).
+	var err error
+	c.mapCmd(func() { err = m.Update(uint32(nsTid), &v, ebpf.UpdateAny) }) //nolint:gosec // a thread id fits u32
+	return err
 }
 
 // kernelDev is userDev's inverse: stat(2)'s device number in the kernel's
@@ -2211,7 +2236,9 @@ func (c *Consumer) RootGlobalTgid() uint32 {
 		return 0
 	}
 	var zero, root uint32
-	if err := c.rootParentTgid.Lookup(&zero, &root); err != nil {
+	var err error
+	c.mapCmd(func() { err = c.rootParentTgid.Lookup(&zero, &root) })
+	if err != nil {
 		return 0
 	}
 	return root
@@ -2223,7 +2250,7 @@ func (c *Consumer) RemoveWatchedPID(pid uint32) error {
 	if c == nil || c.watchedPids == nil {
 		return nil
 	}
-	_ = c.watchedPids.Delete(&pid)
+	c.mapCmd(func() { _ = c.watchedPids.Delete(&pid) })
 	return nil
 }
 
@@ -2237,7 +2264,9 @@ func (c *Consumer) EnableFilter() error {
 	}
 	zero := uint32(0)
 	one := uint8(1)
-	return c.filterFlag.Update(&zero, &one, ebpf.UpdateAny)
+	var err error
+	c.mapCmd(func() { err = c.filterFlag.Update(&zero, &one, ebpf.UpdateAny) })
+	return err
 }
 
 // DisableFilter flips the filter off (kprobe drops every event).
@@ -2249,7 +2278,9 @@ func (c *Consumer) DisableFilter() error {
 	}
 	zero := uint32(0)
 	off := uint8(0)
-	return c.filterFlag.Update(&zero, &off, ebpf.UpdateAny)
+	var err error
+	c.mapCmd(func() { err = c.filterFlag.Update(&zero, &off, ebpf.UpdateAny) })
+	return err
 }
 
 // unameKernelVersionCode returns the running kernel version encoded

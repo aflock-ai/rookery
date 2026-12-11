@@ -35,6 +35,9 @@ import (
 type LineageReader struct {
 	mu sync.RWMutex
 	m  *ebpf.Map
+	// preemptible: the kernel can preempt the lookup, so it runs unpreempted
+	// (the fanotify handler reads a lineage per event while the build runs).
+	preemptible bool
 }
 
 // TakeLineage returns a LineageReader, or nil when no fork hook that carries
@@ -53,7 +56,7 @@ func (c *Consumer) TakeLineage() *LineageReader {
 	if err != nil {
 		return nil
 	}
-	return &LineageReader{m: cl}
+	return &LineageReader{m: cl, preemptible: c.kernelPreempt.Preemptible}
 }
 
 // taskState mirrors struct task_state in openat_kprobe.bpf.c.
@@ -78,7 +81,9 @@ func (l *LineageReader) Of(pidfd int) (bool, error) {
 	}
 	key := int32(pidfd) //nolint:gosec // G115: an fd
 	var v taskState
-	if err := l.m.Lookup(&key, &v); err != nil {
+	var err error
+	unpreempted(l.preemptible, func() { err = l.m.Lookup(&key, &v) })
+	if err != nil {
 		if errors.Is(err, ebpf.ErrKeyNotExist) {
 			return false, nil
 		}

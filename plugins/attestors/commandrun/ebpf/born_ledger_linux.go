@@ -685,7 +685,9 @@ const bornStatsFields = 11
 
 func (c *Consumer) readBornStats(w *WritersCapture) error {
 	buf := make([]byte, c.bornStats.ValueSize())
-	if err := c.bornStats.Lookup(uint32(0), buf); err != nil {
+	var err error
+	c.mapCmd(func() { err = c.bornStats.Lookup(uint32(0), buf) })
+	if err != nil {
 		return err
 	}
 	return decodeBornStats(buf, w)
@@ -784,7 +786,8 @@ func (c *Consumer) BornClean(dev, ino uint64, gen uint32) (present, clean bool, 
 		return false, false, fmt.Errorf("born map has key %d / value %d bytes, want 16 / at least 4", ks, vs)
 	}
 	val := make([]byte, c.born.ValueSize())
-	if err := c.born.Lookup(bornKey(dev, ino, gen), val); err != nil {
+	c.mapCmd(func() { err = c.born.Lookup(bornKey(dev, ino, gen), val) })
+	if err != nil {
 		if errors.Is(err, ebpf.ErrKeyNotExist) {
 			return false, false, nil
 		}
@@ -899,15 +902,20 @@ func (c *Consumer) RaceEvents(w WritersCapture) (events []RaceEvent, observed bo
 		// created, need not be scanned.
 		return nil, true
 	}
-	it := c.born.Iterate()
-	key := make([]byte, c.born.KeySize())
-	val := make([]byte, c.born.ValueSize())
-	return raceEventsFrom(w, func() ([]byte, []byte, bool) {
-		if !it.Next(&key, &val) {
-			return nil, nil, false
-		}
-		return key, val, true
-	}, it.Err)
+	var ev []RaceEvent
+	var full bool
+	c.mapCmd(func() { // every Next is a map command
+		it := c.born.Iterate()
+		key := make([]byte, c.born.KeySize())
+		val := make([]byte, c.born.ValueSize())
+		ev, full = raceEventsFrom(w, func() ([]byte, []byte, bool) {
+			if !it.Next(&key, &val) {
+				return nil, nil, false
+			}
+			return key, val, true
+		}, it.Err)
+	})
+	return ev, full
 }
 
 // raceEventsFrom turns the ledger entries next yields into race events: sorted,
