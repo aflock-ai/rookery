@@ -29,8 +29,9 @@ import (
 )
 
 // Grant is the claim set of the platform-signed token (pushgate-compute.md
-// 4.6) that this package acts on. Tenant, agent principal and the two
-// endpoints belong to the transport layer, which checks them at the handshake.
+// 4.6) that this package acts on. The node reads no tenant, issuer, audience
+// or principal: a grant binds by workspace id, node key digest and agent key
+// digest (C5b-D3), and the handshake proves the two keys.
 type Grant struct {
 	ID            string // unique per grant; a node accepts each ID once
 	WorkspaceID   string // the workspace this grant is for
@@ -41,7 +42,7 @@ type Grant struct {
 	AgentKeyDigest string
 	Sha            string    // the commit the step runs at
 	Step           string    // the step name the agent may run
-	ExpiresAt      time.Time // short-lived (5 minutes)
+	ExpiresAt      time.Time // short-lived (MaxGrantLifetime)
 	// AgentEndpoint is the agent's reflected public IP:port, signed by the
 	// platform. The node punches toward it and toward nothing else
 	// (CheckPulled); the link itself does not read it.
@@ -49,7 +50,7 @@ type Grant struct {
 }
 
 // Verifier checks the token's signature and returns its claims. The real one
-// verifies the platform's ES384 signature offline against the platform JWKS;
+// verifies the platform's ML-DSA-65 signature offline against the platform JWKS (jws.go);
 // it need not check expiry or the identity claims, Node does (Node.checkGrant).
 type Verifier interface {
 	Verify(ctx context.Context, token string) (Grant, error)
@@ -60,6 +61,15 @@ var (
 	shaRE  = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	hexRE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	idRE   = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+)
+
+// MaxGrantLifetime is the longest life the platform gives a grant
+// (judge-api/pkg/computegrant MaxTTL). The node refuses a grant whose expiry
+// lies further ahead than this plus maxGrantSkew, so a longer one is refused
+// even when the platform signed it.
+const (
+	MaxGrantLifetime = 5 * time.Minute
+	maxGrantSkew     = time.Minute // the platform's clock may run ahead of the node's
 )
 
 // ValidStep reports whether s is a legal step name.
@@ -75,7 +85,7 @@ func grantErr(format string, args ...any) error {
 // checkGrant refuses a grant that is malformed, expired, or names another
 // workspace or another node key. Every field the decision depends on is
 // compared, and the zero value of any of them is a refusal.
-func (n *Node) checkGrant(g Grant, peer string) error {
+func (n *Node) checkGrant(g Grant, peer string, now time.Time) error {
 	switch {
 	case !idRE.MatchString(g.ID):
 		return grantErr("id is missing or malformed")
@@ -102,9 +112,11 @@ func (n *Node) checkGrant(g Grant, peer string) error {
 	if g.NodeKeyDigest != n.NodeKeyDigest {
 		return grantErr("grant names node key %s, this node's is %s", g.NodeKeyDigest, n.NodeKeyDigest)
 	}
-	now := n.now()
 	if !now.Before(g.ExpiresAt) {
 		return grantErr("grant expired at %s (now %s)", g.ExpiresAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	}
+	if g.ExpiresAt.Sub(now) > MaxGrantLifetime+maxGrantSkew {
+		return grantErr("grant expires at %s, longer than %s from now (%s)", g.ExpiresAt.UTC().Format(time.RFC3339), MaxGrantLifetime+maxGrantSkew, now.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -118,7 +130,7 @@ func (n *Node) CheckPulled(g Grant) (netip.AddrPort, error) {
 	if !hexRE.MatchString(g.AgentKeyDigest) {
 		return netip.AddrPort{}, grantErr("a pulled grant must name the agent's key")
 	}
-	if err := n.checkGrant(g, g.AgentKeyDigest); err != nil {
+	if err := n.checkGrant(g, g.AgentKeyDigest, n.now()); err != nil {
 		return netip.AddrPort{}, err
 	}
 	ep, err := PublicEndpoint(g.AgentEndpoint)
@@ -129,24 +141,45 @@ func (n *Node) CheckPulled(g Grant) (netip.AddrPort, error) {
 }
 
 // usedGrants remembers accepted grant IDs until they expire, so a captured
-// grant cannot start a second job. It is bounded by the 5 minute lifetime.
+// grant cannot start a second job. It is bounded by MaxGrantLifetime.
 // With a log path it also appends each ID to that file, and syncs it, before
 // the grant is acked, so a restart does not forget them; a grant that cannot be
 // written down is not accepted. Each record is "\nID EXPIRY\n". The file is
 // read once per process, and rewritten then and every compactEvery appends
 // without the entries that have expired. What follows the last newline is a
 // record a crash cut short; it was never acked and is ignored.
+//
+// Expiry here is judged by high, the latest time the node's clock has read,
+// never by a clock that went back: an entry leaves only once high has passed
+// its expiry, and a grant that high has passed is refused, so an ID that left
+// can never be claimed again (formal/pushgate-compute,
+// replay_after_clock_rollback). Every rewrite stores high as the record
+// "\n@clock SECONDS\n" ('@' is no ID character) in the same rename that drops
+// entries, so a restart keeps the mark that covers every entry the file no
+// longer holds. That is what stops a replay; a restart may forget a later,
+// unpersisted advance of the mark, which refuses only grants never used here,
+// and those stay bounded by checkGrant's expiry and lifetime checks. A clock
+// set forward and then corrected refuses grants until real time passes the
+// mark: fail closed.
 type usedGrants struct {
 	mu      sync.Mutex
 	loaded  bool
 	appends int
 	seen    map[string]time.Time
+	high    time.Time
 }
 
-const compactEvery = 256
+const (
+	compactEvery = 256
+	clockRecord  = "@clock"
+)
 
-// claim records id and reports false if it was already claimed.
+// claim records id and reports false if it was already claimed. A grant
+// expired by the high-water mark is a refusal (ErrGrant), not a duplicate.
 func (u *usedGrants) claim(path, id string, expires, now time.Time) (bool, error) {
+	// Wall time only: with a monotonic reading on both sides, After would
+	// ignore a wall clock that went back and lower the mark.
+	now, expires = now.Round(0), expires.Round(0)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.seen == nil {
@@ -158,10 +191,17 @@ func (u *usedGrants) claim(path, id string, expires, now time.Time) (bool, error
 		}
 		u.loaded = true
 	}
+	if now.After(u.high) {
+		u.high = now
+	}
 	for k, exp := range u.seen {
-		if !now.Before(exp) {
+		if !u.high.Before(exp) {
 			delete(u.seen, k)
 		}
+	}
+	if !u.high.Before(expires) {
+		return false, grantErr("grant %s expires at %s, which this node's clock already passed (it read %s; it reads %s now, so it went back) and a used grant may have been forgotten",
+			id, expires.UTC().Format(time.RFC3339), u.high.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
 	if _, dup := u.seen[id]; dup {
 		return false, nil
@@ -195,10 +235,19 @@ func (u *usedGrants) load(path string, now time.Time) error {
 		return err
 	}
 	lines := strings.Split(string(b), "\n")
-	for _, line := range lines[:len(lines)-1] { // the last element follows the final newline
+	lines = lines[:len(lines)-1] // the last element follows the final newline
+	u.high = now
+	for _, line := range lines {
+		if ts, ok := strings.CutPrefix(line, clockRecord+" "); ok {
+			if sec, perr := strconv.ParseInt(ts, 10, 64); perr == nil && time.Unix(sec, 0).After(u.high) {
+				u.high = time.Unix(sec, 0)
+			}
+		}
+	}
+	for _, line := range lines {
 		id, ts, ok := strings.Cut(line, " ")
 		sec, perr := strconv.ParseInt(ts, 10, 64)
-		if !ok || perr != nil || !idRE.MatchString(id) || !now.Before(time.Unix(sec, 0)) {
+		if !ok || perr != nil || !idRE.MatchString(id) || !u.high.Before(time.Unix(sec, 0)) {
 			continue
 		}
 		u.seen[id] = time.Unix(sec, 0)
@@ -209,9 +258,12 @@ func (u *usedGrants) load(path string, now time.Time) error {
 	return u.rewrite(path)
 }
 
-// rewrite replaces the file with the entries still held.
+// rewrite replaces the file with the clock's high-water mark and the entries
+// still held. The mark is rounded up, as an expiry is: a restart may refuse a
+// grant in its last second, never take one back.
 func (u *usedGrants) rewrite(path string) error {
 	var keep strings.Builder
+	fmt.Fprintf(&keep, "\n%s %d\n", clockRecord, expiresCeil(u.high))
 	for id, exp := range u.seen {
 		fmt.Fprintf(&keep, "\n%s %d\n", id, expiresCeil(exp))
 	}

@@ -368,6 +368,8 @@ func TestGrantRefusals(t *testing.T) {
 		"expired":           {func(g *Grant) { g.ExpiresAt = testNow }, "expired"},
 		"long expired":      {func(g *Grant) { g.ExpiresAt = testNow.Add(-time.Hour) }, "expired"},
 		"no expiry":         {func(g *Grant) { g.ExpiresAt = time.Time{} }, "expiry is missing"},
+		"lives too long":    {func(g *Grant) { g.ExpiresAt = testNow.Add(6*time.Minute + time.Second) }, "longer than"},
+		"lives a year":      {func(g *Grant) { g.ExpiresAt = testNow.AddDate(1, 0, 0) }, "longer than"},
 		"no id":             {func(g *Grant) { g.ID = "" }, "id is missing"},
 		"short sha":         {func(g *Grant) { g.Sha = "abc123" }, "full lowercase hex"},
 		"uppercase sha":     {func(g *Grant) { g.Sha = strings.Repeat("A", 40) }, "full lowercase hex"},

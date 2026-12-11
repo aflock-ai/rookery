@@ -18,6 +18,7 @@ package workspacelink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -174,6 +175,81 @@ func TestExpiredGrantsLeaveTheLog(t *testing.T) {
 	}
 }
 
+// A node whose clock is set back after a grant has expired and left the log
+// must not take that grant again (formal/pushgate-compute,
+// replay_after_clock_rollback). The attacker holds a captured grant and can
+// move the node's clock (a forged NTP answer, a host reset) but not its log.
+func TestClockRollbackDoesNotReopenAUsedGrant(t *testing.T) {
+	exp := testNow.Add(5 * time.Minute)
+	later := testNow.Add(time.Hour)  // g1 has expired and is pruned
+	back := testNow.Add(time.Minute) // the clock is set back to before g1's expiry
+	for name, restart := range map[string]bool{"same process": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "used-grants")
+			u := &usedGrants{}
+			if ok, err := u.claim(log, "g1", exp, testNow); !ok || err != nil {
+				t.Fatalf("first use: %v %v", ok, err)
+			}
+			if restart {
+				u = &usedGrants{}
+			}
+			if ok, err := u.claim(log, "g2", later.Add(time.Minute), later); !ok || err != nil {
+				t.Fatalf("a fresh grant later: %v %v", ok, err)
+			}
+			if restart {
+				u = &usedGrants{}
+			}
+			ok, err := u.claim(log, "g1", exp, back)
+			if ok {
+				t.Fatal("a used grant was accepted again after the clock went back")
+			}
+			if err == nil || !errors.Is(err, ErrGrant) || !strings.Contains(err.Error(), "clock") {
+				t.Fatalf("err = %v, want a grant refusal naming the clock", err)
+			}
+			// A grant still good by the highest time the node has read is
+			// taken: the high-water mark refuses only what has expired by it.
+			if ok, err := u.claim(log, "g3", later.Add(2*time.Minute), back); !ok || err != nil {
+				t.Fatalf("a grant live by the high-water mark: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+// The mark is wall time. A time.Now reading carries a monotonic one, and Go
+// compares two such readings by it alone, so a wall clock set back would still
+// read as later and lower the mark. Every reading the mark takes must have it
+// stripped; "m=" is how a monotonic reading prints.
+func TestClockMarkHoldsNoMonotonicReading(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "used-grants")
+	u := &usedGrants{}
+	for _, id := range []string{"g1", "g2"} { // the first loads the log, the second only advances
+		if ok, err := u.claim(log, id, time.Now().Add(time.Minute), time.Now()); !ok || err != nil {
+			t.Fatalf("%s: %v %v", id, ok, err)
+		}
+		if s := u.high.String(); strings.Contains(s, "m=") {
+			t.Fatalf("after %s the mark %s carries a monotonic reading", id, s)
+		}
+	}
+}
+
+// The clock refusal reaches the agent as a grant refusal that names it, not
+// as a failure to write the log.
+func TestClockRollbackRefusalOverTheLink(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	n := newNode(t, initRepo(t), grantFor("g1", sha, "test"))
+	n.GrantLog = filepath.Join(t.TempDir(), "used-grants")
+	n.Now = func() time.Time { return testNow.Add(time.Hour) }
+	if _, err := n.used.claim(n.GrantLog, "warm", testNow.Add(time.Hour+time.Minute), testNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	n.Now = func() time.Time { return testNow } // set back; g1 expires testNow+5m
+	frames, err := serve(t, n, (&script{}).send(TypeOffer, "tok-g1"))
+	if err == nil {
+		t.Fatal("a grant expired by the node's high-water mark was accepted")
+	}
+	refusal(t, frames, CodeGrant, "clock")
+}
+
 func TestUnwritableGrantLogRefusesTheGrant(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	n := newNode(t, initRepo(t), grantFor("g1", sha, "test"))
@@ -250,7 +326,7 @@ func TestGrantLogStaysBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(b), " "); got != 1 {
+	if got := strings.Count(string(b), " ") - strings.Count(string(b), clockRecord+" "); got != 1 {
 		t.Fatalf("log holds %d records after compaction, want 1:\n%s", got, b)
 	}
 }

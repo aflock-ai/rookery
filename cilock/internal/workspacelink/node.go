@@ -242,10 +242,14 @@ func (s *session) offer(ctx context.Context, h Header) error {
 	if err != nil {
 		return s.refuse(CodeGrant, grantErr("token not verified: %v", err))
 	}
-	if err := s.n.checkGrant(g, s.peer); err != nil {
+	now := s.n.now() // one reading decides both the expiry and the claim
+	if err := s.n.checkGrant(g, s.peer, now); err != nil {
 		return s.refuse(CodeGrant, err)
 	}
-	fresh, err := s.n.used.claim(s.n.GrantLog, g.ID, g.ExpiresAt, s.n.now())
+	fresh, err := s.n.used.claim(s.n.GrantLog, g.ID, g.ExpiresAt, now)
+	if errors.Is(err, ErrGrant) {
+		return s.refuse(CodeGrant, err)
+	}
 	if err != nil {
 		return s.refuse(CodeGrant, grantErr("could not remember grant %s, so not accepting it: %v", g.ID, err))
 	}
