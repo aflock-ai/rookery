@@ -250,12 +250,7 @@ func TestEveryLocationResolvesFromTheStatement_25595(t *testing.T) {
 	scan, ctx := runFixedProductsCtx(t, dir, map[string]attestation.Product{"a.env": recordedAs(productBody)},
 		WithScope("diff:"+base), WithScanAttestations(false))
 
-	collection := attestation.NewCollection("test", ctx.CompletedAttestors())
-	subjects := collection.Subjects()
-	names := make([]string, 0, len(subjects))
-	for name := range subjects {
-		names = append(names, name)
-	}
+	names := storedSubjectNames(t, ctx) // #25649: as a reader holds them
 	var predicate struct {
 		Locations string `json:"locations"`
 		Findings  []struct {

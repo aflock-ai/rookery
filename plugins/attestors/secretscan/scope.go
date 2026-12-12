@@ -140,6 +140,8 @@ type ScanScope struct {
 	// path at BaseCommit, and nothing else. A read not listed reported every
 	// finding (a path the base does not hold, a product, or one whose base
 	// copy is binary or over the size limit and so was never itself scanned).
+	// A reader resolves a key with ResolveFieldLocation(FieldBaseline); one
+	// that looks up a subject key ("file:go.sum") finds nothing (#25649).
 	Baselines map[string][]string `json:"baselines,omitempty"`
 }
 

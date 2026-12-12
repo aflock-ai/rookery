@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // LocationsSubjectOrdinal is the predicate's "locations" value: each location
@@ -111,14 +112,40 @@ func (a *Attestor) locate() {
 	}
 }
 
-// ResolveLocation returns the subject key ("product:<path>", ...) that a
-// location names, given the predicate's "locations" value and the names of
-// the statement's subjects, which carry this attestor's keys under its type
-// ("<type>/<key>"). A predicate with no "locations" comes from a producer
-// before #25595, whose location is the key itself. An attestation location,
-// one no subject answers, or a scheme this reader does not know resolves to
-// nothing.
+// LocationField names the part of the predicate a location was read from.
+// Under "subject-ordinal" every field holds "<kind>:<n>". In a predicate from
+// before #25595 a finding's location and a baseline key are the subject key,
+// while a consumed report and a digest disagreement hold the bare product
+// path, so the field decides how an old location reads.
+type LocationField string
+
+const (
+	FieldFinding               LocationField = "findings[].location"
+	FieldBaseline              LocationField = "scope.baselines"
+	FieldConsumedReport        LocationField = "consumedReports[].path"
+	FieldProductDigestMismatch LocationField = "scope.productDigestMismatches[].path"
+)
+
+// ResolveLocation is ResolveFieldLocation for a finding's location.
 func ResolveLocation(scheme, location string, statementSubjects []string) (string, bool) {
+	return ResolveFieldLocation(scheme, FieldFinding, location, statementSubjects)
+}
+
+// fieldKind is the one kind of read a field can name, or "" for any; ok is
+// false for a field this reader does not know.
+func fieldKind(field LocationField) (kind string, ok bool) {
+	switch field {
+	case FieldFinding, FieldBaseline:
+		return "", true
+	case FieldConsumedReport, FieldProductDigestMismatch:
+		return "product", true
+	}
+	return "", false
+}
+
+// attestorKeys is the subject keys among a statement's subject names that
+// carry this attestor's type.
+func attestorKeys(statementSubjects []string) []string {
 	var keys []string
 	for _, name := range statementSubjects {
 		for _, typ := range []string{Type, typeV01, LegacyV01Type} {
@@ -127,9 +154,60 @@ func ResolveLocation(scheme, location string, statementSubjects []string) (strin
 			}
 		}
 	}
+	return keys
+}
+
+// mayBeRewritten reports whether a subject key may not be the name the
+// producer wrote. JSON replaces each byte of a name that is not UTF-8 with
+// U+FFFD, so a stored name holding U+FFFD may stand for other bytes, two
+// files can store as one name ("\x80.env" and "�.env"), and the stored
+// names may sort apart from the raw ones the producer counted (#25649).
+// strings.ContainsRune with utf8.RuneError matches an invalid byte too.
+func mayBeRewritten(key string) bool {
+	return strings.ContainsRune(key, utf8.RuneError)
+}
+
+// keysOfKind is the keys of one location kind in the producer's order; ok is
+// false when the order or a name in it cannot be known (mayBeRewritten).
+func keysOfKind(keys []string, kind string) (same []string, ok bool) {
+	for _, key := range keys {
+		if locationKind(key) != kind {
+			continue
+		}
+		if mayBeRewritten(key) {
+			return nil, false
+		}
+		same = append(same, key)
+	}
+	sort.Strings(same)
+	return same, true
+}
+
+// ResolveFieldLocation returns the subject key ("product:<path>", ...) that a
+// location from the given field names, given the predicate's "locations"
+// value and the names of the statement's subjects, which carry this
+// attestor's keys under its type ("<type>/<key>"). A predicate with no
+// "locations" comes from a producer before #25595. A consumed report or a
+// digest disagreement names only a product. An attestation location, one no
+// subject answers, a scheme or field this reader does not know, and any
+// location whose kind holds a name that is not UTF-8 or holds U+FFFD
+// resolve to nothing: the file it names cannot be told apart.
+func ResolveFieldLocation(scheme string, field LocationField, location string, statementSubjects []string) (string, bool) {
+	only, ok := fieldKind(field)
+	if !ok {
+		return "", false
+	}
+	keys := attestorKeys(statementSubjects)
 	switch scheme {
 	case "":
-		return location, slices.Contains(keys, location)
+		key := location
+		if only != "" {
+			key = only + ":" + location
+		}
+		if mayBeRewritten(key) || !slices.Contains(keys, key) {
+			return "", false
+		}
+		return key, true
 	case LocationsSubjectOrdinal:
 	default:
 		// A scheme this reader does not know: guessing either encoding could
@@ -137,22 +215,16 @@ func ResolveLocation(scheme, location string, statementSubjects []string) (strin
 		return "", false
 	}
 	i := strings.LastIndexByte(location, ':')
-	if i < 0 {
+	if i < 0 || (only != "" && location[:i] != only) {
 		return "", false
 	}
 	n, err := strconv.Atoi(location[i+1:])
 	if err != nil || n < 1 {
 		return "", false
 	}
-	var same []string
-	for _, key := range keys {
-		if locationKind(key) == location[:i] {
-			same = append(same, key)
-		}
-	}
-	if n > len(same) {
+	same, ok := keysOfKind(keys, location[:i])
+	if !ok || n > len(same) {
 		return "", false
 	}
-	sort.Strings(same)
 	return same[n-1], true
 }
