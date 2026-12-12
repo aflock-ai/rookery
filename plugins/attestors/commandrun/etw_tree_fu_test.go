@@ -26,8 +26,10 @@ func TestBuildETWTreeDemotesWhatWasSettledBeforeTheFinalCountersReportedALoss(t 
 	if dd.Opens != 0 || dd.ReadsUnhashed != 0 || dd.WritesObserved != 0 {
 		t.Errorf("a loss only the final counters report: opens %d reads %d writes %d signed as confirmed, want 0", dd.Opens, dd.ReadsUnhashed, dd.WritesObserved)
 	}
-	if dd.OrphanFileOps == 0 && dd.WritesUnconfirmed == 0 {
-		t.Error("what was demoted is counted nowhere")
+	// Both opens are demoted, and the write among them is an unconfirmed write: each count is held on its own,
+	// so losing either fails (review 19, issue 25634 item 10).
+	if dd.OrphanFileOps != 2 || dd.WritesUnconfirmed != 1 {
+		t.Errorf("demoted: orphan file ops %d, unconfirmed writes %d, want 2 and 1", dd.OrphanFileOps, dd.WritesUnconfirmed)
 	}
 	_, dd = buildETWTree(etwBuildInput{Result: mk(true), EventsLost: 2})
 	if dd.Opens != 2 {

@@ -54,6 +54,9 @@ const (
 	// launch's own open of the image is checked after the fact; a component swapped for a link between the two can
 	// make that one open reach a share before the suspended image check ends the child.
 	WindowsGapLaunchImageRace = "etw-launch-image-race"
+	// WindowsGapOutputTruncated: after the root exited and the job was ended, the build's stdout/stderr pipes were
+	// still held open past the bounded drain and were closed, so the end of the captured output may be missing.
+	WindowsGapOutputTruncated = "etw-output-truncated"
 	// WindowsGapWritesUnrecorded: writes are classified and counted but not recorded as product evidence.
 	WindowsGapWritesUnrecorded = "etw-writes-unrecorded"
 	// WindowsGapTraceeCanControlSession: the build ran with the tracer's own token (the
@@ -229,6 +232,10 @@ func deriveWindowsETWCoverage(dd *WindowsETWDiagnostics, add, addCount func(stri
 	addCount(GapDescendantsUnconfirmed, dd.OutlivedJobExcess, "the build's job object held processes at its first reading that the "+
 		"trace cannot account for (a start event was dropped, or the root's stop was not seen): they may be survivors, and the "+
 		"count is not signed as one")
+	if dd.OutputTruncated {
+		add(WindowsGapOutputTruncated, 0, "the build's output pipes were still held open after the root exited and its job was "+
+			"ended, past the bounded drain, and were closed: the end of the captured stdout and stderr may be missing")
+	}
 	if dd.JobNotEmpty {
 		add(GapDescendantsUnconfirmed, 0, "the build's job object still held a process after it was ended: it could not be confirmed empty, so "+
 			"the signer's key stayed held until cilock exited, and what that process did is not in the trace")

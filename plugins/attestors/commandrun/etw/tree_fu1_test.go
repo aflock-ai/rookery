@@ -49,3 +49,27 @@ func TestTreeACreateDroppedAtTheOpenCapStillRetiresThePrecedingRequest(t *testin
 		t.Errorf("%d of %d orders confirm an open that failed: %s", bad, orders, first)
 	}
 }
+
+// LossKnown is what the builder reads to tell a loss the tree settled with from one only the session's final
+// counters report; it comes from the tree, so each way a tree learns of a loss must set it and a clean trace
+// must not (review 19, issue 25634 item 9).
+func TestTreeFinishReportsTheLossItSettledWith(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		loss func(*Tree)
+		want bool
+	}{
+		{"no loss", func(*Tree) {}, false},
+		{"a record the decoder refused", func(tr *Tree) { tr.NoteUndecodable() }, true},
+		{"the session reported a loss", func(tr *Tree) { tr.NoteSessionLoss() }, true},
+	} {
+		tr := newTree()
+		tr.SetRoot(100)
+		tr.Ingest(start(100, 1, 5, "cc.exe", "cc", true))
+		c.loss(tr)
+		tr.Ingest(create(100, 0x10, 10, `C:\a`, dispOpen))
+		if got := tr.Finish().Stats.LossKnown; got != c.want {
+			t.Errorf("%s: LossKnown %v, want %v", c.name, got, c.want)
+		}
+	}
+}
