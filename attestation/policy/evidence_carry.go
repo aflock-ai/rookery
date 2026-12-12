@@ -29,6 +29,7 @@ import (
 // A release that does not declare it is evaluated for the pushed commit only,
 // as before. A policy decoded by an engine that predates the field ignores it
 // (the v0.1 decoder is lenient), which means no carry, never a wider one.
+// +kubebuilder:object:generate=true
 type EvidenceCarry struct {
 	// Protected are path globs. A carry is refused when main changed any of
 	// them between the earlier head's merge base and the pushed head's: a

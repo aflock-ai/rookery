@@ -45,3 +45,27 @@ func TestExternalAttestationDeepCopySharesNothing(t *testing.T) {
 	require.NotNil(t, out.SubjectFrom.ServedMain)
 	require.NotSame(t, in.SubjectFrom.ServedMain, out.SubjectFrom.ServedMain)
 }
+
+// A deep copy of a policy shares none of its pointer sections with the
+// original: humanRequest and evidenceCarry were added after a controller-gen
+// run, and until regenerated `*out = *in` aliased them.
+func TestPolicyDeepCopySharesItsPointerSections(t *testing.T) {
+	in := Policy{
+		HumanRequest:  &RegoPolicy{Name: "testifysec.rego", Module: []byte("package judge.humanrequest\n"), Checks: map[string]string{"a": "b"}},
+		EvidenceCarry: &EvidenceCarry{Protected: []string{"go.sum"}},
+	}
+	out := in.DeepCopy()
+	require.Equal(t, &in, out, "the copy holds every value the original does")
+
+	require.NotSame(t, in.HumanRequest, out.HumanRequest, "HumanRequest is a new value, not the original pointer")
+	out.HumanRequest.Name = "mutated"
+	out.HumanRequest.Module[0] = 'X'
+	out.HumanRequest.Checks["a"] = "mutated"
+	require.Equal(t, "testifysec.rego", in.HumanRequest.Name)
+	require.Equal(t, byte('p'), in.HumanRequest.Module[0], "the copy has its own module bytes")
+	require.Equal(t, "b", in.HumanRequest.Checks["a"], "the copy has its own checks")
+
+	require.NotSame(t, in.EvidenceCarry, out.EvidenceCarry)
+	out.EvidenceCarry.Protected[0] = "mutated"
+	require.Equal(t, "go.sum", in.EvidenceCarry.Protected[0])
+}
