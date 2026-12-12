@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -389,5 +390,62 @@ func TestKillEBPFSurvivorsUnverifiedProcNamesPidsOnly(t *testing.T) {
 func TestProcHidepidRefusesANonProcMount(t *testing.T) {
 	if _, err := procHidepid("/"); err == nil {
 		t.Fatalf("the root filesystem was read as a procfs")
+	}
+}
+
+// A process group leader that exits after the listing, while its group lives
+// on, leaves its number held by the group: pidfd_open on it answers EINVAL,
+// not ESRCH. That process is gone and is skipped like any other; reading it
+// as a failed scan left every run that raced a group leader's exit
+// unconfirmed (main's trunk ring failed 4 passes on it, 2026-12-11 and 12).
+func TestScanSkipsAProcessGroupLeaderThatExitedAfterTheListing(t *testing.T) {
+	needPidfdOpen(t)
+	cmd := exec.Command("/bin/sh", "-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("start the group: %v", err)
+	}
+	leader := cmd.Process.Pid
+	t.Cleanup(func() { _ = unix.Kill(-leader, unix.SIGKILL) })
+	if member, err := strconv.Atoi(strings.TrimSpace(string(out))); err != nil || !running(member) {
+		t.Fatalf("the group's member %q is not running (%v)", out, err)
+	}
+	if fd, err := unix.PidfdOpen(leader, 0); !errors.Is(err, unix.EINVAL) {
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		t.Fatalf("pidfd_open of the reaped group leader %d: %v, want EINVAL", leader, err)
+	}
+	fakeProc(t, map[string]string{strconv.Itoa(leader): "/"})
+	fresh, unreadable, err := scanLineageSurvivors(os.Getpid(), func(int) (bool, error) { return true, nil }, nil)
+	if err != nil {
+		t.Fatalf("a process that exited after the listing failed the scan: %v", err)
+	}
+	if len(fresh) != 0 || len(unreadable) != 0 {
+		t.Fatalf("fresh=%v unreadable=%v, want none", fresh, unreadable)
+	}
+}
+
+// EINVAL is skipped only for a number that names no process. A live process
+// whose pidfd_open answers EINVAL (as a seccomp profile can make it) fails the
+// scan, so it is never read as "none left".
+func TestScanFailsAnEINVALForALiveProcess(t *testing.T) {
+	live := exec.Command("sleep", "30")
+	if err := live.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = live.Process.Kill(); _ = live.Wait() })
+	prev := pidfdOpen
+	pidfdOpen = func(pid int, flags int) (int, error) {
+		if pid == live.Process.Pid {
+			return -1, unix.EINVAL
+		}
+		return -1, unix.ESRCH
+	}
+	t.Cleanup(func() { pidfdOpen = prev })
+	_, _, err := scanLineageSurvivors(os.Getpid(), func(int) (bool, error) { return true, nil }, nil)
+	if !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("an EINVAL for the live process %d: scan error %v, want EINVAL", live.Process.Pid, err)
 	}
 }

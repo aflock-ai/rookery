@@ -193,9 +193,12 @@ func killEBPFSurvivors(lineage func(pidfd int) (bool, error), forks func() (coun
 // in skip, that carry the build's lineage. Each is returned with a pidfd
 // opened before its lineage was read. A process whose lineage could not be
 // read is returned in unreadable. A process gone or exited mid-scan is
-// skipped; a pidfd open that fails for any other reason (a seccomp profile
-// denying pidfd_open, the descriptor limit) fails the scan, so it is never
-// read as "none left", and returns what it found up to then with the error.
+// skipped: pidfd_open answers ESRCH once its number is free, and EINVAL while
+// the number names no process but is still held, as the process group or
+// session of processes that outlived their leader. A pidfd open that fails
+// for any other reason (a seccomp profile denying pidfd_open, the descriptor
+// limit) fails the scan, so it is never read as "none left", and returns what
+// it found up to then with the error.
 func scanLineageSurvivors(self int, lineage func(int) (bool, error), skip map[int]bool) (fresh map[int]int, unreadable map[int]bool, err error) {
 	ents, err := os.ReadDir(procRoot)
 	if err != nil {
@@ -214,6 +217,17 @@ func scanLineageSurvivors(self int, lineage func(int) (bool, error), skip map[in
 		switch {
 		case errors.Is(oerr, unix.ESRCH):
 			continue // gone
+		case errors.Is(oerr, unix.EINVAL):
+			// With flags 0 and a positive pid, the kernel answers EINVAL when
+			// no thread group has this number now: the process exited after
+			// the listing, and what still holds the number (its group's or
+			// session's members, or another process's thread) is listed
+			// under its own. A seccomp profile can answer EINVAL too, so the
+			// skip holds only once /proc shows no thread group leader there.
+			if lerr := notALeader(pid); lerr != nil {
+				return fail(fmt.Errorf("pidfd_open %d: %w (%v)", pid, oerr, lerr))
+			}
+			continue
 		case oerr != nil:
 			return fail(fmt.Errorf("pidfd_open %d: %w", pid, oerr))
 		}
@@ -236,6 +250,28 @@ func scanLineageSurvivors(self int, lineage func(int) (bool, error), skip map[in
 		fresh[pid] = fd
 	}
 	return fresh, unreadable, nil
+}
+
+// notALeader is nil when /proc shows that pid names no live thread group
+// leader: the entry is gone, or its Tgid is another number (pid is now some
+// process's thread). Otherwise it says why the pid may still be a process.
+func notALeader(pid int) error {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "Tgid:"); ok {
+			if strings.TrimSpace(v) != strconv.Itoa(pid) {
+				return nil
+			}
+			return errors.New("it is still a thread group leader")
+		}
+	}
+	return errors.New("its status names no Tgid")
 }
 
 // procListingComplete reports why /proc may not list every live process of
