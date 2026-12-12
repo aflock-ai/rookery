@@ -153,9 +153,31 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 	if err := c.fetch(ctx, vo, name, ext, typ, key, digest, already); err != nil {
 		return err
 	}
+	entries, err := relatedSelection(c.pool[typ], ext, key, digest, trustBundles, selfDigest)
+	if err != nil {
+		return fmt.Errorf("external attestation %q: related: %w", name, err)
+	}
+	list := make([]interface{}, 0, len(entries))
+	for _, e := range entries {
+		list = append(list, e.fact)
+	}
+	regoCtx[relatedContextKey] = list
+	return nil
+}
+
+// relatedSelection is the statements of pool that ext counts as related for
+// key, oldest first by (signed timeVerified, statement digest): of the
+// external's signed type, carrying the subject SubjectPrefix+key with digest,
+// and signed by one of its functionaries; each payload once, and never the one
+// whose digest is skip (the candidate itself; "" skips none). It is the one
+// selection the engine's input.related and RelatedStatements both read.
+func relatedSelection(pool []source.StatementEnvelope, ext ExternalAttestation, key, digest string, trustBundles map[string]TrustBundle, skip string) ([]relatedEntry, error) {
 	var entries []relatedEntry
-	counted := map[string]bool{selfDigest: true}
-	for _, other := range c.pool[typ] {
+	counted := map[string]bool{}
+	if skip != "" {
+		counted[skip] = true
+	}
+	for _, other := range pool {
 		d := payloadDigest(other.Envelope.Payload)
 		// A digest is counted once it passed: a copy of the same payload under
 		// a signer no functionary accepts must not hide an accepted copy.
@@ -165,7 +187,7 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 		counted[d] = true
 		e, err := relatedFact(other.Envelope.Payload, d)
 		if err != nil {
-			return fmt.Errorf("external attestation %q: related: statement %s %w", name, d, err)
+			return nil, fmt.Errorf("statement %s %w", d, err)
 		}
 		entries = append(entries, e)
 	}
@@ -175,12 +197,7 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 		}
 		return entries[i].digest < entries[j].digest
 	})
-	list := make([]interface{}, 0, len(entries))
-	for _, e := range entries {
-		list = append(list, e.fact)
-	}
-	regoCtx[relatedContextKey] = list
-	return nil
+	return entries, nil
 }
 
 // fetch seeds the type's pool with what the verify's own search returned,
