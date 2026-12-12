@@ -90,6 +90,7 @@ a `pushgate-challenge:` instead: read [refusals.md](refusals.md).
 | `stack-unknown` | The changes this head carries could not be read | Push the same head to `refs/for/main/<name>` again | retry | yes |
 | `stack-graph-incomplete` | Pushgate's commit index lacks a commit this head is built on | Rebase onto main and push to `refs/for/main/<name>` | retry | yes |
 | `awaiting-person-request` | The policy asks a person before this head lands | Needs a person: answer the request on Needs you, then push the same head again | human | no |
+| `person-request-unreadable` | Pushgate could not read the policy that says what needs a person | Push the same head again in a minute; if this repeats, show the refusal to a person | retry | yes |
 | `change-held` | A hold on this change stops it | Needs a person: whoever set the hold releases it, then push the same head again | human | no |
 | `change-vetoed` | A veto on this change stops it | Needs a person: the veto is withdrawn, or push a new head that answers it | human | no |
 | `change-withdrawn` | This change was withdrawn | Nothing to do; the change was withdrawn | none | no |
