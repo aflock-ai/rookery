@@ -77,6 +77,17 @@ func EvaluateRegoPolicy(attestor attestation.Attestor, policies []RegoPolicy, st
 // spelling resolves to the same attestor factory, so the attestor's own
 // Type() cannot tell the two apart. The input document is unchanged.
 func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicateType string, policies []RegoPolicy, stepContext ...map[string]interface{}) error {
+	// A human-request module belongs in the policy's humanRequest section
+	// (humanrequest_section.go); in a step it is refused, never dropped.
+	if err := refuseHumanRequestModules(policies); err != nil {
+		return err
+	}
+	return evaluateRegoModules(attestor, predicateType, policies, stepContext...)
+}
+
+// evaluateRegoModules is EvaluateRegoPolicyForPredicateType once the module
+// set is admitted.
+func evaluateRegoModules(attestor attestation.Attestor, predicateType string, policies []RegoPolicy, stepContext ...map[string]interface{}) error {
 	if len(policies) == 0 {
 		return nil
 	}

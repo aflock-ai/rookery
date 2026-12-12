@@ -8,7 +8,10 @@
   Step.waiver and Policy.additions (policy v0.4, waiver.go) are not carried
   either: formal/policy-exceptions models them, and a policy that declares
   them is outside this model.
-  -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
+  Policy.humanRequest is not carried because no verifier path reads it: it is
+  the human-request evaluator's alone, and the push verdict is independent of
+  it (cilock-evaluators Rego.lean, pushVerdict_ignores_humanRequest).
+  -- cite: attestation/policy/policy.go:50-81 sha256:d2e8256dcb62641920e6e5f3b837440b67777ad2b5e7b44ee82ad1022db25242
   -- cite: attestation/policy/step.go:39-163 sha256:17e93207d5e072ec8f0ad19d4a1d4f1fd55f181f5cf91186b66ac5bad08122c2
 -/
 import CilockPolicy.Types
@@ -107,7 +110,7 @@ deriving DecidableEq, Repr
 
 /-- Policy (`policy.go`). Steps are listed in the engine's topological
     order (`policy.go`); see `stepsOrdered`.
-    -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
+    -- cite: attestation/policy/policy.go:50-81 sha256:d2e8256dcb62641920e6e5f3b837440b67777ad2b5e7b44ee82ad1022db25242
     -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
     -/
 structure Policy where
@@ -118,7 +121,7 @@ structure Policy where
   steps     : List Step
   externals : List External := []
   /-- Decoded from a v0.2 envelope (payloadVersion, `policy.go`).
-  -- cite: attestation/policy/policy.go:72 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
+  -- cite: attestation/policy/policy.go:80 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
   -/
   v02       : Bool := false
 deriving DecidableEq, Repr
@@ -158,7 +161,7 @@ def Hardening.le (g h : Hardening) : Prop :=
     (g.sigFresh → h.sigFresh)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:235-273 sha256:c187928b98e7204e1961c5ac6e18e700b57d4f66a2181a6a1cde52acd09e9331
+  -- cite: attestation/policy/policy.go:243-281 sha256:c187928b98e7204e1961c5ac6e18e700b57d4f66a2181a6a1cde52acd09e9331
 -/
 structure Options where
   now       : Time

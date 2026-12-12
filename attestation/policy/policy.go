@@ -63,6 +63,14 @@ type Policy struct {
 	// policy predicate type PolicyPredicateV04; see waiver.go.
 	Additions map[string]AdditionClass `json:"additions,omitempty" jsonschema:"title=Additions,description=Classes a policy-addition attestation may add to one change and who may add each. Requires policy predicate type https://aflock.ai/policy/v0.4."`
 
+	// HumanRequest is the release's one judge.humanrequest module: what needs a
+	// person before an action (judge's docs/design/planned/human-request.md,
+	// the human-request release section). It is signed with the policy and read
+	// only by the human-request evaluator; nothing in this package reads it, so
+	// it never admits or refuses a push. Allowed under every policy version: a
+	// v0.1 reader that predates it ignores it, which is the right reading.
+	HumanRequest *RegoPolicy `json:"humanRequest,omitempty" jsonschema:"title=Human Request,description=The release's one judge.humanrequest module. Read only by the human-request evaluator; the push verification never reads it."`
+
 	// payloadVersion is the predicate version DecodePolicyEnvelope decoded
 	// this policy under. Only the decoder sets it; it is never serialized.
 	// Its zero value is policyVersionUnknown, never v0.2, so a Policy built
@@ -598,7 +606,12 @@ func (e ExternalAttestation) ValidateCommitSubject() error {
 	return nil
 }
 
-func (p Policy) Validate() error { //nolint:gocognit,gocyclo
+func (p Policy) Validate() error { //nolint:gocognit,gocyclo,funlen // one linear list of structural refusals, each a few lines; splitting it scatters the order they run in
+	// A human-request module belongs in the humanRequest section; anywhere a
+	// rule is evaluated it refuses the policy (humanrequest_section.go).
+	if err := p.refuseHumanRequestModulesAnywhere(); err != nil {
+		return err
+	}
 	// Check self-references and unknown steps.
 	for name, step := range p.Steps {
 		// R3_185/187/209 (#6266): the map key is the authoritative step name at

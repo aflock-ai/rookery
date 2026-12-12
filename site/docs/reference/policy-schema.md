@@ -35,6 +35,7 @@ https://aflock.ai/policy/v0.5                  # v0.4 plus pusher conditions (`a
 | `steps` | object | Expected steps that must appear to satisfy the policy. Keys are step names (must match `cilock run --step <name>`), values are a `step` object. |
 | `timestampauthorities` | object | Trusted X.509 roots for [RFC 3161](../concepts/timestamping.md) timestamp authorities. Same shape as `roots`. Listing a TSA here decides which timestamps are trusted; it does not make a timestamp mandatory for key-signed evidence. To require one, set `timestampConstraint` on each step. |
 | `externalAttestations` | object | Bare-predicate DSSE envelopes verified as first-class policy evidence (SLSA provenance, VSAs, cosign attestations, inclusion-proofs). Keys are local names referenced by `Step.externalFrom`, values are an `externalAttestation` object. See [§externalAttestation](#externalattestation-object). |
+| `humanRequest` | object | Optional. One Rego module (`{name, module}`, the same shape as a step's `regopolicies` entry) in package `judge.humanrequest`, declaring what needs a person before an action. Signed with the policy and read only by the platform's human-request evaluator: verification never reads it, so it never admits or refuses evidence. A module in package `judge.humanrequest` or `judge.humanrequest.lib` inside a step or an external attestation is refused at verification; it belongs here. |
 
 ## `root` object
 

@@ -380,7 +380,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:2006-2280 sha256:54fb12e847a3d21f552fa832fe7c7470cc2b635b646a29e393380f3d10f328b3
+  -- cite: attestation/policy/policy.go:2019-2293 sha256:54fb12e847a3d21f552fa832fe7c7470cc2b635b646a29e393380f3d10f328b3
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard
@@ -430,7 +430,11 @@ def assignments (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (
     self-reference" for a list given in topological order. Validate also
     refuses an artifactsFrom cycle now (#9860); that check is `unionAcyclic`,
     applied by `verifyShipped`, so `validate` alone is the pre-#9860 one.
-    -- cite: attestation/policy/policy.go:597-697 sha256:b3206404e21fb78c1b2b35ffa3e9a709013b413d813076a080856dbef6dcecc7
+    Validate first refuses a Rego module in package judge.humanrequest or
+    judge.humanrequest.lib anywhere in the policy (humanrequest_section.go);
+    module packages are not modelled here, so this is the model of a policy
+    without one.
+    -- cite: attestation/policy/policy.go:609-714 sha256:71842f246d711b7ce9a5e528f55d36dadc38b5f1348ee1c9433f9f9802d2e9b8
     -- cite: attestation/policy/policy.go:1105-1111 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
     -- cite: attestation/policy/decode.go:178-199 sha256:6b3fad777645ed48ed51e5edbf19b101f751c85b4d37d3c15e427c0330159a7a
     -/
