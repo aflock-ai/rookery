@@ -228,7 +228,7 @@ func TestModCacheDownloadEnvironmentIsFixed(t *testing.T) {
 	t.Setenv("GOPRIVATE", "corp.example")
 	t.Setenv("GONOSUMDB", "corp.example")
 	t.Setenv("GOFLAGS", "-insecure")
-	env := fillEnv("/h", "/c", DefaultProxy, DefaultSumDB)
+	env := fillEnv("/h", "/c", DefaultProxy, DefaultSumDB, "")
 	for _, want := range []string{"GOPROXY=" + DefaultProxy, "GOSUMDB=" + DefaultSumDB, "GOVCS=*:off", "HOME=/h", "GIT_CONFIG_GLOBAL=" + os.DevNull} {
 		found := false
 		for _, kv := range env {
@@ -430,7 +430,7 @@ func TestModCacheNeverReturnsGosOwnOutput(t *testing.T) {
 // The download environment leaves -mod to go's default, so a module that
 // vendors builds from its vendor tree as in the box, never asking the proxy.
 func TestModCacheKeepsGosDefaultModMode(t *testing.T) {
-	for _, kv := range fillEnv("/h", "/c", DefaultProxy, DefaultSumDB) {
+	for _, kv := range fillEnv("/h", "/c", DefaultProxy, DefaultSumDB, "") {
 		if strings.HasPrefix(kv, "GOFLAGS=") {
 			t.Fatalf("the download sets %s", kv)
 		}
@@ -526,7 +526,7 @@ func TestModCacheRunsNoCgoToolForACommit(t *testing.T) {
 	if b, err := os.ReadFile(marker); err == nil {
 		t.Fatalf("the fill ran a cgo tool on the host: %s", b)
 	}
-	env := fillEnv("/h", "/c", DefaultProxy, DefaultSumDB)
+	env := fillEnv("/h", "/c", DefaultProxy, DefaultSumDB, "")
 	for _, want := range []string{"CGO_ENABLED=0", "GOPATH=/h/gopath"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("the download environment lacks %s", want)
@@ -1202,7 +1202,7 @@ func TestToolchainForUsesTheSwitchedRelease(t *testing.T) {
 	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil { // #nosec G306 -- a test tool
 		t.Fatal(err)
 	}
-	env := fillEnv(home, "/launch-cache", DefaultProxy, DefaultSumDB)
+	env := fillEnv(home, "/launch-cache", DefaultProxy, DefaultSumDB, "")
 	got, err := Download{}.toolchainFor(context.Background(), fake, t.TempDir(), env)
 	if err != nil || got != filepath.Join(tc, "bin", "go") {
 		t.Fatalf("toolchainFor: %q %v", got, err)

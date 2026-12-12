@@ -151,6 +151,57 @@ func (c Client) Workspace(ctx context.Context) (string, error) {
 	return ws, nil
 }
 
+// GoPrivateTag names the module path prefixes (GOPRIVATE syntax) a compute
+// workspace's module-cache fill never sends to the public proxy
+// (pushgate-compute/c6h.md C6H-D19). Optional.
+const GoPrivateTag = "pushgate:go-private"
+
+// GoPrivate returns the instance's pushgate:go-private tag, "" only when
+// the instance's readable tag list does not name it. Any other failure is an
+// error, never "": the caller must not read an outage, or instance tags
+// turned off in metadata (every tag read is then 404), as "nothing is
+// private".
+func (c Client) GoPrivate(ctx context.Context) (string, error) {
+	hc := c.client()
+	token, err := c.token(ctx, hc)
+	if err != nil {
+		return "", err
+	}
+	v, status, err := c.get(ctx, hc, token, "/latest/meta-data/tags/instance/"+GoPrivateTag)
+	switch {
+	case err != nil:
+		return "", err
+	case status == http.StatusNotFound:
+		return "", c.tagAbsent(ctx, hc, token, GoPrivateTag)
+	case status != http.StatusOK:
+		return "", fmt.Errorf("ec2imds: the %s tag read answered HTTP %d", GoPrivateTag, status)
+	}
+	return v, nil
+}
+
+// maxTagList bounds the instance's tag-key list: EC2's 50 tags of at most
+// 128 characters each, one per line.
+const maxTagList = 8 << 10
+
+// tagAbsent confirms key is not among the instance's tags: the tag list
+// reads, and does not name it. A list that does not read (metadata tags
+// off, an outage) is an error.
+func (c Client) tagAbsent(ctx context.Context, hc *http.Client, token, key string) error {
+	list, status, err := c.getMax(ctx, hc, token, "/latest/meta-data/tags/instance", maxTagList)
+	switch {
+	case err != nil:
+		return err
+	case status != http.StatusOK:
+		return fmt.Errorf("ec2imds: the instance tag list answered HTTP %d (is InstanceMetadataTags enabled?): the %s tag cannot be shown absent", status, key)
+	}
+	for _, k := range strings.Split(list, "\n") {
+		if strings.TrimSpace(k) == key {
+			return fmt.Errorf("ec2imds: the tag list names %s, but its read answered HTTP 404", key)
+		}
+	}
+	return nil
+}
+
 // token asks for an IMDSv2 session token. Anything but a 200 with a token is
 // ErrNoIMDSv2: there is no unauthenticated path.
 func (c Client) token(ctx context.Context, hc *http.Client) (string, error) {
@@ -175,6 +226,11 @@ func (c Client) token(ctx context.Context, hc *http.Client) (string, error) {
 // get reads one metadata value with the session token. A body over maxBody
 // is an error, never a truncated value.
 func (c Client) get(ctx context.Context, hc *http.Client, token, path string) (string, int, error) {
+	return c.getMax(ctx, hc, token, path, maxBody)
+}
+
+// getMax is get with a body bound of max bytes.
+func (c Client) getMax(ctx context.Context, hc *http.Client, token, path string, max int) (string, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+path, nil)
 	if err != nil {
 		return "", 0, err
@@ -189,12 +245,12 @@ func (c Client) get(ctx context.Context, hc *http.Client, token, path string) (s
 		// The answer is the status; the body is an error page of any size.
 		return "", resp.StatusCode, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)+1))
 	if err != nil {
 		return "", 0, fmt.Errorf("ec2imds: %s: %w", path, err)
 	}
-	if len(b) > maxBody {
-		return "", 0, fmt.Errorf("ec2imds: %s answered more than %d bytes", path, maxBody)
+	if len(b) > max {
+		return "", 0, fmt.Errorf("ec2imds: %s answered more than %d bytes", path, max)
 	}
 	return string(b), resp.StatusCode, nil
 }

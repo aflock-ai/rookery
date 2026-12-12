@@ -213,7 +213,10 @@ func withBoxRunner(role *workspacenode.Role, srv *nodelaunch.Server, agent strin
 	runner := &workspacenode.BoxRun{Job: job, Launch: srv.Launch, Agent: agent,
 		LaunchDir: filepath.Join(nodeunit.LaunchDir, agent), Repo: nodeunit.ComputeRepoDir, Cilock: nodeunit.ShimPath,
 		ModCache: &workspacenode.ModCache{Repo: nodeunit.ComputeRepoDir, Tree: nodeunit.FillTreeDir, Request: nodeunit.FillRequest,
-			Out: nodeunit.FillOutDir, Dir: nodeunit.ComputeModCacheDir, Run: startFill}}
+			Out: nodeunit.FillOutDir, Dir: nodeunit.ComputeModCacheDir, Run: startFill,
+			// Read before every fill, so a tag set on a running instance
+			// holds from its next launch (C6H-D19).
+			Private: ec2imds.Client{}.GoPrivate}}
 	role.RepoDir, role.Step, role.Run, role.Results = nodeunit.ComputeRepoDir, job.Step, runner.Run, runner.Results
 }
 

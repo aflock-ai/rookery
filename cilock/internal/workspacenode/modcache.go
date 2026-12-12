@@ -59,6 +59,10 @@ type ModCache struct {
 	// Run runs Download against Tree, Request, Dir and Out (on a node, in
 	// pushgate-fill.service) and returns once it has written its result.
 	Run func(ctx context.Context) error
+	// Private reads the node's private module prefixes (GOPRIVATE syntax)
+	// before each fill: on a node, this instance's pushgate:go-private tag
+	// (C6H-D19). Nil: none. An error fetches nothing for the launch.
+	Private func(ctx context.Context) (string, error)
 }
 
 // ResultName is the fill's result file in Out.
@@ -82,6 +86,10 @@ type fillResult struct {
 	// large to check out); Clean asks it only to remove every launch's cache.
 	Skip  bool `json:"skip,omitempty"`
 	Clean bool `json:"clean,omitempty"`
+	// Private, in the request, is the node's private module prefixes, as
+	// ModCache.Private read them: no request the fill sends names a module
+	// they match (C6H-D19).
+	Private string `json:"private,omitempty"`
 }
 
 // Fill checks sha out into Tree, runs the fill, and returns this launch's
@@ -102,10 +110,20 @@ func (m *ModCache) Fill(ctx context.Context, sha string) (cache string, failed [
 	defer func() { _ = os.RemoveAll(m.Tree) }()
 	var notes []string
 	var skip bool
+	var private string
+	var perr error
+	if m.Private != nil {
+		private, perr = m.Private(ctx)
+	}
 	size, err := m.treeSize(ctx, sha)
 	switch {
 	case err != nil:
 		return "", nil, err
+	case perr != nil:
+		// Unknown is not "none": nothing is fetched, so no private path
+		// can reach the proxy.
+		notes = append(notes, "the node's private module prefixes could not be read ("+perr.Error()+"): nothing was fetched; the step builds without a cache")
+		skip = true
 	case size > maxTree:
 		// Too large to check out on the node's volume: nothing is fetched.
 		notes = append(notes, fmt.Sprintf("the commit's tree is %d bytes, over %d: nothing was fetched for it; the step builds without a cache", size, int64(maxTree)))
@@ -124,7 +142,7 @@ func (m *ModCache) Fill(ctx context.Context, sha string) (cache string, failed [
 	if _, err := rand.Read(id); err != nil {
 		return "", nil, err
 	}
-	res, err := m.ask(ctx, fillResult{ID: hex.EncodeToString(id), Skip: skip})
+	res, err := m.ask(ctx, fillResult{ID: hex.EncodeToString(id), Skip: skip, Private: private})
 	if err != nil {
 		return "", nil, err
 	}
@@ -278,6 +296,8 @@ type Download struct {
 	// Proxy and SumDB override GOPROXY and GOSUMDB; empty means DefaultProxy
 	// and DefaultSumDB. Tests only.
 	Proxy, SumDB string
+	// private is the request's private module prefixes, parsed.
+	private string
 }
 
 // DefaultBudget bounds one fill: the judge repository's whole module graph
@@ -316,8 +336,10 @@ func (d Download) Run(ctx context.Context) error {
 		if !launchID.MatchString(req.ID) {
 			return fmt.Errorf("the request names no launch cache (%q)", req.ID)
 		}
-		failed, verified, err = d.fill(ctx, filepath.Join(d.Cache, req.ID))
-		if err != nil {
+		if d.private, err = privatePatterns(req.Private); err != nil {
+			// Prefixes go would read as matching nothing: nothing is fetched.
+			failed = []string{"the node's private module prefixes do not parse (" + err.Error() + "): nothing was fetched; the step builds without a cache"}
+		} else if failed, verified, err = d.fill(ctx, filepath.Join(d.Cache, req.ID)); err != nil {
 			return err
 		}
 	}
@@ -385,7 +407,12 @@ func (d Download) fill(ctx context.Context, dir string) (failed []string, verifi
 		return nil, false, err
 	}
 	defer func() { _ = removeTree(home) }()
-	env, err := d.env(home, dir)
+	proxy, stop, err := d.proxy()
+	if err != nil {
+		return nil, false, err
+	}
+	defer stop()
+	env, err := d.env(home, dir, proxy)
 	if err != nil {
 		return nil, false, err
 	}
@@ -548,11 +575,21 @@ func (d Download) limits() (int64, string) {
 	return budget, goBin
 }
 
-func (d Download) env(home, gen string) ([]string, error) {
-	proxy, sumdb := DefaultProxy, DefaultSumDB
+// proxy is the GOPROXY go uses: the proxy itself, or with private prefixes
+// the filter in front of it (C6H-D19), until stop.
+func (d Download) proxy() (proxy string, stop func(), err error) {
+	proxy = DefaultProxy
 	if d.Proxy != "" {
 		proxy = d.Proxy
 	}
+	if d.private == "" {
+		return proxy, func() {}, nil
+	}
+	return startPrivateFilter(proxy, d.private)
+}
+
+func (d Download) env(home, gen, proxy string) ([]string, error) {
+	sumdb := DefaultSumDB
 	if d.SumDB != "" {
 		sumdb = d.SumDB
 	}
@@ -565,7 +602,7 @@ func (d Download) env(home, gen string) ([]string, error) {
 	if err := os.WriteFile(filepath.Join(telemetry, "mode"), []byte("off"), 0o600); err != nil {
 		return nil, err
 	}
-	return fillEnv(home, gen, proxy, sumdb), nil
+	return fillEnv(home, gen, proxy, sumdb, d.private), nil
 }
 
 // DefaultProxy is the only place the fill fetches modules from: the public
@@ -588,12 +625,18 @@ const DefaultSumDB = "sum.golang.org"
 // box); git is off (GOVCS) and reads no configuration; cgo is off, so go
 // never evaluates a commit's #cgo directives; HOME and GOPATH are the fill's
 // own empty directory; GOWORK is unset, as in the box, so a module under the
-// commit's go.work resolves through it.
-func fillEnv(home, cache, proxy, sumdb string) []string {
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GOCACHE=" + filepath.Join(home, "gocache"),
+// commit's go.work resolves through it. With private prefixes, GONOSUMDB
+// names them and nothing else changes: never GONOPROXY or GOPRIVATE, which
+// would send go to a private path's host directly (C6H-D19).
+func fillEnv(home, cache, proxy, sumdb, private string) []string {
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GOCACHE=" + filepath.Join(home, "gocache"),
 		"GOPATH=" + filepath.Join(home, "gopath"), "CGO_ENABLED=0",
 		"GOMODCACHE=" + cache, "GOTOOLCHAIN=local", "GOENV=off",
 		"GOPROXY=" + proxy, "GOSUMDB=" + sumdb, "GOVCS=*:off", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	if private != "" {
+		env = append(env, "GONOSUMDB="+private)
+	}
+	return env
 }
 
 // fillModule downloads what dir's module needs: go mod download fetches every

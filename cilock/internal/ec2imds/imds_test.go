@@ -64,6 +64,12 @@ func (m *imds) serve(t *testing.T) Client {
 			}
 		}
 		switch {
+		case r.URL.Path == "/latest/meta-data/tags/instance" && m.tags != nil:
+			keys := make([]string, 0, len(m.tags))
+			for k := range m.tags {
+				keys = append(keys, k)
+			}
+			_, _ = w.Write([]byte(strings.Join(keys, "\n")))
 		case r.URL.Path == "/latest/meta-data/instance-id":
 			_, _ = w.Write([]byte(m.instance))
 		case strings.HasPrefix(r.URL.Path, "/latest/meta-data/tags/instance/"):
@@ -196,5 +202,55 @@ func TestWorkspaceReadsOneCanonicalUUID(t *testing.T) {
 	}
 	if _, err := (&imds{v1: true, tags: map[string]string{WorkspaceTag: ws}}).serve(t).Workspace(context.Background()); !errors.Is(err, ErrNoIMDSv2) {
 		t.Errorf("IMDSv1: got %v, want ErrNoIMDSv2", err)
+	}
+}
+
+// The private-prefix tag is optional: absent is "", and every other failure
+// is an error, never "" (C6H-D19).
+func TestGoPrivateReadsTheTagAndRefusesAnOutage(t *testing.T) {
+	got, err := (&imds{tags: map[string]string{GoPrivateTag: "corp.example,github.com/Corp"}}).serve(t).GoPrivate(context.Background())
+	if err != nil || got != "corp.example,github.com/Corp" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if got, err := (&imds{tags: map[string]string{TenantTag: tenant, "Name": "ws"}}).serve(t).GoPrivate(context.Background()); err != nil || got != "" {
+		t.Errorf("no tag: got %q, %v", got, err)
+	}
+	// Tags off in metadata: every tag read is 404, the configured tag
+	// included, so 404 alone never means "nothing is private".
+	if got, err := (&imds{}).serve(t).GoPrivate(context.Background()); err == nil {
+		t.Errorf("tags off: got %q with no error", got)
+	}
+	// A list that names the tag its read could not find is not absence.
+	listed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			_, _ = w.Write([]byte(token))
+		case r.URL.Path == "/latest/meta-data/tags/instance":
+			_, _ = w.Write([]byte(TenantTag + "\n" + GoPrivateTag))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer listed.Close()
+	if got, err := (Client{Base: listed.URL, HTTP: listed.Client()}).GoPrivate(context.Background()); err == nil {
+		t.Errorf("a listed tag that read 404 answered %q with no error", got)
+	}
+	if _, err := (&imds{v1: true, tags: map[string]string{GoPrivateTag: "corp.example"}}).serve(t).GoPrivate(context.Background()); !errors.Is(err, ErrNoIMDSv2) {
+		t.Errorf("IMDSv1: got %v, want ErrNoIMDSv2", err)
+	}
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = w.Write([]byte(token))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer down.Close()
+	if got, err := (Client{Base: down.URL, HTTP: down.Client()}).GoPrivate(context.Background()); err == nil {
+		t.Errorf("a failed read answered %q with no error", got)
+	}
+	long := (&imds{tags: map[string]string{GoPrivateTag: strings.Repeat("a", 300)}}).serve(t)
+	if got, err := long.GoPrivate(context.Background()); err == nil {
+		t.Errorf("an oversized tag answered %q with no error", got)
 	}
 }
