@@ -4,7 +4,7 @@ import {decide,requestChoice,sellsOrShares} from './consent.mjs';
 export interface JourneyEnv { SALESPOT_JOURNEY_HMAC_KEY?: string }
 const TYPES = new Set(['page_view','cta_click','docs_open','install_click','form_start','form_success_view','demo_start','demo_complete','content_engaged']);
 const JOURNEYS = new Set(['agent-code','platform-teams','technical-controls','private-deployment','developer-start','unassigned']);
-const PRODUCTS = new Set(['platform','cilock','pushgate','appliance','unassigned']);
+const PRODUCTS = new Set(['platform','cilock','pushgate','cdlock','appliance','unassigned']);
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9_.~-]{0,127}$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;

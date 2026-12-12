@@ -1,7 +1,7 @@
 // Shared by the website runtime and journey simulator. No vendor SDKs.
 export const ATTRIBUTION_DAYS = 90;
 export const HANDOFF_SECONDS = 120;
-export const PROPERTY_HOSTS = ['testifysec.com', 'www.testifysec.com', 'cilock.dev', 'pushgate.dev'];
+export const PROPERTY_HOSTS = ['testifysec.com', 'www.testifysec.com', 'cilock.dev', 'pushgate.dev', 'cdlock.dev'];
 const UTM_KEYS = ['source', 'medium', 'campaign', 'content', 'term'];
 const token = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.~-]{0,127}$/.test(value) ? value : '';
 export function campaignFromURL(url) {
@@ -28,7 +28,7 @@ export function routeContext(property, pathname) {
   const path = pathname.replace(/\/+$/, '') || '/';
   const match = path.match(/^\/solutions\/(agent-code|platform-teams|technical-controls|private-deployment)$/);
   let journey = match?.[1] || 'unassigned';
-  let product = property === 'cilock.dev' ? 'cilock' : property === 'pushgate.dev' ? 'pushgate' : 'platform';
+  let product = property === 'cilock.dev' ? 'cilock' : property === 'pushgate.dev' ? 'pushgate' : property === 'cdlock.dev' ? 'cdlock' : 'platform';
   if (['testifysec.com', 'www.testifysec.com'].includes(property)) {
     if (path === '/cilock' || path === '/docs/cilock' || path.startsWith('/docs/cilock/')) { product = 'cilock'; journey = 'developer-start'; }
     if (path === '/pushgate' || path === '/docs/pushgate' || path.startsWith('/docs/pushgate/')) { product = 'pushgate'; journey = 'agent-code'; }

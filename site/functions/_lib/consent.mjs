@@ -29,10 +29,12 @@ const NO_COUNTRY = new Set(['XX', 'T1']);
 // share: cilock.dev loads the Google Ads tag and Factors.ai
 // (subtrees/rookery/site/docusaurus.config.js, loadGtag and loadFactors), and
 // testifysec.com loads Factors.ai and Zaraz destinations (site/website/index.html).
+// cdlock.dev (aflock-ai/cdlock site/) is to load cilock.dev's Google Ads tag, so
+// it is listed as one that does; unlisted it would count as one anyway.
 // pushgate.dev sends only to its own relay and salespot (site/marketing/relay.ts),
 // and the platform app loads no analytics. A host missing here counts as one
 // that does (fail closed).
-export const SELLS_OR_SHARES = Object.freeze({'testifysec.com': true, 'cilock.dev': true, 'pushgate.dev': false, 'platform.testifysec.com': false});
+export const SELLS_OR_SHARES = Object.freeze({'testifysec.com': true, 'cilock.dev': true, 'cdlock.dev': true, 'pushgate.dev': false, 'platform.testifysec.com': false});
 export const sellsOrShares = host => SELLS_OR_SHARES[String(host || '').replace(/^www\./, '')] !== false;
 
 // geoOf is the region class of the edge's country: 'eea', 'uk', 'ch', 'us',
