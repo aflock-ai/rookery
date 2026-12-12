@@ -122,3 +122,16 @@ func TestDiffIdentity_InputNamesRepositoryAndPushers(t *testing.T) {
 	assert.Equal(t, []interface{}{}, in["head"].(map[string]interface{})["pushers"], "no pushers is an empty list, never null")
 	assert.Nil(t, (&DiffIdentityFacts{Algo: "pdi/1", Head: d.Head}).input(nil)["repository"], "an unnamed repository is null")
 }
+
+// input.diffIdentity carries the generated paths each identity left out, so a
+// release can refuse to carry a review when one of them changed after it.
+func TestDiffIdentity_InputNamesExcludedGeneratedPaths(t *testing.T) {
+	d := &DiffIdentityFacts{Algo: "pdi/1",
+		Head: DiffIdentityFact{Commit: strings.Repeat("1", 40), ExcludedKnown: true, Excluded: []DiffIdentityPath{{Path: "gen/x.go", Mode: "100644", Blob: strings.Repeat("e", 40)}}}}
+	in := d.input(nil)
+	assert.Equal(t, []interface{}{map[string]interface{}{"path": "gen/x.go", "mode": "100644", "blob": strings.Repeat("e", 40)}}, in["head"].(map[string]interface{})["excluded"])
+	b := DiffIdentityFact{Commit: strings.Repeat("c", 40), ExcludedKnown: true}
+	assert.Equal(t, []interface{}{}, d.input(&b)["bound"].(map[string]interface{})["excluded"], "a stated empty list is an empty list")
+	u := DiffIdentityFact{Commit: strings.Repeat("c", 40)}
+	assert.Nil(t, d.input(&u)["bound"].(map[string]interface{})["excluded"], "a list never stated is null, never empty")
+}

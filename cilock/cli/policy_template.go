@@ -114,7 +114,7 @@ Run 'cilock policy guide' for what each goal, attestor and rule means, and
 		},
 	}
 	f := cmd.Flags()
-	f.StringArrayVar(&o.goals, "goal", nil, "Goal id to scaffold (repeat); one step per goal, named by the id. Ids: "+strings.Join(goalIDs(), ", "))
+	f.StringArrayVar(&o.goals, "goal", nil, "Goal id to scaffold (repeat); one step per goal, named by the id (review adds the push-metadata step and a code-review external). Ids: "+strings.Join(templateGoalIDs(), ", "))
 	f.StringArrayVar(&o.attestors, "attestor", nil, "With --add-step: an attestor name or predicate type the step requires (repeat); its seeded rules come with it")
 	f.StringArrayVar(&o.rules, "rule", nil, "Add a seeded rule to each new step: <rule>[=<json value>] (repeat); see 'cilock policy guide --topic rules'")
 	f.StringArrayVar(&o.fills, "fill", nil, "Fill a rule slot: <step>.<rule>=<json value> (repeat)")
@@ -145,7 +145,7 @@ func runPolicyTemplate(out io.Writer, o templateOptions) error {
 	case len(o.goals) > 0:
 		return templateCreate(out, o)
 	default:
-		return errors.New("nothing to template. Next: `cilock policy template --goal <id>` (ids: " + strings.Join(goalIDs(), ", ") + "), or `cilock policy guide` to choose")
+		return errors.New("nothing to template. Next: `cilock policy template --goal <id>` (ids: " + strings.Join(templateGoalIDs(), ", ") + "), or `cilock policy guide` to choose")
 	}
 }
 
@@ -166,13 +166,17 @@ func templateCreate(out io.Writer, o templateOptions) error {
 	roots, tsas := platformTrustPlaceholders()
 	doc := draftDoc{
 		"expires":              oneYearFromToday(o.now()),
-		"roots":                roots,
+		draftKeyRoots:          roots,
 		"timestampauthorities": tsas,
 		"steps":                map[string]any{},
 	}
 	var added []string
 	for _, g := range o.goals {
-		names, err := addGoalSteps(doc, id, g, g, o)
+		add := func() ([]string, error) { return addGoalSteps(doc, id, g, g, o) }
+		if g == goalIDReview {
+			add = func() ([]string, error) { return addReviewGoal(doc, id, o) }
+		}
+		names, err := add()
 		if err != nil {
 			return err
 		}
@@ -218,7 +222,7 @@ func templateAddStep(out io.Writer, o templateOptions) error {
 	if len(o.goals) == 1 {
 		goal = o.goals[0]
 	}
-	added, err := addGoalSteps(doc, id, o.addStep, goal, o)
+	added, err := addNamedStep(doc, id, o.addStep, goal, o)
 	if err != nil {
 		return err
 	}
@@ -268,7 +272,7 @@ func addStepWithoutDraftError(o templateOptions) error {
 	}
 	return fmt.Errorf("--add-step appends a step to an existing draft named by -p; -o only names a new draft, and a new draft starts from --goal. "+
 		"Next: `cilock policy template --goal <id> -o %s` (ids: %s), then %s",
-		shellQuote(draft), strings.Join(goalIDs(), ", "), addCmd)
+		shellQuote(draft), strings.Join(templateGoalIDs(), ", "), addCmd)
 }
 
 // shellWord leaves a word a shell would not act on bare and quotes the rest.
@@ -336,9 +340,9 @@ func addGoalSteps(doc draftDoc, id enrolledIdentity, stepName, goalID string, o 
 		return nil, err
 	}
 	step := map[string]any{
-		draftKeyName:    stepName,
-		"functionaries": []any{agentFunctionary(id.trustDomain, id.tenantID)},
-		"attestations":  atts,
+		draftKeyName:          stepName,
+		draftKeyFunctionaries: []any{agentFunctionary(id.trustDomain, id.tenantID)},
+		draftKeyAttestations:  atts,
 	}
 	if len(o.artifactsFrom) > 0 {
 		step["artifactsFrom"] = toAnyList(o.artifactsFrom)
@@ -405,7 +409,7 @@ func (p *stepPlan) addRule(t, rule string) {
 func (p *stepPlan) addGoal(steps map[string]any, id enrolledIdentity, goalID string, o templateOptions) error {
 	g, ok := goalByID(goalID)
 	if !ok {
-		return fmt.Errorf("unknown goal %q. Next: pick one of %s (`cilock policy guide` explains each)", goalID, strings.Join(goalIDs(), ", "))
+		return fmt.Errorf("unknown goal %q. Next: pick one of %s (`cilock policy guide` explains each)", goalID, strings.Join(templateGoalIDs(), ", "))
 	}
 	withVEX := goalID == goalIDVulns && o.withVEX
 	for _, t := range g.Attestors {
@@ -570,7 +574,7 @@ func ruleEntry(stepName, ruleID string, value json.RawMessage) (map[string]any, 
 	if r.requiresParam() && len(value) == 0 {
 		return map[string]any{
 			draftKeyName: name,
-			"module": fillSlot(ruleID, fmt.Sprintf("%s; e.g. cilock policy template -p <draft> --fill %s.%s=%s",
+			draftKeyModule: fillSlot(ruleID, fmt.Sprintf("%s; e.g. cilock policy template -p <draft> --fill %s.%s=%s",
 				r.Param, stepName, name, shellQuote(r.Example))),
 		}, nil
 	}

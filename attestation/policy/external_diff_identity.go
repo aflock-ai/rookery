@@ -49,6 +49,19 @@ type DiffIdentityFact struct {
 	// an email). A release can refuse a reviewer that pushed the reviewed
 	// commit itself.
 	Pushers []string
+	// Excluded is every path the identity left out as generated, with the
+	// mode and blob Commit holds there ("-" when deleted), as the verifier
+	// computed it. ExcludedKnown says the verifier stated the list at all:
+	// without it the input's excluded is null, never an empty list.
+	Excluded      []DiffIdentityPath
+	ExcludedKnown bool
+}
+
+// DiffIdentityPath is one path an identity left out, with its mode and blob.
+type DiffIdentityPath struct {
+	Path string
+	Mode string
+	Blob string
 }
 
 // DiffIdentityFacts is the verifier's answer for one verify: the commit under
@@ -256,7 +269,15 @@ func (d *DiffIdentityFacts) input(bound *DiffIdentityFact) map[string]interface{
 		for _, p := range f.Pushers {
 			pushers = append(pushers, p)
 		}
-		return map[string]interface{}{commitInputKey: f.Commit, "identity": orNull(f.Identity), "mergeBase": orNull(f.MergeBase), "pushers": pushers}
+		var excluded interface{}
+		if f.ExcludedKnown {
+			list := make([]interface{}, 0, len(f.Excluded))
+			for _, e := range f.Excluded {
+				list = append(list, map[string]interface{}{"path": e.Path, "mode": e.Mode, "blob": e.Blob})
+			}
+			excluded = list
+		}
+		return map[string]interface{}{commitInputKey: f.Commit, "identity": orNull(f.Identity), "mergeBase": orNull(f.MergeBase), "pushers": pushers, "excluded": excluded}
 	}
 	in := map[string]interface{}{"algo": d.Algo, "repository": orNull(d.Repository), "head": fact(d.Head), "bound": nil}
 	if bound != nil {

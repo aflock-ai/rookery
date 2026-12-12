@@ -496,6 +496,13 @@ func goalIDs() []string {
 	return ids
 }
 
+// templateGoalIDs is what policy template takes: the catalog's goals and the
+// review goal, which writes an external attestation, not a step
+// (policy_template_review.go), so the guide does not explain it.
+func templateGoalIDs() []string {
+	return append(goalIDs(), goalIDReview)
+}
+
 // attestorByName resolves `--attestor <name-or-type>` for template.
 func attestorByName(nameOrType string) (catalogAttestor, bool) {
 	if a, ok := catalogAttestors[nameOrType]; ok {
