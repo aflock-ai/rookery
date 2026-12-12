@@ -24,6 +24,14 @@ the committed table is stale. The Go engine that reads policy-addition and polic
 next change; its differential test reads this table. Until then the engine refuses a policy with an additions
 menu and gives a waiver no effect, so this is still a specification of the Go code, not a check of it.
 
+**Pusher-scoped steps** (policy predicate v0.5, judge `docs/design/planned/policy-pusher-scoped-steps.md`):
+`PolicyExceptions/Pusher.lean` adds `appliesTo.pusher` and `unlessPusher` on top of `evaluate` without changing it or
+the table. It proves that a policy with no pusher condition evaluates exactly as before whoever pushed, that one with
+a condition and no pusher is refused, that `unlessPusher i` removes a step for `i` only and `appliesTo.pusher i` keeps
+it for `i` only, that the steps a pusher takes never depend on the attestations, and that under the authoring rule
+(`nonVacuous`) every allow rests on a step the pusher took. The engine change that follows this one
+(`attestation/policy/pusher_scope.go`) mirrors each in its Go tests; a generated-table differential is not built yet.
+
 **What it does not cover:** signatures and certificates (a signer's kind, person or machine, is an input the
 verifier reads from a certificate), the Rego inside a step, timestamp authorities, git ancestry (the change's
 commits are an input list), and who may edit the watchpoints that map paths to classes.
@@ -46,6 +54,7 @@ so the build fails if a result comes to rest on anything but Lean's core axioms 
 ## Files
 
 - `PolicyExceptions/Model.lean`: the types, `evaluate`, the theorems and the worked examples.
+- `PolicyExceptions/Pusher.lean`: pusher conditions on steps, their theorems and a worked builder example.
 - `PolicyExceptions/Audit.lean`: the axiom audit.
 - `PolicyExceptions/Vectors.lean`, `Gate.lean`, `Root.lean`: the test table, its staleness gate, and the
   project-root lookup the gate reads through.

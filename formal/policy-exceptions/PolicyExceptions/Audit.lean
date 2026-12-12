@@ -7,6 +7,7 @@
   repeat them for `jade check formal`, which reads the printed audit.
 -/
 import PolicyExceptions.Model
+import PolicyExceptions.Pusher
 
 open PolicyExceptions
 
@@ -92,6 +93,44 @@ open PolicyExceptions
 #guard_msgs in
 #print axioms waiversPersonOnly_pol
 
+-- Pusher-scoped steps (PolicyExceptions/Pusher.lean, policy predicate v0.5).
+
+/-- info: 'PolicyExceptions.Pusher.no_condition_unchanged' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.no_condition_unchanged
+
+/-- info: 'PolicyExceptions.Pusher.missing_pusher_refused' does not depend on any axioms -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.missing_pusher_refused
+
+/-- info: 'PolicyExceptions.Pusher.mem_select' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.mem_select
+
+/-- info: 'PolicyExceptions.Pusher.unless_removes_only_that_pusher' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.unless_removes_only_that_pusher
+
+/-- info: 'PolicyExceptions.Pusher.only_keeps_only_that_pusher' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.only_keeps_only_that_pusher
+
+/-- info: 'PolicyExceptions.Pusher.selection_ignores_attestations' does not depend on any axioms -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.selection_ignores_attestations
+
+/-- info: 'PolicyExceptions.Pusher.allow_sound_for_pusher' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.allow_sound_for_pusher
+
+/-- info: 'PolicyExceptions.Pusher.allow_rests_on_a_step' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.allow_rests_on_a_step
+
+/-- info: 'PolicyExceptions.Pusher.nonVacuous_fixPol' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms PolicyExceptions.Pusher.nonVacuous_fixPol
+
 -- Printed for `jade check formal` (the guards above swallow their own output).
 #print axioms evaluate_allow_iff
 #print axioms allow_sound
@@ -113,3 +152,12 @@ open PolicyExceptions
 #print axioms exception_ttl_capped
 #print axioms separation_of_duties
 #print axioms waiversPersonOnly_pol
+#print axioms PolicyExceptions.Pusher.no_condition_unchanged
+#print axioms PolicyExceptions.Pusher.missing_pusher_refused
+#print axioms PolicyExceptions.Pusher.mem_select
+#print axioms PolicyExceptions.Pusher.unless_removes_only_that_pusher
+#print axioms PolicyExceptions.Pusher.only_keeps_only_that_pusher
+#print axioms PolicyExceptions.Pusher.selection_ignores_attestations
+#print axioms PolicyExceptions.Pusher.allow_sound_for_pusher
+#print axioms PolicyExceptions.Pusher.allow_rests_on_a_step
+#print axioms PolicyExceptions.Pusher.nonVacuous_fixPol
