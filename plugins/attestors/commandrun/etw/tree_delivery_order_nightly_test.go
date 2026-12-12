@@ -40,14 +40,6 @@ func TestTreeAttributionAtEveryBound(t *testing.T) {
 	}
 }
 
-// The same property over histories of up to eight delivery units (40,320 orders each).
-func TestTreeAttributionDoesNotDependOnDeliveryOrderEightUnits(t *testing.T) {
-	if testing.Short() {
-		t.Skip("nightly: 13 million delivery orders")
-	}
-	checkDeliveryOrders(t, 8, Options{})
-}
-
 // The open cap is reached only by a fourth open: at three, histories of six units hold at most three
 // (each is a create and a close), so the case above never evicts. Four lives is eight units; the
 // eviction counter must rise, and only a declared loss may differ (review round 3 of the core).

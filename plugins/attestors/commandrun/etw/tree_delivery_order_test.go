@@ -4,6 +4,7 @@ package etw
 
 import (
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -456,6 +457,11 @@ func focusedHistory(h dHistory) bool {
 // checkOrdersOf is checkDeliveryOrders over the histories keep accepts (all when nil).
 func checkOrdersOf(t *testing.T, maxUnits int, caps Options, keep func(dHistory) bool) {
 	t.Helper()
+	// Every order builds a fresh tree and drops it, so the live heap stays a few MiB and the collector,
+	// at the default target, ran ~12,000 cycles over the seven-unit search: on one CPU the search spent
+	// 44% of its samples in mallocgc. At 1600 the same search took 48-56s against 73-103s, interleaved
+	// on one mint worker, with a heap of ~160 MiB (#24834). Nothing here runs in parallel.
+	defer debug.SetGCPercent(debug.SetGCPercent(1600))
 	bounded := caps.OpLogMax+caps.FoRecsMax+caps.HeldCap+caps.MaxRecs+caps.MaxGroup+caps.RecentEnds != 0 || caps.Window != 0
 	type failure struct {
 		class string
