@@ -30,7 +30,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -561,22 +560,6 @@ func TestModCacheRefusesAnEarlierResult(t *testing.T) {
 	if _, _, err := m.Fill(context.Background(), sha); err == nil {
 		t.Fatal("an earlier fill's result was read as this one's")
 	}
-}
-
-// The request the fill reads is the fill's group's whatever cilockd's umask.
-func TestModCacheRequestIsGroupReadable(t *testing.T) {
-	old := syscall.Umask(0o077)
-	t.Cleanup(func() { syscall.Umask(old) })
-	repo, sha := commitApp(t, map[string]string{"go.mod": "module example.com/app\n"})
-	m, _ := fillFor(t, repo, filepath.Join(t.TempDir(), "c"), "/nonexistent/go", "off", "off")
-	m.Run = func(context.Context) error {
-		fi, err := os.Stat(m.Request)
-		if err != nil || fi.Mode().Perm() != 0o640 {
-			t.Errorf("the request is %v %v, want 0640", fi, err)
-		}
-		return errors.New("stop here")
-	}
-	_, _, _ = m.Fill(context.Background(), sha)
 }
 
 // tidyApp commits files plus the go.sum go mod tidy makes for them against

@@ -26,7 +26,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 )
 
 // Request is everything the child needs. It carries a PATH to the verified
@@ -86,10 +85,6 @@ func (r *Refusal) Error() string {
 	return "rego evaluation refused: " + r.Code + ": " + r.Detail
 }
 func (r *Refusal) Unwrap() error { return r.cause }
-
-func refuse(code string, cause error, format string, a ...any) *Refusal {
-	return &Refusal{Code: code, Detail: fmt.Sprintf(format, a...), cause: cause}
-}
 
 // EvalError is an ordinary evaluation error the child reported (a policy that
 // does not parse, an engine error): the error class today's in-process path

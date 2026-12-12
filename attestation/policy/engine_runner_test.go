@@ -12,12 +12,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -45,8 +43,9 @@ import (
 // Run: jade remote test --tests-only --service rookery --packages ./policy --run TestEngineRunner -v --count=1 --timeout 300m
 // Output format: <prefix>.<engine>.<run>.denies is the sorted deny messages, one
 // JSON string per line (so a message with a newline stays on one line); the
-// summary line per run is `RESULT engine=... run=... peakRSS=...MiB wall=...ms
-// denies=N sha256=<of the .denies file> verdict=<admit|deny|refuse> err=...`.
+// summary line per run is `RESULT engine=... run=... peakRSS=<N>MiB wall=...ms
+// denies=N sha256=<of the .denies file> verdict=<admit|deny|refuse> err=...`
+// (peakRSS=unmeasured where getrusage does not exist, see runnerPeakRSS).
 
 type runnerRequest struct {
 	view, dir, out string
@@ -121,15 +120,6 @@ func runnerPolicies(r runnerRequest) ([]RegoPolicy, []regoc.Module, []regoc.Entr
 		eps = append(eps, regoc.Entrypoint{Package: pkg, Rule: "deny"})
 	}
 	return ps, ms, eps, nil
-}
-
-func runnerRSSMiB() uint64 {
-	var ru syscall.Rusage
-	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
-	if runtime.GOOS == "darwin" {
-		return uint64(ru.Maxrss) >> 20
-	}
-	return uint64(ru.Maxrss) >> 10
 }
 
 // engineChild runs one engine once in this process and prints its RESULT line.
@@ -216,8 +206,8 @@ func engineChild(t *testing.T, r runnerRequest, engine string, run int) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(buf.Bytes())
-	fmt.Fprintf(os.Stderr, "RESULT engine=%s run=%d peakRSS=%dMiB wall=%dms denies=%d sha256=%s verdict=%s err=%.200q\n",
-		engine, run, runnerRSSMiB(), wall.Milliseconds(), len(denies), hex.EncodeToString(sum[:]), verdict, errText)
+	fmt.Fprintf(os.Stderr, "RESULT engine=%s run=%d peakRSS=%s wall=%dms denies=%d sha256=%s verdict=%s err=%.200q\n",
+		engine, run, runnerPeakRSS(), wall.Milliseconds(), len(denies), hex.EncodeToString(sum[:]), verdict, errText)
 }
 
 func runnerDecode(t *testing.T, b []byte) any {

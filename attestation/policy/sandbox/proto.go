@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build linux || darwin
+
 package sandbox
 
 import (
@@ -143,4 +145,8 @@ func readVerdict(r io.Reader, nonce []byte) (*verdictFrame, error) {
 		return nil, fmt.Errorf("unknown verdict status %q", v.Status)
 	}
 	return &v, nil
+}
+
+func refuse(code string, cause error, format string, a ...any) *Refusal {
+	return &Refusal{Code: code, Detail: fmt.Sprintf(format, a...), cause: cause}
 }
