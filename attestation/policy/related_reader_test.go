@@ -17,10 +17,18 @@
 package policy
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"net/url"
 	"testing"
+	"time"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,10 +132,83 @@ func TestRelatedStatements_AlreadyAddsNothingTheSearchMisses(t *testing.T) {
 	assert.Equal(t, []string{"a", "b", "c"}, relatedHeads(got))
 }
 
-func TestVerifiedSourceFor(t *testing.T) {
-	w := newSignerWorld(t)
-	p := relatedPolicy(w, regoRelatedHeads, codeReviewRelated, true)
-	vs, err := p.VerifiedSourceFor(source.NewMemorySource())
+// reviewSigner is a signer whose leaf ca issued with the SPIFFE URI given,
+// the shape the platform Fulcio gives an enrolled agent.
+func reviewSigner(t *testing.T, ca diffCA, spiffe string) cryptoutil.Signer {
+	t.Helper()
+	u, err := url.Parse(spiffe)
 	require.NoError(t, err)
-	require.NotNil(t, vs)
+	leaf := diffMintCert(t, &x509.Certificate{
+		Subject:   pkix.Name{CommonName: "reviewer"},
+		URIs:      []*url.URL{u},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}, &ca)
+	sg, err := cryptoutil.NewSigner(leaf.key, cryptoutil.SignWithCertificate(leaf.cert))
+	require.NoError(t, err)
+	return sg
+}
+
+// signedReview is a real DSSE envelope over the review of head, signed by
+// sg with an RFC 3161 token from tsa.
+func signedReview(t *testing.T, head string, sg cryptoutil.Signer, tsa diffTSA) dsse.Envelope {
+	t.Helper()
+	payload := relatedStatement(t, head, testChangeKey, relatedPrefix, review(head, "2026-11-26T0"+head+":00:00Z")).Envelope.Payload
+	env, err := dsse.Sign(intoto.PayloadType, bytes.NewReader(payload),
+		dsse.SignWithSigners(sg), dsse.SignWithTimestampers(diffStamper{tsa: tsa, at: time.Now()}))
+	require.NoError(t, err)
+	return env
+}
+
+// VerifiedSourceFor plus RelatedStatements over real signed evidence: only a
+// review whose signature verifies, under the policy's root and TSA, by a
+// signer the external's functionary accepts, is read.
+func TestVerifiedSourceFor(t *testing.T) {
+	root := diffMintCert(t, diffCATemplate("review root"), nil)
+	stranger := diffMintCert(t, diffCATemplate("stranger root"), nil)
+	tsaRoot := diffMintCert(t, diffCATemplate("review tsa root"), nil)
+	tsaLeaf := diffMintCert(t, &x509.Certificate{
+		Subject:   pkix.Name{CommonName: "review tsa"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
+	}, &tsaRoot)
+	tsa := diffTSA{root: tsaRoot.cert, leaf: tsaLeaf.cert, key: tsaLeaf.key}
+
+	functionary := Functionary{Type: "root", CertConstraint: CertConstraint{
+		CommonName: "*", DNSNames: []string{"*"}, Emails: []string{"*"}, Organizations: []string{"*"},
+		URIs: []string{agentSPIFFE}, Roots: []string{"root1"},
+	}}
+	p := Policy{
+		Expires:              futureExpiry(),
+		Roots:                map[string]Root{"root1": {Certificate: diffPEM(root.cert)}},
+		TimestampAuthorities: map[string]Root{"tsa1": {Certificate: diffPEM(tsa.root)}},
+		Steps:                map[string]Step{},
+		ExternalAttestations: map[string]ExternalAttestation{
+			"review": {
+				Name: "review", PredicateType: relatedType, Required: true,
+				Functionaries: []Functionary{functionary},
+				RegoPolicies:  []RegoPolicy{{Module: regoRelatedHeads, Name: "related.rego"}},
+				Related:       codeReviewRelated,
+			},
+		},
+	}
+
+	good := signedReview(t, "1", reviewSigner(t, root, agentSPIFFE), tsa)
+	notFunctionary := signedReview(t, "2", reviewSigner(t, root, "spiffe://platform.example/tenant/t/agent/other"), tsa)
+	// The signature, with its own valid token, is over another payload: the
+	// certificate and the timestamp verify, the signature over this one does not.
+	badSig := signedReview(t, "3", reviewSigner(t, root, agentSPIFFE), tsa)
+	badSig.Signatures = signedReview(t, "4", reviewSigner(t, root, agentSPIFFE), tsa).Signatures
+	untrustedRoot := signedReview(t, "5", reviewSigner(t, stranger, agentSPIFFE), tsa)
+
+	mem := source.NewMemorySource()
+	for ref, env := range map[string]dsse.Envelope{"good": good, "not-functionary": notFunctionary, "bad-signature": badSig, "untrusted-root": untrustedRoot} {
+		require.NoError(t, mem.LoadEnvelope(ref, env))
+	}
+	vs, err := p.VerifiedSourceFor(mem)
+	require.NoError(t, err)
+	got, err := p.RelatedStatements(context.Background(), vs, "review", testChangeKey)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1"}, relatedHeads(got),
+		"only the functionary's review is read; a non-functionary, a bad signature and an untrusted root are not")
 }
