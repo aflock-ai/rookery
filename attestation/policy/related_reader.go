@@ -17,12 +17,16 @@ package policy
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/source"
+	"github.com/aflock-ai/rookery/attestation/timestamp"
 )
 
 // RelatedStatement is one statement an external's related option counts for
@@ -37,6 +41,15 @@ type RelatedStatement struct {
 // ErrNoRelated is an external that does not exist or declares no related
 // option: there is no selection to read.
 var ErrNoRelated = errors.New("the external declares no related option")
+
+// The pool. relatedCache.into reads the change-digest search plus `already`,
+// the statements the verify's own search returned for the external's type. A
+// statement of `already` is counted only when it carries the subject
+// SubjectPrefix+key with digest sha256(key) (relatedSelection), and the
+// change-digest search returns every statement carrying that digest, so over
+// one source the search alone is a superset of what `already` adds: the reader
+// and the engine count the same statements
+// (TestRelatedStatements_AlreadyAddsNothingTheSearchMisses).
 
 // RelatedStatements reads, through src, every statement the named external's
 // related option counts for key, oldest first: the selection the engine hands
@@ -75,4 +88,44 @@ func (p Policy) RelatedStatements(ctx context.Context, src source.VerifiedSource
 		out = append(out, RelatedStatement{Predicate: pred, TimeVerified: e.at, StatementDigest: e.digest})
 	}
 	return out, nil
+}
+
+// VerifiedSourceFor wraps src so each statement's verifiers are those the
+// policy's own public keys, roots, intermediates and timestamp authorities
+// accept: the trust the engine verifies the policy's evidence under
+// (plugins/attestors/policyverify builds the same, with KMS options this
+// reader has no use for). Public keys that need a KMS provider are refused.
+func (p Policy) VerifiedSourceFor(src source.Sourcer) (*source.VerifiedSource, error) {
+	pubKeysByID, err := p.PublicKeyVerifiers(nil)
+	if err != nil {
+		return nil, fmt.Errorf("policy public keys: %w", err)
+	}
+	pubkeys := make([]cryptoutil.Verifier, 0, len(pubKeysByID))
+	for _, k := range pubKeysByID {
+		pubkeys = append(pubkeys, k)
+	}
+	bundles, err := p.TrustBundles()
+	if err != nil {
+		return nil, fmt.Errorf("policy trust bundles: %w", err)
+	}
+	var roots, intermediates []*x509.Certificate
+	for _, b := range bundles {
+		roots = append(roots, b.Root)
+		intermediates = append(intermediates, b.Intermediates...)
+	}
+	tsas, err := p.TimestampAuthorityTrustBundles()
+	if err != nil {
+		return nil, fmt.Errorf("policy timestamp authorities: %w", err)
+	}
+	verifiers := make([]timestamp.TimestampVerifier, 0, len(tsas))
+	for _, t := range tsas {
+		certs := append([]*x509.Certificate{t.Root}, t.Intermediates...)
+		verifiers = append(verifiers, timestamp.NewVerifier(timestamp.VerifyWithCerts(certs)))
+	}
+	return source.NewVerifiedSource(src,
+		dsse.VerifyWithVerifiers(pubkeys...),
+		dsse.VerifyWithRoots(roots...),
+		dsse.VerifyWithIntermediates(intermediates...),
+		dsse.VerifyWithTimestampVerifiers(verifiers...),
+	), nil
 }

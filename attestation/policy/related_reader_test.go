@@ -99,3 +99,35 @@ func TestRelatedStatements_Refusals(t *testing.T) {
 	_, err = p.RelatedStatements(context.Background(), &relatedSource{byDigest: map[string][]source.StatementEnvelope{relatedDigest(testChangeKey): {undated}}}, "review", testChangeKey)
 	assert.Error(t, err, "a statement it cannot order is an error")
 }
+
+// A statement of the verify's own search (already) counts only when it
+// carries the change digest, which the change-digest search also returns: the
+// engine given already and the reader without it count the same statements.
+func TestRelatedStatements_AlreadyAddsNothingTheSearchMisses(t *testing.T) {
+	w := newSignerWorld(t)
+	signer := w.leaf(t, nil, agentSPIFFE, "")
+	a := relatedStatement(t, "a", testChangeKey, relatedPrefix, review("a", "2026-11-26T01:00:00Z"), signer)
+	b := relatedStatement(t, "b", testChangeKey, relatedPrefix, review("b", "2026-11-26T02:00:00Z"), signer)
+	c := relatedStatement(t, "c", testChangeKey, relatedPrefix, review("c", "2026-11-26T03:00:00Z"), signer)
+	noKey := relatedStatement(t, "n", "", relatedPrefix, review("n", "2026-11-26T01:30:00Z"), signer)
+	p := relatedPolicy(w, regoRelatedHeads, codeReviewRelated, true)
+	byDigest := map[string][]source.StatementEnvelope{relatedDigest(testChangeKey): {a, b, c}}
+	bundles, err := p.TrustBundles()
+	require.NoError(t, err)
+	regoCtx := map[string]interface{}{}
+	already := []source.StatementEnvelope{a, noKey, c}
+	require.NoError(t, newRelatedCache().into(context.Background(), &verifyOptions{verifiedSource: &relatedSource{byDigest: byDigest}}, "review", p.ExternalAttestations["review"], c, already, bundles, regoCtx))
+	engine, _ := regoCtx[relatedContextKey].([]interface{})
+	got, err := p.RelatedStatements(context.Background(), &relatedSource{byDigest: byDigest}, "review", testChangeKey)
+	require.NoError(t, err)
+	assert.Len(t, engine, 2, "a and b; c is the candidate, and the keyless statement never counts")
+	assert.Equal(t, []string{"a", "b", "c"}, relatedHeads(got))
+}
+
+func TestVerifiedSourceFor(t *testing.T) {
+	w := newSignerWorld(t)
+	p := relatedPolicy(w, regoRelatedHeads, codeReviewRelated, true)
+	vs, err := p.VerifiedSourceFor(source.NewMemorySource())
+	require.NoError(t, err)
+	require.NotNil(t, vs)
+}
