@@ -11,16 +11,18 @@ A CI/lock policy is a signed DSSE document that declares which attestation colle
 
 ## DSSE wrapper
 
-Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto.md) envelope and signed with `cilock sign`. CI/lock accepts four `payloadType` values:
+Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto.md) envelope and signed with `cilock sign`. CI/lock accepts six `payloadType` values:
 
 ```
 https://aflock.ai/policy/v0.1                  # current canonical
 https://witness.testifysec.com/policy/v0.1     # legacy witness alias of v0.1 (still accepted); default for `cilock sign --datatype`
 https://aflock.ai/policy/v0.2                  # v0.1 plus a step-level `about` field; strict decoding
 https://aflock.ai/policy/v0.3                  # v0.2 plus a step-level `appliesTo` field; strict decoding
+https://aflock.ai/policy/v0.4                  # v0.3 plus a step's `waiver` and the policy's `additions`; strict decoding
+https://aflock.ai/policy/v0.5                  # v0.4 plus pusher conditions (`appliesTo.pusher`, `unlessPusher`); strict decoding
 ```
 
-`cilock sign` picks `https://aflock.ai/policy/v0.3` on its own when any step declares `appliesTo`, `https://aflock.ai/policy/v0.2` when any step declares `about`, and keeps v0.1 otherwise; naming an older type with `--datatype` for a policy that needs a newer one is refused; witness-signed policies verify under CI/lock unchanged. A v0.2 or v0.3 policy is decoded strictly: an unknown field anywhere is refused. A v0.1 policy ignores unknown fields, so a misspelled key is silently dropped (#13103). The constants live in `rookery/attestation/policy/policy.go` (`PolicyPredicate`, `LegacyPolicyPredicate`) and `about.go` (`PolicyPredicateV02`) and `applies_to.go` (`PolicyPredicateV03`); CI/lock's verifier is `rookery/cilock/internal/policy/validate.go`.
+`cilock sign` picks `https://aflock.ai/policy/v0.5` on its own when any step or external declares a pusher condition, `https://aflock.ai/policy/v0.4` when any step declares `waiver` or the policy declares `additions`, `https://aflock.ai/policy/v0.3` when any step declares `appliesTo`, `https://aflock.ai/policy/v0.2` when any step declares `about`, and keeps v0.1 otherwise; naming an older type with `--datatype` for a policy that needs a newer one is refused; witness-signed policies verify under CI/lock unchanged. A v0.2 to v0.5 policy is decoded strictly: an unknown field anywhere is refused, and so is a member of a later version (a v0.4 policy with `unlessPusher` is refused, not read without it). A v0.1 policy ignores unknown fields, so a misspelled key is silently dropped (#13103). The constants live in `rookery/attestation/policy/policy.go` (`PolicyPredicate`, `LegacyPolicyPredicate`) and `about.go` (`PolicyPredicateV02`) and `applies_to.go` (`PolicyPredicateV03`); CI/lock's verifier is `rookery/cilock/internal/policy/validate.go`.
 
 ## Top-level `policy` object
 
@@ -65,7 +67,8 @@ https://aflock.ai/policy/v0.3                  # v0.2 plus a step-level `applies
 | `externalFrom` | array&lt;string&gt; | Names of bare-predicate envelopes declared in the top-level `externalAttestations` map. Each referenced predicate is lifted into the step's Rego context as `input.external.<name>`. Use when a policy must reference DSSE envelopes whose predicate is *not* wrapped in a CI/lock `Collection` — SLSA provenance, VSAs, cosign attestations, inclusion-proofs (the inclusion-proof attestor is a bare predicate and **must** be wired this way, not via `step.attestations`). |
 | `timestampConstraint` | object | Time requirement on the step's evidence, judged against the RFC 3161 TSA time verified on a signature that matched one of the step's functionaries, never a time the signer wrote into its payload. `notBefore` and `notAfter` (RFC 3339 instants) bound the earliest such time; `maxAge` (a Go duration such as `168h`) rejects evidence whose TSA time is older than that at verification. **These bounds judge the TSA time, not the signing time.** A token proves the signature existed by that time, and it sits outside the signed bytes, so anyone holding an old envelope can swap in a fresh token from a TSA the policy trusts and pass `maxAge` (and `notBefore`) with old evidence. For a `publickey` (raw or KMS) signer nothing bounds the signing time from below; a long-lived certificate allows a fresh token anywhere in its validity. A keyless certificate, valid for minutes, is the practical lower bound. The embedder-level hardening flag `EnforceTimestampSignerFreshness` (off by default, not yet in `policy.EnforcedHardening()`) closes this for `maxAge` and `notBefore`: every signer those bounds count must be a certificate whose `NotBefore` is within `maxAge` plus 5 minutes of verification and no earlier than `notBefore`, and a `publickey` signer is refused (so with the flag on, the `notBefore: 1970-01-01` idiom below refuses `publickey` signers too). The certificate's `NotBefore` is a real lower bound only when each signature has its own key, as with keyless signing. The certificate travels outside the signed bytes as well, so for a CA that re-issues certificates over the same key, a newer certificate can be put on an old signature, and the bound is only as good as that CA's key-reuse policy. Policy load logs a warning for a step that sets `maxAge` and trusts a `publickey` functionary. A collection with no verified TSA time fails any constraint that is set. For a deadline *between* two steps (evidence B signed within N days of evidence A), compare `tsaTime` values in Rego instead; see "Verified signing times" below. **Without this key, a step does not require a timestamp.** A collection signed by a `publickey` functionary with no timestamp at all passes, even when the policy lists `timestampauthorities`. To require a verified timestamp, set `timestampConstraint` on every step: `maxAge` requires one and bounds its age; `notBefore` set to an early instant such as `"1970-01-01T00:00:00Z"` requires one with no age limit. See [Requiring a timestamp](../concepts/timestamping.md#requiring-a-timestamp). |
 | `about` | string | `source` is the only value. Grants the step reach and is never a requirement: the step may also accept evidence about the commit the verified artifact was built from, and keeps every witness it accepts without it. Needs policy type v0.2 or later. Today it admits exactly what the step admits without it, so seed the commit yourself (`cilock verify -s sha1:<commit>`). |
-| `appliesTo` | object | `{ "class": "<review class>" }`. The step is required only when the change under verification touches that class of a class map; a step that does not apply is not evaluated and does not count against the policy. Needs policy type v0.3. |
+| `appliesTo` | object | `{ "class": "<review class>" }`. The step is required only when the change under verification touches that class of a class map; a step that does not apply is not evaluated and does not count against the policy. Needs policy type v0.3. Policy type v0.5 adds `pusher`: `{ "pusher": "<push signer>" }` makes the step required only for a push signed by exactly that identity, and with both `class` and `pusher` the step applies only when both hold. See [Pusher conditions](#pusher-conditions). |
+| `unlessPusher` | string | The step is skipped for a push signed by exactly this identity and required for every other push. Needs policy type v0.5. See [Pusher conditions](#pusher-conditions). |
 | `optional` | bool | Never required. The step's passed collections are evidence an external can read through its `attestationsFrom`; the step's absence or failure does not fail the policy. |
 
 ## `functionary` object
@@ -149,6 +152,8 @@ A bare-predicate DSSE envelope (not wrapped in a `Collection`) that the policy t
 | `signersFrom` | array&lt;string&gt; | Step names whose passed collections' verified signers this external's Rego reads as `input.stepSigners.<step>`. Needs `signerInput`; the external is decided after the steps. |
 | `subjectFrom` | object | Keys the external by a sha256 that each passed collection of a step recorded: `{step, attestation, path, collection, product}` name the step, the attestor type, the dotted path of the digest in its predicate, the build collection that must have produced it, and the product path it must be recorded under. A collection with no admitting build is rejected. An optional `servedMain` `{attestation, path}` names where the collection records its main commit; the verifier's answer reaches the Rego as `input.servedMain`. |
 | `related` | object | `{paths, subjectPrefix}`. Hands the Rego the other functionary-signed statements of this type whose subject is `subjectPrefix` plus the key (the values at `paths` in the candidate's predicate, joined by `/`). Each must carry a signed RFC 3339 `predicate.timeVerified`. The Rego reads them as `input.related`, oldest first, and the candidate's own position as `input.self`. Needs `signerInput`; a search that fails refuses the candidate. |
+| `appliesTo` | object | `{ "pusher": "<push signer>" }`. The external applies only to a push signed by exactly that identity; for any other push it is removed, neither passed nor failed. Needs policy type v0.5. See [Pusher conditions](#pusher-conditions). |
+| `unlessPusher` | string | The external is removed for a push signed by exactly this identity; `required` then means required for every other push. Needs policy type v0.5. |
 | `peers` | bool | When `true`, hands the Rego every other candidate of this external that the engine admits for the same verify (same search, subject, commit binding, functionary and time window), as `input.peers`, oldest first by signed `timeVerified` then statement digest. Each entry is `{predicate, timeVerified, statementDigest, signers}`, `signers` in `input.signers`' shape; a peer its own Rego refuses is still a peer. The candidate's own position is `input.self`. Needs `signerInput` and `timestampConstraint` or `childPolicyDigest`. |
 
 A policy may have **no steps** when at least one external attestation is required: the external is then the whole gate (for example, admitting a commit on its Pushgate VSA). A policy with no steps and only optional externals is refused by `cilock policy validate` and fails verification, because it would verify nothing.
@@ -428,6 +433,48 @@ Every rule below fails **closed**, and all of them are checked before any AI req
 :::caution Decision policies are not evaluated yet
 The typed shape is accepted, validated and signed. The `cilock` CLI configures no decision provider, so with the CLI a policy carrying `decision` is **refused** at verification time with `no provider configured for decision policies` — it is never silently treated as a pass. Only the generative `prompt` form is evaluated by the shipped Ollama-compatible provider, and only for a library caller that sets `WithAiServerURL`; the CLI sets no server URL, so it refuses that form too.
 :::
+
+## Pusher conditions
+
+A policy of type `https://aflock.ai/policy/v0.5` can make a step or an external depend on who pushed the change. The
+use it was built for is a builder: a service that regenerates generated files and pushes a fix-up commit. A fix-up has
+no code review, so the release that admits it must say "the review, unless the builder pushed; the fix-up step, only
+when it did":
+
+```json
+{
+  "steps": {
+    "tests":           { "name": "tests", "unlessPusher": "spiffe://platform.example.com/tenant/<t>/agent/<builder>", "...": "..." },
+    "generated-fixup": { "name": "generated-fixup", "appliesTo": { "pusher": "spiffe://platform.example.com/tenant/<t>/agent/<builder>" }, "...": "..." }
+  },
+  "externalAttestations": {
+    "code-review": { "name": "code-review", "unlessPusher": "spiffe://platform.example.com/tenant/<t>/agent/<builder>", "...": "..." }
+  }
+}
+```
+
+- **Who the pusher is.** The verified signer of the push: the URI SAN of an agent's push certificate, or a person's
+  email, as the gate that verified the push certificate reports it. The verifier takes it from the change it is given
+  (Go: `policy.WithChange`, `ChangeContext.Pusher`), never from the evidence or from a Rego input. On Pushgate the
+  platform fills it from the push certificate Pushgate verified.
+- **Exact match.** The value is compared byte for byte. There are no patterns: a value with `*`, `?`, `[`, `]`, `{`
+  or `}` is refused, as is an empty value, one over 512 bytes, or one with whitespace or a control character.
+- **Removed, not failed.** A step or external that does not apply to the pusher is removed before any evidence is read.
+  It is not in the results and does not count against the policy.
+- **No pusher, no verdict.** A policy with a pusher condition is refused (`pusher-needs-change`) when the verifier
+  has no pusher. `cilock verify` has none, so it refuses such a policy; verify it on the platform, or build the
+  change yourself in Go.
+
+The policy is refused before any evidence is read when:
+
+| Reason | When |
+|---|---|
+| `pusher-needs-policy-v0.5` | a pusher condition in a policy of an older type |
+| `pusher-condition-invalid` | a value fails the shape above, or an external's `appliesTo` names no pusher |
+| `pusher-condition-conflict` | one step or external declares both `appliesTo.pusher` and `unlessPusher` |
+| `pusher-steps-vacuous` | for some pusher (each one the policy names, and any other), no required step without a class condition and no required external applies, so that pusher would pass on no evidence |
+| `pusher-condition-referenced` | a step or external reads (`attestationsFrom`, `artifactsFrom`, `externalFrom`, `signersFrom`, `subjectFrom`) one whose pusher condition is not its own |
+| `pusher-needs-change` | the verify was given no pusher |
 
 ## Verification process
 

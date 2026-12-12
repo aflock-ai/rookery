@@ -113,7 +113,7 @@ func TestWaiverAndAdditionsNeedThePolicyV04Stamp(t *testing.T) {
 		}
 	}
 	// A verifier that predates v0.4 does not know v0.5 and refuses it.
-	_, err := DecodePolicyEnvelope("https://aflock.ai/policy/v0.5", decPolicyJSON(t, "k", nil))
+	_, err := DecodePolicyEnvelope("https://aflock.ai/policy/v0.9", decPolicyJSON(t, "k", nil))
 	requireRefused(t, err, ReasonPolicyTypeUnknown)
 }
 

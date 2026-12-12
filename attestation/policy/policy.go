@@ -816,6 +816,12 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 		return false, nil, nil, err
 	}
 
+	// Pusher conditions (pusher_scope.go): refuse what this engine cannot
+	// honour. Before the class check, so a pusher-only appliesTo outside v0.5
+	// is named for what it is.
+	if err := p.checkPusherConditions(); err != nil {
+		return false, nil, nil, err
+	}
 	// Step.AppliesTo: refuse what this engine cannot honour, then drop the
 	// steps the class scope does not require. Before any evidence is read.
 	if err := p.checkStepAppliesTo(); err != nil {
@@ -835,6 +841,13 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	// step results below.
 	match := verifierMatcher(trustBundles)
 	if err := p.scopeWithAdditions(ctx, vo, match); err != nil {
+		return false, nil, nil, err
+	}
+	// The steps and externals the push signer does not take go first: the
+	// pusher must be known for a policy that declares any condition, whether
+	// or not the class scope would also remove the conditional item.
+	p, err = p.pusherScoped(vo)
+	if err != nil {
 		return false, nil, nil, err
 	}
 	p, err = p.scoped(vo)

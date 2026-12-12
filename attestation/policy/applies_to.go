@@ -32,7 +32,11 @@ const PolicyPredicateV03 = "https://aflock.ai/policy/v0.3"
 // (attestation/classmap). A step with no AppliesTo is always required.
 // +kubebuilder:object:generate=true
 type StepAppliesTo struct {
-	Class string `json:"class" jsonschema:"title=Class,description=Review class that makes this step required"`
+	Class string `json:"class,omitempty" jsonschema:"title=Class,description=Review class that makes this step required"`
+	// Pusher makes the step required only when the push signer is exactly
+	// this identity. Requires policy predicate type PolicyPredicateV05; see
+	// pusher_scope.go.
+	Pusher string `json:"pusher,omitempty" jsonschema:"title=Pusher,description=Exact verified push signer (the URI SAN of an agent or the email of a person) this step applies to. Requires policy predicate type https://aflock.ai/policy/v0.5."`
 }
 
 // The reasons a policy or a verification is refused for appliesTo. Keep them
@@ -103,11 +107,11 @@ func (p Policy) Applicability(s *ClassScope) Applicability {
 }
 
 func (p Policy) stepApplies(name string, s *ClassScope) bool {
-	at := p.Steps[name].AppliesTo
-	if at == nil || s == nil {
+	class := stepClass(p.Steps[name])
+	if class == "" || s == nil {
 		return true
 	}
-	return slices.Contains(s.Classes, at.Class)
+	return slices.Contains(s.Classes, class)
 }
 
 // CheckAppliesTo reports, for a policy decoded by DecodePolicyEnvelope, whether
@@ -128,15 +132,21 @@ func (p Policy) checkStepAppliesTo() error {
 		if at == nil {
 			continue
 		}
-		conditional++
 		if p.payloadVersion < policyVersionV03 {
 			return ErrPolicyRefused{Reason: ReasonAppliesToNeedsPolicyV03,
 				Detail: fmt.Sprintf("step %q declares appliesTo, which only a policy decoded from a %s envelope "+
 					"(policy.DecodePolicyEnvelope) may carry", name, PolicyPredicateV03)}
 		}
 		if at.Class == "" {
+			// A v0.5 appliesTo may name only a pusher (pusher_scope.go).
+			if at.Pusher != "" {
+				continue
+			}
 			return ErrPolicyRefused{Reason: ReasonAppliesToEmptyClass, Detail: fmt.Sprintf("step %q: appliesTo names no class", name)}
 		}
+		// Only a class makes a step conditional here; a pusher-only
+		// appliesTo is the pusher rules' (checkPusherVacuity).
+		conditional++
 	}
 	if conditional == 0 {
 		return nil
@@ -146,12 +156,12 @@ func (p Policy) checkStepAppliesTo() error {
 			Detail: "every step declares appliesTo; at least one step must apply to every change"}
 	}
 	for _, name := range p.sortedStepNames() {
-		from := p.Steps[name].AppliesTo
+		from := stepClass(p.Steps[name])
 		for _, e := range stepDependencyEdges(p.Steps[name]) {
-			to := p.Steps[e.to].AppliesTo
-			if to != nil && (from == nil || from.Class != to.Class) {
+			to := stepClass(p.Steps[e.to])
+			if to != "" && from != to {
 				return ErrPolicyRefused{Reason: ReasonConditionalStepReferenced,
-					Detail: fmt.Sprintf("step %q reads conditional step %q (class %q) through %s", name, e.to, to.Class, e.kind)}
+					Detail: fmt.Sprintf("step %q reads conditional step %q (class %q) through %s", name, e.to, to, e.kind)}
 			}
 		}
 	}
@@ -161,7 +171,7 @@ func (p Policy) checkStepAppliesTo() error {
 // scoped returns the policy with the steps the class scope does not require
 // removed. Unscoped, a policy with conditional steps is refused.
 func (p Policy) scoped(vo *verifyOptions) (Policy, error) {
-	if !slices.ContainsFunc(p.sortedStepNames(), func(n string) bool { return p.Steps[n].AppliesTo != nil }) {
+	if !slices.ContainsFunc(p.sortedStepNames(), func(n string) bool { return stepClass(p.Steps[n]) != "" }) {
 		return p, nil
 	}
 	if vo.classScope == nil {

@@ -34,11 +34,14 @@ const datatypeFlag = "datatype"
 // refused before anything is sent or signed: it would produce a policy the
 // verifier refuses on every run.
 func resolvePolicyPayloadType(explicit bool, datatype string, document []byte) (string, error) {
+	if pushed := policy.StepsDeclaringPusher(document); len(pushed) > 0 {
+		return resolvePusherPayloadType(explicit, datatype, pushed)
+	}
 	if waived := policy.StepsDeclaringWaiver(document); len(waived) > 0 {
 		if !explicit {
 			return policy.PolicyPredicateV04, nil
 		}
-		if datatype != policy.PolicyPredicateV04 {
+		if datatype != policy.PolicyPredicateV04 && datatype != policy.PolicyPredicateV05 {
 			return "", fmt.Errorf("waiver-needs-policy-v0.4: %s declare a waiver or additions, which a %s policy cannot carry; "+
 				"drop --%s so cilock signs it as %s", strings.Join(waived, ", "), datatype, datatypeFlag, policy.PolicyPredicateV04)
 		}
@@ -48,7 +51,7 @@ func resolvePolicyPayloadType(explicit bool, datatype string, document []byte) (
 		if !explicit {
 			return policy.PolicyPredicateV03, nil
 		}
-		if datatype != policy.PolicyPredicateV03 && datatype != policy.PolicyPredicateV04 {
+		if datatype != policy.PolicyPredicateV03 && datatype != policy.PolicyPredicateV04 && datatype != policy.PolicyPredicateV05 {
 			return "", fmt.Errorf("applies-to-needs-policy-v0.3: step(s) %s declare appliesTo, which a %s policy cannot carry; "+
 				"drop --%s so cilock signs it as %s", strings.Join(scoped, ", "), datatype, datatypeFlag, policy.PolicyPredicateV03)
 		}
@@ -68,6 +71,20 @@ func resolvePolicyPayloadType(explicit bool, datatype string, document []byte) (
 	return datatype, nil
 }
 
+// resolvePusherPayloadType is the payload type of a document whose steps or
+// externals (pushed) declare a pusher condition: v0.5, the only type that
+// carries one.
+func resolvePusherPayloadType(explicit bool, datatype string, pushed []string) (string, error) {
+	if !explicit {
+		return policy.PolicyPredicateV05, nil
+	}
+	if datatype != policy.PolicyPredicateV05 {
+		return "", fmt.Errorf("pusher-needs-policy-v0.5: %s declare appliesTo.pusher or unlessPusher, which a %s policy cannot carry; "+
+			"drop --%s so cilock signs it as %s", strings.Join(pushed, ", "), datatype, datatypeFlag, policy.PolicyPredicateV05)
+	}
+	return datatype, nil
+}
+
 // refuseUndecodableV02Policy refuses to sign bytes as policy v0.2 when the
 // verifier's decoder would refuse them. Every verify decodes a v0.2 policy
 // strictly (policy.DecodePolicyEnvelope), so a member the Policy type does
@@ -76,12 +93,15 @@ func resolvePolicyPayloadType(explicit bool, datatype string, document []byte) (
 // that is not a policy.
 func refuseUndecodableV02Policy(payloadType string, data []byte) error {
 	if payloadType != policy.PolicyPredicateV02 && payloadType != policy.PolicyPredicateV03 &&
-		payloadType != policy.PolicyPredicateV04 {
+		payloadType != policy.PolicyPredicateV04 && payloadType != policy.PolicyPredicateV05 {
 		return nil
 	}
 	p, err := policy.DecodePolicyEnvelope(payloadType, data)
 	if err == nil {
 		err = p.CheckWaivers()
+	}
+	if err == nil {
+		err = p.CheckPusherConditions()
 	}
 	if err != nil {
 		return fmt.Errorf("refusing to sign: every verifier decodes a %s policy strictly and would refuse this one: %w",

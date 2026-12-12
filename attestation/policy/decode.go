@@ -35,6 +35,7 @@ const (
 	policyVersionV02
 	policyVersionV03
 	policyVersionV04
+	policyVersionV05
 )
 
 // The reasons a policy is refused before any evidence is read. Keep them
@@ -99,40 +100,51 @@ func DecodePolicyEnvelope(payloadType string, payload []byte) (Policy, error) {
 		}
 		p.payloadVersion = policyVersionV01
 		return p, nil
-	case PolicyPredicateV02:
-		p, err := decodePolicyV02(payload)
-		if err != nil {
-			return Policy{}, fmt.Errorf("policy %s: %w", PolicyPredicateV02, explainDecodeError(payload, err))
-		}
-		if err := refuseV04Members(payload); err != nil {
-			return Policy{}, err
-		}
-		p.payloadVersion = policyVersionV02
-		return p, nil
-	case PolicyPredicateV03:
-		p, err := decodePolicyV02(payload)
-		if err != nil {
-			return Policy{}, fmt.Errorf("policy %s: %w", PolicyPredicateV03, explainDecodeError(payload, err))
-		}
-		if err := refuseV04Members(payload); err != nil {
-			return Policy{}, err
-		}
-		p.payloadVersion = policyVersionV03
-		return p, nil
-	case PolicyPredicateV04:
-		p, err := decodePolicyV02(payload)
-		if err != nil {
-			return Policy{}, fmt.Errorf("policy %s: %w", PolicyPredicateV04, explainDecodeError(payload, err))
-		}
-		p.payloadVersion = policyVersionV04
-		return p, nil
+	case PolicyPredicateV02, PolicyPredicateV03, PolicyPredicateV04, PolicyPredicateV05:
+		return decodeStrictPolicy(payloadType, payload)
 	default:
 		return Policy{}, ErrPolicyRefused{
 			Reason: ReasonPolicyTypeUnknown,
-			Detail: fmt.Sprintf("policy envelope PayloadType %q is not %s, %s, %s, %s or %s",
-				payloadType, PolicyPredicate, LegacyPolicyPredicate, PolicyPredicateV02, PolicyPredicateV03, PolicyPredicateV04),
+			Detail: fmt.Sprintf("policy envelope PayloadType %q is not %s, %s, %s, %s, %s or %s",
+				payloadType, PolicyPredicate, LegacyPolicyPredicate, PolicyPredicateV02, PolicyPredicateV03, PolicyPredicateV04,
+				PolicyPredicateV05),
 		}
 	}
+}
+
+// strictVersions is the version stamp of each strictly decoded predicate type.
+var strictVersions = map[string]policyVersion{
+	PolicyPredicateV02: policyVersionV02,
+	PolicyPredicateV03: policyVersionV03,
+	PolicyPredicateV04: policyVersionV04,
+	PolicyPredicateV05: policyVersionV05,
+}
+
+// decodeStrictPolicy decodes a v0.2-or-later payload strictly, refuses a
+// member of a later version (null included), and stamps the version.
+func decodeStrictPolicy(payloadType string, payload []byte) (Policy, error) {
+	version := strictVersions[payloadType]
+	p, err := decodePolicyV02(payload)
+	if err != nil {
+		return Policy{}, fmt.Errorf("policy %s: %w", payloadType, explainDecodeError(payload, err))
+	}
+	if err := refuseLaterMembers(version, payload); err != nil {
+		return Policy{}, err
+	}
+	p.payloadVersion = version
+	return p, nil
+}
+
+func refuseLaterMembers(version policyVersion, payload []byte) error {
+	if version < policyVersionV04 {
+		if err := refuseV04Members(payload); err != nil {
+			return err
+		}
+	}
+	if version < policyVersionV05 {
+		return refuseV05Members(payload)
+	}
+	return refuseEmptyPusherMembers(payload)
 }
 
 // decodePolicyV02 decodes with DisallowUnknownFields, refuses anything after

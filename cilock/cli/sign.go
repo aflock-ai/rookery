@@ -255,7 +255,8 @@ func refuseAgentStoredSessionSigning(cmd *cobra.Command, so options.SignOptions,
 // not a JSON object are simply not a policy.
 func isWitnessPolicyInput(data []byte, payloadType string) bool {
 	if witnesspolicy.IsPolicyV01Type(payloadType) || payloadType == witnesspolicy.PolicyPredicateV02 ||
-		payloadType == witnesspolicy.PolicyPredicateV03 || payloadType == witnesspolicy.PolicyPredicateV04 {
+		payloadType == witnesspolicy.PolicyPredicateV03 || payloadType == witnesspolicy.PolicyPredicateV04 ||
+		payloadType == witnesspolicy.PolicyPredicateV05 {
 		return true
 	}
 	var document map[string]json.RawMessage

@@ -9,7 +9,7 @@
   either: formal/policy-exceptions models them, and a policy that declares
   them is outside this model.
   -- cite: attestation/policy/policy.go:50-73 sha256:f4204b5423c217539df09baf318b50204c3b21963e36cfd3e8ed42fa070ecd69
-  -- cite: attestation/policy/step.go:39-158 sha256:60e16b861644552284819f0d34a79032eaa5f692a0a8351d0a27f47260c5dc88
+  -- cite: attestation/policy/step.go:39-163 sha256:17e93207d5e072ec8f0ad19d4a1d4f1fd55f181f5cf91186b66ac5bad08122c2
 -/
 import CilockPolicy.Types
 
@@ -69,7 +69,7 @@ deriving DecidableEq, Repr
   the engine treats as no requirement. Threshold is not modelled either: every
   step here leaves it at 0, the any-one-functionary rule `triage` (Trust.lean)
   states; a threshold above 1 only rejects more (checkThreshold, threshold.go).
-  -- cite: attestation/policy/step.go:39-158 sha256:60e16b861644552284819f0d34a79032eaa5f692a0a8351d0a27f47260c5dc88
+  -- cite: attestation/policy/step.go:39-163 sha256:17e93207d5e072ec8f0ad19d4a1d4f1fd55f181f5cf91186b66ac5bad08122c2
   -- cite: cilock/internal/policy/validate.go:513-516 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
   -- cite: attestation/policy/policy.go:572 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/
@@ -95,7 +95,7 @@ deriving DecidableEq, Repr
   where the newest admitted VSA decides; modelled in formal/cilock-evaluators
   Nested.lean). Every external here sets none of them, nor signerInput (which only adds the verified
   signers to the rego input): the stock semantics.
-  -- cite: attestation/policy/step.go:169-212 sha256:89216642d78699cc4101a11f8aeae8f0ac69358bb31c93e10e300bde51ba46ac
+  -- cite: attestation/policy/step.go:174-224 sha256:19c659c77e9ac454957931c8c70c92786c780955daeb09176fd9d42906fd88b1
 -/
 structure External where
   name          : String

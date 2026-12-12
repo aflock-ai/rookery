@@ -154,6 +154,11 @@ type Step struct {
 	// Requires policy predicate type PolicyPredicateV04; see waiver.go.
 	Waiver *StepWaiver `json:"waiver,omitempty" jsonschema:"title=Waiver,description=Who may waive this step for one change and for how long. Requires policy predicate type https://aflock.ai/policy/v0.4."`
 
+	// UnlessPusher skips the step when the push signer is exactly this
+	// identity. Requires policy predicate type PolicyPredicateV05; see
+	// pusher_scope.go.
+	UnlessPusher string `json:"unlessPusher,omitempty" jsonschema:"title=Unless Pusher,description=Skip this step when the verified push signer is exactly this identity (the URI SAN of an agent or the email of a person). Requires policy predicate type https://aflock.ai/policy/v0.5."`
+
 	Optional bool `json:"optional,omitempty" jsonschema:"title=Optional,description=Never required: the step's passed collections are evidence for an external that names it in attestationsFrom; its absence or failure does not fail the policy"`
 }
 
@@ -173,6 +178,13 @@ type ExternalAttestation struct {
 	RegoPolicies  []RegoPolicy  `json:"regopolicies,omitempty" jsonschema:"title=Rego Policies,description=Rego policies evaluated against the bare predicate (input is the predicate itself)"`
 	AiPolicies    []AiPolicy    `json:"aipolicies,omitempty" jsonschema:"title=AI Policies,description=AI policies evaluated against the bare predicate"`
 	Required      bool          `json:"required" jsonschema:"title=Required,description=When true (default), verification fails if no envelope matches; when false, absence is tolerated"`
+
+	// AppliesTo and UnlessPusher make the external conditional on the push
+	// signer: it applies only to that signer, or to every signer but that one.
+	// An external that does not apply is removed before evidence is read.
+	// Requires policy predicate type PolicyPredicateV05; see pusher_scope.go.
+	AppliesTo    *ExternalAppliesTo `json:"appliesTo,omitempty" jsonschema:"title=Applies To,description=Apply this external only when the verified push signer is exactly the named pusher. Requires policy predicate type https://aflock.ai/policy/v0.5."`
+	UnlessPusher string             `json:"unlessPusher,omitempty" jsonschema:"title=Unless Pusher,description=Skip this external when the verified push signer is exactly this identity. Requires policy predicate type https://aflock.ai/policy/v0.5."`
 
 	// CommitSubject is the exact subject-name prefix that names a commit for
 	// THIS external, e.g. "https://pushgate.dev/v0.1/commithash:" for a

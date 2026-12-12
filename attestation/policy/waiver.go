@@ -84,7 +84,7 @@ func (p Policy) checkWaiversAndAdditions() error {
 		if w == nil {
 			continue
 		}
-		if p.payloadVersion != policyVersionV04 {
+		if p.payloadVersion < policyVersionV04 {
 			return needsV04(fmt.Sprintf("step %q declares waiver", name))
 		}
 		if err := w.check(); err != nil {
@@ -94,7 +94,7 @@ func (p Policy) checkWaiversAndAdditions() error {
 	if p.Additions == nil {
 		return nil
 	}
-	if p.payloadVersion != policyVersionV04 {
+	if p.payloadVersion < policyVersionV04 {
 		return needsV04("the policy declares additions")
 	}
 	classes := make([]string, 0, len(p.Additions))
