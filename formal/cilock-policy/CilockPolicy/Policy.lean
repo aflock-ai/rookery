@@ -11,7 +11,10 @@
   Policy.humanRequest is not carried because no verifier path reads it: it is
   the human-request evaluator's alone, and the push verdict is independent of
   it (cilock-evaluators Rego.lean, pushVerdict_ignores_humanRequest).
-  -- cite: attestation/policy/policy.go:50-81 sha256:d2e8256dcb62641920e6e5f3b837440b67777ad2b5e7b44ee82ad1022db25242
+  Policy.evidenceCarry (evidence_carry.go) is likewise read by the platform that evaluates a
+  release, after this engine answered for the pushed commit, and never by the engine: it changes
+  no verdict here (formal/direct-review EvidenceCarry.lean models it).
+  -- cite: attestation/policy/policy.go:50-86 sha256:7a2e42f7b73ba98e87769598bbe8836687c3f957b43dd7a232ca7310ef59ae53
   -- cite: attestation/policy/step.go:39-163 sha256:17e93207d5e072ec8f0ad19d4a1d4f1fd55f181f5cf91186b66ac5bad08122c2
 -/
 import CilockPolicy.Types
@@ -110,7 +113,7 @@ deriving DecidableEq, Repr
 
 /-- Policy (`policy.go`). Steps are listed in the engine's topological
     order (`policy.go`); see `stepsOrdered`.
-    -- cite: attestation/policy/policy.go:50-81 sha256:d2e8256dcb62641920e6e5f3b837440b67777ad2b5e7b44ee82ad1022db25242
+    -- cite: attestation/policy/policy.go:50-86 sha256:7a2e42f7b73ba98e87769598bbe8836687c3f957b43dd7a232ca7310ef59ae53
     -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
     -/
 structure Policy where

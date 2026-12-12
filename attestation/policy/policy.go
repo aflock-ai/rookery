@@ -63,6 +63,11 @@ type Policy struct {
 	// policy predicate type PolicyPredicateV04; see waiver.go.
 	Additions map[string]AdditionClass `json:"additions,omitempty" jsonschema:"title=Additions,description=Classes a policy-addition attestation may add to one change and who may add each. Requires policy predicate type https://aflock.ai/policy/v0.4."`
 
+	// EvidenceCarry declares that the evidence of an earlier head of the same
+	// change may stand for the pushed head (evidence_carry.go). The platform
+	// that evaluates the release applies it; the engine does not.
+	EvidenceCarry *EvidenceCarry `json:"evidenceCarry,omitempty" jsonschema:"title=Evidence carry,description=Lets the platform admit a head from an earlier head's evidence when its facts hold (documentation: docs/design/planned/rebase-carry.md)"`
+
 	// HumanRequest is the release's one judge.humanrequest module: what needs a
 	// person before an action (judge's docs/design/planned/human-request.md,
 	// the human-request release section). It is signed with the policy and read
