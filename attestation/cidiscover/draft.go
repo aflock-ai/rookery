@@ -360,10 +360,10 @@ func addStep(p *policy.Policy, d *Draft, ds DraftStep, name string, fns []policy
 // writes: a report's path can come from a flag, a config file or an environment
 // variable (every spelling table tried here was wrong for some command, the last
 // one for a linter whose config file names the SARIF path), and requiring a
-// report the command never writes makes the step unsatisfiable. So a discovered
-// step asserts only what it can know, that the command exited 0, and says so. The
-// steps whose command discovery writes itself (an accepted goal) keep their
-// required evidence. Decided 20 in docs/design/planned/pushgate-policy-discovery.md.
+// report the command never writes makes the step unsatisfiable. Discovered
+// steps rely on the exit code for test-results and SARIF. addSBOM handles
+// SBOMs separately. Accepted goals keep their required evidence.
+// Decided 20 in docs/design/planned/pushgate-policy-discovery.md.
 func dropUnwrittenReports(ds *DraftStep) {
 	if ds.Origin != OriginCI {
 		return
@@ -598,12 +598,15 @@ func (r *Report) gateChecks(goal string, p *policy.Policy) bool {
 	if goal == goalSecrets {
 		return true
 	}
-	for _, g := range r.Goals {
-		if g.ID != goal {
+	// CoveredBy names only the first unconditional check, which may be
+	// an omitted action even when the policy carries another check.
+	for _, s := range r.Steps {
+		if s.Goal != goal || s.Condition != "" {
 			continue
 		}
-		_, in := p.Steps[g.CoveredBy]
-		return g.CoveredBy != "" && in
+		if _, ok := p.Steps[s.Name]; ok {
+			return true
+		}
 	}
 	return false
 }

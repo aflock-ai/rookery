@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/invopop/jsonschema"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -417,26 +419,30 @@ func TestUnrecognisedSBOMInAMixedStepSaysOnlyTheSBOMPartIsExitCodeOnly(t *testin
 // pin its command: a draft made with PinCommands pins every discovered step's
 // argv, and one made without it pins none.
 func TestPinCommandsOptionPinsDiscoveredSteps(t *testing.T) {
-	pinned := func(o DraftOptions) (pins, steps int) {
+	checkPins := func(o DraftOptions, want int) []string {
+		t.Helper()
 		_, d := draftOf(t, "actions", o)
+		require.NotEmpty(t, d.Steps)
+		require.Len(t, d.Policy.Steps, len(d.Steps))
+		names := make([]string, 0, len(d.Steps))
 		for _, ds := range d.Steps {
-			steps++
+			names = append(names, ds.Name)
+			require.Contains(t, d.Policy.Steps, ds.Name)
+			pins := 0
 			for _, a := range d.Policy.Steps[ds.Name].Attestations {
 				for _, r := range a.RegoPolicies {
 					if r.Name == seededrules.RuleCommandPin {
+						assert.Equal(t, typeCommandRun, a.Type, "pin on %s", ds.Name)
 						pins++
 					}
 				}
 			}
+			assert.Equal(t, want, pins, "command pins on %s", ds.Name)
 		}
-		return pins, steps
+		return names
 	}
-	if pins, steps := pinned(testDraftOptions); steps == 0 || pins != 0 {
-		t.Errorf("without PinCommands no step is pinned: %d pins over %d steps", pins, steps)
-	}
+	unpinned := checkPins(testDraftOptions, 0)
 	o := testDraftOptions
 	o.PinCommands = true
-	if pins, steps := pinned(o); pins != steps {
-		t.Errorf("with PinCommands every discovered step is pinned: %d pins over %d steps", pins, steps)
-	}
+	assert.ElementsMatch(t, unpinned, checkPins(o, 1))
 }

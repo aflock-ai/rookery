@@ -21,6 +21,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func draftOfFiles(t *testing.T, files map[string]string, o DraftOptions) (*Report, *Draft) {
@@ -153,6 +156,48 @@ jobs:
 		if q.Goal == "quality" {
 			t.Error("an accepted goal is not asked again")
 		}
+	}
+}
+
+func TestQualityCommandAfterOmittedCodeQL(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		wantQuestions int
+	}{
+		{"unconditional", "run: staticcheck ./...", 0},
+		{"conditional", "if: github.event_name == 'push'\n        run: staticcheck ./...", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, d := draftOfFiles(t, map[string]string{
+				"go.mod": "module example.com/w\n",
+				".github/workflows/q.yml": `on: [push, pull_request]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: github/codeql-action/analyze@v3
+      - ` + tc.command,
+			}, testDraftOptions)
+			require.Len(t, rep.Steps, 2)
+			require.Equal(t, "codeql", rep.Steps[0].Tool)
+			require.Len(t, d.Steps, 1)
+			require.Equal(t, rep.Steps[1].Name, d.Steps[0].Name)
+			require.Equal(t, goalQuality, d.Steps[0].Goal)
+			var questions int
+			for _, q := range d.Questions {
+				if q.Goal == goalQuality {
+					questions++
+				}
+			}
+			assert.Equal(t, tc.wantQuestions, questions, "quality questions")
+
+			o := testDraftOptions
+			o.Accept = []string{goalQuality}
+			accepted, err := rep.Draft(o)
+			require.NoError(t, err)
+			_, added := accepted.Policy.Steps["gap.quality"]
+			assert.Equal(t, tc.wantQuestions == 1, added, "extra quality step")
+		})
 	}
 }
 
