@@ -44,6 +44,7 @@ import (
 // that fails refuses the candidate: an unread history is not an empty one.
 
 // Related names the key and the subject a related statement carries.
+// +kubebuilder:object:generate=true
 type Related struct {
 	// Paths are dotted paths of strings in the candidate's predicate. The key
 	// is their values joined by "/"; a candidate missing any has no key, and

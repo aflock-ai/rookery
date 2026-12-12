@@ -1,0 +1,47 @@
+// jade:ring local
+
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package policy
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// A deep copy of an external attestation shares nothing with the original:
+// zz_generated.deepcopy.go is controller-gen's output for these types, and a
+// pointer field it was not regenerated for (Related was added after the last
+// run) is aliased by `*out = *in`, so editing the copy edits the policy.
+func TestExternalAttestationDeepCopySharesNothing(t *testing.T) {
+	in := ExternalAttestation{
+		Related:     &Related{Paths: []string{"repository", "changeId"}, SubjectPrefix: "https://example.invalid/changeid:"},
+		SubjectFrom: &SubjectFrom{Step: "build", ServedMain: &EvidencePath{Attestation: "https://aflock.ai/attestations/git/v0.1", Path: "commithash"}},
+	}
+	out := in.DeepCopy()
+	require.Equal(t, &in, out, "the copy holds every value the original does")
+
+	require.NotNil(t, out.Related)
+	require.NotSame(t, in.Related, out.Related, "Related is a new value, not the original's pointer")
+	out.Related.Paths[0] = "mutated"
+	out.Related.SubjectPrefix = "mutated"
+	require.Equal(t, "repository", in.Related.Paths[0], "the copy's Paths is its own slice")
+	require.Equal(t, "https://example.invalid/changeid:", in.Related.SubjectPrefix)
+
+	require.NotSame(t, in.SubjectFrom, out.SubjectFrom)
+	require.NotNil(t, out.SubjectFrom.ServedMain)
+	require.NotSame(t, in.SubjectFrom.ServedMain, out.SubjectFrom.ServedMain)
+}

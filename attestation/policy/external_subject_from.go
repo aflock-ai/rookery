@@ -46,6 +46,7 @@ import (
 
 // SubjectFrom names where, in each passed collection of Step, the digest that
 // keys this external is read, and how a candidate must carry it.
+// +kubebuilder:object:generate=true
 type SubjectFrom struct {
 	// Step is the step whose passed collections are each held to the external.
 	Step string `json:"step" jsonschema:"title=Step,description=The step whose passed collections are each held to this external"`
@@ -70,6 +71,7 @@ type SubjectFrom struct {
 }
 
 // EvidencePath is a dotted path inside one attestor of a collection.
+// +kubebuilder:object:generate=true
 type EvidencePath struct {
 	Attestation string `json:"attestation" jsonschema:"title=Attestation,description=Attestor type in the step's collection"`
 	Path        string `json:"path" jsonschema:"title=Path,description=Dotted path of a string inside that attestor's predicate"`

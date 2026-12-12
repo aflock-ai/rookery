@@ -15,10 +15,11 @@
 package policy
 
 // zz_generated.deepcopy.go covers every type in this package marked
-// `+kubebuilder:object:generate=true`. Nothing in CI regenerates it, so it is
-// on the author to re-run controller-gen after changing one of those types — a
-// pointer field added to a type whose generated DeepCopyInto is still
-// `*out = *in` produces a copy that ALIASES the original.
+// `+kubebuilder:object:generate=true`. codegen-scope.json declares it
+// (attestation-policy-deepcopy, controller-gen v0.19.0), so jade check
+// codegen-drift fails a change that edits one of those types without
+// regenerating it. A type nested in a marked one needs the marker too, or the
+// generated code calls a DeepCopyInto that does not exist.
 
 import (
 	"bytes"
