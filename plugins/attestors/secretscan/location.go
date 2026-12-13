@@ -144,17 +144,20 @@ func fieldKind(field LocationField) (kind string, ok bool) {
 }
 
 // attestorKeys is the subject keys among a statement's subject names that
-// carry this attestor's type.
-func attestorKeys(statementSubjects []string) []string {
-	var keys []string
+// carry this attestor's type; mixed is true when they carry more than one of
+// its type names, so no one producer's count covers them all.
+func attestorKeys(statementSubjects []string) (keys []string, mixed bool) {
+	seen := ""
 	for _, name := range statementSubjects {
 		for _, typ := range []string{Type, typeV01, LegacyV01Type} {
 			if key, ok := strings.CutPrefix(name, typ+"/"); ok {
 				keys = append(keys, key)
+				mixed = mixed || (seen != "" && seen != typ)
+				seen = typ
 			}
 		}
 	}
-	return keys
+	return keys, mixed
 }
 
 // mayBeRewritten reports whether a subject key may not be the name the
@@ -180,6 +183,10 @@ func keysOfKind(keys []string, kind string) (same []string, ok bool) {
 		same = append(same, key)
 	}
 	sort.Strings(same)
+	// A key listed twice could be counted once or twice.
+	if len(slices.Compact(slices.Clone(same))) != len(same) {
+		return nil, false
+	}
 	return same, true
 }
 
@@ -191,13 +198,16 @@ func keysOfKind(keys []string, kind string) (same []string, ok bool) {
 // digest disagreement names only a product. An attestation location, one no
 // subject answers, a scheme or field this reader does not know, and any
 // location whose kind holds a name that is not UTF-8 or holds U+FFFD
-// resolve to nothing: the file it names cannot be told apart.
+// resolve to nothing: the file it names cannot be told apart. So does an
+// ordinal locate would not write ("01", "+1"), and any ordinal when the
+// subjects list a key twice or carry more than one of this attestor's type
+// names, since no one producer's count covers them.
 func ResolveFieldLocation(scheme string, field LocationField, location string, statementSubjects []string) (string, bool) {
 	only, ok := fieldKind(field)
 	if !ok {
 		return "", false
 	}
-	keys := attestorKeys(statementSubjects)
+	keys, mixed := attestorKeys(statementSubjects)
 	switch scheme {
 	case "":
 		key := location
@@ -215,11 +225,11 @@ func ResolveFieldLocation(scheme string, field LocationField, location string, s
 		return "", false
 	}
 	i := strings.LastIndexByte(location, ':')
-	if i < 0 || (only != "" && location[:i] != only) {
+	if mixed || i < 0 || (only != "" && location[:i] != only) {
 		return "", false
 	}
-	n, err := strconv.Atoi(location[i+1:])
-	if err != nil || n < 1 {
+	n, ok := ordinal(location[i+1:])
+	if !ok {
 		return "", false
 	}
 	same, ok := keysOfKind(keys, location[:i])
@@ -227,4 +237,14 @@ func ResolveFieldLocation(scheme string, field LocationField, location string, s
 		return "", false
 	}
 	return same[n-1], true
+}
+
+// ordinal reads n of "<kind>:<n>" only as locate writes it: Atoi alone also
+// reads "+1" and "01".
+func ordinal(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || strconv.Itoa(n) != s {
+		return 0, false
+	}
+	return n, true
 }

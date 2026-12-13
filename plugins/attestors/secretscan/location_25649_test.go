@@ -245,3 +245,47 @@ func TestRewrittenNamesResolveToNothing_25649(t *testing.T) {
 	_, ok = ResolveFieldLocation("", FieldConsumedReport, "\x80", []string{Type + "/product:\x80"})
 	require.False(t, ok)
 }
+
+// TestOnlyCanonicalOrdinalsResolve_25649: a producer writes an ordinal as
+// strconv.Itoa does, and counts its own subjects once, under its own type. A
+// location in any other spelling, or a statement whose subjects of a kind
+// could be counted two ways, is one this reader does not understand, so it
+// resolves to nothing rather than to a file the producer may not have meant.
+func TestOnlyCanonicalOrdinalsResolve_25649(t *testing.T) {
+	names := []string{Type + "/product:a", Type + "/product:b", Type + "/file:c"}
+	for _, field := range []LocationField{FieldFinding, FieldBaseline, FieldConsumedReport, FieldProductDigestMismatch} {
+		key, ok := ResolveFieldLocation(LocationsSubjectOrdinal, field, "product:2", names)
+		require.True(t, ok, "%s product:2", field)
+		require.Equal(t, "product:b", key)
+		for _, n := range []string{
+			"+1", "+2", "01", "02", "001", "0", "00", "-0", "-1", " 1", "1 ", "\t1", "1\n",
+			"1.0", "0x1", "1e0", "1_0", "١", "１", "", "+", "-",
+			"18446744073709551617", "9223372036854775808",
+		} {
+			key, ok := ResolveFieldLocation(LocationsSubjectOrdinal, field, "product:"+n, names)
+			require.False(t, ok, "%s %q resolved to %q", field, "product:"+n, key)
+			require.Empty(t, key)
+		}
+	}
+	for _, loc := range []string{"product", ":1", "product:", "product::1", "product:1:", "PRODUCT:1", " product:1"} {
+		key, ok := ResolveLocation(LocationsSubjectOrdinal, loc, names)
+		require.False(t, ok, "%q resolved to %q", loc, key)
+	}
+
+	// One key twice, or one attestor's subjects under two of its type names:
+	// either count could be the producer's, so no ordinal of that kind resolves.
+	for name, subjects := range map[string][]string{
+		"repeated key":   {Type + "/product:a", Type + "/product:a", Type + "/product:b"},
+		"two types":      {typeV01 + "/product:a", Type + "/product:b", Type + "/product:c"},
+		"legacy and new": {LegacyV01Type + "/product:a", Type + "/product:b"},
+	} {
+		for _, loc := range []string{"product:1", "product:2"} {
+			key, ok := ResolveLocation(LocationsSubjectOrdinal, loc, subjects)
+			require.False(t, ok, "%s: %s resolved to %q", name, loc, key)
+		}
+	}
+	// A legacy location names its key outright, so neither ambiguity moves it.
+	key, ok := ResolveLocation("", "product:b", []string{typeV01 + "/product:a", Type + "/product:b", Type + "/product:b"})
+	require.True(t, ok)
+	require.Equal(t, "product:b", key)
+}
