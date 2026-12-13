@@ -52,7 +52,9 @@ import (
 // name's by stopping at the mount (RESOLVE_NO_XDEV) and asking the mount
 // table what is mounted there (mountAt). A root or cwd link, and an image
 // its mappings do not decide, has no such source: it is landed on off the
-// stop thread under a deadline (landOffThread, #24828).
+// stop thread under a deadline (landOffThread, #24828). A decided link is
+// landed on there too, since its object can change between the decision
+// and the landing (a dup2 onto the number, #24684).
 // Every use of a userspace-served file is recorded as an unhashed open with
 // reasonUserspaceFS (the opens-unhashed gap), never silently dropped.
 
@@ -597,8 +599,14 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 	// A descriptor's link is decided from the tracee's fdinfo before it is
 	// opened: the open lands on the file, which under auditing asks a
 	// userspace server for its security.capability (#24676). The pin's own
-	// fdinfo below re-checks what the open reached; a sibling's dup2 onto
-	// the number between the two is the one-syscall window mountsOf names.
+	// fdinfo below re-checks what the open reached. A sibling sharing the
+	// descriptor table can dup2 a FUSE file onto the number between the
+	// check and the open (and a sibling thread's execve can replace an
+	// image), so a decided link is landed on off the stop thread too, under
+	// the same deadline as an undecided one: a landing the swap sent to a
+	// stopped server is answered served, never waited for (#24684). Nothing
+	// is taken from the tracee (pidfd_getfd): a writer held even for a
+	// moment makes the build's exec of the file fail ETXTBSY.
 	cleared := -1 // the mount id the tracee's fdinfo showed kernel-served
 	decided := false
 	if info, isFD := fdinfoPathOf(magicLink); isFD {
@@ -625,16 +633,18 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 	var fd int
 	var err error
 	if decided {
+		// Unkeyed: a decided link stalls only when it was swapped after
+		// its check, which says nothing about the next landing of its text.
 		landing(magicLink)
-		fd, err = unix.Open(magicLink, unix.O_PATH|unix.O_CLOEXEC, 0)
+		fd, err = landOffThread(pid, unix.AT_FDCWD, magicLink, "")
 	} else {
 		// A root or cwd link (or an undecided image) has no mount to read
 		// before the landing (#24828): it lands on another thread, and one
 		// that does not return in time is served.
 		fd, err = landLinkOffThread(pid, magicLink)
-		if errors.Is(err, errLandingStalled) {
-			return -1, true, true
-		}
+	}
+	if errors.Is(err, errLandingStalled) {
+		return -1, true, true
 	}
 	if err != nil {
 		return -1, false, servedOnOpenError(err)
