@@ -174,7 +174,6 @@ func verifyGitSignature(t *testing.T, sigPath string, content []byte) (string, e
 func gitVerifyEnv(t *testing.T, platformURL string) {
 	t.Helper()
 	isolateStores(t)
-	t.Setenv("JUDGE_SHARED_SESSION", "")
 	t.Setenv(platformconfig.PlatformURLEnv, platformURL)
 }
 

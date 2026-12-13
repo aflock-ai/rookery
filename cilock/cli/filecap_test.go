@@ -182,6 +182,7 @@ func TestTracedRunRefusesLoadKnobsAtStart(t *testing.T) {
 		{"CILOCK_DIAGNOSE", "1"},
 		{"CILOCK_EBPF_EVENTS_RINGBUF_BYTES", "4096"},
 		{"CILOCK_DEV_BPF_REBUILD", "on"},
+		{"CILOCK_DEV_BPF_REBUILD", "off"},
 		{"CILOCK_TRACE_MODE", "ebpf-object"},
 	} {
 		t.Run(kv[0], func(t *testing.T) {
@@ -189,6 +190,9 @@ func TestTracedRunRefusesLoadKnobsAtStart(t *testing.T) {
 			_, restore := filecap.Simulate(broadGrant, false, 2)
 			defer restore()
 			err := EnforceFileCaps([]string{"cilock", "run", "--trace", "--", "true"})
+			if kv[0] == "CILOCK_DEV_BPF_REBUILD" && (err == nil || !strings.Contains(err.Error(), "CILOCK_BPF_COMPILE")) {
+				t.Fatalf("retired switch refusal must name CILOCK_BPF_COMPILE: %v", err)
+			}
 			if err == nil || !strings.Contains(err.Error(), kv[0]) || FileCapExitCode(err) != 64 {
 				t.Fatalf("%s=%s: %v (exit %d), want a refusal naming it with exit 64", kv[0], kv[1], err, FileCapExitCode(err))
 			}

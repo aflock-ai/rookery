@@ -38,7 +38,7 @@ type FileCapEnvRule struct {
 var FileCapEnv = map[string]FileCapEnvRule{
 	// What eBPF loads, and how.
 	"CILOCK_DEV_BPF_OBJECT_PATH":       refused("loads an eBPF object from a path the caller names"),
-	"CILOCK_DEV_BPF_REBUILD":           refused("the deprecated name of CILOCK_BPF_COMPILE"),
+	"CILOCK_DEV_BPF_REBUILD":           refused("retired, use CILOCK_BPF_COMPILE instead"),
 	"CILOCK_DEV_BPF_SKIP_PROGRAMS":     refused("removes programs from the load"),
 	"CILOCK_DEV_KNAME_LOOP":            refused("selects an eBPF program variant"),
 	"CILOCK_DEV_EBPF_NO_FD_CAPTURE":    refused("development switch on the eBPF consumer"),

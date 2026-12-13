@@ -54,7 +54,7 @@ func toolsRun(t *testing.T, ran string) []string {
 
 func unsetCompileSwitch(t *testing.T) {
 	t.Helper()
-	for _, n := range []string{EnvVarBPFCompile, EnvVarDevBPFRebuild} {
+	for _, n := range []string{EnvVarBPFCompile, EnvVarRetiredBPFRebuild} {
 		t.Setenv(n, "")
 		if err := os.Unsetenv(n); err != nil {
 			t.Fatal(err)
@@ -80,61 +80,72 @@ func TestBPFCompileOffRunsNothingFromPATH(t *testing.T) {
 			t.Fatalf("the rebuild ran %q from PATH, want clang among them: the control does not reach the compiler", got)
 		}
 	})
-	for _, tc := range []struct{ name, value string }{
-		{EnvVarBPFCompile, "off"},
-		{EnvVarBPFCompile, "OFF"},
-		{EnvVarBPFCompile, "0"},
-		{EnvVarBPFCompile, "false"},
-		{EnvVarBPFCompile, "no"},
-		{EnvVarBPFCompile, "offf"}, // a mistyped value never compiles
-		{EnvVarDevBPFRebuild, "off"},
-	} {
-		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
+	// A mistyped value must never compile either.
+	for _, value := range []string{"off", "OFF", "0", "false", "no", "offf"} {
+		t.Run(EnvVarBPFCompile+"="+value, func(t *testing.T) {
 			unsetCompileSwitch(t)
 			ran := plantCompilers(t)
-			t.Setenv(tc.name, tc.value)
+			t.Setenv(EnvVarBPFCompile, value)
 			obj, err := rebuildBPFAgainstHostKernel()
-			if err == nil || obj != nil || !strings.Contains(err.Error(), tc.name) {
-				t.Fatalf("rebuild = %d bytes, %v; want a refusal naming %s", len(obj), err, tc.name)
+			if err == nil || obj != nil || !strings.Contains(err.Error(), EnvVarBPFCompile) {
+				t.Fatalf("rebuild = %d bytes, %v; want a refusal naming %s", len(obj), err, EnvVarBPFCompile)
 			}
 			if got := toolsRun(t, ran); len(got) != 0 {
-				t.Fatalf("with %s=%s the rebuild ran %v from PATH", tc.name, tc.value, got)
+				t.Fatalf("with %s=%s the rebuild ran %v from PATH", EnvVarBPFCompile, value, got)
 			}
 		})
 	}
+	t.Run(EnvVarRetiredBPFRebuild+"=on", func(t *testing.T) {
+		unsetCompileSwitch(t)
+		ran := plantCompilers(t)
+		t.Setenv(EnvVarRetiredBPFRebuild, "on")
+		obj, err := rebuildBPFAgainstHostKernel()
+		if err == nil || obj != nil || !strings.Contains(err.Error(), EnvVarRetiredBPFRebuild) {
+			t.Fatalf("rebuild = %d bytes, %v; want a refusal naming %s", len(obj), err, EnvVarRetiredBPFRebuild)
+		}
+		if got := toolsRun(t, ran); len(got) != 0 {
+			t.Fatalf("with the retired name set the rebuild ran %v from PATH", got)
+		}
+	})
 }
 
-// The values that leave the rebuild allowed, and the order of the two names.
 func TestCompileSwitchValues(t *testing.T) {
-	env := func(kv map[string]string) func(string) (string, bool) {
-		return func(k string) (string, bool) { v, ok := kv[k]; return v, ok }
+	unsetCompileSwitch(t)
+	if off, by := CompileSwitchedOff(); off || by != "" {
+		t.Errorf("unset: off=%v by=%q, want false and empty", off, by)
 	}
 	for _, tc := range []struct {
-		env map[string]string
-		off bool
-		by  string
+		value string
+		off   bool
+		by    string
 	}{
-		{nil, false, ""},
-		{map[string]string{EnvVarBPFCompile: ""}, false, ""},
-		{map[string]string{EnvVarBPFCompile: "on"}, false, ""},
-		{map[string]string{EnvVarBPFCompile: " On "}, false, ""},
-		{map[string]string{EnvVarBPFCompile: "1"}, false, ""},
-		{map[string]string{EnvVarBPFCompile: "true"}, false, ""},
-		{map[string]string{EnvVarBPFCompile: "off"}, true, EnvVarBPFCompile},
-		{map[string]string{EnvVarBPFCompile: "auto"}, true, EnvVarBPFCompile},
-		{map[string]string{EnvVarDevBPFRebuild: "off"}, true, EnvVarDevBPFRebuild},
-		{map[string]string{EnvVarDevBPFRebuild: "on"}, false, ""},
-		// The old name reads as it always did: only the literal "off".
-		{map[string]string{EnvVarDevBPFRebuild: "auto"}, false, ""},
-		{map[string]string{EnvVarDevBPFRebuild: "OFF"}, false, ""},
-		{map[string]string{EnvVarDevBPFRebuild: "0"}, false, ""},
-		// The supported name wins in both directions.
-		{map[string]string{EnvVarBPFCompile: "off", EnvVarDevBPFRebuild: "on"}, true, EnvVarBPFCompile},
-		{map[string]string{EnvVarBPFCompile: "on", EnvVarDevBPFRebuild: "off"}, false, ""},
+		{"", false, ""},
+		{"on", false, ""},
+		{" On ", false, ""},
+		{"1", false, ""},
+		{"true", false, ""},
+		{"off", true, EnvVarBPFCompile},
+		{"auto", true, EnvVarBPFCompile},
 	} {
-		off, by := compileSwitchedOff(env(tc.env))
+		t.Setenv(EnvVarBPFCompile, tc.value)
+		off, by := CompileSwitchedOff()
 		if off != tc.off || by != tc.by {
-			t.Errorf("%v: off=%v by=%q, want off=%v by=%q", tc.env, off, by, tc.off, tc.by)
+			t.Errorf("%q: off=%v by=%q, want off=%v by=%q", tc.value, off, by, tc.off, tc.by)
+		}
+	}
+	// The retired name forbids the rebuild at every value, even beside an explicit
+	// CILOCK_BPF_COMPILE=on: a caller outside `cilock run` (which refuses it) must
+	// never get a rebuild its old "off" forbade.
+	for _, compile := range []string{"", "on"} {
+		for _, value := range []string{"off", "on", ""} {
+			unsetCompileSwitch(t)
+			if compile != "" {
+				t.Setenv(EnvVarBPFCompile, compile)
+			}
+			t.Setenv(EnvVarRetiredBPFRebuild, value)
+			if off, by := CompileSwitchedOff(); !off || by != EnvVarRetiredBPFRebuild {
+				t.Errorf("%s=%q beside %s=%q: off=%v by=%q, want off by the retired name", EnvVarRetiredBPFRebuild, value, EnvVarBPFCompile, compile, off, by)
+			}
 		}
 	}
 }

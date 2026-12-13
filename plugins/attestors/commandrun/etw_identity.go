@@ -15,29 +15,6 @@ import (
 // TraceeToken of a SYSTEM caller's build, which untagged coverage code reads.
 const etwBuildSystemCallerToken = "restricted-medium-localservice+user-deny-only"
 
-// sharedWorkdirEnv is the opt-in for a SYSTEM caller's build whose working directory is usable only
-// through a grant to a group every LocalService build on the host is in (Users, Authenticated Users or
-// Everyone): any other build on the host can then modify the directory. The operator asserts before
-// launch that one trust domain runs on this host; the trace then declares
-// etw-workdir-shared-with-other-builds. Closed by the private per-run workspace (#25530).
-const sharedWorkdirEnv = "CILOCK_TRACE_SHARED_WORKDIR"
-
-// etwSharedWorkdirRefusal is the refusal for a SYSTEM caller's build when sharedWorkdirEnv is not "1",
-// or "" when the operator has asserted it.
-func etwSharedWorkdirRefusal(dir, env string) string {
-	if env == "1" {
-		return ""
-	}
-	return fmt.Sprintf("Windows process tracing: the working directory %q is usable by the build only through a grant to a group "+
-		"(Users, Authenticated Users or Everyone) that every LocalService build on this host is in, so another build on this host could modify "+
-		"its inputs and outputs before they are signed. Set %s=1 to assert that this host runs one trust domain (the trace then declares "+
-		"the gap %s), or wait for the private per-run workspace (#25530). Undo: unset the variable", dir, sharedWorkdirEnv, WindowsGapWorkdirSharedWithOtherBuilds)
-}
-
-// sharedIdentityEnv is the opt-in for a Windows trace whose build runs as the
-// identity that signs it (the caller's own, or the tracer's own token).
-const sharedIdentityEnv = "CILOCK_TRACE_SHARED_IDENTITY"
-
 // protectedFromBuild counts, per path, the runs in this process that named a file the build must not
 // be able to read: the signer's private key and its passphrase file. A build whose token may read one
 // is refused.
@@ -85,32 +62,6 @@ func protectedPaths() []string {
 	}
 	slices.Sort(out)
 	return out
-}
-
-// etwBuildIdentity applies the rule that a traced Windows build runs under an
-// identity different from the signer's. SLSA v1.2 requires signing secrets to be
-// inaccessible to the build, and a build that can read the signing key forges
-// attestations that never carry a gap, so a declared gap cannot stand in for the
-// separation. A SYSTEM caller's build runs as LocalService (a different identity,
-// proven unable to read SYSTEM-only files). Every other caller's build would run
-// as that caller, and the tracer's own token (CILOCK_TRACE_PRIVILEGED_BUILD) is
-// the signer's by definition: both are refused unless sharedIdentityEnv is set,
-// and then the gap etw-build-shares-signer-identity is declared. It reports
-// whether the build shares the signer's identity, and a refusal when it does
-// without the opt-in.
-func etwBuildIdentity(callerIsSystem, privileged, sharedOptIn bool) (shares bool, refusal string) {
-	shares = privileged || !callerIsSystem
-	if shares && !sharedOptIn {
-		who := "this account"
-		if callerIsSystem {
-			who = "SYSTEM"
-		}
-		return true, fmt.Sprintf("Windows process tracing: the build would run as the identity that signs the attestation (%s), "+
-			"so it could read the signing key and forge attestations that carry no gap. Run cilock under the cilockd service or "+
-			"as SYSTEM (the build then runs as LocalService), or set %s=1 to accept a build that shares the signer's identity "+
-			"(the trace then declares the gap etw-build-shares-signer-identity)", who, sharedIdentityEnv)
-	}
-	return shares, ""
 }
 
 // etwDrainBound is how long the build's output pipes get to reach EOF after the

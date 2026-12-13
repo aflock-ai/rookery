@@ -26,7 +26,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,11 +156,11 @@ var retiredEnv = []string{
 }
 
 // TestRetiredEnvIsNotRead: a run with every retired name set copies none of
-// them onto the CILOCK_DEV_BPF_* switch it used to stand for, says nothing
+// them onto the BPF switch it used to stand for, says nothing
 // about them, and `cilock help environment` does not list them.
 func TestRetiredEnvIsNotRead(t *testing.T) {
-	devNames := []string{"CILOCK_DEV_BPF_OBJECT_PATH", "CILOCK_DEV_BPF_REBUILD", "CILOCK_DEV_BPF_SKIP_PROGRAMS"}
-	for _, n := range devNames {
+	bpfNames := []string{"CILOCK_DEV_BPF_OBJECT_PATH", "CILOCK_DEV_BPF_REBUILD", "CILOCK_BPF_COMPILE", "CILOCK_DEV_BPF_SKIP_PROGRAMS"}
+	for _, n := range bpfNames {
 		t.Setenv(n, "")
 		require.NoError(t, os.Unsetenv(n))
 	}
@@ -178,7 +177,7 @@ func TestRetiredEnvIsNotRead(t *testing.T) {
 	stdout, stderr, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
 	require.NoError(t, err)
 	said := string(stdout) + stderr + strings.Join(logs.snapshot(), "\n")
-	for _, n := range append(devNames, "CILOCK_DIAGNOSE") {
+	for _, n := range append(bpfNames, "CILOCK_DIAGNOSE") {
 		v, set := os.LookupEnv(n)
 		require.False(t, set, "%s=%q was set from a retired name", n, v)
 	}
@@ -188,135 +187,52 @@ func TestRetiredEnvIsNotRead(t *testing.T) {
 	}
 }
 
-// TestRetiredSwitchesWarnAndAreListed: a run that sets a retired switch, to
-// any value or to none, warns once, naming it and what cilock does now; a run
-// that sets none says nothing
-// about them; and `cilock help environment` lists each as retired, so the name
-// did not vanish (design CLI-10).
-func TestRetiredSwitchesWarnAndAreListed(t *testing.T) {
-	warnings := func(t *testing.T) []string {
-		isolateAgentConfig(t)
-		logs := useCaptureLogger(t)
-		dir := t.TempDir()
+// A caller using the old name to forbid a rebuild must never get a run
+// with compilation enabled, even when the new name is also present.
+func TestRetiredSwitchesRefusedAndListed(t *testing.T) {
+	const oldName, newName = "CILOCK_DEV_BPF_REBUILD", "CILOCK_BPF_COMPILE"
+	isolateAgentConfig(t)
+	dir := t.TempDir()
+	key := generateTestKey(t, dir)
+	run := func() error {
 		cmd := RunCmd()
-		cmd.SetArgs([]string{"--offline", "--step", "build", "-k", generateTestKey(t, dir), "-d", dir, "--validate-only", "--", "true"})
+		cmd.SetArgs([]string{"--offline", "--step", "build", "-k", key, "-d", dir, "--validate-only", "--", "true"})
 		_, _, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
-		require.NoError(t, err)
-		return logs.snapshot()
+		return err
 	}
 	purpose := map[string]string{}
 	for _, v := range envRegistry {
 		purpose[v.Name] = v.Purpose
 	}
+	require.True(t, strings.HasPrefix(purpose[newName], "Hardening (Linux): "), purpose[newName])
+	require.NotContains(t, retiredEnv, newName)
+	require.Contains(t, purpose[oldName], newName)
 	for _, s := range retiredSwitches {
-		require.True(t, strings.HasPrefix(purpose[s.name], "Retired: no effect."), "%s: envRegistry says %q", s.name, purpose[s.name])
-	}
-	// The list is empty between retirements, so the warning is held on a
-	// stand-in switch as well as on every real one.
-	listed := retiredSwitches
-	retiredSwitches = append(append(retiredSwitches[:0:0], listed...), struct{ name, now string }{"CILOCK_TEST_RETIRED_SWITCH", "nothing reads it"})
-	t.Cleanup(func() { retiredSwitches = listed })
-	for _, s := range retiredSwitches {
+		require.True(t, strings.HasPrefix(purpose[s.name], "Retired: "), purpose[s.name])
 		t.Setenv(s.name, "")
 		require.NoError(t, os.Unsetenv(s.name))
 	}
-	require.NotContains(t, strings.Join(warnings(t), "\n"), "is no longer read")
+	t.Setenv(newName, "")
+	require.NoError(t, os.Unsetenv(newName))
+	logs := useCaptureLogger(t)
+	require.NoError(t, run())
+	require.NotContains(t, strings.Join(logs.snapshot(), "\n"), oldName)
 	for _, s := range retiredSwitches {
-		for _, value := range []string{"off", "1", ""} {
-			require.NoError(t, os.Setenv(s.name, value))
-			want := s.name + " is no longer read: " + s.now
-			var got []string
-			for _, w := range warnings(t) {
-				if strings.Contains(w, "is no longer read") {
-					got = append(got, w)
-				}
-			}
-			require.Equal(t, []string{want}, got, "%s=%q", s.name, value)
+		for _, value := range []string{"off", "on", "1", ""} {
+			t.Setenv(s.name, value)
+			require.EqualError(t, run(), s.name+" is retired: "+s.now, "%s=%q", s.name, value)
 		}
 		require.NoError(t, os.Unsetenv(s.name))
 	}
+	t.Setenv(newName, "off")
+	require.NoError(t, run())
+	require.NotContains(t, strings.Join(logs.snapshot(), "\n"), oldName)
+	t.Setenv(newName, "on")
+	t.Setenv(oldName, "off")
+	require.ErrorContains(t, run(), oldName+" is retired: set "+newName+" instead")
 }
 
-// TestRenamedSwitchWarnsAndNamesItsReplacement: a run that sets
-// CILOCK_DEV_BPF_REBUILD warns once and names CILOCK_BPF_COMPILE; a run that
-// sets only the new name says nothing; and help lists both, the old one as
-// deprecated.
-func TestRenamedSwitchWarnsAndNamesItsReplacement(t *testing.T) {
-	const oldName, newName = "CILOCK_DEV_BPF_REBUILD", "CILOCK_BPF_COMPILE"
-	deprecations := func(t *testing.T) []string {
-		isolateAgentConfig(t)
-		logs := useCaptureLogger(t)
-		dir := t.TempDir()
-		cmd := RunCmd()
-		cmd.SetArgs([]string{"--offline", "--step", "build", "-k", generateTestKey(t, dir), "-d", dir, "--validate-only", "--", "true"})
-		_, _, err := inventoryCapture(t, func() error { return cmd.ExecuteContext(t.Context()) })
-		require.NoError(t, err)
-		var got []string
-		for _, w := range logs.snapshot() {
-			if strings.Contains(w, oldName) {
-				got = append(got, w)
-			}
-		}
-		return got
-	}
-	for _, n := range []string{oldName, newName} {
-		t.Setenv(n, "")
-		require.NoError(t, os.Unsetenv(n))
-	}
-	require.Empty(t, deprecations(t))
-	require.NoError(t, os.Setenv(newName, "off"))
-	require.Empty(t, deprecations(t), "the supported name is not warned about")
-	require.NoError(t, os.Unsetenv(newName))
-	require.NoError(t, os.Setenv(oldName, "off"))
-	require.Equal(t, []string{oldName + " is deprecated: set " + newName + " instead. The old name is read for one more minor release."}, deprecations(t))
-
-	purpose := map[string]string{}
-	for _, v := range envRegistry {
-		purpose[v.Name] = v.Purpose
-	}
-	require.True(t, strings.HasPrefix(purpose[oldName], "Deprecated: "), purpose[oldName])
-	require.True(t, strings.HasPrefix(purpose[newName], "Hardening (Linux): "), purpose[newName])
-	require.NotContains(t, retiredEnv, newName, "the supported name must not be one that was retired")
-}
-
-// TestRetiredSharedSessionFlagWarns: decision 29 deleted the shared-session
-// path. A caller that still sets JUDGE_SHARED_SESSION, to any value, is told
-// that it is retired, which file credentials are read from, and the command
-// that shows the active account; a caller that does not set it hears nothing.
-func TestRetiredSharedSessionFlagWarns(t *testing.T) {
-	const name = "JUDGE_SHARED_SESSION"
-	isolateAgentConfig(t)
-	path, err := auth.StorePath()
-	require.NoError(t, err)
-	warned := func(t *testing.T) []string {
-		logs := useCaptureLogger(t)
-		warnRetiredSharedSession()
-		return logs.snapshot()
-	}
-	t.Setenv(name, "")
-	require.NoError(t, os.Unsetenv(name))
-	require.Empty(t, warned(t))
-	for _, v := range []string{"1", "true", ""} {
-		require.NoError(t, os.Setenv(name, v))
-		got := warned(t)
-		require.Len(t, got, 1, "%s=%q", name, v)
-		require.Contains(t, got[0], name+" is retired; credentials are read from "+path+";")
-		require.Contains(t, got[0], "run `cilock whoami` to check the active account")
-	}
-	require.NoError(t, os.Unsetenv(name))
-}
-
-// TestEveryCommandReachesTheRetiredSharedSessionWarning: the root pre-run
-// calls the warning once for a command, so taking the call out of preRoot
-// fails here.
-func TestEveryCommandReachesTheRetiredSharedSessionWarning(t *testing.T) {
-	calls := 0
-	prev := warnRetiredSharedSessionFn
-	warnRetiredSharedSessionFn = func() { calls++ }
-	t.Cleanup(func() { warnRetiredSharedSessionFn = prev })
-	require.NoError(t, executeCmd("version"))
-	require.Equal(t, 1, calls)
-	// `cilock whoami`, which the warning names, is a real command.
+func TestWhoamiCommandIsRegistered(t *testing.T) {
 	whoami, _, err := New().Find([]string{"whoami"})
 	require.NoError(t, err)
 	require.Equal(t, "whoami", whoami.Name())

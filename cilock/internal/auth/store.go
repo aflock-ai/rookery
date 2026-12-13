@@ -41,12 +41,6 @@ const (
 // platformauth session type.
 type Credential = platformauth.Credential
 
-// RetiredSharedSessionEnv is the flag that once moved cilock's credentials to
-// a keyring-backed store shared with jctl. The shared-session path was never
-// turned on and is deleted (decision 29, 2026-12-01): cilock reads and writes
-// its own credential file whatever this variable says.
-const RetiredSharedSessionEnv = "JUDGE_SHARED_SESSION"
-
 // TokenCredential builds a session credential from an explicit --token, validating
 // the JWT audience and deriving expiry from its `exp` claim (GHSA #5991). It is the
 // shared platformauth implementation.

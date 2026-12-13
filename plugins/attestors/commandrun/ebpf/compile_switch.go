@@ -32,41 +32,21 @@ import (
 // that forbids it.
 const EnvVarBPFCompile = "CILOCK_BPF_COMPILE"
 
-// EnvVarDevBPFRebuild is the name the switch had as a development knob. It is
-// still read, when EnvVarBPFCompile is not set, for one minor release, with
-// the meaning it had (only the literal "off" forbids); the cilock CLI warns
-// when it is set (design CLI-10).
-const EnvVarDevBPFRebuild = "CILOCK_DEV_BPF_REBUILD"
+// EnvVarRetiredBPFRebuild is the retired name of EnvVarBPFCompile. `cilock run`
+// refuses it outright; every other tracer caller (attest --trace, cilock-action)
+// reads it, at any value, as off, so an old setting that forbade the rebuild
+// never turns into an allowed one (fail closed).
+const EnvVarRetiredBPFRebuild = "CILOCK_DEV_BPF_REBUILD"
 
-// compileSwitchedOff reports whether the environment forbids the rebuild and
-// the variable that said so. EnvVarBPFCompile wins when both are present.
-func compileSwitchedOff(lookupEnv func(string) (string, bool)) (off bool, by string) {
-	for _, name := range []string{EnvVarBPFCompile, EnvVarDevBPFRebuild} {
-		v, ok := lookupEnv(name)
-		if !ok {
-			continue
-		}
-		if name == EnvVarDevBPFRebuild {
-			// The old name keeps the reading it always had: only the
-			// literal "off" forbids, so no setting changes meaning while
-			// the alias lasts.
-			return v == "off", offBy(v == "off", name)
-		}
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "", "on", "1", "true":
-			return false, ""
-		}
-		return true, name
+// CompileSwitchedOff reports whether the environment forbids the rebuild and
+// the variable that said so.
+func CompileSwitchedOff() (off bool, by string) {
+	if _, set := os.LookupEnv(EnvVarRetiredBPFRebuild); set {
+		return true, EnvVarRetiredBPFRebuild
 	}
-	return false, ""
-}
-
-func offBy(off bool, name string) string {
-	if off {
-		return name
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarBPFCompile))) {
+	case "", "on", "1", "true":
+		return false, ""
 	}
-	return ""
+	return true, EnvVarBPFCompile
 }
-
-// CompileSwitchedOff is compileSwitchedOff over the process environment.
-func CompileSwitchedOff() (off bool, by string) { return compileSwitchedOff(os.LookupEnv) }

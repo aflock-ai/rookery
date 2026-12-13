@@ -47,8 +47,7 @@ const (
 	// process tree and the exec image paths are what a trace carries. Returns with #25413.
 	WindowsGapReadEvidenceDisabled = "etw-read-evidence-disabled"
 	// WindowsGapBuildSharesSignerIdentity: the build ran as the identity that signs the attestation (the caller's own
-	// restricted token, or the tracer's own token, under CILOCK_TRACE_SHARED_IDENTITY=1), so it could read the signing
-	// key. The default refuses such a trace; a SYSTEM caller's build runs as LocalService and does not declare it.
+	// restricted token or the tracer's own token), so it could read the signing key.
 	WindowsGapBuildSharesSignerIdentity = "etw-build-shares-signer-identity"
 	// WindowsGapLaunchImageRace: the command's path is walked without following a link before the launch, and the
 	// launch's own open of the image is checked after the fact; a component swapped for a link between the two can
@@ -71,8 +70,7 @@ const (
 	// deny-only, so the only way it can use a working directory is a grant to a group every such build is in
 	// (Users, Authenticated Users or Everyone). Any other build on the host that runs under that token can then
 	// modify the same directory, and so this build's inputs and outputs before they are signed. Declared on every
-	// such trace, and only after the operator asserted one trust domain on the host (CILOCK_TRACE_SHARED_WORKDIR=1);
-	// closed by a private per-run workspace (#25530).
+	// such trace. A private per-run workspace closes this gap (#25530).
 	WindowsGapWorkdirSharedWithOtherBuilds = "etw-workdir-shared-with-other-builds"
 	// WindowsGapEventsUnattributed: events of a pid the tracer never linked to the build before its watermark, held
 	// events dropped for a full buffer, file operations on an object whose open it never
@@ -137,7 +135,7 @@ type WindowsETWDiagnostics struct {
 	// Empty is an older producer: read as inherited.
 	TraceeToken     string `json:"traceeToken,omitempty"`
 	PrivilegedBuild bool   `json:"privilegedBuild,omitempty"`
-	// SharedIdentity: the build ran as the signer's identity (the opt-in CILOCK_TRACE_SHARED_IDENTITY=1).
+	// SharedIdentity: the build ran as the signer's identity.
 	SharedIdentity bool `json:"sharedIdentity,omitempty"`
 	// OutlivedUnconfirmed: descendants started before the root exited that no stop event was seen for; they are
 	// not counted in Outlived, and may have ended before it.
@@ -198,12 +196,11 @@ func deriveWindowsETWCoverage(dd *WindowsETWDiagnostics, add, addCount func(stri
 	if dd.TraceeToken == etwBuildSystemCallerToken {
 		add(WindowsGapWorkdirSharedWithOtherBuilds, 0, "the build's working directory was usable only through a grant to a group every "+
 			"LocalService build on this host is in (Users, Authenticated Users or Everyone): another build on the host could have "+
-			"modified its inputs and outputs before they were signed. The operator asserted, with "+sharedWorkdirEnv+"=1, that this host runs "+
-			"one trust domain; the private per-run workspace (#25530) removes the need")
+			"modified its inputs and outputs before they were signed")
 	}
 	if dd.SharedIdentity {
-		add(WindowsGapBuildSharesSignerIdentity, 0, "the build ran as the identity that signs the attestation (opt-in "+sharedIdentityEnv+
-			"=1): it could read the signing key and forge attestations that carry no gap")
+		add(WindowsGapBuildSharesSignerIdentity, 0, "the build ran as the identity that signs the attestation and could "+
+			"read the signing key and forge attestations that carry no gap")
 	}
 	add(WindowsGapWritesUnrecorded, 0, "writes are classified and counted (diagnostics.windowsEtw.writesObserved: confirmed "+
 		"ones; writesUnconfirmed: attempts no completion confirmed) but not recorded as product evidence")

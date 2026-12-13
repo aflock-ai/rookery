@@ -183,5 +183,8 @@ func preflightRunArgs(cmd *cobra.Command, o *options.RunOptions, args []string) 
 		return err
 	}
 	warnCilockFlagsAfterDash(cmd, args)
-	return checkRemoteArgs(o, cmd.Flags().Changed(flagRemote), runIsOffline(cmd, o), args)
+	if err := checkRemoteArgs(o, cmd.Flags().Changed(flagRemote), runIsOffline(cmd, o), args); err != nil {
+		return err
+	}
+	return refuseRetiredSwitches()
 }

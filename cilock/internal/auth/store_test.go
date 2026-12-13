@@ -366,3 +366,47 @@ func TestActivePlatformURL(t *testing.T) {
 	require.True(t, removed)
 	assert.Equal(t, "https://staging.example.com", ActivePlatformURL())
 }
+
+func TestCilockSessionStaysInOwnCredentialFile(t *testing.T) {
+	const platform = "https://p.example.com"
+	isolateConfig(t)
+	keyring.MockInit()
+
+	require.NoError(t, Save(Credential{PlatformURL: platform, Token: "file-token", AuthMode: AuthModeBrowser, ExpiresAt: time.Now().Add(time.Hour)}))
+	path, err := StorePath()
+	require.NoError(t, err)
+	raw, err := os.ReadFile(path) //nolint:gosec // the test's own store under a temp HOME
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "file-token", "Save writes cilock's credential file")
+
+	got, err := Lookup(platform)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "file-token", got.Token)
+	assert.Equal(t, platform, ActivePlatformURL())
+
+	require.NoError(t, SetScope(platform, "tenant-1", "Tenant", "product-1", "Product"))
+	persisted, err := SetTrustBundleSPKI(platform, "pinned-spki")
+	require.NoError(t, err)
+	require.True(t, persisted)
+	resolved, err := Resolve(platform, ForBearer)
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	assert.NotEqual(t, sourceJctl, resolved.Source, "resolved from cilock's own store, not the jctl read-through")
+	assert.True(t, resolved.Has(CapCanPinTrust))
+	assert.Equal(t, "tenant-1", resolved.TenantID)
+	assert.Equal(t, "pinned-spki", resolved.TrustBundleSPKI)
+
+	// No entry, active platform or token reached the former shared store.
+	_, err = os.Lstat(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "judge", "session.json"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = keyring.Get("judge", platform)
+	require.ErrorIs(t, err, keyring.ErrNotFound)
+
+	removed, err := Delete(platform)
+	require.NoError(t, err)
+	require.True(t, removed)
+	raw, err = os.ReadFile(path) //nolint:gosec // as above
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "file-token", "Delete removes it from the credential file")
+}

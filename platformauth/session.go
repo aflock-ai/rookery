@@ -3,13 +3,9 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-// Package platformauth is the shared, single-session login library for the
-// tools that authenticate to a Judge platform (cilock, jctl). It owns the
-// session/credential model, the capability declaration that trust decisions
-// gate on, and a keyring-backed on-disk store: the bearer token lives in the OS
-// keyring, only non-secret metadata is written to a 0600 file under the user's
-// XDG config dir. Both tools log in once and share that session through this
-// library; neither reaches into the other's private files. See DESIGN.md.
+// Package platformauth shares the platform session model, credential
+// capabilities and token validation between cilock and jctl. Each tool
+// maintains its own credential store. See DESIGN.md.
 package platformauth
 
 import (
@@ -36,10 +32,7 @@ const (
 // carries the working scope (tenant + product) negotiated during login so a
 // tool can bind to the product without re-prompting.
 //
-// The on-disk JSON tags are the wire format of the metadata file. The Token
-// field is intentionally tagged so a fallback (keyring-unavailable) store can
-// serialize it inline; in keyring mode the token is scrubbed from the file and
-// only ever lives in the OS keyring.
+// The JSON tags are the wire format of cilock's credential file.
 type Credential struct {
 	PlatformURL string `json:"platform_url"`
 	Token       string `json:"token,omitempty"`
@@ -64,12 +57,7 @@ type Credential struct {
 	// against the platform's dedicated login audience before it was stored — the
 	// confused-deputy guard in TokenCredential (GHSA #5991). It is true ONLY for a
 	// credential built on the validating --token path; a credential written by a
-	// raw Store.Save (a browser/device session, or a jctl/cilock legacy migration
-	// that never ran the audience check) leaves it false. The store provider
-	// declares CapAudienceValidated for a resolved credential only when this flag
-	// is true, so a non-validated session can never be MISTAKEN for an
-	// audience-checked one by a capability-gated trust decision. Default false is
-	// fail-closed: an unknown/legacy credential is treated as un-validated.
+	// browser or device login without the audience check leaves it false.
 	AudienceValidated bool `json:"audience_validated,omitempty"`
 	// LoginPasskeyNotice is true when the platform's sign-in page said the
 	// browser session behind this credential was below AAL2, so `cilock login`

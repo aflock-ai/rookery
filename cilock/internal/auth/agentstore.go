@@ -21,7 +21,7 @@ import (
 // agent-policy contract requires an agent to present an agent subject and never
 // borrow the human's email subject, so for every path that presents an
 // identity the two credentials share no lookup, no type, and no fallback.
-// Nothing here touches the human session store (legacy file or shared keyring).
+// Nothing here touches the human session store.
 // The one reader of both stores is the Git verifier, and it reads them for a
 // trust pin only, never for a bearer or a principal: agent first, and a pin in
 // either store binds (cli/git_verify.go).

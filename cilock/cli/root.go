@@ -25,7 +25,6 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/log"
-	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/keyguard"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/telemetry"
@@ -81,8 +80,8 @@ wins, and an unset or invalid value keeps the default.
 
 Set CILOCK_STATE_DIR to an existing canonical absolute 0700 directory to isolate
 Cilock human-session and agent-credential stores without changing HOME. Explicit
-state disables shared-session migration and jctl/keychain fallback, even when
-the path is invalid. An invalid path fails; it never selects the default store.
+state disables jctl/keychain fallback, even when the path is invalid. An invalid
+path fails without selecting the default store.
 Child Cilock processes (including Git signing) inherit this environment option.
 The directory is credential state, not a general filesystem or network sandbox.`,
 		DisableAutoGenTag: true,
@@ -328,10 +327,6 @@ func preRoot(cmd *cobra.Command, ro *options.RootOptions, logger *logrusLogger, 
 		return err
 	}
 
-	// The shared-session path is deleted (decision 29, 2026-12-01); say so
-	// to a caller that still sets its flag (design CLI-10).
-	warnRetiredSharedSessionFn()
-
 	if len(ro.CpuProfileFile) > 0 {
 		f, err := os.Create(ro.CpuProfileFile)
 		if err != nil {
@@ -427,23 +422,4 @@ func closeOutfile(f *os.File) {
 func setArchivistaUserAgent(cmd *cobra.Command) {
 	sub := strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name())
 	archivista.SetProcessUserAgent(archivista.UserAgent("cilock", Version, sub))
-}
-
-// warnRetiredSharedSessionFn is what the root pre-run calls; a test replaces
-// it to see that every command reaches it.
-var warnRetiredSharedSessionFn = warnRetiredSharedSession
-
-// warnRetiredSharedSession tells a caller whose environment still sets
-// JUDGE_SHARED_SESSION, to any value, that it is retired, where credentials
-// are read from now, and how to check which account is active: a session
-// saved while the flag was on went to the shared store, which is not read.
-func warnRetiredSharedSession() {
-	if _, set := os.LookupEnv(auth.RetiredSharedSessionEnv); !set {
-		return
-	}
-	path, err := auth.StorePath()
-	if err != nil {
-		path = "cilock's own credential store"
-	}
-	log.Warnf("%s is retired; credentials are read from %s; if you logged in or switched accounts while it was set, run `cilock whoami` to check the active account", auth.RetiredSharedSessionEnv, path)
 }

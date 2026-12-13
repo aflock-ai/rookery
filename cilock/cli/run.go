@@ -538,41 +538,19 @@ func splitCaptureModeSuffix(s string) (mode, backend string) {
 	return s[:idx], s[idx+1:]
 }
 
-// retiredSwitches are the on/off environment switches cilock stopped reading,
-// each with what cilock does now whatever its value. A run that still sets
-// one says so once (design CLI-10: nothing disappears silently). An entry, and
-// its `cilock help environment` row, goes once a GA release has carried it.
-// Empty since 2026-12-11: CILOCK_DEV_DISABLE_SURVIVOR_WALK,
-// CILOCK_FANO_IGNORE_ONCE, CILOCK_PTRACE_ASYNC_HASH and CILOCK_SETTLE_PROBE,
-// retired 2026-11-30, warned from v4.11.0 through v4.15.0 and are gone.
-var retiredSwitches = []struct{ name, now string }{}
-
-// renamedSwitches are environment names cilock still reads under an old
-// spelling, each with the name to set instead. A run that sets the old one says
-// so once (design CLI-10); the old name is read for one minor release, then its
-// entry moves to retiredSwitches.
-var renamedSwitches = []struct{ old, now string }{
-	{"CILOCK_DEV_BPF_REBUILD", "CILOCK_BPF_COMPILE"},
+// retiredSwitches must stop the run even when set to an empty value.
+// Ignoring an old hardening switch could silently enable a forbidden rebuild.
+var retiredSwitches = []struct{ name, now string }{
+	{"CILOCK_DEV_BPF_REBUILD", "set CILOCK_BPF_COMPILE instead"},
 }
 
-// warnRenamedSwitches names each old spelling the environment still sets.
-func warnRenamedSwitches() {
-	for _, s := range renamedSwitches {
-		if _, set := os.LookupEnv(s.old); set {
-			log.Warnf("%s is deprecated: set %s instead. The old name is read for one more minor release.", s.old, s.now)
-		}
-	}
-}
-
-// warnRetiredSwitches names each retired switch the environment still sets,
-// an empty value included: empty was not "off" for either, and the name is
-// what has to leave the caller's configuration.
-func warnRetiredSwitches() {
+func refuseRetiredSwitches() error {
 	for _, s := range retiredSwitches {
 		if _, set := os.LookupEnv(s.name); set {
-			log.Warnf("%s is no longer read: %s", s.name, s.now)
+			return fmt.Errorf("%s is retired: %s", s.name, s.now)
 		}
 	}
+	return nil
 }
 
 // parseDisabledDefaultAttestors validates the --no-default-attestor values and
@@ -832,11 +810,8 @@ Exit-code policy (finding #221):
 				return err
 			}
 
-			// Say which retired switches are still set, then translate
-			// --diagnose into the single CILOCK_DIAGNOSE env var that
-			// downstream subpackages read.
-			warnRetiredSwitches()
-			warnRenamedSwitches()
+			// Translate --diagnose into the single CILOCK_DIAGNOSE env var
+			// that downstream subpackages read.
 			if o.Diagnose {
 				_ = os.Setenv("CILOCK_DIAGNOSE", "1")
 			}

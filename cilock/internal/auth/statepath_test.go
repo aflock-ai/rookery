@@ -41,7 +41,6 @@ func privateStateDirectory(t *testing.T) string {
 func TestExplicitStateDirectoryStoresOnlyDedicatedCredentials(t *testing.T) {
 	dir := privateStateDirectory(t)
 	t.Setenv("CILOCK_STATE_DIR", dir)
-	t.Setenv("JUDGE_SHARED_SESSION", "true")
 
 	path, err := StorePath()
 	require.NoError(t, err)
@@ -114,7 +113,6 @@ func TestExplicitStateDirectoryRefusesInvalidPathsWithoutFallback(t *testing.T) 
 	for _, value := range values {
 		t.Run(filepath.Base(value), func(t *testing.T) {
 			t.Setenv("CILOCK_STATE_DIR", value)
-			t.Setenv("JUDGE_SHARED_SESSION", "true")
 			_, err := StorePath()
 			require.Error(t, err)
 			_, err = AgentStorePath()
