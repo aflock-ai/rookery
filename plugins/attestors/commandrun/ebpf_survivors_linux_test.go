@@ -394,9 +394,10 @@ func TestProcHidepidRefusesANonProcMount(t *testing.T) {
 }
 
 // A process group leader that exits after the listing, while its group lives
-// on, leaves its number held by the group: pidfd_open on it answers EINVAL,
-// not ESRCH. That process is gone and is skipped like any other; reading it
-// as a failed scan left every run that raced a group leader's exit
+// on, leaves its number held by the group: pidfd_open on it answers EINVAL on
+// the 5.15 to 6.8 kernels and ESRCH on 7.0 (the ubuntu2604 kernel-matrix cell,
+// run 48967414430). That process is gone and is skipped like any other;
+// reading it as a failed scan left every run that raced a group leader's exit
 // unconfirmed (main's trunk ring failed 4 passes on it, 2026-12-11 and 12).
 func TestScanSkipsAProcessGroupLeaderThatExitedAfterTheListing(t *testing.T) {
 	needPidfdOpen(t)
@@ -411,11 +412,15 @@ func TestScanSkipsAProcessGroupLeaderThatExitedAfterTheListing(t *testing.T) {
 	if member, err := strconv.Atoi(strings.TrimSpace(string(out))); err != nil || !running(member) {
 		t.Fatalf("the group's member %q is not running (%v)", out, err)
 	}
-	if fd, err := unix.PidfdOpen(leader, 0); !errors.Is(err, unix.EINVAL) {
+	switch fd, err := unix.PidfdOpen(leader, 0); {
+	case errors.Is(err, unix.EINVAL):
+	case errors.Is(err, unix.ESRCH):
+		t.Logf("this kernel answers ESRCH for a reaped group leader whose group lives on, so the scan's EINVAL skip is not reached here")
+	default:
 		if err == nil {
 			_ = unix.Close(fd)
 		}
-		t.Fatalf("pidfd_open of the reaped group leader %d: %v, want EINVAL", leader, err)
+		t.Fatalf("pidfd_open of the reaped group leader %d: %v, want EINVAL or ESRCH", leader, err)
 	}
 	fakeProc(t, map[string]string{strconv.Itoa(leader): "/"})
 	fresh, unreadable, err := scanLineageSurvivors(os.Getpid(), func(int) (bool, error) { return true, nil }, nil)
