@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -153,13 +155,98 @@ func (f *fakeHosted) calledTools(t *testing.T) []string {
 	return out
 }
 
-// routedDaemon serves cilockd with hosted routing to f, for an unregistered
-// caller: routed tools need a verified caller, not an enrollment, because the
-// authority is the token's alone.
+// routedDaemon serves cilockd with hosted routing to f and no minter, for an
+// unregistered caller on the owner socket: routed tools need a caller the
+// kernel named on an owner channel, not an enrollment, because the authority
+// is the token's alone.
 func routedDaemon(t *testing.T, f *fakeHosted) string {
 	t.Helper()
+	return routedDaemonFor(t, f, &ownerCaller)
+}
+
+// routedDaemonFor is routedDaemon for caller.
+func routedDaemonFor(t *testing.T, f *fakeHosted, caller *Caller) string {
+	t.Helper()
 	return serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(false), Tools: fakeTools{},
-		PlatformURL: "https://platform.example", Hosted: &Relay{Endpoint: f.srv.URL + "/mcp"}}, &testCaller)
+		PlatformURL: "https://platform.example", Hosted: &Relay{Endpoint: f.srv.URL + "/mcp"}}, caller)
+}
+
+// TestLoopbackTCPCallersTokenIsNeverRelayed: a relay with no minter relays an
+// agent's own token only for a caller the kernel named on an owner channel
+// (SO_PEERCRED, LOCAL_PEERCRED, the Windows owner pipe). Every TCP source is
+// refused for each way a token can be
+// presented: the listing carries the setup tool, which names `cilock mcp`,
+// and no hosted tool, the call is refused, and the hosted MCP receives
+// nothing (cilockd-mcp-token.md D4). Each source is tried, so admitting any
+// TCP source, or dropping the check, turns this red.
+func TestLoopbackTCPCallersTokenIsNeverRelayed(t *testing.T) {
+	const sid = "S-1-5-21-1-2-3-1001"
+	unix := func(by string) *Caller {
+		return &Caller{OS: "linux", UID: "1000", Username: "agent", VerifiedBy: by, Cookie: "42"}
+	}
+	win := func(by string) *Caller {
+		return &Caller{OS: "windows", SID: sid, Username: "agent", VerifiedBy: by, Cookie: "3"}
+	}
+	cases := []struct {
+		name   string
+		caller *Caller
+		relays bool
+	}{
+		{"so_peercred", unix(mcptools.VerifiedBySoPeer), true},
+		{"local_peercred", unix(mcptools.VerifiedByLocalPeer), true},
+		{"owner pipe", win(mcptools.VerifiedByPipeToken), true},
+		{"sock_diag", unix(mcptools.VerifiedBySockDiag), false},
+		{"pcblist_n", unix(mcptools.VerifiedByPcblistN), false},
+		{"GetExtendedTcpTable", win(mcptools.VerifiedByGetExtendedTCPTable), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHosted(t)
+			addr := routedDaemonFor(t, f, tc.caller)
+			via := map[string]string{"MCP-Protocol-Version": legacyEra, AgentTokenHeader: agentToken, ExpectPlatformHeader: f.srv.URL}
+			for _, hdr := range []map[string]string{withBearer(agentToken), via} {
+				_, list := mcpPost(t, addr, hdr, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+				names := listedNames(t, list)
+				_, call := mcpPost(t, addr, hdr, callArgs(2, RoutedPrefix+"whoami", map[string]any{}))
+				res, _ := call["result"].(map[string]any)
+				if tc.relays {
+					if _, ok := names[RoutedPrefix+"whoami"]; !ok || res == nil || res["isError"] == true {
+						t.Fatalf("%v: an owner-channel caller's token was not relayed: %v %v", hdr, names, call)
+					}
+					continue
+				}
+				setup, ok := names[AgentSetupTool]
+				if !ok || !strings.Contains(fmt.Sprint(setup["description"]), "cilock mcp") {
+					t.Fatalf("%v: want the setup tool naming cilock mcp, got %v", hdr, names)
+				}
+				for n := range names {
+					if strings.HasPrefix(n, RoutedPrefix) && n != AgentSetupTool {
+						t.Fatalf("%v: listed hosted tool %s", hdr, n)
+					}
+				}
+				if res == nil || res["isError"] != true {
+					t.Fatalf("%v: want a refusal, got %v", hdr, call)
+				}
+			}
+			// No token at all: a caller off the owner channels is listed
+			// nothing routed (the daemon's own surface is unchanged) and a
+			// routed call is refused with the same instruction.
+			_, list := mcpPost(t, addr, legacy(""), `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+			for n := range listedNames(t, list) {
+				if strings.HasPrefix(n, RoutedPrefix) {
+					t.Fatalf("no token: listed routed tool %s", n)
+				}
+			}
+			_, call := mcpPost(t, addr, legacy(""), callArgs(4, RoutedPrefix+"whoami", map[string]any{}))
+			if res, _ := call["result"].(map[string]any); res == nil || res["isError"] != true ||
+				(!tc.relays && !strings.Contains(fmt.Sprint(res), "cilock mcp")) {
+				t.Fatalf("no token: want a refusal naming cilock mcp, got %v", call)
+			}
+			if n := len(f.requests()); !tc.relays && n != 0 {
+				t.Fatalf("the hosted MCP received %d requests from a caller off the owner channels", n)
+			}
+		})
+	}
 }
 
 func withBearer(tok string) map[string]string {

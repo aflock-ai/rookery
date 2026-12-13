@@ -49,9 +49,11 @@ const (
 	relayTimeout  = 60 * time.Second
 )
 
-// Relay forwards tools/list and tools/call to the hosted platform MCP with
-// the caller's own agent MCP token. It holds no credential of its own: the
-// only Authorization it ever sends is the one the caller sent it (D1, D4).
+// Relay forwards tools/list and tools/call to the hosted platform MCP. On the
+// owner socket it uses the enrolled agent's token it mints itself
+// (cilockd-mcp-token.md); with no minter it relays the caller's own agent MCP
+// token, and only for a caller on an owner channel, never over loopback TCP
+// (cilockd-mcp-token.md D4).
 type Relay struct {
 	// Endpoint is the installed platform's /mcp, never a caller's choice.
 	Endpoint string
@@ -142,12 +144,23 @@ func (r *Relay) mayMint(ctx context.Context) bool {
 // accept or transit a token it did not issue for itself), and the minted token
 // passes the same agentBearer check, so a token of another principal is
 // refused whatever the source returned. A relay that mints refuses any other
-// caller and relays no caller's token. Only a relay with no minter (the
-// loopback TCP daemon) keeps the older path: the caller's header is judged and relayed
-// (cilockd-mcp-routing.md D1), which cilockd-mcp-token.md D4 records as the
-// passthrough to retire once the owner socket is the default.
+// caller and relays no caller's token. A relay with no minter judges and
+// relays the caller's header (cilockd-mcp-routing.md D1) only for a caller the
+// kernel named on an owner channel: the Windows owner pipe, whose service
+// cannot mint yet (cilockd-mcp-token.md D11), or an owner socket with no
+// minter wired. Any other caller (loopback TCP) is refused and no token it
+// sent is parsed or relayed, so no token transits a port another local account
+// can hold (cilockd-mcp-token.md D4: retired with the owner-socket default).
+// One that sent a token is shown the setup tool saying where the hosted tools
+// are; one that sent none is listed nothing routed, as before.
 func (r *Relay) bearerFor(ctx context.Context, hdr http.Header) (string, error) {
 	if r == nil || r.Mint == nil {
+		if !onOwnerChannel(ctx) {
+			if len(hdr.Values("Authorization")) == 0 && len(hdr.Values(AgentTokenHeader)) == 0 {
+				return "", errors.New(loopbackRefusal(r))
+			}
+			return "", &ownerRefusal{msg: loopbackRefusal(r)}
+		}
 		return agentBearer(hdr)
 	}
 	// A relay that mints never transits a caller's token, whoever the caller
@@ -167,6 +180,34 @@ func (r *Relay) bearerFor(ctx context.Context, hdr http.Header) (string, error) 
 		return "", &mintError{err: fmt.Errorf("the enrollment's token cannot be relayed: %w", err)}
 	}
 	return bearer, nil
+}
+
+// loopbackRefusal is what a caller that is not on an owner channel is told
+// in place of the hosted tools.
+func loopbackRefusal(r *Relay) string {
+	hosted := "<platform>/mcp"
+	if r != nil && r.Endpoint != "" {
+		hosted = r.Endpoint
+	}
+	return "cilockd does not relay the platform's tools over loopback TCP, so it carries no token there: " +
+		"register `cilock mcp` with your agent (`cilock mcp config <client>` prints the line) and run `cilock -d` as yourself without --listen or CILOCKD_LISTEN, " +
+		"or register the platform's MCP server at " + hosted + " with your agent directly"
+}
+
+// onOwnerChannel reports whether the kernel named the caller on ctx on one of
+// cilockd's owner channels: the Unix owner socket (SO_PEERCRED,
+// LOCAL_PEERCRED) or the Windows owner pipe. Every other source is a TCP
+// connection table read, and no caller at all is not an owner channel.
+func onOwnerChannel(ctx context.Context) bool {
+	c, ok := mcptools.CallerFrom(ctx)
+	if !ok {
+		return false
+	}
+	switch c.VerifiedBy {
+	case mcptools.VerifiedBySoPeer, mcptools.VerifiedByLocalPeer, mcptools.VerifiedByPipeToken:
+		return true
+	}
+	return false
 }
 
 func (r *Relay) client() *http.Client {
