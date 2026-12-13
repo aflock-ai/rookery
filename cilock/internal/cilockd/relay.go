@@ -23,9 +23,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -60,6 +62,102 @@ type Relay struct {
 	// Client is the HTTP client; nil means a client that follows no
 	// redirect, so the token never reaches another URL.
 	Client *http.Client
+	// Mint, when set, supplies the enrolled agent's MCP token to a caller on
+	// the owner-only socket that sent none (cilockd-mcp-token.md). Nil on
+	// every other listener.
+	Mint TokenSource
+	// MintUID is the daemon's own uid. Only a caller the kernel named by peer
+	// credential on the owner socket, with exactly this uid, can cause a mint.
+	MintUID string
+}
+
+// TokenSource mints the enrolled agent's MCP token: the agent's, never the
+// node's or a person's. It returns an error wrapping ErrNotEnrolled when no
+// agent is enrolled, and the error text is the instruction the agent is shown.
+type TokenSource interface {
+	MCPToken(ctx context.Context) (string, error)
+}
+
+// ErrNotEnrolled marks a TokenSource answer: no agent is enrolled here.
+var ErrNotEnrolled = errors.New("no agent is enrolled")
+
+// AgentSetupTool is the one routed tool listed when no hosted tool can be:
+// its description, and every answer it gives, says what the agent must do.
+const AgentSetupTool = RoutedPrefix + "agent_setup"
+
+// mintError is a failure to get the enrolled agent's token, as opposed to a
+// caller who sent a bad one.
+type mintError struct{ err error }
+
+// secretShaped matches what a credential looks like in an error text: a JWT
+// or any long base64url run (the agent's refresh credential is 43 characters).
+// An exchange error that quotes one must not reach the caller.
+var secretShaped = regexp.MustCompile(`[A-Za-z0-9_-]{32,}(\.[A-Za-z0-9_-]+)*`)
+
+// Error is the instruction the agent is shown. The not-enrolled instruction is
+// the TokenSource's own text, built from the daemon's configuration, and is
+// shown whole; any other cause (an exchange or store error, which may quote
+// what it was sent) has anything that looks like a credential removed.
+func (e *mintError) Error() string {
+	if errors.Is(e.err, ErrNotEnrolled) {
+		return e.err.Error()
+	}
+	return secretShaped.ReplaceAllString(e.err.Error(), "[redacted]")
+}
+
+// ownerRefusal is a refusal of the caller where cilockd mints: a caller that
+// sent its own token, or one the kernel did not name as the owner. Discovery
+// says it as the setup tool rather than listing nothing.
+type ownerRefusal struct{ msg string }
+
+func (e *ownerRefusal) Error() string { return e.msg }
+func (e *mintError) Unwrap() error    { return e.err }
+
+// mayMint reports whether the caller on ctx may cause the enrollment's token
+// to be minted: the kernel named it by peer credential on the owner socket,
+// and it is the daemon's own uid. A loopback TCP caller never qualifies.
+func (r *Relay) mayMint(ctx context.Context) bool {
+	if r == nil || r.Mint == nil || r.MintUID == "" {
+		return false
+	}
+	c, ok := mcptools.CallerFrom(ctx)
+	if !ok || c.UID != r.MintUID {
+		return false
+	}
+	return c.VerifiedBy == mcptools.VerifiedBySoPeer || c.VerifiedBy == mcptools.VerifiedByLocalPeer
+}
+
+// bearerFor is the token a routed request travels with. Where the caller may
+// cause a mint, it is the daemon's own: the caller's Authorization header is
+// refused, never relayed (MCP security best practices: a server must not
+// accept or transit a token it did not issue for itself), and the minted token
+// passes the same agentBearer check, so a token of another principal is
+// refused whatever the source returned. A relay that mints refuses any other
+// caller and relays no caller's token. Only a relay with no minter (the
+// loopback TCP daemon) keeps the older path: the caller's header is judged and relayed
+// (cilockd-mcp-routing.md D1), which cilockd-mcp-token.md D4 records as the
+// passthrough to retire once the owner socket is the default.
+func (r *Relay) bearerFor(ctx context.Context, hdr http.Header) (string, error) {
+	if r == nil || r.Mint == nil {
+		return agentBearer(hdr)
+	}
+	// A relay that mints never transits a caller's token, whoever the caller
+	// is: one the kernel did not name as the owner is refused outright.
+	if !r.mayMint(ctx) {
+		return "", &ownerRefusal{msg: "cilockd serves the platform's tools only to the account that runs it, named by the kernel on its owner socket; this caller is not that account"}
+	}
+	if len(hdr.Values("Authorization")) > 0 || len(hdr.Values(AgentTokenHeader)) > 0 {
+		return "", &ownerRefusal{msg: "cilockd does not accept a token from its caller: remove the Authorization and " + AgentTokenHeader + " headers; cilockd uses its own token for the hosted MCP, obtained from the enrolled agent, and returns it to no one"}
+	}
+	tok, err := r.Mint.MCPToken(ctx)
+	if err != nil {
+		return "", &mintError{err: err}
+	}
+	bearer, err := agentBearer(http.Header{"Authorization": {"Bearer " + tok}})
+	if err != nil {
+		return "", &mintError{err: fmt.Errorf("the enrollment's token cannot be relayed: %w", err)}
+	}
+	return bearer, nil
 }
 
 func (r *Relay) client() *http.Client {
@@ -346,6 +444,17 @@ func relayFailure(err error) *mcp.CallToolResult { return toolError("hosted_unre
 
 func relayRefusal(err error) *mcp.CallToolResult { return toolError("no_agent_token", err) }
 
+// mintRefusal answers a routed call when the enrollment could not give a
+// token: the instruction is the answer, as text and as structured content.
+func mintRefusal(err *mintError) *mcp.CallToolResult {
+	code := "agent_token_unavailable"
+	if errors.Is(err, ErrNotEnrolled) {
+		code = "agent_not_enrolled"
+	}
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+		StructuredContent: map[string]any{"error": code, "detail": err.Error()}}
+}
+
 // routeHosted is the receiving middleware that serves the routed namespace:
 // tools/list gains the hosted catalog for the caller's agent token, and a
 // tools/call in the namespace is relayed with that token. Without an agent
@@ -386,7 +495,14 @@ func (r *Relay) appendHosted(ctx context.Context, hdr http.Header, lr *mcp.ListT
 	if r.platformMismatch(hdr) != nil {
 		return
 	}
-	bearer, err := agentBearer(hdr)
+	bearer, err := r.bearerFor(ctx, hdr)
+	var me *mintError
+	var or *ownerRefusal
+	if errors.As(err, &me) || errors.As(err, &or) {
+		lr.Tools = append(lr.Tools, &mcp.Tool{Name: AgentSetupTool, Description: err.Error(), InputSchema: noArguments,
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}})
+		return
+	}
 	if err != nil {
 		return
 	}
@@ -405,7 +521,11 @@ func (r *Relay) callRouted(ctx context.Context, hdr http.Header, p *mcp.CallTool
 	if err := r.platformMismatch(hdr); err != nil {
 		return toolError("platform_mismatch", err), nil
 	}
-	bearer, err := agentBearer(hdr)
+	bearer, err := r.bearerFor(ctx, hdr)
+	var me *mintError
+	if errors.As(err, &me) {
+		return mintRefusal(me), nil
+	}
 	if err != nil {
 		return relayRefusal(err), nil
 	}
