@@ -95,14 +95,19 @@ also reads the claude and codex locations, so one install covers it.
 Re-running is safe: files that already match are left alone. cilock records a
 SHA-256 digest of each file it writes (.cilock-skill.json) and replaces only
 files that still match that digest. It refuses to overwrite a file it did not
-write, or one edited since, unless you pass --force. It writes only inside the
-skill directory and never through a symbolic link.
+write, or one edited since, unless you pass --force. Skill files stay inside the
+skill directory and never pass through a symbolic link. Claude project registration
+also writes .mcp.json in the repository through the Claude CLI.
 
-For Claude, the installer asks the agent CLI about cilockd and registers
-` + "`cilock mcp`" + ` at the requested scope. A conflicting registration refuses the
-install. If the Claude CLI is missing, the installer prints the scoped command.
-For Codex and OpenCode the installer prints manual MCP setup instructions.
-Pass --no-mcp to install only the skill.`,
+It also registers cilock's MCP server (cilockd, ` + "`cilock mcp`" + `) with the same
+agent and scope, so the skill's platform_pushgate_* tools are there in the
+next session. It asks the agent's own CLI first (` + "`claude mcp get`" + `,
+` + "`codex mcp get`" + `) and adds the server with that CLI (` + "`claude mcp add`" + `,
+` + "`codex mcp add`" + `, Codex at user scope only); cilock never edits an agent's MCP
+config itself. A cilockd that is not exactly ` + "`cilock mcp`" + ` refuses the install,
+which then writes nothing, and names the agent's remove command. When the CLI
+is not on PATH, or has no non-interactive add (opencode), it prints what to
+run and installs the skill. Pass --no-mcp to install only the skill.`,
 		Example: `  cilock skill install                     # detect the agent, install for this user
   cilock skill install --agent codex --scope project
   cilock skill install --dir ./vendor-skills

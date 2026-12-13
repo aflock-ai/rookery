@@ -8,6 +8,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,12 +23,13 @@ import (
 
 // Fake agent CLIs on PATH. Each records its working directory and argv in
 // $FAKE_LOG and answers `mcp get` from a state file, as the real CLIs did on
-// 2026-12-10 (claude 2.1.345). `mcp add` writes the state
+// 2026-12-10 (claude 2.1.345, codex-cli 0.169.0). `mcp add` writes the state
 // the real CLI would then report.
 const fakeClaude = `#!/bin/sh
 echo "$PWD: claude $*" >> "$FAKE_LOG"
 case "$1 $2" in
 "mcp get")
+  if [ -n "$FAKE_LOOKUP_ERROR" ]; then echo "$FAKE_LOOKUP_ERROR" >&2; exit 1; fi
   if [ "$PWD" = "$FAKE_REPO" ]; then
     if [ "$CLAUDE_CONFIG_DIR" = "$FAKE_CONFIG" ] && [ -f "$FAKE_STATE/claude-local" ]; then cat "$FAKE_STATE/claude-local"; exit 0; fi
     if [ -f "$FAKE_STATE/claude-project" ]; then cat "$FAKE_STATE/claude-project"; exit 0; fi
@@ -45,6 +47,28 @@ case "$1 $2" in
 esac
 exit 2
 `
+
+const fakeCodex = `#!/bin/sh
+echo "$PWD: codex $*" >> "$FAKE_LOG"
+case "$1 $2" in
+"mcp get")
+  if [ -n "$FAKE_LOOKUP_ERROR" ]; then echo "$FAKE_LOOKUP_ERROR" >&2; exit 1; fi
+  case "$PWD/" in
+    "$FAKE_REPO/"*) if [ "$5 $6" != '-c project_root_markers=[]' ] && [ -f "$FAKE_STATE/codex-project" ]; then cat "$FAKE_STATE/codex-project"; exit 0; fi;;
+  esac
+  if [ -f "$FAKE_STATE/codex" ]; then cat "$FAKE_STATE/codex"; exit 0; fi
+  echo "Error: No MCP server named 'cilockd' found." >&2
+  exit 1;;
+"mcp add")
+  cat > "$FAKE_STATE/codex" <<'EOF'
+` + codexOurs + `
+EOF
+  exit 0;;
+esac
+exit 2
+`
+
+const codexOurs = `{"name":"cilockd","enabled":true,"disabled_reason":null,"transport":{"type":"stdio","command":"cilock","args":["mcp"],"env":null,"env_vars":[],"cwd":null},"enabled_tools":null,"disabled_tools":null,"startup_timeout_sec":null,"tool_timeout_sec":null}`
 
 const claudeOurs = "cilockd:\n  Scope: User config (available in all your projects)\n  Status: - Not checked\n  Type: stdio\n  Command: cilock\n  Args: mcp\n\nTo remove this server, run: claude mcp remove cilockd -s user\n"
 
@@ -65,7 +89,7 @@ func newFakeAgents(t *testing.T, clis ...string) fakeAgents {
 	for _, d := range []string{f.home, filepath.Join(f.repo, ".git"), f.state, bin} {
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
-	scripts := map[string]string{"claude": fakeClaude}
+	scripts := map[string]string{"claude": fakeClaude, "codex": fakeCodex}
 	for _, c := range clis {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, c), []byte(scripts[c]), 0o755)) //nolint:gosec // an executable test script
 	}
@@ -113,7 +137,7 @@ func TestSkillInstallRegistersTheMCPServerThroughTheAgentCLI(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.agent+"/"+c.scope, func(t *testing.T) {
-			f := newFakeAgents(t, "claude")
+			f := newFakeAgents(t, "claude", "codex")
 			out, err := runCilock(t, "skill", "install", "--agent", c.agent, "--scope", c.scope)
 			require.NoError(t, err, "%s", out)
 			var want []string
@@ -135,6 +159,22 @@ func TestSkillInstallRegistersTheMCPServerThroughTheAgentCLI(t *testing.T) {
 	}
 }
 
+func TestSkillInstallUnexpectedLookupDiagnosticRefuses(t *testing.T) {
+	for _, agent := range []string{"claude", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			f := newFakeAgents(t, agent)
+			t.Setenv("FAKE_LOOKUP_ERROR", "No MCP server named another-server; could not read cilockd")
+			out, err := runCilock(t, "skill", "install", "--agent", agent, "--scope", "user")
+			require.ErrorContains(t, err, "could not ask", out)
+			require.Len(t, f.calls(t), 1)
+			for _, dir := range []string{".claude", ".agents"} {
+				_, statErr := os.Lstat(filepath.Join(f.home, dir, "skills"))
+				require.ErrorIs(t, statErr, os.ErrNotExist)
+			}
+		})
+	}
+}
+
 // Exists and different: the install refuses with the agent's own remove
 // command and writes nothing, not the skill and not the server.
 func TestSkillInstallRefusesADifferentCilockd(t *testing.T) {
@@ -146,10 +186,13 @@ func TestSkillInstallRefusesADifferentCilockd(t *testing.T) {
 		{"claude, another command", "claude", strings.Replace(claudeOurs, "Command: cilock", "Command: /opt/cilock", 1), "claude", "claude mcp remove cilockd -s user"},
 		{"claude, effective project HTTP during user install", "claude", "Scope: Project config (shared via .mcp.json)\nType: http\nURL: https://example.test/mcp\n", "claude", "claude mcp remove cilockd -s project"},
 		{"claude, an http server", "claude", "cilockd:\n  Scope: User config (available in all your projects)\n  Status: ok\n  Type: http\n  URL: https://x.example/mcp\n\nTo remove this server, run: claude mcp remove cilockd -s user\n", "claude", "claude mcp remove cilockd -s user"},
+		{"codex, another server", "codex", strings.Replace(codexOurs, `"name":"cilockd"`, `"name":"other"`, 1), "codex", "codex mcp remove cilockd"},
+		{"codex, other command", "codex", strings.Replace(codexOurs, `"command":"cilock"`, `"command":"/opt/cilock"`, 1), "codex", "codex mcp remove cilockd"},
+		{"codex, a tool filter", "codex", strings.Replace(codexOurs, `"enabled_tools":null`, `"enabled_tools":["status"]`, 1), "codex", "codex mcp remove cilockd"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFakeAgents(t, "claude")
+			f := newFakeAgents(t, "claude", "codex")
 			f.setState(t, c.file, c.state)
 			out, err := runCilock(t, "skill", "install", "--agent", c.agent)
 			require.Error(t, err, "%s", out)
@@ -196,7 +239,7 @@ func TestSkillInstallPrintsTheCommandWhenItCannotRegister(t *testing.T) {
 	}{
 		{[]string{"--agent", "claude"}, "claude mcp add --scope user cilockd -- cilock mcp"},
 		{[]string{"--agent", "codex"}, "codex mcp add cilockd -- cilock mcp"},
-		{[]string{"--agent", "codex", "--scope", "project"}, "user-scope installation"},
+		{[]string{"--agent", "codex", "--scope", "project"}, "cilock skill install --agent codex --scope user"},
 		{[]string{"--agent", "opencode"}, `"cilockd"`},
 		{[]string{"--agent", "opencode", "--scope", "project"}, `"cilockd"`},
 	}
@@ -214,7 +257,7 @@ func TestSkillInstallPrintsTheCommandWhenItCannotRegister(t *testing.T) {
 			require.Empty(t, f.calls(t))
 		})
 	}
-	f := newFakeAgents(t, "claude")
+	f := newFakeAgents(t, "claude", "codex")
 	out, err := runCilock(t, "skill", "install", "--dir", t.TempDir())
 	if err != nil || !strings.Contains(out, string(mcpSkipped)) || len(f.calls(t)) != 0 {
 		t.Errorf("--dir: err=%v calls=%v\n%s", err, f.calls(t), out)
@@ -293,4 +336,101 @@ func TestClaudeRegistrationReadsOnlyOneValuePerRegistrationField(t *testing.T) {
 	_, ours, _, err := claudeVerdict([]byte(out), agentplugin.ScopeUser)
 	require.NoError(t, err)
 	require.True(t, ours)
+}
+
+func TestSkillInstallCodexProjectChecksTheEffectiveRegistration(t *testing.T) {
+	f := newFakeAgents(t, "codex")
+	plan, err := planSkillMCP(context.Background(), agentplugin.Target{Agent: agentplugin.AgentCodex, Scope: agentplugin.ScopeProject, SkillsDir: filepath.Join(f.repo, ".agents", "skills")})
+	require.NoError(t, err)
+	require.Equal(t, mcpSkipped, plan.Action)
+	require.Nil(t, plan.apply)
+	require.Contains(t, plan.Note, "cilock skill install --agent codex --scope user")
+	require.NotContains(t, plan.Note, "codex mcp add cilockd")
+	f.setState(t, "codex", strings.Replace(codexOurs, `"command":"cilock"`, `"command":"other"`, 1))
+	_, err = runCilock(t, "skill", "install", "--agent", "codex", "--scope", "project")
+	require.ErrorContains(t, err, "project")
+	require.NotContains(t, err.Error(), "codex mcp remove")
+	require.NoDirExists(t, filepath.Join(f.repo, ".agents", "skills"))
+	f.setState(t, "codex", codexOurs)
+	out, err := runCilock(t, "skill", "install", "--agent", "codex", "--scope", "project")
+	require.NoError(t, err)
+	require.Contains(t, out, string(mcpUnchanged))
+	require.Contains(t, out, "Place cilock on the PATH used by Codex")
+	for _, line := range f.calls(t) {
+		require.NotContains(t, line, "mcp add")
+	}
+}
+
+func TestSkillInstallCodexUserChecksOutsideTheProject(t *testing.T) {
+	for _, tc := range []struct {
+		name, project, user string
+		action              mcpAction
+	}{
+		{"new user entry", "", "", mcpRegistered},
+		{"project alone", codexOurs, "", mcpRegistered},
+		{"same entry at both scopes", codexOurs, codexOurs, mcpUnchanged},
+		{"project masks a different user entry", codexOurs, strings.Replace(codexOurs, `"command":"cilock"`, `"command":"other"`, 1), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAgents(t, "codex")
+			t.Setenv("TMPDIR", f.repo)
+			if tc.project != "" {
+				f.setState(t, "codex-project", tc.project)
+			}
+			if tc.user != "" {
+				f.setState(t, "codex", tc.user)
+			}
+			args := []string{"skill", "install", "--agent", "codex", "--scope", "user"}
+			out, err := runCilock(t, args...)
+			calls := f.calls(t)
+			require.GreaterOrEqual(t, len(calls), 2)
+			require.Equal(t, f.repo+": codex mcp get cilockd --json", calls[0])
+			require.NotContains(t, calls[1], f.repo+": ")
+			require.True(t, strings.HasSuffix(calls[1], ": codex mcp get cilockd --json -c project_root_markers=[]"), calls[1])
+			if tc.action == "" {
+				require.ErrorContains(t, err, "conflict")
+				require.Len(t, calls, 2)
+				require.NoDirExists(t, filepath.Join(f.home, ".agents", "skills"))
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, out, ": "+string(tc.action))
+			data, err := os.ReadFile(filepath.Join(f.state, "codex"))
+			require.NoError(t, err)
+			require.JSONEq(t, codexOurs, string(data))
+			if tc.action == mcpRegistered {
+				require.Equal(t, []string{f.repo + ": codex mcp add cilockd -- cilock mcp"}, calls[2:])
+			} else {
+				require.Len(t, calls, 2)
+			}
+			require.NoError(t, os.Remove(f.log))
+			out, err = runCilock(t, args...)
+			require.NoError(t, err)
+			require.Contains(t, out, string(mcpUnchanged))
+			require.Len(t, f.calls(t), 2)
+		})
+	}
+}
+
+func TestSkillInstallCodexConflictGuidanceUsesTheKnownScope(t *testing.T) {
+	for _, scope := range []string{"project", "user"} {
+		for _, user := range []string{"missing", "working"} {
+			t.Run(scope+"/"+user, func(t *testing.T) {
+				f := newFakeAgents(t, "codex")
+				t.Setenv("TMPDIR", f.repo)
+				f.setState(t, "codex-project", strings.Replace(codexOurs, `"command":"cilock"`, `"command":"other"`, 1))
+				if user == "working" {
+					f.setState(t, "codex", codexOurs)
+				}
+				_, err := runCilock(t, "skill", "install", "--agent", "codex", "--scope", scope)
+				require.ErrorContains(t, err, "project")
+				require.NotContains(t, err.Error(), "codex mcp remove")
+				require.ErrorContains(t, err, "--no-mcp")
+				require.ErrorContains(t, err, "Nothing was written")
+				for _, call := range f.calls(t) {
+					require.Contains(t, call, "mcp get")
+				}
+			})
+		}
+	}
 }
