@@ -67,3 +67,43 @@ func TestRun_SigningGuardPassesFreshMeasurement(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, results[len(results)-1].SignedEnvelope.Signatures)
 }
+
+// detectingGuardedAttestor reports a verdict (a DetectionError), so its
+// evidence is still signed, and it also guards signing.
+type detectingGuardedAttestor struct {
+	guardedAttestor
+	attestErr error
+}
+
+func (a *detectingGuardedAttestor) Attest(*attestation.AttestationContext) error { return a.attestErr }
+
+// A DetectionError keeps the attestor's evidence in the signed collection, so
+// its guard must still run: cred-leak with failOnDetection on returns one for
+// every finding, and its name guard is what keeps a credential in a file name
+// out of the collection (#25645). An attestor that could not observe is
+// dropped, and its guard is not asked.
+func TestRun_SigningGuardRunsAfterADetection_25645(t *testing.T) {
+	refused := errors.New("a name holds a credential")
+	signer := &countingSigner{Signer: sizeTestSigner(t)}
+	results, err := RunWithExports("guard-step",
+		RunWithSigners(signer),
+		RunWithAttestors([]attestation.Attestor{&detectingGuardedAttestor{
+			guardedAttestor: guardedAttestor{stale: refused},
+			attestErr:       attestation.NewDetectionError("found 1 secret"),
+		}}),
+	)
+	require.ErrorIs(t, err, refused)
+	require.Empty(t, results)
+	require.Zero(t, signer.calls.Load(), "nothing reached the signer")
+
+	notObserved := errors.New("could not read")
+	_, err = RunWithExports("guard-step",
+		RunWithSigners(newTestSigner(t)),
+		RunWithAttestors([]attestation.Attestor{&detectingGuardedAttestor{
+			guardedAttestor: guardedAttestor{stale: refused},
+			attestErr:       notObserved,
+		}}),
+	)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, refused, "the guard of an attestor whose evidence is dropped is not asked")
+}

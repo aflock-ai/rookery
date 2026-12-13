@@ -127,9 +127,11 @@ type CompanionTyper interface {
 // command runs, and the command can move it; signing then binds the tests to a
 // commit whose tree was never tested (testifysec/judge#9359).
 //
-// The workflow calls CheckBeforeSigning on every attestor that completed
-// without error, after all attestors have run and before ANY envelope is
-// signed. A non-nil error refuses the whole run: no collection, no sidecar.
+// The workflow calls CheckBeforeSigning on every attestor whose evidence is
+// recordable (no error, or a DetectionError; EvidenceIsRecordable), after all
+// attestors have run and before ANY envelope is signed. A non-nil error
+// refuses the whole run: no collection, no sidecar. The cred-leak attestor
+// guards the names the run would sign (testifysec/judge#25645).
 type SigningGuard interface {
 	CheckBeforeSigning() error
 }

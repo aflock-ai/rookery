@@ -21,6 +21,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/gobwas/glob"
 	_ "github.com/invopop/jsonschema" // Used for schema generation
+	"github.com/zricethezav/gitleaks/v8/detect"
 )
 
 const (
@@ -204,6 +205,14 @@ type Attestor struct {
 
 	// Context for the attestation
 	ctx *attestation.AttestationContext // Reference to attestation context
+
+	// detector is the one Attest built, kept for CheckBeforeSigning and the
+	// log's name check so both apply the same rules (name_guard.go).
+	detector *detect.Detector
+	nameHits map[string]bool // nameHoldsCredential's answers this run
+	// envValues is set while the name guard runs; nil reads the environment
+	// on every scan.
+	envValues []envValue
 }
 
 // Finding represents a detected secret with the sensitive data securely replaced

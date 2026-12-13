@@ -352,7 +352,7 @@ func (a *Attestor) logOwnOutputSkips() {
 			continue
 		}
 		logged[s.Path] = true
-		log.Infof("(attestation/secretscan) not scanning %s: %s, and git does not track it, so no commit in this push carries it", s.Path, s.Reason)
+		log.Infof("(attestation/secretscan) not scanning %s: %s, and git does not track it, so no commit in this push carries it", a.logName(s.Path), s.Reason)
 	}
 }
 
@@ -464,7 +464,7 @@ func (a *Attestor) logFindingLocations(ctx *attestation.AttestationContext) {
 				anyUntracked = true
 			}
 		}
-		log.Warnf("(attestation/secretscan) %d finding(s) at %s%s", counts[l], l, note)
+		log.Warnf("(attestation/secretscan) %d finding(s) at %s%s", counts[l], a.logName(l), note)
 	}
 	if anyUntracked {
 		log.Warnf("(attestation/secretscan) an untracked file was read because the %q scope reads the working tree; if it is a report, log or evidence you do not commit, write it outside the repository (or list it in .git/info/exclude, since a diff scope skips ignored files) and re-run the step", a.scope)

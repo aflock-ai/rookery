@@ -737,9 +737,13 @@ func signCompanions(ro runOptions, r attestation.CompletedAttestor) ([]RunResult
 // measured still holds, before anything is signed (see
 // attestation.SigningGuard). It runs on the insecure path too: an unsigned
 // collection naming a stale commit is the same false claim.
+//
+// An attestor whose error is a DetectionError still has its evidence signed
+// (evidenceIsRecordable), so its guard still runs: cred-leak's guard must hold
+// in the strict mode too, where any finding is a DetectionError (#25645).
 func checkBeforeSigning(runCtx *attestation.AttestationContext) error {
 	for _, completed := range runCtx.CompletedAttestors() {
-		if completed.Error != nil {
+		if !evidenceIsRecordable(completed.Error) {
 			continue
 		}
 		guard, ok := completed.Attestor.(attestation.SigningGuard)

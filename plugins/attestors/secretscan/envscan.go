@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -216,9 +217,45 @@ func (a *Attestor) findPatternMatchesWithRedaction(content, patternStr string) [
 // ScanForEnvVarValues scans file content for plain and encoded environment variable values
 func (a *Attestor) ScanForEnvVarValues(content, filePath string, sensitiveEnvVars map[string]struct{}) []Finding {
 	findings := []Finding{}
-	envVars := os.Environ()
+	candidates := a.envValues
+	if candidates == nil {
+		candidates = a.envValueCandidates(sensitiveEnvVars)
+	}
 
-	for _, envPair := range envVars {
+	for _, c := range candidates {
+		// The pattern is the quoted literal, so it matches only where the
+		// value occurs; most reads hold no value, and this skips the compile.
+		// A value holding U+FFFD can match an invalid byte, so it is always
+		// searched.
+		if !strings.ContainsRune(c.value, utf8.RuneError) && !strings.Contains(content, c.value) {
+			continue
+		}
+		matches := a.findPatternMatchesWithRedaction(content, c.pattern)
+		for _, matchInfo := range matches {
+			finding := Finding{
+				RuleID:      fmt.Sprintf("witness-env-value-%s", strings.ReplaceAll(c.key, "_", "-")),
+				Description: fmt.Sprintf("Sensitive environment variable value detected: %s", c.key),
+				Location:    filePath,
+				Line:        matchInfo.lineNumber,
+				Fingerprint: a.fingerprint(c.value),
+			}
+			findings = append(findings, finding)
+		}
+	}
+
+	return findings
+}
+
+// envValue is one sensitive environment value ScanForEnvVarValues looks for.
+type envValue struct {
+	key, value, pattern string
+}
+
+// envValueCandidates lists the environment values that are match rules
+// (isValueMatchCandidate), in environment order.
+func (a *Attestor) envValueCandidates(sensitiveEnvVars map[string]struct{}) []envValue {
+	out := []envValue{}
+	for _, envPair := range os.Environ() {
 		parts := strings.SplitN(envPair, "=", 2)
 		if len(parts) != 2 || parts[1] == "" {
 			continue
@@ -239,21 +276,9 @@ func (a *Attestor) ScanForEnvVarValues(content, filePath string, sensitiveEnvVar
 			log.Debugf("(attestation/secretscan) skipping invalid regex pattern for env var %s: %v", key, err)
 			continue
 		}
-
-		matches := a.findPatternMatchesWithRedaction(content, patternStr)
-		for _, matchInfo := range matches {
-			finding := Finding{
-				RuleID:      fmt.Sprintf("witness-env-value-%s", strings.ReplaceAll(key, "_", "-")),
-				Description: fmt.Sprintf("Sensitive environment variable value detected: %s", key),
-				Location:    filePath,
-				Line:        matchInfo.lineNumber,
-				Fingerprint: a.fingerprint(value),
-			}
-			findings = append(findings, finding)
-		}
+		out = append(out, envValue{key: key, value: value, pattern: patternStr})
 	}
-
-	return findings
+	return out
 }
 
 // checkDecodedContentForSensitiveValues examines decoded content for sensitive environment variable values

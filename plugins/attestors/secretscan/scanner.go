@@ -448,8 +448,7 @@ func (a *Attestor) scanProducts(ctx *attestation.AttestationContext, _ string, d
 		// dedup (see dedupeReportEchoes).
 		read, scanned, err := a.scanProductBytes(ctx, path, scopePath, absPath, product, detector)
 		if err != nil {
-			log.Debugf("(attestation/secretscan) error scanning file %s: %s", path, err)
-			a.scanErrors = append(a.scanErrors, fmt.Errorf("scanning product %s: %w", path, err))
+			a.scanErrors = append(a.scanErrors, a.productScanError(path, err))
 			continue
 		}
 		if !scanned {
@@ -460,10 +459,6 @@ func (a *Attestor) scanProducts(ctx *attestation.AttestationContext, _ string, d
 		// Locate every finding by the bytes read, never by the product's name.
 		setReadLocation(read.Findings, "product:"+path)
 
-		// Add findings to collection (if any)
-		if len(read.Findings) > 0 { // Keep the log statement conditional
-			log.Debugf("(attestation/secretscan) found %d findings in product: %s", len(read.Findings), path)
-		}
 		a.Findings = append(a.Findings, read.Findings...) // Append regardless (appending empty slice is ok)
 
 		// The subject is the digest of the bytes THIS attestor read, not the
@@ -477,8 +472,13 @@ func (a *Attestor) scanProducts(ctx *attestation.AttestationContext, _ string, d
 		// is unchanged. When they do not, the disagreement is stated in the
 		// predicate rather than resolved silently in either direction.
 		a.subjects[fmt.Sprintf("product:%s", path)] = read.Digests
+		// Logged once the read is a subject, so a name that holds a
+		// credential prints as its location (logName).
+		if len(read.Findings) > 0 {
+			log.Debugf("(attestation/secretscan) found %d findings in product: %s", len(read.Findings), a.logName("product:"+path))
+		}
 		if !productDigestAgrees(product.Digest, read.Digests) {
-			log.Warnf("(attestation/secretscan) %s is not the bytes the product attestor recorded; publishing the scanned digest and recording the disagreement. %s", path, changedProductHint(read.ownStream))
+			log.Warnf("(attestation/secretscan) %s is not the bytes the product attestor recorded; publishing the scanned digest and recording the disagreement. %s", a.logName("product:"+path), changedProductHint(read.ownStream))
 			a.productDigestMismatches = append(a.productDigestMismatches, ProductDigestMismatch{
 				key:      "product:" + path,
 				Recorded: product.Digest,
@@ -584,8 +584,8 @@ func (a *Attestor) scanProductBytes(ctx *attestation.AttestationContext, path, s
 	if a.skipAsOwnOutput(ctx, routeProduct, scopePath, absPath, content, readInfo, detector) {
 		return productScan{}, false, nil
 	}
-	if rep, rules, ok := classifyReport(path, content, product); ok {
-		log.Debugf("(attestation/secretscan) %s parses as a %q report (%d results, sha256 %s); scanning it and deduplicating echoes", path, rep.Driver, rep.Results, rep.SHA256)
+	if rep, rules, ok := classifyReport(path, func() string { return a.logName("product:" + path) }, content, product); ok {
+		log.Debugf("(attestation/secretscan) %s parses as a %q report (%d results, sha256 %s); scanning it and deduplicating echoes", a.logName("product:"+path), rep.Driver, rep.Results, rep.SHA256)
 		if a.reportRules == nil {
 			a.reportRules = map[string]map[string]bool{}
 		}
@@ -666,7 +666,7 @@ func productDigestAgrees(recorded, scanned cryptoutil.DigestSet) bool {
 // changed between the product snapshot and this read; a missing digest means
 // nothing pins what was parsed. Either way the product is treated as an
 // ordinary file: scanned, never deduplicated.
-func classifyReport(path string, content []byte, product attestation.Product) (ConsumedReport, map[string]bool, bool) {
+func classifyReport(path string, logAs func() string, content []byte, product attestation.Product) (ConsumedReport, map[string]bool, bool) {
 	if product.Digest == nil {
 		return ConsumedReport{}, nil, false
 	}
@@ -677,7 +677,7 @@ func classifyReport(path string, content []byte, product attestation.Product) (C
 	sum := sha256.Sum256(content)
 	parsed := hex.EncodeToString(sum[:])
 	if parsed != recorded {
-		log.Warnf("(attestation/secretscan) %s changed between product snapshot (%s) and scan (%s); treating as an ordinary product", path, recorded, parsed)
+		log.Warnf("(attestation/secretscan) %s changed between product snapshot (%s) and scan (%s); treating as an ordinary product", logAs(), recorded, parsed)
 		return ConsumedReport{}, nil, false
 	}
 	var doc struct {
@@ -849,6 +849,12 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	if err != nil {
 		return fmt.Errorf("error initializing gitleaks detector: %w", err)
 	}
+	a.detector = detector
+	a.nameHits = nil
+	// The environment does not change while the run's attestors run; read its
+	// sensitive values once rather than once per scanned read.
+	a.envValues = a.envValueCandidates(a.getSensitiveEnvVarsList())
+	defer func() { a.envValues = nil }()
 
 	// Resolve what this scan covers before reading anything. A bad scope or
 	// glob is a failure to observe, not a narrower scan.
