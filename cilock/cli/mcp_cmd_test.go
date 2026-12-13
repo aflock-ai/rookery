@@ -66,8 +66,10 @@ func TestMCPCmdRelaysToTheOwnerSocket(t *testing.T) {
 	if tools, _ := byID[3]["result"].(map[string]any)["tools"].([]any); len(tools) == 0 {
 		t.Fatalf("tools/list through cilock mcp: %v", byID[3])
 	}
-	if !strings.Contains(errb.String(), "no agent token") {
-		t.Fatalf("stderr %q, want the no-agent notice", errb.String())
+	// The shim reads no credential (cilockd-mcp-token.md D9): with nobody
+	// enrolled it says nothing of tokens, and the daemon is the one that answers.
+	if strings.Contains(errb.String(), "agent token") {
+		t.Fatalf("stderr %q: the shim must not look for a token", errb.String())
 	}
 }
 

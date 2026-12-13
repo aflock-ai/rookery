@@ -65,6 +65,15 @@ func (cfg Config) structuralTool(name string) bool {
 	return (cfg.LiveTool != nil && cfg.LiveTool(name)) || cfg.Hosted.Routes(name)
 }
 
+// MintsHeader is on every MCP answer of this build: "1" where the daemon mints
+// the enrolled agent's hosted token itself (cilockd-mcp-token.md), "0" where it
+// cannot (no platform, or a daemon wired without a minter). `cilock mcp` sends
+// no token, so a running older daemon, which sets no header and only relays a
+// token the caller sends, would list no hosted tool and say nothing; the shim
+// names the restart for that one only, since restarting a current daemon that
+// cannot mint changes nothing.
+const MintsHeader = "Cilockd-Mints"
+
 // Handler is the daemon's whole HTTP surface in this phase: Guard in front of
 // every route, then the per-request half of the accept decision (admit), then
 // the MCP endpoint. Paths are matched exactly, never through http.ServeMux,
@@ -81,6 +90,11 @@ func Handler(cfg Config) (http.Handler, error) {
 			}
 			return
 		}
+		mints := "0"
+		if cfg.Hosted != nil && cfg.Hosted.Mint != nil {
+			mints = "1"
+		}
+		w.Header().Set(MintsHeader, mints) // a shim built to send no token can tell an older daemon from this build
 		serveMCP(w, r, cfg, mcpSrv)
 	})), nil
 }

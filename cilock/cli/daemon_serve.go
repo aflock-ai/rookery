@@ -184,6 +184,7 @@ func serveOwner(ctx context.Context, log io.Writer) error {
 		_ = ln.Close()
 		return err
 	}
+	withOwnerMint(&cfg, uid)
 	setServedListener(cfg.Listener)
 	warnLoopbackHeld(log, cilockd.ListenAddr)
 	cwd, home := staleRoots()

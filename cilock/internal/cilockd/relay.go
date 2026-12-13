@@ -81,6 +81,14 @@ type TokenSource interface {
 // ErrNotEnrolled marks a TokenSource answer: no agent is enrolled here.
 var ErrNotEnrolled = errors.New("no agent is enrolled")
 
+// NotEnrolled is how a TokenSource says no agent is enrolled. Instruction is
+// built from the daemon's own configuration and is the only text of the error
+// the agent is shown whole; anything else a source returns is redacted.
+type NotEnrolled struct{ Instruction string }
+
+func (e *NotEnrolled) Error() string        { return e.Instruction }
+func (e *NotEnrolled) Is(target error) bool { return target == ErrNotEnrolled }
+
 // AgentSetupTool is the one routed tool listed when no hosted tool can be:
 // its description, and every answer it gives, says what the agent must do.
 const AgentSetupTool = RoutedPrefix + "agent_setup"
@@ -99,8 +107,9 @@ var secretShaped = regexp.MustCompile(`[A-Za-z0-9_-]{32,}(\.[A-Za-z0-9_-]+)*`)
 // shown whole; any other cause (an exchange or store error, which may quote
 // what it was sent) has anything that looks like a credential removed.
 func (e *mintError) Error() string {
-	if errors.Is(e.err, ErrNotEnrolled) {
-		return e.err.Error()
+	var ne *NotEnrolled
+	if errors.As(e.err, &ne) {
+		return ne.Instruction
 	}
 	return secretShaped.ReplaceAllString(e.err.Error(), "[redacted]")
 }

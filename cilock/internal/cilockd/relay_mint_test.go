@@ -65,9 +65,21 @@ const noHeader = ""
 // header, on the owner socket, lists and calls the hosted tools with the token
 // the enrollment minted, and the answer is the direct answer.
 func TestOwnerSocketCallerWithoutATokenGetsTheEnrolledAgents(t *testing.T) {
+	// Linux names the owner by SO_PEERCRED and macOS by LOCAL_PEERCRED; both
+	// must mint.
+	for name, by := range map[string]string{"linux": mcptools.VerifiedBySoPeer, "darwin": mcptools.VerifiedByLocalPeer} {
+		t.Run(name, func(t *testing.T) {
+			c := ownerCaller
+			c.OS, c.VerifiedBy = name, by
+			ownerSocketMints(t, c)
+		})
+	}
+}
+
+func ownerSocketMints(t *testing.T, caller Caller) {
 	f := newFakeHosted(t)
 	m := &fakeMint{tok: agentToken}
-	addr := mintDaemon(t, f, m, ownerCaller)
+	addr := mintDaemon(t, f, m, caller)
 	_, resp := mcpPost(t, addr, legacy(noHeader), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	got := listedNames(t, resp)
 	if got[RoutedPrefix+"pushgate_preflight"] == nil {
@@ -151,24 +163,44 @@ func TestOnlyTheOwnerSocketCanCauseAMint(t *testing.T) {
 // caller sends is never accepted or transited, even a valid agent token: the
 // call is refused and nothing is minted or sent.
 func TestACallersTokenIsRefusedNotRelayed(t *testing.T) {
-	for name, tok := range map[string]string{"person": personToken, "agent": agentToken} {
-		t.Run(name, func(t *testing.T) {
-			f := newFakeHosted(t)
-			m := &fakeMint{tok: agentToken}
-			addr := mintDaemon(t, f, m, ownerCaller)
-			_, resp := mcpPost(t, addr, withBearer(tok), callArgs(1, RoutedPrefix+"whoami", map[string]any{}))
-			r := result(t, resp)
-			if r["isError"] != true || !strings.Contains(fmt.Sprint(r["content"]), "does not accept a token") {
-				t.Fatalf("a caller's %s token was served: %v", name, resp)
-			}
-			_, resp = mcpPost(t, addr, withBearer(tok), `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
-			if tool := listedNames(t, resp)[AgentSetupTool]; tool == nil || !strings.Contains(fmt.Sprint(tool["description"]), "does not accept a token") {
-				t.Fatalf("tools/list did not say why the hosted tools are missing: %v", listedNames(t, resp))
-			}
-			if m.calls.Load() != 0 || len(f.requests()) != 0 {
-				t.Fatalf("minted %d, sent %d", m.calls.Load(), len(f.requests()))
-			}
-		})
+	// Each header alone, so dropping either check from bearerFor turns this red.
+	headers := map[string]func(string) map[string]string{
+		"Authorization": withBearer,
+		AgentTokenHeader: func(tok string) map[string]string {
+			return map[string]string{"MCP-Protocol-Version": legacyEra, AgentTokenHeader: tok}
+		},
+	}
+	for hname, with := range headers {
+		for tname, tok := range map[string]string{"person": personToken, "agent": agentToken} {
+			name, send := hname+"/"+tname, with
+			t.Run(name, func(t *testing.T) {
+				callersTokenRefused(t, name, tok, send)
+			})
+		}
+	}
+}
+
+func callersTokenRefused(t *testing.T, name, tok string, send func(string) map[string]string) {
+	t.Helper()
+	f := newFakeHosted(t)
+	m := &fakeMint{tok: agentToken}
+	addr := mintDaemon(t, f, m, ownerCaller)
+	hdr := send(tok)
+	if _, ok := hdr[AgentTokenHeader]; ok {
+		// that header must name its platform, or the platform check refuses it first
+		hdr[ExpectPlatformHeader] = f.srv.URL
+	}
+	_, resp := mcpPost(t, addr, hdr, callArgs(1, RoutedPrefix+"whoami", map[string]any{}))
+	r := result(t, resp)
+	if r["isError"] != true || !strings.Contains(fmt.Sprint(r["content"]), "does not accept a token") {
+		t.Fatalf("a caller's %s token was served: %v", name, resp)
+	}
+	_, resp = mcpPost(t, addr, hdr, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if tool := listedNames(t, resp)[AgentSetupTool]; tool == nil || !strings.Contains(fmt.Sprint(tool["description"]), "does not accept a token") {
+		t.Fatalf("tools/list did not say why the hosted tools are missing: %v", listedNames(t, resp))
+	}
+	if m.calls.Load() != 0 || len(f.requests()) != 0 {
+		t.Fatalf("minted %d, sent %d", m.calls.Load(), len(f.requests()))
 	}
 }
 
@@ -217,7 +249,7 @@ func TestNoTokenIsEverReturnedToTheCaller(t *testing.T) {
 func TestUnenrolledAgentGetsTheInstruction(t *testing.T) {
 	f := newFakeHosted(t)
 	instruction := "no agent is enrolled; run `cilock enroll agent --platform-url https://platform.example`"
-	m := &fakeMint{err: fmt.Errorf("%w: %s", ErrNotEnrolled, instruction)}
+	m := &fakeMint{err: &NotEnrolled{Instruction: instruction}}
 	addr := mintDaemon(t, f, m, ownerCaller)
 	_, resp := mcpPost(t, addr, legacy(noHeader), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	tool := listedNames(t, resp)[AgentSetupTool]
@@ -261,8 +293,13 @@ func TestAnyOtherMintFailureIsAlsoSaid(t *testing.T) {
 func TestTheEnrollInstructionIsShownWhole(t *testing.T) {
 	host := "https://0f8fad5b-d9cb-469f-a165-70867728950e.platform.example"
 	instruction := "no agent is enrolled; run `cilock enroll agent --platform-url " + host + "`"
-	if got := (&mintError{err: fmt.Errorf("%w: %s", ErrNotEnrolled, instruction)}).Error(); !strings.Contains(got, host) {
-		t.Fatalf("the instruction lost its platform URL: %q", got)
+	if got := (&mintError{err: fmt.Errorf("mint: %w", &NotEnrolled{Instruction: instruction})}).Error(); got != instruction {
+		t.Fatalf("the instruction was not shown whole: %q", got)
+	}
+	// Only the instruction field is trusted: diagnostic text wrapped around a
+	// bare ErrNotEnrolled is redacted like any other mint failure.
+	if got := (&mintError{err: fmt.Errorf("%w: store said %s", ErrNotEnrolled, agentToken)}).Error(); strings.Contains(got, agentToken) {
+		t.Fatalf("diagnostics beside ErrNotEnrolled reached the agent: %q", got)
 	}
 	secret := agentToken
 	got := (&mintError{err: fmt.Errorf("exchange refused credential %s", secret)}).Error()

@@ -30,6 +30,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // StdioRelay is the core of `cilock mcp`, the stdio MCP server an agent's
@@ -222,6 +224,14 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 		r.serveDown(out, q, msg)
 		return
 	}
+	// The restart tool is the shim's own (withRestartNotice lists it beside
+	// an older cilockd, which knows no such tool), so the shim answers it.
+	if r.Bearer == nil && q.Method == methodToolsCall && q.Params.Name == RestartNoticeTool {
+		if q.hasID() {
+			r.answerResult(out, q.ID, restartNoticeResult())
+		}
+		return
+	}
 	// Before the token is fetched, let alone sent: a path that is not the
 	// owner's own socket gets nothing.
 	ch := r.channel()
@@ -266,6 +276,12 @@ func (r *StdioRelay) newRequest(ctx context.Context, q relayRequest, msg []byte)
 	r.setProtocol(req, q)
 	if wd, err := os.Getwd(); err == nil && validWorkspacePath(wd) { // a path Go would refuse as a header value breaks the whole request
 		req.Header.Set(WorkspaceHeader, wd)
+	}
+	if q.needsToken() && r.Platform != "" {
+		// The daemon says which platform it relays to and mints its own token
+		// for it (cilockd-mcp-token.md D9); naming the platform lets a daemon
+		// for another one refuse instead of answering as if it were this one.
+		req.Header.Set(ExpectPlatformHeader, r.Platform)
 	}
 	if q.needsToken() && r.Bearer != nil && r.Platform != "" {
 		if tok, err := r.Bearer(ctx); err != nil {
@@ -332,7 +348,70 @@ func (r *StdioRelay) deliver(out io.Writer, q relayRequest, resp *http.Response)
 		return
 	}
 	r.noteInitialize(q, one.Bytes())
-	r.write(out, one.Bytes())
+	answer := one.Bytes()
+	if r.Bearer == nil && q.Method == methodToolsList && resp.Header.Get(MintsHeader) == "" {
+		answer = withRestartNotice(answer, restartNotice)
+	}
+	r.write(out, answer)
+}
+
+// RestartNoticeTool is the one tool the shim itself lists, and only beside an
+// older cilockd.
+const RestartNoticeTool = "cilockd_restart_needed"
+
+// restartNotice is what the agent reads when cilock was upgraded under a
+// cilockd that is still the older build: that daemon relays only a token the
+// caller sends, which this shim no longer does, so no hosted tool is listed.
+const restartNotice = "cilockd is older than this cilock and cannot reach the platform's tools for you. Restart it: stop the running `cilock -d` and start it again with `" + StartCommand + "`, then list tools again."
+
+// restartNoticeResult is the answer to a call of the restart tool: the notice,
+// as an error result, since nothing the agent asked for was done.
+func restartNoticeResult() *mcp.CallToolResult {
+	return toolError(RestartNoticeTool, noticeText(restartNotice))
+}
+
+// noticeText carries prose for the agent, full sentences included, through
+// toolError's error parameter.
+type noticeText string
+
+func (n noticeText) Error() string { return string(n) }
+
+// withRestartNotice adds one read-only tool, whose description is the notice,
+// to a tools/list answer. An answer it cannot read as a tools/list result is
+// returned unchanged: it adds a hint and never alters or drops a tool.
+func withRestartNotice(answer []byte, notice string) []byte {
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(answer, &msg) != nil {
+		return answer
+	}
+	var res map[string]json.RawMessage
+	if json.Unmarshal(msg["result"], &res) != nil {
+		return answer
+	}
+	var tools []json.RawMessage
+	if json.Unmarshal(res["tools"], &tools) != nil {
+		return answer
+	}
+	tool, err := json.Marshal(map[string]any{
+		"name": RestartNoticeTool, "description": notice,
+		"inputSchema": noArguments,
+		"annotations": map[string]any{"readOnlyHint": true},
+	})
+	if err != nil {
+		return answer
+	}
+	res["tools"], err = json.Marshal(append(tools, tool))
+	if err != nil {
+		return answer
+	}
+	if msg["result"], err = json.Marshal(res); err != nil {
+		return answer
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return answer
+	}
+	return out
 }
 
 // socketReason is the part of a dial failure worth showing: it never carries

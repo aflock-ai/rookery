@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// agentMCPTokenSource exchanges the enrolled agent's credential for the
+// agentMCPTokenSource, used only where cilockd cannot mint (the Windows named
+// pipe: the system service has no enrollment custody yet, cilockd-mcp-token.md D2),
+// exchanges the enrolled agent's credential for the
 // platform's MCP token (the exchange of `cilock agent bearer --resource`),
 // and reuses it until a minute before it expires.
 func agentMCPTokenSource(platformURL string) func(context.Context) (string, error) {
@@ -65,8 +68,10 @@ func MCPCmd() *cobra.Command {
 		Short: "Serve MCP on stdio for an agent, relayed to cilockd's owner-only socket or pipe",
 		Long: `Run as an MCP server an agent launches as a command. Each message on stdin
 goes to cilockd over a channel only you can open (a Unix socket, started with
-"cilock -d", or on Windows the named pipe of the cilockd service), and each answer comes back on stdout. The agent's own MCP token for
-the platform is added to the calls cilockd relays; nothing else is read. With
+"cilock -d", or on Windows the named pipe of the cilockd service), and each answer comes back on stdout. The token for the platform's
+hosted tools is cilockd's own, minted from the agent you enrolled; this command
+reads and sends no credential on Linux and macOS (on Windows it still sends
+the enrolled agent's token). With
 no cilockd to reach it still answers, telling the agent how to start it, and
 never falls back to loopback TCP.
 
@@ -107,7 +112,12 @@ func runMCPRelay(cmd *cobra.Command, platformURL string) error {
 		return fmt.Errorf("--platform-url: %w", err)
 	}
 	uid := os.Geteuid()
-	r := &cilockd.StdioRelay{Platform: canon, UID: uid, Bearer: agentMCPTokenSource(platform), Log: cmd.ErrOrStderr(), Version: Version}
+	r := &cilockd.StdioRelay{Platform: canon, UID: uid, Log: cmd.ErrOrStderr(), Version: Version}
+	if runtime.GOOS == goosWindows {
+		// No owner-socket minting there yet: the shim keeps sending the enrolled
+		// agent's token, which the pipe daemon verifies and relays as before.
+		r.Bearer = agentMCPTokenSource(platform)
+	}
 	if ch, err := cilockd.DefaultOwnerChannel(os.Getenv, uid); err != nil {
 		// No per-user runtime directory: still a server that answers, so the
 		// agent is told rather than left with a process that exited.
