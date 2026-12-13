@@ -39,9 +39,19 @@ flags exist only in a build that links a KMS backend (see below); the default
 ## Default (shipped in `cilock`)
 
 The `file`, `fulcio`, and `piv` signers are registered in the stock binary
-(`cilock/cmd/cilock/main.go:88,89,95`). `piv` is pure Go (`CGO_ENABLED=0`) —
-it drives the YubiKey over PC/SC via goscard/purego, so it ships in the default
-static binary and only touches hardware when a `--signer-piv-*` flag is selected.
+(`cilock/cmd/cilock/main.go:91,92`, `piv_signer.go`). `piv` is pure Go (`CGO_ENABLED=0`) —
+it drives the YubiKey over PC/SC via goscard/purego and only touches hardware
+when a `--signer-piv-*` flag is selected. purego imports libc dynamically, so on
+Linux a cilock that links `piv` needs the glibc loader even with
+`CGO_ENABLED=0`, and it does not start on musl images such as alpine.
+`-tags no_piv_signer` leaves the signer out and gives a static binary
+(`cilock/cmd/cilock/piv_signer.go`).
+
+The self-hosted appliance builds its Linux cilocks that way: the one it serves
+from `/api/tools` (fetched by CI jobs on any base image) and the offline
+verifier. **Neither has a PIV signer.** To sign with a PIV card, YubiKey or CAC
+on Linux, use a cilock.dev release; the appliance's macOS and Windows cilocks
+keep `piv`.
 
 | Name | Import path | Use case |
 |---|---|---|
