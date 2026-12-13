@@ -893,9 +893,9 @@ func TestModCacheIgnoresATestdataGoSum(t *testing.T) {
 	}
 }
 
-// A vendor link (written as a plain file by the checkout) is ambiguous: the
-// fill fetches nothing, so the private paths the linked tree vendors never
-// reach the proxy.
+// A vendor link to a vendor tree inside the commit is read through, as go
+// reads it: the module vendors, the fill fetches nothing, so the private
+// paths the linked tree vendors never reach the proxy.
 func TestModCacheFetchesNothingThroughAVendorLink(t *testing.T) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {

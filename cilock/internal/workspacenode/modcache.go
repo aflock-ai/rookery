@@ -798,7 +798,7 @@ func (d Download) vendored(ctx context.Context, goBin, dir string, env []string)
 		return false, err
 	}
 	if gowork != "" && gowork != "off" {
-		if linkedVendor(filepath.Dir(gowork)) {
+		if vendorUnresolved(d.Tree, filepath.Dir(gowork)) {
 			return true, nil
 		}
 		// Workspace vendoring is go work vendor's tree beside go.work, whose
@@ -819,22 +819,51 @@ func (d Download) vendored(ctx context.Context, goBin, dir string, env []string)
 		}
 		return false, nil
 	}
-	if linkedVendor(dir) {
+	if vendorUnresolved(d.Tree, dir) {
 		return autoVendor(filepath.Join(dir, goMod)), nil
 	}
-	fi, err := os.Stat(filepath.Join(dir, "vendor", "modules.txt"))
-	if err != nil || !fi.Mode().IsRegular() {
-		return false, nil //nolint:nilerr // absent or unreadable: not vendored
+	// Outside a workspace go selects vendoring by the vendor directory
+	// alone (os.Stat, through an in-tree link); a modules.txt that is
+	// missing or unreadable makes it refuse the build, never fetch, so the
+	// fill fetches nothing either.
+	fi, err := os.Stat(filepath.Join(dir, "vendor"))
+	if err != nil || !fi.IsDir() {
+		return false, nil //nolint:nilerr // absent: not vendored (vendorUnresolved took every other error)
 	}
 	return autoVendor(filepath.Join(dir, goMod)), nil
 }
 
-// linkedVendor says dir's vendor is something other than a directory (a
-// symbolic link, or a file): read as vendoring, so the fill fetches nothing
-// for it and a private path it vendors never reaches the proxy.
-func linkedVendor(dir string) bool {
-	fi, err := os.Lstat(filepath.Join(dir, "vendor"))
-	return err == nil && !fi.IsDir()
+// vendorUnresolved says the fill cannot know what go in the box makes of
+// dir's vendor: a symbolic link that does not resolve (dangling, a loop, a
+// chain past the kernel's bound) or resolves outside tree, where the box may
+// see something the fill does not, or a vendor that cannot be read. That is
+// read as vendoring, so the fill fetches nothing for it and a private path
+// such a tree vendors never reaches the proxy. Anything else is read as go
+// reads it (os.Stat follows links; only a directory vendors): absent, a
+// regular file (a vendoring script), a directory, or a link that resolves
+// inside tree, which the callers then read through (#25662).
+func vendorUnresolved(tree, dir string) bool {
+	p := filepath.Join(dir, "vendor")
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(tree)
+	if err != nil {
+		return true
+	}
+	rp, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return true
+	}
+	rel, err := filepath.Rel(root, rp)
+	return err != nil || !filepath.IsLocal(rel)
 }
 
 // autoVendor says whether go builds the module at gomod from its vendor
