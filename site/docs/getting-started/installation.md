@@ -135,7 +135,7 @@ Windows ships as a `.zip` holding `cilock.exe`, and the install script does not 
 ```powershell
 & {
   $ErrorActionPreference = 'Stop'
-  $VERSION = "4.10.0"
+  $VERSION = "4.16.0"
   $ARCHIVE = "cilock-$VERSION-windows-amd64.zip"
   $BASE = "https://cilock.dev/dl/v$VERSION"
   Invoke-WebRequest "$BASE/$ARCHIVE" -OutFile $ARCHIVE -UseBasicParsing
