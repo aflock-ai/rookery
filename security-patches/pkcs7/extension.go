@@ -44,6 +44,30 @@ var (
 // package implements itself or one already registered, a missing function,
 // and a digest getHashForOID refuses (SHA-1 included).
 func RegisterSignatureAlgorithm(a SignatureAlgorithm) error {
+	return RegisterSignatureAlgorithms(a)
+}
+
+// RegisterSignatureAlgorithms installs the entire set atomically. If any
+// entry is invalid or its OID is already present, the registry is unchanged.
+func RegisterSignatureAlgorithms(algorithms ...SignatureAlgorithm) error {
+	extensionsMu.Lock()
+	defer extensionsMu.Unlock()
+
+	next := make([]SignatureAlgorithm, len(extensions), len(extensions)+len(algorithms))
+	copy(next, extensions)
+	for _, a := range algorithms {
+		if err := a.validate(next); err != nil {
+			return err
+		}
+		a.OID = append(asn1.ObjectIdentifier(nil), a.OID...)
+		a.Digest = append(asn1.ObjectIdentifier(nil), a.Digest...)
+		next = append(next, a)
+	}
+	extensions = next
+	return nil
+}
+
+func (a SignatureAlgorithm) validate(registered []SignatureAlgorithm) error {
 	switch {
 	case len(a.OID) == 0 || a.ForKey == nil || a.Verify == nil:
 		return errors.New("pkcs7: a registered signature algorithm needs an OID, ForKey and Verify")
@@ -53,16 +77,11 @@ func RegisterSignatureAlgorithm(a SignatureAlgorithm) error {
 	if _, err := getHashForOID(a.Digest); err != nil {
 		return fmt.Errorf("pkcs7: signature algorithm %s: digest %s: %w", a.OID, a.Digest, err)
 	}
-	extensionsMu.Lock()
-	defer extensionsMu.Unlock()
-	for _, e := range extensions {
+	for _, e := range registered {
 		if e.OID.Equal(a.OID) {
 			return fmt.Errorf("pkcs7: signature algorithm %s is already registered", a.OID)
 		}
 	}
-	a.OID = append(asn1.ObjectIdentifier(nil), a.OID...)
-	a.Digest = append(asn1.ObjectIdentifier(nil), a.Digest...)
-	extensions = append(extensions, a)
 	return nil
 }
 

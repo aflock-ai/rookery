@@ -108,6 +108,39 @@ func TestRegisterSignatureAlgorithmRefuses(t *testing.T) {
 	}
 }
 
+// A caller enabling a family must never observe half the family after an error.
+func TestRegisterSignatureAlgorithmsIsAtomic(t *testing.T) {
+	if err := registerExtTest(); err != nil {
+		t.Fatal(err)
+	}
+	existing, ok := extensionByOID(oidExtTest)
+	if !ok {
+		t.Fatal("registered test algorithm missing")
+	}
+	first := existing
+	first.OID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 24619, 3}
+	for _, tc := range []struct {
+		name string
+		last SignatureAlgorithm
+	}{
+		{"already registered", existing},
+		{"duplicate in batch", first},
+		{"invalid entry", SignatureAlgorithm{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := RegisterSignatureAlgorithms(first, tc.last); err == nil {
+				t.Fatal("registered a batch containing a refused entry")
+			}
+			if _, ok := extensionByOID(first.OID); ok {
+				t.Fatal("the failed batch installed its first algorithm")
+			}
+			if _, ok := extensionByOID(existing.OID); !ok {
+				t.Fatal("the failed batch removed an existing algorithm")
+			}
+		})
+	}
+}
+
 func TestRegisteredSignatureAlgorithmSignsAndVerifies(t *testing.T) {
 	cert, key := extTestKey(t)
 	for _, withAttrs := range []bool{true, false} {

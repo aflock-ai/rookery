@@ -51,7 +51,7 @@ digestAlgorithm it allows (absent parameters, enforced on sign and verify),
 which signer keys use it, and a verifier over the signer certificate's
 SubjectPublicKeyInfo. It signs the signed attributes' DER or the eContent
 whole, with `crypto.Hash(0)`. Built-in OIDs, duplicates and a SHA-1 digest
-are refused. Nothing is registered by default. RFC 10082 composite ML-DSA is
+are refused. `RegisterSignatureAlgorithms` adds a family atomically. Nothing is registered by default. RFC 10082 composite ML-DSA is
 `github.com/aflock-ai/rookery/compositesig/cms`, whose `Register` a binary
 calls to opt in; this module cannot import compositesig itself, because its
 go directive stays at upstream's. Not done: CMSAlgorithmProtection (RFC 10082
@@ -95,7 +95,7 @@ A `replace github.com/digitorus/pkcs7 => <relative path>/security-patches/pkcs7`
 in every module that builds it: `subtrees/rookery/go.work`, judge-api,
 judge-api/internal/archivista, jade (mirroring judge-api, #8174),
 jade/factory/edge/git (the Pushgate edge Worker), subtrees/cilock-action,
-and the rookery modules cilock, attestation, presets/all, presets/cicd, compat/go-witness, sigstore-go-slim, the timestamp
+and the rookery modules cilock, compositesig, attestation, presets/all, presets/cicd, compat/go-witness, sigstore-go-slim, the timestamp
 fork, and the attestor plugins dagger, instruction-file, policyverify,
 alps-evidence and test-results. Import paths are unchanged.
 `grep -rn digitorus --include=go.mod .` lists the requirers; a new one needs
