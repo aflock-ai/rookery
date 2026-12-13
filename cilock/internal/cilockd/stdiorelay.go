@@ -93,8 +93,12 @@ type StdioRelay struct {
 	// client opens (a test's way to see that every one is the owner's socket).
 	dials    func(network, addr string)
 	protocol atomic.Value // the negotiated protocol version, a string
-	warnOnce sync.Once
-	out      sync.Mutex
+	// restartListed says the latest tools/list answer carried the restart
+	// tool: only then does the shim answer a call of it. An answer from a
+	// daemon that says whether it mints clears it (#25738).
+	restartListed atomic.Bool
+	warnOnce      sync.Once
+	out           sync.Mutex
 }
 
 // channel is the door this session uses.
@@ -225,8 +229,10 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 		return
 	}
 	// The restart tool is the shim's own (withRestartNotice lists it beside
-	// an older cilockd, which knows no such tool), so the shim answers it.
-	if r.Bearer == nil && q.Method == methodToolsCall && q.Params.Name == RestartNoticeTool {
+	// an older cilockd, which knows no such tool), so the shim answers it
+	// while its latest list carried it. A client that kept the tool from a
+	// list before the daemon was restarted is relayed like any other call.
+	if r.Bearer == nil && q.Method == methodToolsCall && q.Params.Name == RestartNoticeTool && r.restartListed.Load() {
 		if q.hasID() {
 			r.answerResult(out, q.ID, restartNoticeResult())
 		}
@@ -323,6 +329,9 @@ func (r *StdioRelay) setProtocol(req *http.Request, q relayRequest) {
 // stream as one line per event, a notification's empty 2xx not at all, and any
 // other status as an error for the request.
 func (r *StdioRelay) deliver(out io.Writer, q relayRequest, resp *http.Response) {
+	if resp.Header.Get(MintsHeader) != "" {
+		r.restartListed.Store(false) // a daemon of this build, restarted or not
+	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		r.deliverEvents(out, q, resp.Body)
 		return
@@ -350,7 +359,9 @@ func (r *StdioRelay) deliver(out io.Writer, q relayRequest, resp *http.Response)
 	r.noteInitialize(q, one.Bytes())
 	answer := one.Bytes()
 	if r.Bearer == nil && q.Method == methodToolsList && resp.Header.Get(MintsHeader) == "" {
-		answer = withRestartNotice(answer, restartNotice)
+		var listed bool
+		answer, listed = withRestartNotice(answer, restartNotice)
+		r.restartListed.Store(listed)
 	}
 	r.write(out, answer)
 }
@@ -377,20 +388,26 @@ type noticeText string
 func (n noticeText) Error() string { return string(n) }
 
 // withRestartNotice adds one read-only tool, whose description is the notice,
-// to a tools/list answer. An answer it cannot read as a tools/list result is
-// returned unchanged: it adds a hint and never alters or drops a tool.
-func withRestartNotice(answer []byte, notice string) []byte {
+// to a tools/list answer, and says whether it did. It adds it only to the last
+// page (no nextCursor), so a paged list names it once (#25738). An answer it
+// cannot read as a tools/list result is returned unchanged: it adds a hint and
+// never alters or drops a tool.
+func withRestartNotice(answer []byte, notice string) ([]byte, bool) {
 	var msg map[string]json.RawMessage
 	if json.Unmarshal(answer, &msg) != nil {
-		return answer
+		return answer, false
 	}
 	var res map[string]json.RawMessage
 	if json.Unmarshal(msg["result"], &res) != nil {
-		return answer
+		return answer, false
 	}
 	var tools []json.RawMessage
 	if json.Unmarshal(res["tools"], &tools) != nil {
-		return answer
+		return answer, false
+	}
+	var cursor *string
+	if c, ok := res["nextCursor"]; ok && (json.Unmarshal(c, &cursor) != nil || cursor != nil && *cursor != "") {
+		return answer, false
 	}
 	tool, err := json.Marshal(map[string]any{
 		"name": RestartNoticeTool, "description": notice,
@@ -398,20 +415,20 @@ func withRestartNotice(answer []byte, notice string) []byte {
 		"annotations": map[string]any{"readOnlyHint": true},
 	})
 	if err != nil {
-		return answer
+		return answer, false
 	}
 	res["tools"], err = json.Marshal(append(tools, tool))
 	if err != nil {
-		return answer
+		return answer, false
 	}
 	if msg["result"], err = json.Marshal(res); err != nil {
-		return answer
+		return answer, false
 	}
 	out, err := json.Marshal(msg)
 	if err != nil {
-		return answer
+		return answer, false
 	}
-	return out
+	return out, true
 }
 
 // socketReason is the part of a dial failure worth showing: it never carries

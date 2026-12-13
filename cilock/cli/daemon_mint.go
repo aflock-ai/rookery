@@ -41,12 +41,13 @@ type enrolledMinter struct {
 	platform string
 	resource string
 	resolve  func(platformURL string) (*auth.AgentCredential, error)
-	exchange func(platformURL, resource string, cred *auth.AgentCredential) (string, error)
+	exchange func(ctx context.Context, platformURL, resource string, cred *auth.AgentCredential) (string, error)
 	now      func() time.Time
 
 	// sem is held for the cache read and any exchange; it is a channel so a
 	// caller whose request is cancelled stops waiting for another caller's
-	// exchange instead of queueing behind it (the exchange takes no context).
+	// exchange instead of queueing behind it, and the holder's own context
+	// reaches its exchange's request (#25738).
 	sem    chan struct{}
 	cached string
 	key    string
@@ -93,7 +94,7 @@ func (m *enrolledMinter) MCPToken(ctx context.Context) (string, error) {
 	if m.cached != "" && m.key == key && m.now().Add(mintSkew).Before(m.exp) {
 		return m.cached, nil
 	}
-	tok, err := m.exchange(m.platform, m.resource, cred)
+	tok, err := m.exchange(ctx, m.platform, m.resource, cred)
 	if err != nil {
 		return "", err
 	}

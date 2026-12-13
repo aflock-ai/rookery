@@ -7,6 +7,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,11 +73,11 @@ func bearerForAgent(url string, cred *auth.AgentCredential) (string, error) {
 // returns the MCP access token the platform mints for it. A platform that
 // answers without one predates it, or has no JWT signer: an error, never the
 // upload bearer in its place, which is for another audience.
-func mcpBearerForAgent(platformURL, resource string, cred *auth.AgentCredential) (string, error) {
+func mcpBearerForAgent(ctx context.Context, platformURL, resource string, cred *auth.AgentCredential) (string, error) {
 	if err := cred.CheckSigningEligibility(time.Now()); err != nil {
 		return "", fmt.Errorf("agent %s (tenant %s) cannot be used: %w", cred.AgentID, cred.TenantID, err)
 	}
-	id, err := auth.ExchangeAgentCredentialFor(platformURL, *cred, resource)
+	id, err := auth.ExchangeAgentCredentialFor(ctx, platformURL, *cred, resource)
 	if err != nil {
 		return "", fmt.Errorf("agent %s (tenant %s) was not exchanged: %w", cred.AgentID, cred.TenantID, err)
 	}
@@ -200,7 +201,7 @@ func writeAgentBearer(out io.Writer, verb, platformURL, resource string, resourc
 	}
 	var tok string
 	if resource != "" {
-		tok, err = mcpBearerForAgent(platform, resource, cred)
+		tok, err = mcpBearerForAgent(context.Background(), platform, resource, cred)
 	} else {
 		tok, err = bearerForAgent(platform, cred)
 	}

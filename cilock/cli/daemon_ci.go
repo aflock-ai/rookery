@@ -51,12 +51,12 @@ func daemonCITools(platform string) *cilockd.CITools {
 	}
 	src := &cigate.Source{Platform: canon,
 		Bearer: func(context.Context) (string, error) { return enrolledAgentBearer(platform) },
-		MCPBearer: func(context.Context) (string, error) {
+		MCPBearer: func(ctx context.Context) (string, error) {
 			cred, err := auth.ResolveAgentCredential(platform)
 			if err != nil || cred == nil {
 				return "", errNoAgent
 			}
-			return mcpBearerForAgent(platform, canon+"/mcp", cred)
+			return mcpBearerForAgent(ctx, platform, canon+"/mcp", cred)
 		},
 		Hosted: &cilockd.Relay{Endpoint: canon + "/mcp", Platform: canon}}
 	t := cilockd.NewCITools(src, nil)

@@ -266,3 +266,25 @@ func TestOwnerStartRefusesWithoutARuntimeDirectory(t *testing.T) {
 		t.Fatalf("err %v, want a refusal of the relative runtime directory", err)
 	}
 }
+
+// The owner-socket daemon started as `cilock -d` starts it, with a platform
+// configured and no agent enrolled, mints for its owner: its minter answers
+// that no agent is enrolled, so tools/list names the setup tool. A serveOwner
+// that lost its withOwnerMint call lists no hosted tool at all (#25738).
+func TestServeOwnerWiresTheMinter(t *testing.T) {
+	state := t.TempDir()
+	if err := os.Chmod(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CILOCK_STATE_DIR", state)
+	t.Setenv(installedPlatformEnv, "https://platform.example")
+	s := startOwner(t)
+	resp := s.post(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	tools, _ := resp["result"].(map[string]any)["tools"].([]any)
+	for _, tool := range tools {
+		if m, _ := tool.(map[string]any); m["name"] == cilockd.AgentSetupTool {
+			return
+		}
+	}
+	t.Fatalf("tools/list on the owner socket names no %s: %v (log %q)", cilockd.AgentSetupTool, resp, s.log.String())
+}

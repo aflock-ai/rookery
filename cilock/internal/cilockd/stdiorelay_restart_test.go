@@ -76,8 +76,8 @@ func TestShimNamesTheRestartWhenTheDaemonDoesNotMint(t *testing.T) {
 // passed through byte for byte.
 func TestRestartNoticeNeverAltersWhatItCannotRead(t *testing.T) {
 	for _, in := range []string{`{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`, `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"x"}}`, `[1]`} {
-		if got := string(withRestartNotice([]byte(in), "n")); got != in {
-			t.Errorf("%s was altered to %s", in, got)
+		if got, listed := withRestartNotice([]byte(in), "n"); string(got) != in || listed {
+			t.Errorf("%s was altered to %s (listed %v)", in, got, listed)
 		}
 	}
 }
@@ -166,5 +166,83 @@ func TestShimAnswersTheRestartToolItListed(t *testing.T) {
 	}
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("the daemon was asked %d times; only the list should reach it", n)
+	}
+}
+
+// deliverJSON hands rr a daemon's JSON answer to q, with the Cilockd-Mints
+// header mints ("" for an older daemon that sends none), and returns what the
+// shim wrote.
+func deliverJSON(rr *StdioRelay, q relayRequest, mints, body string) string {
+	rec := httptest.NewRecorder()
+	if mints != "" {
+		rec.Header().Set(MintsHeader, mints)
+	}
+	rec.Header().Set("Content-Type", "application/json")
+	_, _ = rec.WriteString(body)
+	var out strings.Builder
+	rr.deliver(&out, q, rec.Result())
+	return out.String()
+}
+
+// A paged tools/list from an older daemon names the restart tool once, on its
+// last page (#25738): a page with a nextCursor is passed through as it came.
+func TestRestartToolIsListedOnlyOnTheLastPage(t *testing.T) {
+	q := relayRequest{Method: methodToolsList}
+	for _, tc := range []struct {
+		name, cursor string
+		want         bool
+	}{
+		{"a page with more to come", `,"nextCursor":"p2"`, false},
+		{"the last page, no cursor", ``, true},
+		{"the last page, an empty cursor", `,"nextCursor":""`, true},
+		{"the last page, a null cursor", `,"nextCursor":null`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := &StdioRelay{Platform: "https://platform.example"}
+			body := `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"status","inputSchema":{"type":"object"}}]` + tc.cursor + `}}`
+			got := deliverJSON(rr, q, "", body)
+			if has := strings.Contains(got, RestartNoticeTool); has != tc.want {
+				t.Fatalf("restart tool listed=%v want %v: %s", has, tc.want, got)
+			}
+			if !tc.want && strings.TrimSpace(got) != body {
+				t.Fatalf("a page with more to come was altered: %s", got)
+			}
+		})
+	}
+}
+
+// The shim answers the restart tool only while its latest list carried it
+// (#25738). A client that kept the tool from a list before the daemon was
+// restarted, or from another session, is not told to restart a daemon that
+// now says it mints: the call is relayed, and the shim does not answer it.
+func TestShimAnswersTheRestartToolOnlyWhileItsListCarriesIt(t *testing.T) {
+	list := relayRequest{Method: methodToolsList}
+	oldList := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"status","inputSchema":{"type":"object"}}]}}`
+	call := []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + RestartNoticeTool + `","arguments":{}}}`)
+	answered := func(rr *StdioRelay) bool {
+		var out strings.Builder
+		rr.handle(context.Background(), call, &out)
+		return strings.Contains(out.String(), restartNotice)
+	}
+	t.Run("no list yet", func(t *testing.T) {
+		rr := &StdioRelay{Platform: "https://platform.example"}
+		if answered(rr) {
+			t.Fatal("the shim answered a restart tool it never listed")
+		}
+	})
+	for _, mints := range []string{"1", "0"} {
+		t.Run("daemon restarted, mints="+mints, func(t *testing.T) {
+			rr := &StdioRelay{Platform: "https://platform.example"}
+			if !strings.Contains(deliverJSON(rr, list, "", oldList), RestartNoticeTool) {
+				t.Fatal("the older daemon's list carried no restart tool")
+			}
+			if !answered(rr) {
+				t.Fatal("the shim did not answer the restart tool it listed")
+			}
+			deliverJSON(rr, relayRequest{Method: "ping"}, mints, `{"jsonrpc":"2.0","id":3,"result":{}}`)
+			if answered(rr) {
+				t.Fatal("the shim told the client to restart a daemon that now says whether it mints")
+			}
+		})
 	}
 }

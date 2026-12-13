@@ -7,6 +7,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -219,7 +220,7 @@ func IsAgentCredentialRejected(err error) bool {
 // (agentexchange_device.go). The answer is checked exactly as a bearer
 // exchange's is.
 func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
-	return ExchangeAgentCredentialFor(platformURL, cred, "")
+	return ExchangeAgentCredentialFor(context.Background(), platformURL, cred, "")
 }
 
 // ExchangeAgentCredentialFor is ExchangeAgentCredential naming an RFC 8707
@@ -231,9 +232,12 @@ func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 // Within one process the answer is reused while its tokens are valid
 // (agentexchange_cache.go): every caller of one agent at one platform shares
 // one exchange. RefreshAgentCredential always exchanges.
-func ExchangeAgentCredentialFor(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
+//
+// ctx bounds the exchange's request and its retries: a caller that is
+// cancelled stops its own exchange and caches nothing (#25738).
+func ExchangeAgentCredentialFor(ctx context.Context, platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
 	return cachedExchangeFor(keyFor(platformURL, cred, resource), cred.TrustDomain, false, func() (AgentSigningIdentity, error) {
-		return exchangeAgentCredentialRetrying(platformURL, cred, resource)
+		return exchangeAgentCredentialRetrying(ctx, platformURL, cred, resource)
 	})
 }
 
@@ -242,22 +246,33 @@ func ExchangeAgentCredentialFor(platformURL string, cred AgentCredential, resour
 // re-exchange when its token has run out.
 func RefreshAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
 	return cachedExchangeFor(keyFor(platformURL, cred, ""), cred.TrustDomain, true, func() (AgentSigningIdentity, error) {
-		return exchangeAgentCredentialRetrying(platformURL, cred, "")
+		return exchangeAgentCredentialRetrying(context.Background(), platformURL, cred, "")
 	})
 }
 
 // exchangeAgentCredentialRetrying is one exchange, retried on a transport
 // timeout, with every error redacted.
-func exchangeAgentCredentialRetrying(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
+func exchangeAgentCredentialRetrying(ctx context.Context, platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
 	var id AgentSigningIdentity
 	var err error
 	for attempt, delay := range []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond} {
 		if attempt != 0 {
-			time.Sleep(delay)
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+			}
 		}
-		id, err = exchangeAgentCredential(platformURL, cred, resource)
+		// A cancelled caller is answered with its own cancellation, which
+		// carries nothing the server sent, and is never retried.
+		if cerr := ctx.Err(); cerr != nil {
+			return AgentSigningIdentity{}, fmt.Errorf("agent credential exchange: %w", cerr)
+		}
+		id, err = exchangeAgentCredential(ctx, platformURL, cred, resource)
 		if err == nil {
 			return id, nil
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return AgentSigningIdentity{}, fmt.Errorf("agent credential exchange: %w", cerr)
 		}
 		var transportTimeout *agentExchangeTransportTimeout
 		if !errors.As(err, &transportTimeout) {
@@ -295,7 +310,7 @@ func exchangeAgentCredentialRetrying(platformURL string, cred AgentCredential, r
 	return id, nil
 }
 
-func exchangeAgentCredential(platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
+func exchangeAgentCredential(ctx context.Context, platformURL string, cred AgentCredential, resource string) (AgentSigningIdentity, error) {
 	// Never attach the refresh credential over cleartext to a non-loopback host
 	// (#5997). It is a long-lived bearer that mints signing certificates.
 	if err := config.RequireSecurePlatformURL(platformURL); err != nil {
@@ -316,7 +331,7 @@ func exchangeAgentCredential(platformURL string, cred AgentCredential, resource 
 	if err := cred.CheckSigningEligibility(time.Now()); err != nil {
 		return AgentSigningIdentity{}, err
 	}
-	out, err := postAgentExchangeFor(platformURL, cred, resource)
+	out, err := postAgentExchangeFor(ctx, platformURL, cred, resource)
 	if err != nil {
 		return AgentSigningIdentity{}, err
 	}
@@ -465,13 +480,13 @@ func printable(s string) bool {
 // classify the status, decode. Everything about whether the ANSWER is
 // acceptable stays in exchangeAgentCredential.
 func postAgentExchange(platformURL string, cred AgentCredential) (agentExchangeAnswer, error) {
-	return postAgentExchangeFor(platformURL, cred, "")
+	return postAgentExchangeFor(context.Background(), platformURL, cred, "")
 }
 
 // postAgentExchangeFor is postAgentExchange with an optional RFC 8707
 // resource, sent only when non-empty so a request without one is byte for
 // byte what it always was.
-func postAgentExchangeFor(platformURL string, cred AgentCredential, resource string) (agentExchangeAnswer, error) {
+func postAgentExchangeFor(ctx context.Context, platformURL string, cred AgentCredential, resource string) (agentExchangeAnswer, error) {
 	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + agentExchangePath
 
 	fields := map[string]string{agentFieldTenantID: cred.TenantID, agentFieldAgentID: cred.AgentID}
@@ -501,7 +516,7 @@ func postAgentExchangeFor(platformURL string, cred AgentCredential, resource str
 	if err != nil {
 		return agentExchangeAnswer{}, fmt.Errorf("build agent credential-exchange request: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return agentExchangeAnswer{}, fmt.Errorf("build agent credential-exchange request: %w", err)
 	}

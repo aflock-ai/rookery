@@ -21,6 +21,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
@@ -57,7 +59,7 @@ func newMintFixture() *mintFixture {
 	f.m = newEnrolledMinter("https://platform.example", "https://platform.example/mcp")
 	f.m.now = func() time.Time { return f.now }
 	f.m.resolve = func(string) (*auth.AgentCredential, error) { return f.cred, nil }
-	f.m.exchange = func(_, resource string, c *auth.AgentCredential) (string, error) {
+	f.m.exchange = func(_ context.Context, _, resource string, c *auth.AgentCredential) (string, error) {
 		f.exchanged = append(f.exchanged, *c)
 		f.resources = append(f.resources, resource)
 		return f.tok, nil
@@ -185,7 +187,7 @@ func TestNoLiveToolAcceptsACredentialArgument(t *testing.T) {
 func TestACancelledCallerDoesNotWaitOutAnotherExchange(t *testing.T) {
 	f := newMintFixture()
 	entered, release := make(chan struct{}), make(chan struct{})
-	f.m.exchange = func(string, string, *auth.AgentCredential) (string, error) {
+	f.m.exchange = func(context.Context, string, string, *auth.AgentCredential) (string, error) {
 		close(entered)
 		<-release
 		return f.tok, nil
@@ -205,4 +207,46 @@ func TestACancelledCallerDoesNotWaitOutAnotherExchange(t *testing.T) {
 	}
 	close(release)
 	require.NoError(t, <-first)
+}
+
+// TestCancellingTheHolderStopsItsExchange: the caller holding the lock is in
+// the real exchange (mcpBearerForAgent) when its request is cancelled; the
+// exchange's own request is cancelled with it, so it returns at once rather
+// than when the platform answers (#25738).
+func TestCancellingTheHolderStopsItsExchange(t *testing.T) {
+	auth.ResetAgentExchangeCache()
+	t.Cleanup(auth.ResetAgentExchangeCache)
+	arrived := make(chan struct{}, 1)
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(15 * time.Second):
+		}
+		http.Error(w, "late", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(platform.Close)
+	m := newEnrolledMinter(platform.URL, platform.URL+"/mcp")
+	m.resolve = func(string) (*auth.AgentCredential, error) {
+		return &auth.AgentCredential{PlatformURL: platform.URL, TenantID: "t-1", AgentID: "a-1", RefreshCredential: "secret-refresh"}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := m.MCPToken(ctx); done <- err }()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exchange never reached the platform")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cancelled holder waited for its exchange to be answered")
+	}
 }

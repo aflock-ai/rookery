@@ -25,7 +25,7 @@ func agentMCPTokenSource(platformURL string) func(context.Context) (string, erro
 	var mu sync.Mutex
 	var tok string
 	var exp time.Time
-	return func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if tok != "" && time.Until(exp) > time.Minute {
@@ -42,7 +42,7 @@ func agentMCPTokenSource(platformURL string) func(context.Context) (string, erro
 		if cred == nil {
 			return "", fmt.Errorf("%w for %s; run `cilock enroll agent --tenant <tenant-uuid> --platform-url %s`", errNoAgent, auth.NormalizeURL(platformURL), auth.NormalizeURL(platformURL))
 		}
-		t, err := mcpBearerForAgent(platformURL, canon+"/mcp", cred)
+		t, err := mcpBearerForAgent(ctx, platformURL, canon+"/mcp", cred)
 		if err != nil {
 			return "", err
 		}
