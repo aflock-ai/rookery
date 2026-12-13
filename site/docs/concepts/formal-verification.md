@@ -232,3 +232,19 @@ system stamps times on two kinds of machine. The model also shows that one
 claim made for usage is false: a run whose start time arrives only on a "stopped"
 answer that follows a "stopping" answer without one is not counted at all.
 That is a known gap in the code, not in the proof.
+
+## Landing stacked changes
+
+When one change includes the commits of an earlier change, Pushgate checks
+the state of that earlier change before allowing the later one to land.
+For example, if the earlier change is on hold, Pushgate refuses the later push
+and leaves the main branch where it was. If the earlier change is waiting
+to land, a repository enforcing the parent wait keeps the later change so
+its author can retry it.
+
+Lean computes the expected answers for five parent states with the wait on
+and off. An eleventh case checks a change that would otherwise be refused
+because it overlaps work on main. The parent wait still takes precedence. The
+tests compare each answer with the real landing decision.
+The proof starts from the parent state reported by the repository. The Git
+history walk that discovers that state is tested separately.
