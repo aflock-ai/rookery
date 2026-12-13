@@ -226,3 +226,12 @@ func (v *MLDSAVerifier) Verify(r io.Reader, sig []byte) error {
 func (v *MLDSAVerifier) Bytes() ([]byte, error) {
 	return PublicPemBytes(v.pub)
 }
+
+// verifiedMLDSAAlgorithm is VerifiedAlgorithm's answer for an ML-DSA verifier.
+func verifiedMLDSAAlgorithm(v Verifier) (string, bool) {
+	m, ok := v.(*MLDSAVerifier)
+	if !ok {
+		return "", false
+	}
+	return inferAlgorithm(m.pub, 0, ""), true
+}

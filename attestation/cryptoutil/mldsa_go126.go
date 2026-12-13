@@ -32,3 +32,6 @@ func newMLDSAVerifierFor(interface{}) (Verifier, bool, error) { return nil, fals
 func mldsaUnavailableFor([]byte) error { return nil }
 
 func mldsaVerifies(crypto.PublicKey, []byte, []byte) bool { return false }
+
+// verifiedMLDSAAlgorithm: no ML-DSA verifier exists in this build.
+func verifiedMLDSAAlgorithm(Verifier) (string, bool) { return "", false }
