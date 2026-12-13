@@ -1399,7 +1399,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		outcome = collectionUnknown
 	}
 	if storageErr == nil && ro.OutFilePath != "" {
-		// Shadow-mode detection: emit <outfile>.detection.json with the
+		// Shadow-mode detection: with CILOCK_DETECTION_SIDECAR=1, emit <outfile>.detection.json with the
 		// pre-gate plan. This is informational only — it does NOT change
 		// which attestors fired in this run. Verifiers may inspect the
 		// sidecar to see what cilock *would* have auto-selected. Errors
@@ -2819,6 +2819,9 @@ func classifyAttestorRunError(runErr error) error {
 	return nil
 }
 
+// detectionSidecarEnv set to "1" writes the detection sidecar.
+const detectionSidecarEnv = "CILOCK_DETECTION_SIDECAR"
+
 // emitDetectionSidecar computes the pre-gate detection plan against
 // the wrapped command's argv + current process env + working dir, and
 // writes it as <outfile>.detection.json. The sidecar is informational
@@ -2830,7 +2833,16 @@ func classifyAttestorRunError(runErr error) error {
 // the existing run. Verifiers and LLM consumers can read it; ignore-
 // it-completely is also fine. Once cilock run --auto lands, the
 // same plan will drive which attestors actually fire.
+//
+// Opt-in since #24940: written by default, the sidecar sat beside the
+// envelope as a second *.json, so a glob upload of the outfiles posted it to
+// Archivista and other tooling had to skip it by name. Nothing reads it.
 func emitDetectionSidecar(outfile string, args []string, traced bool) error {
+	if os.Getenv(detectionSidecarEnv) != "1" {
+		// Nothing at the sidecar path is touched: it can hold anything,
+		// another run's signed envelope included.
+		return nil
+	}
 	if len(args) == 0 {
 		// Plan-without-command is meaningless; nothing to evaluate.
 		return nil
@@ -2867,8 +2879,7 @@ func emitDetectionSidecar(outfile string, args []string, traced bool) error {
 	if err != nil {
 		return err
 	}
-	path := outfile + ".detection.json"
-	return os.WriteFile(path, bytes, 0o600)
+	return os.WriteFile(outfile+".detection.json", bytes, 0o600)
 }
 
 // indexByte is a tiny stdlib-free helper so we don't pull strings.IndexByte

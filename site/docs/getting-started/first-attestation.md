@@ -126,7 +126,7 @@ cat build.attestation.json | jq -r .payload | base64 -d | jq '.predicate.name, (
 # ]
 ```
 
-The last one, `go-build`, was not asked for: CI/lock recognised the wrapped `go build` and recorded what it built. That is also why `build.attestation.json.detection.json` and `myapp.gobuild.json` appeared beside the attestation.
+The last one, `go-build`, was not asked for: CI/lock recognised the wrapped `go build` and recorded what it built. That is also why `myapp.gobuild.json` appeared beside the attestation. (With `CILOCK_DETECTION_SIDECAR=1`, `build.attestation.json.detection.json` also records which attestors auto-detection would pick.)
 
 To see the JSON schema of any specific attestor:
 

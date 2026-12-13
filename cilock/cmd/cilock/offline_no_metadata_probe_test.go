@@ -46,6 +46,9 @@ import (
 // "--workload auto" is attestor auto-detection beside an explicit -a, so the
 // run does not depend on the default attestors working in a test directory.
 func TestOfflineRunProbesNoCloudMetadata(t *testing.T) {
+	// The sidecar is opt-in since #24940; this test needs it written, both as
+	// the proof the run finished and so the detection plan behind it runs.
+	t.Setenv("CILOCK_DETECTION_SIDECAR", "1")
 	key := offlineTestKey(t)
 	auto := []string{"-a", "environment", "--workload", "auto", "--step", "build"}
 	for name, args := range map[string][]string{
