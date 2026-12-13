@@ -6,10 +6,12 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/agentplugin"
@@ -17,7 +19,8 @@ import (
 )
 
 // SkillCmd serves the Pushgate agent skill embedded in this binary. Every
-// subcommand is local: no network call, no child process. The group also
+// subcommand is local: no network call. `skill install` runs the agent's own
+// CLI (claude, codex) only to register cilock's MCP server. The group also
 // replaces the root's post-run hook, so these commands send no usage
 // telemetry, and skipUpdateCheckForArgs skips the release check for them.
 func SkillCmd() *cobra.Command {
@@ -76,7 +79,7 @@ func (f *skillTargetFlags) resolve() (agentplugin.Target, error) {
 
 func skillInstallCmd() *cobra.Command {
 	var flags skillTargetFlags
-	var force bool
+	var force, noMCP bool
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Write the Pushgate skill where your agent discovers skills",
@@ -93,10 +96,17 @@ Re-running is safe: files that already match are left alone. cilock records a
 SHA-256 digest of each file it writes (.cilock-skill.json) and replaces only
 files that still match that digest. It refuses to overwrite a file it did not
 write, or one edited since, unless you pass --force. It writes only inside the
-skill directory and never through a symbolic link.`,
+skill directory and never through a symbolic link.
+
+For Claude, the installer asks the agent CLI about cilockd and registers
+` + "`cilock mcp`" + ` at the requested scope. A conflicting registration refuses the
+install. If the Claude CLI is missing, the installer prints the scoped command.
+For Codex and OpenCode the installer prints manual MCP setup instructions.
+Pass --no-mcp to install only the skill.`,
 		Example: `  cilock skill install                     # detect the agent, install for this user
   cilock skill install --agent codex --scope project
-  cilock skill install --dir ./vendor-skills`,
+  cilock skill install --dir ./vendor-skills
+  cilock skill install --no-mcp            # the skill only, no MCP server`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: false,
@@ -104,6 +114,14 @@ skill directory and never through a symbolic link.`,
 			target, err := flags.resolve()
 			if err != nil {
 				return err
+			}
+			var mcp *mcpPlan
+			if !noMCP {
+				p, err := planSkillMCP(cmd.Context(), target)
+				if err != nil {
+					return fmt.Errorf("%w\nNothing was written", err)
+				}
+				mcp = &p
 			}
 			results, err := agentplugin.Install(target, force, Version)
 			var conflict *agentplugin.ConflictError
@@ -116,6 +134,9 @@ skill directory and never through a symbolic link.`,
 			}
 			out := cmd.OutOrStdout()
 			printSkillResults(out, target, results)
+			if err := applySkillMCP(cmd.Context(), out, target, mcp); err != nil {
+				return fmt.Errorf("the skill was installed, but registering the MCP server failed: %w", err)
+			}
 			_, _ = fmt.Fprintf(out, "\n%s\n", target.Rule)
 			for _, also := range target.AlsoReadBy {
 				_, _ = fmt.Fprintf(out, "%s also reads this directory; do not install a second copy for it.\n", also.DisplayName())
@@ -126,7 +147,33 @@ skill directory and never through a symbolic link.`,
 	}
 	flags.add(cmd)
 	cmd.Flags().BoolVar(&force, "force", false, "Replace files cilock did not write, or that were edited since")
+	cmd.Flags().BoolVar(&noMCP, "no-mcp", false, "Install only the skill; do not register cilock's MCP server with the agent")
 	return cmd
+}
+
+// applySkillMCP carries out the registration planned before the skill was
+// written, and reports it. A nil plan is --no-mcp.
+func applySkillMCP(ctx context.Context, out io.Writer, target agentplugin.Target, p *mcpPlan) error {
+	if p == nil {
+		_, _ = fmt.Fprintf(out, "MCP server %s: not registered (--no-mcp)\n", mcpServerName)
+		return nil
+	}
+	if p.apply != nil {
+		if err := p.apply(ctx); err != nil {
+			return err
+		}
+	}
+	line := fmt.Sprintf("MCP server %s for %s: %s", mcpServerName, target.Agent.DisplayName(), p.Action)
+	if p.Note != "" {
+		line += "  (" + p.Note + ")"
+	}
+	_, _ = fmt.Fprintln(out, line)
+	if p.Action != mcpSkipped {
+		if _, err := exec.LookPath(binaryName); err != nil {
+			_, _ = fmt.Fprintf(out, "Place cilock on the PATH used by %s before starting an MCP session.\n", target.Agent.DisplayName())
+		}
+	}
+	return nil
 }
 
 func sessionName(a agentplugin.Agent) string {

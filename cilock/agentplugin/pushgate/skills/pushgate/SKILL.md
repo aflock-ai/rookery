@@ -63,10 +63,9 @@ commit already has; advisory, never a grade), `pushgate_explain_refusal` (who
 fixes a refusal and how) and `pushgate_needs_status` (what waits on a person).
 Through cilock's own MCP server they carry a `platform_` prefix
 (`platform_pushgate_repo_policy`, and so on) and use your enrolled agent's
-token. To use that server, start cilockd (cilock -d). The Claude Code plugin
-registers it for you as `cilockd`. Installed with `cilock skill install`,
-register it yourself, for example
-`claude mcp add --scope user cilockd -- cilock mcp`.
+token. To use that server, start cilockd (cilock -d). Choose one install path. The Claude Code
+plugin registers the server, and the skill installer reports its registration
+status and prints manual setup instructions when needed.
 
 Run each step with `cilock run` (step 3 below). cilock's MCP server also lists
 `ci_steps`, `ci_run` and `ci_result`; `ci_run` answers `ci-no-runner` until

@@ -1,0 +1,257 @@
+// Copyright 2026 The Aflock Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/aflock-ai/rookery/cilock/agentplugin"
+)
+
+// Registration is read and changed through each agent's CLI. Check the
+// effective command and the requested scope before writing the skill.
+
+func runAgentCLI(ctx context.Context, dir, configDir, name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // agent and subcommand are selected by planSkillMCP
+	cmd.Dir = dir
+	if configDir != "" {
+		cmd.Env = append(cmd.Environ(), "CLAUDE_CONFIG_DIR="+configDir)
+	}
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	return out.Bytes(), errOut.Bytes(), err
+}
+
+// mcpAction is what registering did, or would do.
+type mcpAction string
+
+const (
+	mcpRegistered mcpAction = "registered"
+	mcpUnchanged  mcpAction = "already registered"
+	mcpSkipped    mcpAction = "not registered"
+)
+
+// mcpPlan is the registration for one agent and scope, decided before the
+// skill is written. apply is nil unless something is to be run.
+type mcpPlan struct {
+	Action mcpAction
+	Note   string
+	apply  func(context.Context) error
+}
+
+// mcpConflictError refuses an install because the agent already has a
+// cilockd that is not `cilock mcp`.
+type mcpConflictError struct {
+	Agent  agentplugin.Agent
+	Remove string
+}
+
+func (e *mcpConflictError) Error() string {
+	return fmt.Sprintf("%s already has an MCP server named %s that is not `cilock mcp`; its effective registration conflicts with this installation. Keep it and pass --no-mcp to install only the skill, or remove it (`%s`) and install again",
+		e.Agent.DisplayName(), mcpServerName, e.Remove)
+}
+
+// ourArgv is the server's command line, as `cilock mcp config` prints it.
+var ourArgv = []string{binaryName, mcpArg}
+
+// mcpGetArg is the agent CLIs' word for reading one registration.
+const mcpGetArg = "get"
+
+// noServerNamed is the CLI's explicit missing-registration response.
+var noServerNamed = []byte("No MCP server named")
+
+// planSkillMCP decides the registration for t. An error refuses the install.
+func planSkillMCP(ctx context.Context, t agentplugin.Target) (mcpPlan, error) {
+	if t.Explicit || t.Agent == agentplugin.AgentCustom {
+		return mcpPlan{Action: mcpSkipped, Note: "no agent named (--dir); `cilock mcp config <client>` prints the line to register it"}, nil
+	}
+	switch t.Agent {
+	case agentplugin.AgentClaude:
+		argv := append(mcpAdd(clientClaude, "--scope", string(t.Scope)), mcpServerName, "--")
+		return planWithCLI(ctx, t, append(argv, ourArgv...), []string{clientClaude, mcpArg, mcpGetArg, mcpServerName}, claudeVerdict)
+	case agentplugin.AgentCodex:
+		if t.Scope == agentplugin.ScopeProject {
+			return mcpPlan{Action: mcpSkipped, Note: "Codex's CLI can register an MCP server for every project. Use a user-scope installation only if you want that scope."}, nil
+		}
+		return mcpPlan{Action: mcpSkipped, Note: "To register for this Codex user, run: " + shellJoin(append(append(mcpAdd(clientCodex), mcpServerName, "--"), ourArgv...)...)}, nil
+	case agentplugin.AgentOpenCode:
+		c, _ := mcpClientByID(clientOpenCode)
+		return mcpPlan{Action: mcpSkipped, Note: "`opencode mcp add` asks for a local server's command interactively; put this in opencode.json (merge it with what is there):\n" + c.Render(ourArgv[1:])}, nil
+	}
+	return mcpPlan{}, fmt.Errorf("no MCP registration known for agent %q", t.Agent)
+}
+
+// verdict reads a CLI's answer for a registered cilockd at the requested
+// scope: elsewhere when the entry it shows is at another scope (so this
+// scope still needs one), else ours or the command that removes it. A non-nil
+// error is an answer it cannot read.
+type verdict func(out []byte, scope agentplugin.Scope) (elsewhere, ours bool, remove string, err error)
+
+// planWithCLI asks the agent's CLI (get) whether cilockd is registered, and
+// plans add when it is not. It runs in the repository root for a project
+// install (every agent's project skills directory is <root>/<dir>/skills),
+// otherwise in the working directory, so the CLI answers for sessions there.
+func planWithCLI(ctx context.Context, t agentplugin.Target, add, get []string, read verdict) (mcpPlan, error) {
+	if _, err := exec.LookPath(add[0]); err != nil {
+		return mcpPlan{Action: mcpSkipped, Note: fmt.Sprintf("`%s` is not on PATH; register it with: %s", add[0], shellJoin(add...))}, nil //nolint:nilerr // a missing CLI is reported, not an error
+	}
+	dir := "" // exec uses the working directory for a user install.
+	if t.Scope == agentplugin.ScopeProject {
+		dir = filepath.Dir(filepath.Dir(t.SkillsDir))
+	}
+	state, err := lookupRegistration(ctx, t, dir, "", get, read)
+	if err != nil {
+		return mcpPlan{}, err
+	}
+	if state == otherScope {
+		state, err = lookupShadowedScope(ctx, t, dir, get, read)
+		if err != nil {
+			return mcpPlan{}, err
+		}
+	}
+	if state == requestedScope {
+		return mcpPlan{Action: mcpUnchanged}, nil
+	}
+	return mcpPlan{Action: mcpRegistered, apply: func(ctx context.Context) error {
+		if _, errOut, runErr := runAgentCLI(ctx, dir, "", add[0], add[1:]...); runErr != nil {
+			return fmt.Errorf("`%s` failed: %w: %s", shellJoin(add...), runErr, strings.TrimSpace(string(errOut)))
+		}
+		return nil
+	}}, nil
+}
+
+type registrationScope uint8
+
+const (
+	missingScope registrationScope = iota
+	requestedScope
+	otherScope
+)
+
+// Ask Claude outside this project for user scope, or inside this project with
+// a fresh user profile for project scope. The normal profile is never changed.
+func lookupShadowedScope(ctx context.Context, t agentplugin.Target, dir string, get []string, read verdict) (registrationScope, error) {
+	scratch, err := os.MkdirTemp("", "cilock-mcp-scope-")
+	if err != nil {
+		return missingScope, err
+	}
+	inspectDir, configDir := scratch, ""
+	if t.Scope == agentplugin.ScopeProject {
+		inspectDir, configDir = dir, scratch
+	}
+	state, lookupErr := lookupRegistration(ctx, t, inspectDir, configDir, get, read)
+	if err := errors.Join(lookupErr, os.RemoveAll(scratch)); err != nil {
+		return missingScope, err
+	}
+	if state == otherScope {
+		return missingScope, fmt.Errorf("could not isolate the requested Claude registration scope; pass --no-mcp to install only the skill")
+	}
+	return state, nil
+}
+
+func lookupRegistration(ctx context.Context, t agentplugin.Target, dir, configDir string, get []string, read verdict) (registrationScope, error) {
+	out, errOut, err := runAgentCLI(ctx, dir, configDir, get[0], get[1:]...)
+	if err != nil {
+		if bytes.Contains(out, noServerNamed) || bytes.Contains(errOut, noServerNamed) {
+			return missingScope, nil
+		}
+		return missingScope, fmt.Errorf("could not ask %s whether %s is registered (`%s`: %v); pass --no-mcp to install only the skill", t.Agent.DisplayName(), mcpServerName, shellJoin(get...), err)
+	}
+	elsewhere, ours, remove, err := read(out, t.Scope)
+	if err != nil {
+		return missingScope, fmt.Errorf("could not read %s's answer to `%s` (%v); pass --no-mcp to install only the skill", t.Agent.DisplayName(), shellJoin(get...), err)
+	}
+	if !ours {
+		return missingScope, &mcpConflictError{Agent: t.Agent, Remove: remove}
+	}
+	if elsewhere {
+		return otherScope, nil
+	}
+	return requestedScope, nil
+}
+
+// Claude's get output names the effective scope and transport. Construct the
+// remove command from the parsed scope, never from diagnostic text.
+func claudeVerdict(out []byte, scope agentplugin.Scope) (bool, bool, string, error) {
+	g := parseClaudeGet(out)
+	if g.repeated {
+		return false, false, "", errors.New("repeated registration field")
+	}
+	if g.scope == "" || g.typ == "" {
+		return false, false, "", fmt.Errorf("no Scope or Type line")
+	}
+	label, _, _ := strings.Cut(g.scope, " (")
+	existing, known := claudeScopes[label]
+	if !known {
+		return false, false, "", fmt.Errorf("unrecognized registration scope")
+	}
+	remove := shellJoin(clientClaude, mcpArg, "remove", mcpServerName, "-s", existing)
+	if g.typ != "stdio" {
+		return false, false, remove, nil // a remote server: not ours
+	}
+	if g.command == "" {
+		return false, false, "", fmt.Errorf("a stdio entry with no Command line")
+	}
+	ours := g.command == binaryName && g.args == mcpArg && !g.hasEnv
+	return ours && existing != string(scope), ours, remove, nil
+}
+
+// claudeGet is the part of `claude mcp get`'s answer claudeVerdict reads.
+type claudeGet struct {
+	scope, typ, command, args string
+	hasEnv, repeated          bool
+}
+
+func parseClaudeGet(out []byte) claudeGet {
+	var g claudeGet
+	fields := map[string]*string{"Scope": &g.scope, "Type": &g.typ, "Command": &g.command, "Args": &g.args}
+	seen := map[string]bool{}
+	indent := -1
+	for raw := range strings.SplitSeq(string(out), "\n") {
+		line := strings.TrimLeft(raw, " ")
+		depth := len(raw) - len(line)
+		if depth != 0 && depth != 2 {
+			continue
+		}
+		key, val, ok := strings.Cut(line, ":")
+		field := fields[key]
+		if !ok || (field == nil && key != "Environment") {
+			continue
+		}
+		if indent < 0 {
+			indent = depth
+		}
+		if depth != indent {
+			continue
+		}
+		if seen[key] {
+			g.repeated = true
+			return g
+		}
+		seen[key] = true
+		if field == nil {
+			g.hasEnv = true
+		} else {
+			*field = strings.TrimSpace(val)
+		}
+	}
+	return g
+}
+
+// Claude reports the effective server with local > project > user precedence.
+var claudeScopes = map[string]string{
+	"Local config":   "local",
+	"Project config": "project",
+	"User config":    "user",
+}
