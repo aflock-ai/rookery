@@ -191,7 +191,7 @@ func ntOpenRefsOutsideTheWalk(fset *token.FileSet, f *ast.File) []int {
 	var lines []int
 	for _, d := range f.Decls {
 		fd, isFunc := d.(*ast.FuncDecl)
-		if isFunc && (fd.Name.Name == "walkOpen" || fd.Name.Name == "ntOpen") {
+		if isFunc && fd.Recv == nil && (fd.Name.Name == "walkOpen" || fd.Name.Name == "ntOpen") {
 			continue
 		}
 		ast.Inspect(d, func(x ast.Node) bool {
@@ -222,6 +222,10 @@ func sneaky() int {
 }
 
 func direct() int { return ntOpen(0, "whole path") }
+
+type t struct{}
+
+func (t) walkOpen() int { return ntOpen(0, "whole path") }
 `
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "p.go", src, 0)
@@ -229,7 +233,7 @@ func direct() int { return ntOpen(0, "whole path") }
 		t.Fatal(err)
 	}
 	got := ntOpenRefsOutsideTheWalk(fset, f)
-	want := []int{7, 10, 14}
+	want := []int{7, 10, 14, 18}
 	if len(got) != len(want) {
 		t.Fatalf("lines naming ntOpen outside the walk = %v, want %v", got, want)
 	}

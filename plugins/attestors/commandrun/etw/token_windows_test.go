@@ -83,8 +83,8 @@ func TestRealHostBuildTokenIsMediumWithoutAdministrators(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, g := range groups.AllGroups() {
-			if g.Sid.Equals(sid) && g.Attributes&windows.SE_GROUP_ENABLED != 0 && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
-				t.Errorf("the build token holds %s enabled (attributes %#x)", s, g.Attributes)
+			if g.Sid.Equals(sid) && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
+				t.Errorf("the build token holds %s and not deny-only (attributes %#x): a holder of TOKEN_ADJUST_GROUPS could enable it", s, g.Attributes)
 			}
 		}
 	}

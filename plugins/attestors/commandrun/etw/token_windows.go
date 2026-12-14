@@ -114,7 +114,7 @@ func restrictedBuildToken(denyUser bool) (windows.Token, string, error) {
 		src, kind = ls, TokenKindRestrictedLocalService
 	}
 
-	// Deny-only groups: only those the token holds enabled (an absent one is an error).
+	// Deny-only groups: every one of the two the token holds, enabled or not.
 	groups, err := src.GetTokenGroups()
 	if err != nil {
 		return 0, "", fmt.Errorf("GetTokenGroups: %w", err)
@@ -127,7 +127,9 @@ func restrictedBuildToken(denyUser bool) (windows.Token, string, error) {
 			return 0, "", err
 		}
 		for _, g := range held {
-			if g.Sid.Equals(sid) && g.Attributes&windows.SE_GROUP_ENABLED != 0 && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
+			// Present at all, enabled or not: a holder of TOKEN_ADJUST_GROUPS can enable a
+			// disabled group, but never a deny-only one.
+			if g.Sid.Equals(sid) && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
 				deny = append(deny, windows.SIDAndAttributes{Sid: sid})
 				break
 			}

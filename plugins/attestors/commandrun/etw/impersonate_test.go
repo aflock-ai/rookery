@@ -4,8 +4,10 @@ package etw
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The impersonation is reverted after fn, whatever fn returns; a failed revert is an error the caller sees,
@@ -56,5 +58,28 @@ func TestOnImpersonatingThreadRevertsAndReportsAFailedRevert(t *testing.T) {
 	}()
 	if !reverted {
 		t.Fatal("a panicking fn left the impersonation in place")
+	}
+}
+
+// A function that ends its goroutine (runtime.Goexit, as t.FailNow does) instead of returning still
+// has the impersonation reverted, and the caller gets an error, not a wait forever (review 1 of
+// slices 3 and 4).
+func TestOnImpersonatingThreadAnswersAGoexit(t *testing.T) {
+	reverted := false
+	done := make(chan error, 1)
+	go func() {
+		done <- onImpersonatingThread(func() error { return nil }, func() error { reverted = true; return nil },
+			func() error { runtime.Goexit(); return nil })
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Errorf("a Goexit in fn returned no error")
+		}
+		if !reverted {
+			t.Errorf("a Goexit in fn was not reverted")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("onImpersonatingThread never answered after fn called runtime.Goexit")
 	}
 }

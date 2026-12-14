@@ -25,23 +25,28 @@ func onImpersonatingThread(set, revert, fn func() error) error {
 			done <- result{err: err}
 			return
 		}
-		var res result
+		// What the caller gets if fn ends the goroutine (runtime.Goexit) instead of returning: the
+		// deferred revert below still runs and still answers, so the caller is never left waiting.
+		res := result{err: errors.New("the impersonated function ended its goroutine without returning")}
+		defer func() {
+			if rerr := revert(); rerr != nil {
+				// Still locked when this goroutine returns: the runtime terminates the thread.
+				res.err = errors.Join(res.err, fmt.Errorf("revert the impersonation: %w", rerr))
+				done <- res
+				return
+			}
+			runtime.UnlockOSThread()
+			done <- res
+		}()
 		func() {
 			defer func() {
 				if v := recover(); v != nil {
 					res = result{panicked: true, value: v}
 				}
 			}()
-			res.err = fn()
+			err := fn()
+			res = result{err: err}
 		}()
-		if rerr := revert(); rerr != nil {
-			// Still locked when this goroutine returns: the runtime terminates the thread.
-			res.err = errors.Join(res.err, fmt.Errorf("revert the impersonation: %w", rerr))
-			done <- res
-			return
-		}
-		runtime.UnlockOSThread()
-		done <- res
 	}()
 	res := <-done
 	if res.panicked {

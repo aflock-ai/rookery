@@ -28,7 +28,7 @@ func TestRealHostAsBuildIdentityLaunchesAsLocalService(t *testing.T) {
 	var sawLS bool
 	var startErr error
 	// The build's token is made as SYSTEM, before impersonating, as in the tracer.
-	build, _, e0 := restrictedBuildToken(false)
+	build, _, e0 := BuildToken()
 	if e0 != nil {
 		t.Fatal(e0)
 	}
@@ -48,7 +48,7 @@ func TestRealHostAsBuildIdentityLaunchesAsLocalService(t *testing.T) {
 		cmd := exec.Command(os.Getenv("ComSpec"), "/c", "exit 0")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(build)}
 		if startErr = cmd.Start(); startErr == nil {
-			_ = cmd.Wait()
+			startErr = cmd.Wait() // the child must run and exit 0, not only start
 		}
 		return nil
 	})
