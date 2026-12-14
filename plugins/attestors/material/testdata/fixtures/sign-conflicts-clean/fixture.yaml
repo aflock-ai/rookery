@@ -1,0 +1,27 @@
+schema_version: "0.1"
+attestor: material
+description: >-
+  The two-inputs tree under --attestor-material-sign-conflicts (#25501). A run
+  with the option types every body material/v0.4, conflicts or not
+  (docs/design/planned/trace-material-read-conflicts.md, 11.7 Decided 2), so a
+  policy that pins v0.4 to require a conflict-aware producer admits its clean
+  runs. A walk records no read conflict, so the body is byte-identical to
+  two-inputs and the golden is the same file; only the predicate type moves.
+setup:
+  mode: workdir
+  workdir:
+    - go.mod
+    - src/main.go
+  options:
+    sign-conflicts: true
+expect:
+  predicate_type: https://aflock.ai/attestations/material/v0.4
+  run_type: material
+  subjects:
+    match: exact
+    keys:
+      - "tree:materials"
+  materials:
+    - "go.mod"
+    - "src/main.go"
+  golden: golden.json

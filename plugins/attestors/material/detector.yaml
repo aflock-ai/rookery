@@ -18,11 +18,12 @@ always_on: true
 contract:
   tier: foundation
   predicate_type: https://aflock.ai/attestations/material/v0.3
-  # material/v0.4 is registered so verifiers decode it (signed read conflicts,
-  # docs/design/planned/trace-material-read-conflicts.md section 8), but no
-  # run emits it yet, so it is deliberately NOT listed here.
+  # material/v0.4 is the same body plus signed read conflicts
+  # (docs/design/planned/trace-material-read-conflicts.md, sections 8 and 11.7).
+  # A run emits it only under --attestor-material-sign-conflicts.
   predicate_types:
     - https://aflock.ai/attestations/material/v0.3
+    - https://aflock.ai/attestations/material/v0.4
   run_type: material
   stability:
     level: stable
@@ -67,3 +68,5 @@ contract:
   fixtures:
     - name: two-inputs
       role: canonical
+    - name: sign-conflicts-clean
+      role: variant

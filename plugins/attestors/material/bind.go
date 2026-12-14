@@ -146,5 +146,22 @@ func configOptions() []registry.Configurer {
 				return m, nil
 			},
 		),
+		registry.BoolConfigOption(
+			optSignConflicts,
+			"Sign a traced run's read conflicts (a path read with several contents) in the material/v0.4 conflicts list, and type every material body material/v0.4. Off, a disputed path keeps a synthetic digest under material/v0.3. A policy that pins material/v0.3 refuses any body that signs a conflict, so turn this on only where the verifying policy pins material/v0.4.",
+			false,
+			func(at attestation.Attestor, on bool) (attestation.Attestor, error) {
+				m, ok := at.(*Attestor)
+				if !ok {
+					return at, fmt.Errorf("unexpected attestor type: %T is not a material attestor", at)
+				}
+				WithSignConflicts(on)(m)
+				return m, nil
+			},
+		),
 	}
 }
+
+// optSignConflicts is the config option behind
+// --attestor-material-sign-conflicts (#25501).
+const optSignConflicts = "sign-conflicts"

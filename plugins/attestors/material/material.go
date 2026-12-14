@@ -70,6 +70,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"sort"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -108,8 +111,9 @@ const (
 	// supported verify-only via the LegacyDecoder in legacy.go.
 	Type = "https://aflock.ai/attestations/material/v0.3"
 
-	// TypeV04 is decoded, never produced yet: the same body plus signed read
-	// conflicts (docs/design/planned/trace-material-read-conflicts.md, 8.1).
+	// TypeV04 is the same body plus signed read conflicts
+	// (docs/design/planned/trace-material-read-conflicts.md, 8.1). A run emits
+	// it only under --attestor-material-sign-conflicts (WithSignConflicts).
 	TypeV04 = attestation.MaterialTypeV04
 
 	// RunType is unchanged from v0.1: the attestor still records the
@@ -278,10 +282,18 @@ type Attestor struct {
 	// inputs turn out incomplete; otherwise it is discarded.
 	walkFallback map[string]cryptoutil.DigestSet `json:"-"`
 
-	// conflicts are the signed read conflicts of a decoded predicate: paths
-	// the step read with several contents, which have no leaf. Validated on
-	// decode; the producer does not set them yet (#13477 step 3).
+	// conflicts are the signed read conflicts: paths the step read with
+	// several contents, which have no leaf. Set by a traced run's Finalize
+	// under signConflicts (readConflicts) and validated on decode.
 	conflicts []attestation.MaterialConflict
+
+	// signConflicts is --attestor-material-sign-conflicts: sign the trace's
+	// read conflicts in the v0.4 conflicts list, and type every body
+	// material/v0.4. Off, a disputed path keeps command-run's synthetic
+	// digest as its leaf under v0.3 (#13354). Opt-in because every v0.3 pin
+	// refuses a body that signs a conflict (design 9.2, 11 Decided 2), and a
+	// traced Go build always signs some (11.5, #25501).
+	signConflicts bool
 }
 
 // MaterialConflicts implements attestation.MaterialConflicter.
@@ -321,8 +333,24 @@ func New(opts ...Option) *Attestor {
 }
 
 func (a *Attestor) Name() string                 { return Name }
-func (a *Attestor) Type() string                 { return Type }
 func (a *Attestor) RunType() attestation.RunType { return RunType }
+
+// WithSignConflicts turns on --attestor-material-sign-conflicts.
+func WithSignConflicts(on bool) Option {
+	return func(a *Attestor) { a.signConflicts = on }
+}
+
+// Type is material/v0.4 when the attestor signs conflicts, whether or not this
+// run had any: a release that pins v0.4 to require a conflict-aware producer
+// must not refuse its clean runs, and GA cilock v4.15.0 carries the alias that
+// lets a v0.3 pin read a conflict-free v0.4 body (#22656; design 11.7). A
+// decoded body that carries conflicts is v0.4 too. Otherwise v0.3.
+func (a *Attestor) Type() string {
+	if a.signConflicts || len(a.conflicts) > 0 {
+		return TypeV04
+	}
+	return Type
+}
 
 // Schema describes what this attestor SIGNS, so it reflects the predicate
 // type MarshalJSON and UnmarshalJSON share rather than the Attestor struct.
@@ -506,11 +534,18 @@ func (a *Attestor) Finalize(ctx *attestation.AttestationContext) error {
 		return nil
 	}
 
-	entries := probe.TraceInputs()
-	if len(entries) == 0 && len(a.bound) == 0 {
+	entries, disputed := a.traceReads(probe)
+	// A step whose every read is disputed still has something to sign: its
+	// conflicts. Returning here would leave the placeholder's "read nothing".
+	if len(entries) == 0 && len(a.bound) == 0 && len(disputed) == 0 {
 		return nil
 	}
+	return a.commitTraceReads(entries, disputed)
+}
 
+// commitTraceReads builds the material set from the trace's inputs, the bound
+// files and the disputed reads, and commits it.
+func (a *Attestor) commitTraceReads(entries map[string]attestation.CaptureEntry, disputed map[string][]attestation.CaptureEntry) error {
 	mats := make(map[string]cryptoutil.DigestSet, len(entries)+len(a.bound))
 	for path, e := range entries {
 		ds, err := cryptoutil.NewDigestSet(e.Digest)
@@ -522,7 +557,126 @@ func (a *Attestor) Finalize(ctx *attestation.AttestationContext) error {
 	if err := a.mergeBound(mats); err != nil {
 		return fmt.Errorf("material attestor finalize: %w", err)
 	}
+	conflicts, err := readConflicts(disputed, mats)
+	if err != nil {
+		return fmt.Errorf("material attestor finalize: %w", err)
+	}
+	a.conflicts = conflicts
 	return a.commitTrace(mats)
+}
+
+// traceReads returns the trace's inputs and, under signConflicts, its
+// disputed reads. TraceInputs still lists a disputed path with the synthetic
+// digest (#13354); under signConflicts the conflict replaces that leaf, so the
+// path leaves the inputs.
+func (a *Attestor) traceReads(probe attestation.CaptureProbe) (map[string]attestation.CaptureEntry, map[string][]attestation.CaptureEntry) {
+	entries := probe.TraceInputs()
+	tc, ok := probe.(attestation.TraceInputConflicter)
+	if !ok || !a.signConflicts {
+		return entries, nil
+	}
+	disputed := tc.TraceInputConflicts()
+	if len(disputed) == 0 {
+		return entries, disputed
+	}
+	entries = maps.Clone(entries)
+	for path := range disputed {
+		delete(entries, path)
+	}
+	return entries, disputed
+}
+
+// unexplainedConflictSource is the source of a conflict the trace's reads
+// produced and nothing explains (command-run's read-tap label).
+const unexplainedConflictSource = "trace-readtap"
+
+// readConflicts turns the trace's disputed reads into the signed conflict list
+// (design 4.1). The material tree commits to sha256 only, so a path is
+// disputed when its reads carry two or more distinct sha256 values; a path
+// whose reads agree on sha256 is one ordinary material. A bound file at a
+// disputed path is one more content observed there and joins the conflict
+// instead of standing beside it as a leaf, and it makes the conflict
+// unexplained: the path held a content the step was given (11 Decided 4).
+func readConflicts(disputed map[string][]attestation.CaptureEntry, mats map[string]cryptoutil.DigestSet) ([]attestation.MaterialConflict, error) {
+	if len(disputed) == 0 {
+		return nil, nil
+	}
+	out := make([]attestation.MaterialConflict, 0, len(disputed))
+	for path, es := range disputed {
+		bound, isBound := mats[path]
+		digests, src, err := conflictContents(path, es, bound, isBound)
+		if err != nil {
+			return nil, err
+		}
+		switch len(digests) {
+		case 0:
+			// Dropping the path would hide it (design section 3).
+			return nil, fmt.Errorf("read conflict on %s: no read is listed", path)
+		case 1:
+			mats[path] = cryptoutil.DigestSet{{Hash: crypto.SHA256}: digests[0]}
+		default:
+			delete(mats, path)
+			sort.Strings(digests)
+			out = append(out, attestation.MaterialConflict{Path: inclusionproof.NormalizePath(path), FileDigests: digests, Source: src})
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	// The verifier refuses each of these at decode; refusing here keeps an
+	// unverifiable body from being signed.
+	if err := attestation.ValidateMaterialConflicts(out); err != nil {
+		return nil, err
+	}
+	if err := attestation.ValidateMaterialConflictLeaves(out, func(yield func(string) bool) {
+		for p := range mats {
+			if !yield(inclusionproof.NormalizePath(p)) {
+				return
+			}
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// conflictContents returns the distinct sha256 contents observed at one
+// disputed path and the conflict's one source. The tree commits to sha256
+// only, so a read without one cannot be shown to agree with the others: no
+// leaf and no conflict can say what the step consumed, and it refuses. Entries
+// that disagree on source explain nothing, whatever their order. A bound file
+// is one more content, and makes the conflict unexplained.
+func conflictContents(path string, es []attestation.CaptureEntry, bound cryptoutil.DigestSet, isBound bool) ([]string, string, error) {
+	var digests []string
+	add := func(d string) {
+		if !slices.Contains(digests, d) {
+			digests = append(digests, d)
+		}
+	}
+	src := ""
+	for i, e := range es {
+		d := e.Digest["sha256"]
+		if d == "" {
+			return nil, "", fmt.Errorf("read conflict on %s: a read carries no sha256 digest", path)
+		}
+		add(d)
+		switch {
+		case i == 0:
+			src = e.Source
+		case e.Source != src:
+			src = unexplainedConflictSource
+		}
+	}
+	if isBound {
+		if d := extractSha256(bound); d != "" {
+			add(d)
+		}
+		if attestation.ExplainedMaterialConflictSource(src) {
+			src = unexplainedConflictSource
+		}
+	}
+	return digests, src, nil
 }
 
 // commitTrace commits the trace-derived inputs as the material tree.

@@ -60,13 +60,14 @@ It always fires. Its output is the canonical "what existed on disk when the step
 
 ## Flags
 
-The `material` attestor registers one flag of its own, `--attestor-material-bind`. The rest of its behavior is controlled by the global `run` flags it reads from `AttestationContext`:
+The `material` attestor registers two flags of its own, `--attestor-material-bind` and `--attestor-material-sign-conflicts`. The rest of its behavior is controlled by the global `run` flags it reads from `AttestationContext`:
 
 | Flag | Effect on `material` |
 |---|---|
 | `--workingdir` / `-d` | Root of the walk |
 | `--hashes` | Hash algorithms applied to every file (default `sha256`) — v0.3 commits only the sha256 leaf to the tree |
 | `--attestor-material-bind RECORDED_PATH=FILE` | Repeatable. Hashes `FILE` before the command runs and records it as a material under `RECORDED_PATH`, in both walk and trace mode. Policy `artifactsFrom` compares by path, so this lets a step consume an upstream product under the path the upstream step recorded it at, e.g. a release sign step recording the unsigned binary as `/tmp/build/cilock`. The digest is always of the file's bytes before the command; only the key is chosen. A missing file, a malformed spec, or a capture that recorded the same path with a different digest fails the attestor. |
+| `--attestor-material-sign-conflicts` | Off by default. Under `--trace`, a path the step read with several contents is signed in the predicate's `conflicts` list (every content, and a `source` saying whether the trace explains it as the step's own writes: `trace-own-write`, `trace-write-open`) instead of as a leaf with a synthetic digest, and every body is typed `material/v0.4`. A policy that pins `material/v0.3` refuses any body that signs a conflict, so turn it on only where the verifying policy pins `material/v0.4`. |
 | `--dirhash-glob` | Glob patterns of directories to collapse into a single `dirhash` digest (excluded from the v0.3 leaf set because the dirhash key isn't a raw file content sha256) |
 
 ## Subject behavior
