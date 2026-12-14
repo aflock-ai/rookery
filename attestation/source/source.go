@@ -24,6 +24,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/evidenceseal"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 )
 
@@ -39,6 +40,12 @@ type CollectionEnvelope struct {
 	// payload itself is gone. Empty when the producing source was not
 	// configured to record it.
 	PayloadDigests cryptoutil.DigestSet
+	// Stored is the gitoid and SHA-384 of the exact bytes the source read the
+	// envelope from, which a countersign record binds
+	// (evidenceseal.VerifyStoredCountersignature). Nil when the source never
+	// held those bytes (LoadEnvelope): no record can then be checked against
+	// it.
+	Stored *evidenceseal.Stored `json:"-"`
 }
 
 // SubjectMatchScope returns the scope in which THIS envelope's subjects may be

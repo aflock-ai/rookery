@@ -630,6 +630,9 @@ func (s *VerifiedSource) verifyCandidate(toVerify CollectionEnvelope, subjectDig
 		// the signed bytes, with the same decoder the sources use. The
 		// source's own decode is discarded, so a source can choose which
 		// signed evidence to return but not what that evidence says.
+		// Stored is not in the payload: it names the bytes the source read
+		// this envelope from, and the source alone held them.
+		decoded.Stored = toVerify.Stored
 		toVerify = decoded
 	}
 

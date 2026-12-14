@@ -64,6 +64,20 @@ func TestParseDeliveryRefusesWhatDoesNotSayNone(t *testing.T) {
 		"null record":      `{"countersignatures":[null]}`,
 		"record extra":     `{"countersignatures":[{"statement":"s","signature":"","public_key":"","verdict":"ok"}]}`,
 		"html":             `<html>502 Bad Gateway</html>`,
+		// encoding/json takes a case-folded key and the last of two; a strict
+		// reader takes neither (#25757).
+		"key twice":            `{"countersignatures":[],"countersignatures":[]}`,
+		"key twice, records":   `{"countersignatures":[],"countersignatures":[{"statement":"s","signature":"","public_key":""}]}`,
+		"key case-folded":      `{"Countersignatures":[]}`,
+		"key upper":            `{"COUNTERSIGNATURES":[]}`,
+		"key exact and folded": `{"countersignatures":[],"Countersignatures":[]}`,
+		"record key folded":    `{"countersignatures":[{"Statement":"s","signature":"","public_key":""}]}`,
+		"record key twice":     `{"countersignatures":[{"statement":"s","statement":"t","signature":"","public_key":""}]}`,
+		"record field missing": `{"countersignatures":[{"statement":"s","signature":""}]}`,
+		"record field null":    `{"countersignatures":[{"statement":null,"signature":"","public_key":""}]}`,
+		"record not an object": `{"countersignatures":["s"]}`,
+		"truncated mid-record": `{"countersignatures":[{"statement":"s","signature":"`,
+		"truncated after list": `{"countersignatures":[]`,
 	} {
 		if d, err := ParseDelivery([]byte(body)); err == nil {
 			t.Errorf("%s: %q parsed as %+v, want a refusal", name, body, d)

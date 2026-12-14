@@ -118,10 +118,29 @@ func Countersign(ctx context.Context, s Signer, envelope []byte, createdAt, now 
 	return Countersignature{Statement: string(msg), Signature: sig, PublicKey: spki}, nil
 }
 
+// Stored names the exact bytes of a stored envelope as a countersign record
+// binds them. A verifier that does not keep the bytes records this when it
+// reads them (StoredOf), and checks records against it.
+type Stored struct {
+	Gitoid Gitoid
+	SHA384 [48]byte
+}
+
+// StoredOf is what a record over these exact envelope bytes must name.
+func StoredOf(envelope []byte) Stored {
+	return Stored{Gitoid: GitoidOf(envelope), SHA384: sha512.Sum384(envelope)}
+}
+
 // VerifyCountersignature checks rec against the envelope bytes the verifier
 // holds and the pinned countersign keys, and returns what the algorithm
 // policy reads. It says nothing about the envelope's own signature.
 func VerifyCountersignature(envelope []byte, rec Countersignature, pinnedKeySHA256 []string) (algpolicy.Countersig, error) {
+	return VerifyStoredCountersignature(StoredOf(envelope), rec, pinnedKeySHA256)
+}
+
+// VerifyStoredCountersignature is VerifyCountersignature against the gitoid
+// and SHA-384 of the bytes, recorded when they were read.
+func VerifyStoredCountersignature(stored Stored, rec Countersignature, pinnedKeySHA256 []string) (algpolicy.Countersig, error) {
 	var out algpolicy.Countersig
 	fp := KeySHA256(rec.PublicKey)
 	if !slices.Contains(pinnedKeySHA256, fp) {
@@ -134,7 +153,7 @@ func VerifyCountersignature(envelope []byte, rec Countersignature, pinnedKeySHA2
 	if st.KeySHA256 != fp {
 		return out, errors.New("countersign statement names a different key")
 	}
-	if st.Gitoid != GitoidOf(envelope) || st.SHA384 != sha512.Sum384(envelope) {
+	if st.Gitoid != stored.Gitoid || st.SHA384 != stored.SHA384 {
 		return out, errors.New("countersignature does not cover these envelope bytes")
 	}
 	if err = VerifySignature(rec.PublicKey, []byte(rec.Statement), rec.Signature); err != nil {
@@ -160,9 +179,18 @@ func VerifyCountersignature(envelope []byte, rec Countersignature, pinnedKeySHA2
 // while k's algorithm is live, and after its cutoff only when a record that
 // verifies against these exact bytes carries it. Records that fail are dropped.
 func DecideWithCountersignatures(p algpolicy.Policy, k algpolicy.Key, now time.Time, envelope []byte, recs []Countersignature, pinnedKeySHA256 []string) algpolicy.Decision {
+	if len(recs) == 0 {
+		return p.Decide(algpolicy.Algorithms, k, now, nil) // nothing to check, so no need to hash the bytes
+	}
+	return DecideStored(p, k, now, StoredOf(envelope), recs, pinnedKeySHA256)
+}
+
+// DecideStored is DecideWithCountersignatures against the gitoid and SHA-384
+// of the bytes, recorded when they were read.
+func DecideStored(p algpolicy.Policy, k algpolicy.Key, now time.Time, stored Stored, recs []Countersignature, pinnedKeySHA256 []string) algpolicy.Decision {
 	var carried []algpolicy.Countersig
 	for _, rec := range recs {
-		if cs, err := VerifyCountersignature(envelope, rec, pinnedKeySHA256); err == nil {
+		if cs, err := VerifyStoredCountersignature(stored, rec, pinnedKeySHA256); err == nil {
 			carried = append(carried, cs)
 		}
 	}

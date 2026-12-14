@@ -111,3 +111,37 @@ func TestDecideWithCountersignaturesAcceptsOriginalOrCountersignature(t *testing
 		t.Error("record by an unpinned key carried a retired signature")
 	}
 }
+
+// TestDecideStoredBindsBothDigests: a verifier that recorded the bytes'
+// gitoid and SHA-384 at read time decides as one holding the bytes, and a
+// record must match both digests: either one alone is another envelope.
+func TestDecideStoredBindsBothDigests(t *testing.T) {
+	s, pin := newCountersigner(t)
+	env := []byte(`{"envelope":1}`)
+	cutoff := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	p := algpolicy.Policy{RetireAfter: map[string]time.Time{"ecdsa-p256-sha256": cutoff}}
+	p256 := algpolicy.Key{Algorithm: "ecdsa-p256-sha256"}
+	now := cutoff.Add(time.Hour)
+	rec, err := Countersign(context.Background(), s, env, csCreated, csCreated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := StoredOf(env)
+	if stored.Gitoid != GitoidOf(env) {
+		t.Fatal("StoredOf names another gitoid")
+	}
+	if d := DecideStored(p, p256, now, stored, []Countersignature{rec}, []string{pin}); !d.Accept {
+		t.Fatalf("covering record refused: %q", d.Reason)
+	}
+	otherSHA, otherGitoid := stored, stored
+	otherSHA.SHA384[0] ^= 1
+	otherGitoid.Gitoid[0] ^= 1
+	for name, st := range map[string]Stored{"sha384 differs": otherSHA, "gitoid differs": otherGitoid, "zero": {}} {
+		if d := DecideStored(p, p256, now, st, []Countersignature{rec}, []string{pin}); d.Accept {
+			t.Errorf("%s: record carried a retired signature", name)
+		}
+		if _, err := VerifyStoredCountersignature(st, rec, []string{pin}); err == nil {
+			t.Errorf("%s: record verified", name)
+		}
+	}
+}

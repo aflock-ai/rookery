@@ -27,6 +27,8 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/evidenceseal"
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	log "github.com/sirupsen/logrus"
@@ -175,9 +177,17 @@ func drainInOrder(
 // pipeline it is; folded back inline it also pushes the function past the
 // cognitive-complexity gate.
 func (s *ArchivistaSource) fetchCollectionEnvelope(ctx context.Context, gitoid string) (CollectionEnvelope, bool) {
-	env, err := s.client.Download(ctx, gitoid)
+	// The raw bytes, not Download's decoded envelope: a countersign record
+	// binds the stored bytes, so their digests are recorded here (Stored).
+	// DownloadRaw has already checked they hash to gitoid.
+	raw, err := s.client.DownloadRaw(ctx, gitoid)
 	if err != nil {
 		log.Debugf("archivista source: skipping gitoid %s: download failed: %v", gitoid, err)
+		return CollectionEnvelope{}, false
+	}
+	var env dsse.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		log.Debugf("archivista source: skipping gitoid %s: decode envelope: %v", gitoid, err)
 		return CollectionEnvelope{}, false
 	}
 	collectionEnv, err := EnvelopeToCollectionEnvelope(gitoid, env)
@@ -185,6 +195,8 @@ func (s *ArchivistaSource) fetchCollectionEnvelope(ctx context.Context, gitoid s
 		log.Debugf("archivista source: skipping gitoid %s: %v", gitoid, err)
 		return CollectionEnvelope{}, false
 	}
+	stored := evidenceseal.StoredOf(raw)
+	collectionEnv.Stored = &stored
 	return collectionEnv, true
 }
 

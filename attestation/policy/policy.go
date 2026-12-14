@@ -2399,6 +2399,7 @@ func compactPassed(c source.CollectionVerificationResult) source.CollectionVerif
 		CollectionEnvelope: source.CollectionEnvelope{
 			Reference:      c.Reference,
 			PayloadDigests: c.PayloadDigests,
+			Stored:         c.Stored,
 			// PayloadType survives compaction: the payload/signature BYTES
 			// were already released upstream (VerifiedSource), but the type
 			// string is part of the serialized result contract

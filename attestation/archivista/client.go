@@ -36,6 +36,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/credguard"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/evidenceseal"
 	"github.com/aflock-ai/rookery/attestation/gitoid"
 	"github.com/aflock-ai/rookery/attestation/log"
 )
@@ -492,6 +493,52 @@ func (c *Client) downloadRaw(ctx context.Context, gitoidArg string, maxBytes int
 	}
 
 	return raw, nil
+}
+
+// maxDeliveryBytes caps a countersignature delivery body. One record with an
+// ML-DSA-65 key is under 8 KB of JSON, and an envelope holds one per
+// countersign key per tenant.
+const maxDeliveryBytes = 1 << 20
+
+// Countersignatures reads the countersign records Archivista holds for the
+// envelope gitoidArg (evidenceseal.DeliveryPath), parsed strictly
+// (evidenceseal.ParseDelivery). The records are unverified: the caller checks
+// each against the bytes it verified and its own pinned keys. Only a 200 with
+// a strict body returns; a 403 or 503 (a *StatusError) means the caller could
+// not learn whether records exist, never that there are none
+// (docs/design/planned/evidence-countersignature.md, "Delivery").
+func (c *Client) Countersignatures(ctx context.Context, gitoidArg string) (evidenceseal.Delivery, error) {
+	if _, err := evidenceseal.ParseGitoid(gitoidArg); err != nil {
+		return evidenceseal.Delivery{}, fmt.Errorf("countersignatures: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+evidenceseal.DeliveryPath+gitoidArg, nil)
+	if err != nil {
+		return evidenceseal.Delivery{}, fmt.Errorf("create request: %w", err)
+	}
+	if err := c.applyHeaders(req); err != nil {
+		return evidenceseal.Delivery{}, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return evidenceseal.Delivery{}, fmt.Errorf("archivista countersignatures: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return evidenceseal.Delivery{}, &StatusError{
+			Op:         "countersignatures",
+			StatusCode: resp.StatusCode,
+			Body:       readLimitedErrorBody(resp.Body),
+			RetryAfter: resp.Header.Get("Retry-After"),
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDeliveryBytes+1))
+	if err != nil {
+		return evidenceseal.Delivery{}, fmt.Errorf("read countersignatures: %w", err)
+	}
+	if len(raw) > maxDeliveryBytes {
+		return evidenceseal.Delivery{}, fmt.Errorf("archivista countersignatures exceed %d bytes", maxDeliveryBytes)
+	}
+	return evidenceseal.ParseDelivery(raw)
 }
 
 // SearchGitoidVariables are the parameters for a gitoid search query.

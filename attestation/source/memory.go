@@ -25,6 +25,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/evidenceseal"
 )
 
 type ErrDuplicateReference string
@@ -75,10 +76,17 @@ func (s *MemorySource) LoadBytes(reference string, data []byte) error {
 		return err
 	}
 
-	return s.LoadEnvelope(reference, env)
+	stored := evidenceseal.StoredOf(data)
+	return s.loadEnvelope(reference, env, &stored)
 }
 
 func (s *MemorySource) LoadEnvelope(reference string, env dsse.Envelope) error {
+	return s.loadEnvelope(reference, env, nil)
+}
+
+// loadEnvelope indexes env; stored names the bytes it was read from, or is
+// nil when the caller handed a decoded envelope.
+func (s *MemorySource) loadEnvelope(reference string, env dsse.Envelope, stored *evidenceseal.Stored) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -90,6 +98,7 @@ func (s *MemorySource) LoadEnvelope(reference string, env dsse.Envelope) error {
 	if err != nil {
 		return err
 	}
+	collEnv.Stored = stored
 
 	s.envelopesByReference[reference] = collEnv
 	s.referencesByCollectionName[collEnv.Collection.Name] = append(s.referencesByCollectionName[collEnv.Collection.Name], reference)
