@@ -1,0 +1,124 @@
+// jade:ring local
+
+package etw
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// cilock runs as SYSTEM for a SYSTEM caller's build, and the build's author controls what lies at
+// and above many of the paths it opens. A path opened whole is resolved by the system component by
+// component as it goes, so a link swapped in above it between a check and the open is followed,
+// and a link to a share makes the machine authenticate to the share (review round 35, C1; round
+// 34, G2 was the same thing in the grant journal). The one primitive that does not follow is
+// walkOpen (walk_windows.go): the volume root, then each component relative to the one above.
+//
+// This fails if any shipped (non-test) source in this package, or any Windows source in the
+// package above it, names a call that takes a pathname, outside walkOpen itself. Test files build
+// fixtures and are not held to it. A new call that must take a path is an allowlist entry here
+// with a reason, never a quiet addition.
+func TestNoPathOpensOutsideTheWalk(t *testing.T) {
+	pathCalls := map[string]map[string]bool{
+		"windows": set("CreateFile", "CreateFileW", "NtCreateFile", "NtOpenFile", "GetFileAttributes", "GetFileAttributesEx", "FindFirstFile",
+			"CreateDirectory", "RemoveDirectory", "DeleteFile", "MoveFileEx", "CopyFile", "GetLongPathName", "GetShortPathName"),
+		"syscall": set("CreateFile", "Open", "Stat", "Lstat", "Mkdir", "Unlink", "Rename", "GetFileAttributes", "FindFirstFile"),
+		"os": set("Open", "OpenFile", "Create", "CreateTemp", "Stat", "Lstat", "ReadFile", "WriteFile", "ReadDir", "Readlink", "Mkdir", "MkdirAll",
+			"MkdirTemp", "Remove", "RemoveAll", "Rename", "Chmod", "Chown", "Truncate", "Symlink", "Link", "DirFS"),
+		"ioutil":   set("ReadFile", "WriteFile", "ReadDir", "TempFile", "TempDir"),
+		"filepath": set("EvalSymlinks", "Glob", "Walk", "WalkDir"), // Abs is lexical
+		"exec":     set("LookPath"),
+	}
+	// What each function may name, and why: file -> function. ntOpen in walk_windows.go is the
+	// primitive itself, and nothing else in that file is exempt. The root package's program digest
+	// opens are the others: they open the path whole today, and no Windows trace runs yet (the ETW backend is
+	// not wired; docs/design/planned/cilock-windows-etw-tracer.md, "Landing piece B"). The slice
+	// that routes a privileged process's digest open through the walk narrows these two entries
+	// to the unprivileged open alone.
+	allowedFunc := map[string]map[string]string{
+		"walk_windows.go": {"ntOpen": "the walk's one open: walkOpen hands it one component relative to a held directory handle (RootDirectory), or the volume root"},
+		"../file_identity_windows.go": {
+			"openForHashing":         "the program digest open, not yet routed through the walk; no traced Windows run reaches it as SYSTEM until the backend is wired",
+			"openForHashingNoFollow": "the program digest open, not yet routed through the walk; no traced Windows run reaches it as SYSTEM until the backend is wired",
+		},
+	}
+	var files []string
+	ents, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if n := e.Name(); !e.IsDir() && strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") {
+			files = append(files, n)
+		}
+	}
+	up, err := os.ReadDir("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range up {
+		if n := e.Name(); !e.IsDir() && strings.HasSuffix(n, "_windows.go") && !strings.HasSuffix(n, "_test.go") {
+			files = append(files, filepath.Join("..", n))
+		}
+	}
+	checked := 0
+	for _, n := range files {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, n, nil, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", n, err)
+		}
+		checked++
+		type span struct {
+			lo, hi token.Pos
+			name   string
+		}
+		var funcs []span
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok {
+				funcs = append(funcs, span{fd.Pos(), fd.End(), fd.Name.Name})
+			}
+		}
+		enclosing := func(p token.Pos) string {
+			for _, s := range funcs {
+				if p >= s.lo && p < s.hi {
+					return s.name
+				}
+			}
+			return ""
+		}
+		base := filepath.ToSlash(n)
+		ast.Inspect(f, func(x ast.Node) bool {
+			sel, ok := x.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if !ok || !pathCalls[pkg.Name][sel.Sel.Name] {
+				return true
+			}
+			if _, ok := allowedFunc[base][enclosing(sel.Pos())]; ok {
+				return true
+			}
+			t.Errorf("%s:%d: %s.%s takes a path; open through walkOpen (walk_windows.go) so no link above it is followed as SYSTEM, or add the function to the allowlist with a reason",
+				n, fset.Position(sel.Pos()).Line, pkg.Name, sel.Sel.Name)
+			return true
+		})
+	}
+	if checked < 10 {
+		t.Fatalf("only %d files read: the check is not looking at the package", checked)
+	}
+}
+
+func set(names ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
