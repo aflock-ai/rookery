@@ -38,3 +38,4 @@ var VerifyWithVerifiers = rookery.VerifyWithVerifiers
 var VerifyWithThreshold = rookery.VerifyWithThreshold
 var VerifyWithTimestampVerifiers = rookery.VerifyWithTimestampVerifiers
 var VerifyWithCurrentTimeFallback = rookery.VerifyWithCurrentTimeFallback
+var VerifyWithLeafAlgorithms = rookery.VerifyWithLeafAlgorithms

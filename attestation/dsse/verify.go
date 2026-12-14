@@ -83,6 +83,9 @@ type verificationOptions struct {
 	// Sigstore public-good root every cert-based signature is checked
 	// against (cryptoutil.WithCTTrustRoots, #10032).
 	ctTrustRoots []cryptoutil.CTTrustRoot
+	// leafAlgorithms are the roots' leaf algorithm declarations
+	// (VerifyWithLeafAlgorithms).
+	leafAlgorithms []cryptoutil.X509VerifierOption
 }
 
 type VerificationOption func(*verificationOptions)
@@ -142,6 +145,21 @@ func VerifyWithCTTrustRoots(roots ...cryptoutil.CTTrustRoot) VerificationOption 
 	return func(vo *verificationOptions) {
 		vo.ctTrustRoots = append(vo.ctTrustRoots, roots...)
 	}
+}
+
+// VerifyWithLeafAlgorithms declares the registry ids a certificate leaf that
+// chains to root may sign under (cryptoutil.WithLeafAlgorithms). Each call
+// adds one root's declaration; every declaring root a leaf chains to narrows
+// the set, and a leaf chaining to none verifies as before.
+func VerifyWithLeafAlgorithms(root *x509.Certificate, ids ...string) VerificationOption {
+	return func(vo *verificationOptions) {
+		vo.leafAlgorithms = append(vo.leafAlgorithms, cryptoutil.WithLeafAlgorithms(root, ids...))
+	}
+}
+
+// x509Options are the options every certificate signature is verified with.
+func (vo *verificationOptions) x509Options() []cryptoutil.X509VerifierOption {
+	return append([]cryptoutil.X509VerifierOption{cryptoutil.WithCTTrustRoots(vo.ctTrustRoots...)}, vo.leafAlgorithms...)
 }
 
 type CheckedVerifier struct {
@@ -267,12 +285,12 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 						// Preserve the same-CN/different-key trust diagnostic on this
 						// failure path too (diagnostic-only; never flips a verdict).
 						recordMismatch(detectTrustNameKeyMismatch(artifactIssuerChain, policyTrusted, false))
-						if verifier, verr := cryptoutil.NewX509Verifier(cert, sigIntermediates, options.roots, time.Time{}, cryptoutil.WithCTTrustRoots(options.ctTrustRoots...)); verr == nil && verifier != nil {
+						if verifier, verr := cryptoutil.NewX509Verifier(cert, sigIntermediates, options.roots, time.Time{}, options.x509Options()...); verr == nil && verifier != nil {
 							checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier, Error: ErrNoTimestamp{}})
 						} else {
 							log.Debugf("failed to create x509 verifier for no-timestamp rejection: %v", verr)
 						}
-					} else if verifier, err := verifyX509Time(cert, sigIntermediates, options.roots, pae, sig.Signature, time.Now(), options.ctTrustRoots); err == nil {
+					} else if verifier, err := verifyX509Time(cert, sigIntermediates, options.roots, pae, sig.Signature, time.Now(), options.x509Options()...); err == nil {
 						checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier})
 						verifiedKeyIDs[verifierKeyID(verifier)] = struct{}{}
 					} else if verifier != nil {
@@ -318,7 +336,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 							}
 							log.Debugf("[dsse-verify] TSA verified, timestamp=%s", tsTime.Format(time.RFC3339))
 
-							if verifier, err := verifyX509Time(cert, sigIntermediates, options.roots, pae, sig.Signature, tsTime, options.ctTrustRoots); err == nil {
+							if verifier, err := verifyX509Time(cert, sigIntermediates, options.roots, pae, sig.Signature, tsTime, options.x509Options()...); err == nil {
 								// NOTE: do we not want to save all the passed verifiers?
 								passedVerifier = verifier
 								passedTimestampVerifiers = append(passedTimestampVerifiers, timestampVerifier)
@@ -367,7 +385,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 							if cause == nil {
 								cause = ErrNoVerifiedTimestamp{Timestamps: len(sig.Timestamps)}
 							}
-							if verifier, verr := cryptoutil.NewX509Verifier(cert, sigIntermediates, options.roots, time.Time{}, cryptoutil.WithCTTrustRoots(options.ctTrustRoots...)); verr == nil && verifier != nil {
+							if verifier, verr := cryptoutil.NewX509Verifier(cert, sigIntermediates, options.roots, time.Time{}, options.x509Options()...); verr == nil && verifier != nil {
 								checkedVerifiers = append(checkedVerifiers, CheckedVerifier{Verifier: verifier, Error: cause})
 							} else {
 								log.Debugf("failed to create x509 verifier for unverified-timestamp rejection: %v", verr)
@@ -423,8 +441,8 @@ func rawKeyFailure(sig Signature, kid string, err error) error {
 	return err
 }
 
-func verifyX509Time(cert *x509.Certificate, sigIntermediates, roots []*x509.Certificate, pae, sig []byte, trustedTime time.Time, ctRoots []cryptoutil.CTTrustRoot) (cryptoutil.Verifier, error) {
-	verifier, err := cryptoutil.NewX509Verifier(cert, sigIntermediates, roots, trustedTime, cryptoutil.WithCTTrustRoots(ctRoots...))
+func verifyX509Time(cert *x509.Certificate, sigIntermediates, roots []*x509.Certificate, pae, sig []byte, trustedTime time.Time, opts ...cryptoutil.X509VerifierOption) (cryptoutil.Verifier, error) {
+	verifier, err := cryptoutil.NewX509Verifier(cert, sigIntermediates, roots, trustedTime, opts...)
 	if err != nil {
 		return nil, err
 	}

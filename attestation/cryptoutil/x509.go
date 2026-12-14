@@ -33,6 +33,9 @@ type X509Verifier struct {
 	// ctRoots are CT trust roots beyond the always-present Sigstore
 	// public-good root (see sct.go).
 	ctRoots []CTTrustRoot
+	// leafAlgorithms are the trusted roots' leaf algorithm declarations
+	// (x509_declared.go, WithLeafAlgorithms).
+	leafAlgorithms []rootLeafAlgorithms
 }
 
 // ErrCACertificateAsLeaf is returned when the certificate presented as the
@@ -100,7 +103,12 @@ func (v *X509Verifier) Verify(body io.Reader, sig []byte) error {
 		return err
 	}
 
-	if err := v.verifier.Verify(body, sig); err != nil {
+	// A declaring root picks the leaf's scheme; without one it is inferred.
+	leafVerifier, err := v.leafVerifier()
+	if err != nil {
+		return err
+	}
+	if err := leafVerifier.Verify(body, sig); err != nil {
 		return err
 	}
 	// The chain's certificate signatures were checked by crypto/x509, not by

@@ -155,7 +155,7 @@ def Ct.ok (c : Ct) : Bool :=
     runs CT only after the chain verified; a conjunction has the same
     verdict.) The signature itself is a separate, ideal check. -/
 -- The RSA floor `Verify` also applies to the chain (#24608) is not modelled; it only narrows acceptance.
--- cite: attestation/cryptoutil/x509.go:86-109 sha256:157e1731aaa9dd77
+-- cite: attestation/cryptoutil/x509.go:89-117 sha256:100c00c481d995f9
 def x509VerifyCT (p : Path) (t : Time) (c : Ct) : Bool :=
   x509VerifyReq p t && c.ok
 
