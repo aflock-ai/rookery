@@ -34,9 +34,11 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -46,6 +48,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/assurance"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/registry"
@@ -333,13 +336,14 @@ const (
 // Attestor is the predicate. Its exported fields are the runner's result,
 // copied field for field once validated.
 type Attestor struct {
-	resultFlag string
-	v02        bool
-	v03        bool
-	v04        bool
-	v05        bool
-	v06        bool
-	v07        bool
+	requiredSigner string
+	resultFlag     string
+	v02            bool
+	v03            bool
+	v04            bool
+	v05            bool
+	v06            bool
+	v07            bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -456,6 +460,36 @@ func WithV07() Option { return func(a *Attestor) { a.v07 = true } }
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
 
+// WithRequiredSigner binds a second approval export to the first certificate's email.
+func WithRequiredSigner(email string) Option { return func(a *Attestor) { a.requiredSigner = email } }
+
+// CheckExportSigners runs before the workflow releases a signed envelope to storage.
+// The browser login hint alone cannot constrain the account a person picks.
+func (a *Attestor) CheckExportSigners(certs [][]byte) error {
+	if a.requiredSigner == "" {
+		return nil
+	}
+	if a.Approval == nil || len(certs) != 1 {
+		return errors.New("expected one human approval signature")
+	}
+	block, _ := pem.Decode(certs[0])
+	if block == nil {
+		return errors.New("approval signature has no certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	if len(leaf.EmailAddresses) != 1 || leaf.EmailAddresses[0] != a.requiredSigner {
+		return errors.New("different signing identities for human approvals")
+	}
+	level, _ := assurance.Level(leaf.Extensions)
+	if level != "aal2" && level != "aal3" {
+		return errors.New("approval signer is not aal2 or above")
+	}
+	return nil
+}
+
 func New(opts ...Option) *Attestor {
 	a := &Attestor{}
 	for _, o := range opts {
@@ -488,6 +522,14 @@ func init() {
 				return att, nil
 			},
 		),
+		registry.StringConfigOption("require-signer", "Refuse to export an approval unless this email signed at aal2 or above.", "", func(a attestation.Attestor, val string) (attestation.Attestor, error) {
+			att, ok := a.(*Attestor)
+			if !ok {
+				return a, fmt.Errorf("invalid attestor type: %T", a)
+			}
+			WithRequiredSigner(val)(att)
+			return att, nil
+		}),
 		versionSwitch("v02", "Allow a result carrying predicate v0.2's authors and needsHuman, signed as "+TypeV02+". Only where the runner also signs the review as v0.1, or no v0.1 gate is bound.", func(a *Attestor, on bool) { a.v02 = on }),
 		versionSwitch("v03", "Allow a result carrying predicate v0.3's excluded list, signed as "+TypeV03+". Only where the runner also signs the review under the bound gate's type.", func(a *Attestor, on bool) { a.v03 = on }),
 		versionSwitch("v04", "Allow a result carrying predicate v0.4's decisions, signed as "+TypeV04+". The runner signs it before the statement the bound gate reads.", func(a *Attestor, on bool) { a.v04 = on }),
@@ -622,6 +664,7 @@ func (a *Attestor) Load(raw []byte) error {
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
 	flag, v02, v03, v04, v05, v06, v07 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07
+	r.requiredSigner = a.requiredSigner
 	*a = r
 	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07 = flag, v02, v03, v04, v05, v06, v07
 	return nil
@@ -630,12 +673,32 @@ func (a *Attestor) Load(raw []byte) error {
 // approvalFields are the top-level members a person's approval may carry.
 var approvalFields = map[string]bool{
 	"head": true, "base": true, "verdict": true, "severity": true, "scope": true,
+	"changeId": true, "repository": true,
 	approvalKey: true, "startedAt": true, "finishedAt": true, "authors": true,
 }
 
 // approvalRequiredFields are what a person's approval must state.
 var approvalRequiredFields = [][]string{
 	{"head"}, {"verdict"}, {"severity"}, {"scope"}, {approvalKey, "kind"}, {approvalKey, "reason"}, {"finishedAt"},
+}
+
+// approvalV05 checks the change key and resolutions on a person's approval.
+func (a *Attestor) approvalV05(raw []byte, r *Attestor) error {
+	if err := nullApprovalMember(raw, "resolves"); err != nil {
+		return err
+	}
+	if err := explicitV05(raw, r); err != nil {
+		return err
+	}
+	if !a.v05 && (r.ChangeID != "" || r.Repository != "") {
+		return errors.New("changeId and repository require --attestor-code-review-v05")
+	}
+	// The gate that reads resolves (judge-reviewed-push v11) searches v0.5
+	// only, so an approval that resolves a critical is never signed older.
+	if !a.v05 && r.Approval.Resolves != nil {
+		return errors.New("approval.resolves is read only from a v0.5 approval; v0.5 is not enabled (--attestor-code-review-v05)")
+	}
+	return r.v05Change()
 }
 
 // loadApproval reads a person's approval. The worker's configuration,
@@ -662,7 +725,7 @@ func (a *Attestor) loadApproval(raw []byte) error {
 	if err := dec.Decode(&r); err != nil {
 		return fmt.Errorf("result is not a code-review approval: %w", err)
 	}
-	if err := nullApprovalMember(raw, "resolves"); err != nil {
+	if err := a.approvalV05(raw, &r); err != nil {
 		return err
 	}
 	if err := r.approvalShape(); err != nil {
@@ -674,16 +737,12 @@ func (a *Attestor) loadApproval(raw []byte) error {
 	if !a.v02 && r.Authors != nil {
 		return errors.New("authors is a v0.2 field; v0.2 is not enabled (--attestor-code-review-v02)")
 	}
-	// The gate that reads resolves (judge-reviewed-push v11) searches v0.5
-	// only, so an approval that resolves a critical is never signed older.
-	if !a.v05 && r.Approval.Resolves != nil {
-		return errors.New("approval.resolves is read only from a v0.5 approval; v0.5 is not enabled (--attestor-code-review-v05)")
-	}
 	if err := r.v02Shape(); err != nil {
 		return err
 	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
 	flag, v02, v03, v04, v05, v06, v07 := a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07
+	r.requiredSigner = a.requiredSigner
 	*a = r
 	a.resultFlag, a.v02, a.v03, a.v04, a.v05, a.v06, a.v07 = flag, v02, v03, v04, v05, v06, v07
 	return nil
@@ -1045,13 +1104,13 @@ func (a *Attestor) v05Findings() error {
 }
 
 // v05Change checks the change: a lowercase v4 UUID with its repository, and a
-// review that names its change carries its findings. Only an empty message
+// worker review that names its change carries its findings. Only an empty message
 // (findingsDigest is sha256 of nothing) has nothing to carry.
 func (a *Attestor) v05Change() error {
 	switch {
 	case a.ChangeID != "" && !changeIDRe.MatchString(a.ChangeID):
 		return errors.New("changeId is not a v4 UUID in lower case")
-	case a.ChangeID != "" && a.Findings == "" && a.FindingsDigest != emptySHA256:
+	case a.Approval == nil && a.ChangeID != "" && a.Findings == "" && a.FindingsDigest != emptySHA256:
 		return errors.New("a review that names its change carries its findings")
 	case a.ChangeID != "" && a.Repository == "", a.ChangeID == "" && a.Repository != "" && a.TargetRef == "":
 		return errors.New("changeId and repository come together: the change is keyed by both (only v0.7's targetRef names repository alone)")

@@ -161,13 +161,15 @@ func TestV05RefusesCarry(t *testing.T) {
 	assert.ErrorContains(t, New(WithV03(), WithV05()).Load(result(carry(v05(nil)))), "not for scope carry")
 }
 
-// A change and a prior describe a worker's review; a person's approval carries neither.
-func TestV05PersonApprovalCarriesNeither(t *testing.T) {
-	for _, f := range []string{"changeId", "priors"} {
-		err := New(WithV05()).Load(humanResult(func(m map[string]any) {
-			m[f] = v05Change
-		}))
-		assert.ErrorContains(t, err, `approval field "`+f+`"`)
+// A person can name the same change as a worker, without claiming its findings.
+func TestV05PersonApprovalChange(t *testing.T) {
+	named := humanResult(func(m map[string]any) { m["changeId"], m["repository"] = v05Change, "testifysec/judge" })
+	a := New(WithV05())
+	require.NoError(t, a.Load(named))
+	assert.Contains(t, a.Subjects(), ChangeSubject("testifysec/judge", v05Change))
+	assert.Error(t, New().Load(named))
+	for _, f := range []string{"changeId", "repository", "priors", "findings"} {
+		assert.Error(t, New(WithV05()).Load(humanResult(func(m map[string]any) { m[f] = v05Change })))
 	}
 }
 

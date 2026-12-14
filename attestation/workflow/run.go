@@ -918,7 +918,22 @@ func createAndSignEnvelope(predicate interface{}, predType string, subjects map[
 		}
 	}
 
-	return sign(intoto.PayloadType, stmtJSON)
+	env, err := sign(intoto.PayloadType, stmtJSON)
+	if err != nil {
+		return dsse.Envelope{}, err
+	}
+	// A caller can persist partial results on error. Never return an export
+	// whose actual signing certificate the attestor refuses.
+	if check, ok := predicate.(interface{ CheckExportSigners([][]byte) error }); ok {
+		certs := make([][]byte, len(env.Signatures))
+		for i, sig := range env.Signatures {
+			certs[i] = bytes.Clone(sig.Certificate)
+		}
+		if err := check.CheckExportSigners(certs); err != nil {
+			return dsse.Envelope{}, err
+		}
+	}
+	return env, nil
 }
 
 func marshalStatement(predicate interface{}, predType string, subjects map[string]cryptoutil.DigestSet, leading []string) ([]byte, error) {
