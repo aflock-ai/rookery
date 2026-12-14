@@ -233,6 +233,80 @@ claim made for usage is false: a run whose start time arrives only on a "stopped
 answer that follows a "stopping" answer without one is not counted at all.
 That is a known gap in the code, not in the proof.
 
+## A feature switch is decided one way, and a failed lookup is never permissive
+
+A **control** is a switch the platform owns: a feature flag, a kill switch, a
+capability a customer pays for, or a guard such as "require a fresh passkey".
+Its value comes from a ladder of checks. Some checks can only **remove**
+something (the plan or licence does not include it, an operator threw the kill
+switch, the calling application does not declare the control, the control was
+retired); these are called ceilings. Below them, the most specific override
+wins (this tenant and this application, then this tenant, then this application,
+then everyone), then targeting rules and a percentage rollout, then a release
+milestone, then the default. Each control also has a **safe value**, the answer
+it gives when in doubt: a capability is safe off, and a guard is safe on.
+
+The model writes that ladder as one function and proves, for every input and not
+for samples, that:
+
+- a ceiling always wins: whatever an override, a rule or a default says, a control
+  the customer has not bought, or that an operator has killed, answers its safe
+  value, and nothing written in the database can sell a control;
+- a guard is never turned off by a ceiling or by a failed lookup: killing a guard
+  denies the guarded action instead of removing the guard;
+- when a lookup the decision needs fails (the override store, the licence, the
+  release schedule), the answer is the safe value with an error, never a default
+  that might be more permissive;
+- a licence that lapses can only narrow a feature to read-only, never switch on
+  what a ceiling or the customer switched off, and never touches sign-in,
+  recovery, audit or export;
+- two inputs that differ only in whether the install is hosted or self-hosted give
+  the same answer, and a remote-config document that does not verify gives the
+  safe value.
+
+**A worked example.** A control guards a security step: it is **on**, and when the
+platform is unsure it answers on, so the step is always checked. An operator
+throws the control's kill switch to stop a misbehaving feature. A kill switch
+forces a control **off**; for a guard that removes the check it protects, and
+the platform then skips the step. The model requires the opposite: a kill on a
+guard denies the guarded operation and keeps the guard on. The generated test
+that runs the real evaluator on exactly this input is today an *expected
+failure*: it is skipped with the rule it breaks and the work that fixes it, and
+it starts failing the day the evaluator is fixed, so nobody can fix the code and
+forget to update the model. (An earlier gap of the same family, a failed lookup of
+a tenant's override falling through to the default, was closed in the code while
+this model was written; its cases are now ordinary passes.)
+
+**How it reaches the code.** The model writes a Go reference decision function and
+three groups of tests. The first runs the reference function on 2,900 cases (the
+accepting base, every single change, every pair of changes, and every pair of
+ladder steps at once) and requires the answer Lean computed. The second runs the
+platform's real evaluator, against a real database, on **every** input it can be
+given, and requires both the answer of a model of what the code does today
+(so the model of the code is itself checked) and the answer the design requires
+(a failing case is an expected failure, strict in both directions). The third
+lists each design rule the code violates elsewhere or does not yet implement,
+each with the work that turns it on. A generated file that differs from what the
+model renders fails the build.
+
+**How well the tests catch bugs.** A person who had not seen the tests wrote 99
+mutants of the reference function (one deliberate bug each: two ceilings swapped,
+an off-by-one on a boundary, a failed read treated as absent). On the first run the tests caught 86 of 99. The ones that slipped through
+were not holes in how the tests run but inputs the model had not thought to
+vary (for example, two ceilings that fire at once, so a swapped order shows). Each
+was added to the model, which regenerated the tests; they now catch all 99, and
+103 of the 104 a second scorer wrote afterwards (the one left is a mutant that
+behaves identically to the original).
+
+**What is not covered.** Values are on or off; a typed setting runs through the
+same ladder but is not modelled. The hash that assigns a tenant to a rollout
+bucket, and the cryptography of licences and remote-config documents, are inputs
+the model assumes rather than proves. Whether a part of the product honours the
+answer (a screen that ignores "read-only") is outside it. The rules for who may
+change a control, and the remote-config client, are proved as models, but the code
+for them is not written yet, so no test runs against it. The licence resolver,
+a second decision ladder in the code, is listed as a gap and not executed.
+
 ## Landing stacked changes
 
 When one change includes the commits of an earlier change, Pushgate checks
