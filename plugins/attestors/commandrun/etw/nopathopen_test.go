@@ -3,11 +3,13 @@
 package etw
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -93,13 +95,26 @@ func TestNoPathOpensOutsideTheWalk(t *testing.T) {
 			return ""
 		}
 		base := filepath.ToSlash(n)
+		imported, err := importedNames(f)
+		if err != nil {
+			t.Errorf("%s: %v", n, err)
+		}
 		ast.Inspect(f, func(x ast.Node) bool {
+			// ntOpen opens whatever name it is handed, a whole NT path included: only walkOpen
+			// may call it, one component at a time.
+			if call, ok := x.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "ntOpen" && enclosing(call.Pos()) != "walkOpen" {
+					t.Errorf("%s:%d: ntOpen called outside walkOpen; open through walkOpen so each component is opened relative to the one above it",
+						n, fset.Position(call.Pos()).Line)
+				}
+				return true
+			}
 			sel, ok := x.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
 			pkg, ok := sel.X.(*ast.Ident)
-			if !ok || !pathCalls[pkg.Name][sel.Sel.Name] {
+			if !ok || !pathCalls[imported[pkg.Name]][sel.Sel.Name] {
 				return true
 			}
 			if _, ok := allowedFunc[base][enclosing(sel.Pos())]; ok {
@@ -121,4 +136,56 @@ func set(names ...string) map[string]bool {
 		m[n] = true
 	}
 	return m
+}
+
+// importedNames maps each import's local name to the package it names (the last element of its
+// path), so an aliased import (w "golang.org/x/sys/windows") is checked as the package it is. A
+// dot import would make the calls unqualified, and an import path that does not unquote cannot be
+// named, so either is an error.
+func importedNames(f *ast.File) (map[string]string, error) {
+	imported := map[string]string{}
+	for _, spec := range f.Imports {
+		ipath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, fmt.Errorf("import path %s: %w", spec.Path.Value, err)
+		}
+		pkgName := ipath[strings.LastIndex(ipath, "/")+1:]
+		local := pkgName
+		if spec.Name != nil {
+			local = spec.Name.Name
+		}
+		if local == "." {
+			return nil, fmt.Errorf("dot import of %s hides its calls from this check", ipath)
+		}
+		imported[local] = pkgName
+	}
+	return imported, nil
+}
+
+// TestImportedNamesResolvesEverySpellingOfAnImport holds importedNames over every way Go lets a
+// file name an import: plain, aliased, and either kind of string literal. A raw-string import
+// path that kept its backticks would hide os.Open from the ratchet (review 1 of slice 2, critical).
+func TestImportedNamesResolvesEverySpellingOfAnImport(t *testing.T) {
+	src := "package p\n\nimport (\n\t\"os\"\n\tw \"golang.org/x/sys/windows\"\n\tfp `path/filepath`\n\t`os/exec`\n)\n"
+	f, err := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := importedNames(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"os": "os", "w": "windows", "fp": "filepath", "exec": "exec"}
+	for local, pkg := range want {
+		if got[local] != pkg {
+			t.Errorf("import named %q resolves to %q, want %q (all: %v)", local, got[local], pkg, got)
+		}
+	}
+	dot, err := parser.ParseFile(token.NewFileSet(), "d.go", "package p\n\nimport . \"os\"\n", parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importedNames(dot); err == nil {
+		t.Errorf("a dot import was not refused")
+	}
 }

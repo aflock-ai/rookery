@@ -33,3 +33,20 @@ func IsRemoteDrive(path string) bool {
 	}
 	return windows.GetDriveType(root) == windows.DRIVE_REMOTE
 }
+
+// driveClassified says whether Windows can say what kind of drive path's drive letter is:
+// false for DRIVE_UNKNOWN and DRIVE_NO_ROOT_DIR, which a walk refuses rather than reading as local.
+func driveClassified(path string) bool {
+	if len(path) < 2 || path[1] != ':' {
+		return false
+	}
+	root, err := windows.UTF16PtrFromString(path[:2] + `\`)
+	if err != nil {
+		return false
+	}
+	switch windows.GetDriveType(root) {
+	case windows.DRIVE_UNKNOWN, windows.DRIVE_NO_ROOT_DIR:
+		return false
+	}
+	return true
+}

@@ -99,6 +99,18 @@ func TestRealHostWalkFollowsNoLink(t *testing.T) {
 	if _, err := FileIdentity(filepath.Join(file, "below-a-file")); !errors.Is(err, ErrNotAFile) {
 		t.Errorf("FileIdentity of a path through a file: err = %v, want ErrNotAFile", err)
 	}
+	// A drive letter with no volume behind it is one Windows cannot classify: refused, not opened.
+	if mask, err := windows.GetLogicalDrives(); err == nil {
+		for i := 25; i >= 3; i-- {
+			if mask&(1<<uint(i)) == 0 {
+				p := string(rune('A'+i)) + `:\f.txt`
+				if _, err := FileIdentity(p); !errors.Is(err, ErrUnsupportedPath) {
+					t.Errorf("FileIdentity on the unused drive %s: err = %v, want ErrUnsupportedPath", p, err)
+				}
+				break
+			}
+		}
+	}
 	if _, err := FileIdentity("relative.txt"); !errors.Is(err, ErrUnsupportedPath) {
 		t.Errorf("FileIdentity of a relative path: err = %v, want ErrUnsupportedPath", err)
 	}

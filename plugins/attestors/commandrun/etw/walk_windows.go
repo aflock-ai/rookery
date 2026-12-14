@@ -143,6 +143,11 @@ func walkOpen(path string, o walkOpts) (*chain, error) {
 	if !globalRoot && len(root) >= 6 && IsRemoteDrive(root[4:6]) {
 		return nil, ErrNetworkPath
 	}
+	if !globalRoot && len(root) >= 6 && !driveClassified(root[4:6]) {
+		// Windows cannot say what the drive is (DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR): it is not shown
+		// to be local, so nothing is opened on it.
+		return nil, fmt.Errorf("drive %s is not one Windows can classify: %w", root[4:6], ErrUnsupportedPath)
+	}
 	for _, comp := range comps {
 		if comp == "." || comp == ".." || strings.ContainsAny(comp, `:/`) {
 			return nil, fmt.Errorf("%q in %q is not a plain name: %w", comp, path, ErrUnsupportedPath)
@@ -153,7 +158,12 @@ func walkOpen(path string, o walkOpts) (*chain, error) {
 		ntRoot = root[len(`\\?\GLOBALROOT`):]
 	}
 	c := &chain{}
-	rh, err := ntOpen(0, ntRoot, accListTraverse, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, ntFileDirectoryFile)
+	rootAccess, rootShare := uint32(accListTraverse), uint32(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if len(comps) == 0 {
+		// The root is the leaf: it gets the caller's access and share mode, as a leaf below it would.
+		rootAccess, rootShare = accListTraverse|o.access, o.share
+	}
+	rh, err := ntOpen(0, ntRoot, rootAccess, rootShare, ntFileDirectoryFile)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", root, err)
 	}
@@ -223,19 +233,38 @@ func OpenFileNoReparse(path string) (*os.File, error) {
 	return os.NewFile(uintptr(c.release()), path), nil
 }
 
-// FileIdentity names the file at path by volume serial number and file index, read through the
+// fileIDInfo is FILE_ID_INFO, which golang.org/x/sys/windows does not define.
+type fileIDInfo struct {
+	VolumeSerialNumber uint64
+	FileID             [16]byte
+}
+
+// FileIdentity names the file at path by volume serial number and file ID, read through the
 // walk's handle (no link followed): two spellings of one file (an 8.3 name) give the same identity.
+// The ID is FILE_ID_INFO's 128-bit one, which ReFS needs (its 64-bit index is not unique); a
+// volume that has none (FAT) gets the 64-bit index, under a prefix of its own, so an identity of
+// one form never equals one of the other.
 func FileIdentity(path string) (string, error) {
 	c, err := walkOpen(path, walkOpts{access: windows.FILE_READ_ATTRIBUTES, share: windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE, kind: walkFile})
 	if err != nil {
 		return "", err
 	}
 	defer c.close()
+	var idi fileIDInfo
+	err = windows.GetFileInformationByHandleEx(c.leaf(), windows.FileIdInfo, (*byte)(unsafe.Pointer(&idi)), uint32(unsafe.Sizeof(idi)))
+	if err == nil {
+		return fmt.Sprintf("id128:%016x:%x", idi.VolumeSerialNumber, idi.FileID), nil
+	}
+	if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) && !errors.Is(err, windows.ERROR_NOT_SUPPORTED) && !errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
+		// Only a file system that has no 128-bit id (it rejects the class) gets the 64-bit index; any
+		// other failure is an error, never a weaker identity.
+		return "", fmt.Errorf("GetFileInformationByHandleEx(FileIdInfo): %w", err)
+	}
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(c.leaf(), &info); err != nil {
 		return "", fmt.Errorf("GetFileInformationByHandle: %w", err)
 	}
-	return fmt.Sprintf("%08x:%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil
+	return fmt.Sprintf("id64:%08x:%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil
 }
 
 // verifyFinalPath refuses a handle that is not at the path it was opened by. walkOpen asks it of the
