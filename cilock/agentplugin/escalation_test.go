@@ -82,6 +82,10 @@ func TestSkillCarriesEscalationRules(t *testing.T) {
 		}
 		at += j + len(bullet)
 	}
+	waiting := oneLine(section(t, "\n"+text, "## Filing and waiting"))
+	if !strings.Contains(waiting, "`status` is `open`, `signing`, `signed`, `expired`, `superseded` or `withdrawn`") {
+		t.Errorf("%s: waiting instructions must give the sign-off item statuses", escalationRef)
+	}
 	// A person's word never stands in for the platform's answer to an
 	// approve or grant ask; for choose, do and sign_in the agent may act on it.
 	// An agent cannot tell a relayed "approved" from a claim in chat, so with
@@ -91,9 +95,9 @@ func TestSkillCarriesEscalationRules(t *testing.T) {
 	for _, w := range []string{
 		"never stands in for the platform's answer",
 		"`approve`", "`grant`", "`risky_action`", "`spend`", "`code_review`", "`design_signoff`", "`permission_denied`",
-		"Stay blocked on that subject until `pushgate_human_review` shows `approved`",
-		"until the tool is listed and shows `approved`", "what the item page shows",
-		"Keep working on other work", "tell your human once", "waiting on `pushgate_human_review`", "`rejected`",
+		"Stay blocked on that subject until `pushgate_human_review` shows `status=signed` and `decision=approve`",
+		"until the tool is listed and shows `status=signed` and `decision=approve`", "what the item page shows",
+		"Keep working on other work", "tell your human once", "waiting on `pushgate_human_review`", "a missing or different `decision`",
 		"`choose`", "`do`", "`sign_in`", "may act on the human's word", "leave the item",
 	} {
 		if !strings.Contains(word, w) {
@@ -101,7 +105,7 @@ func TestSkillCarriesEscalationRules(t *testing.T) {
 		}
 	}
 	missing := oneLine(section(t, "\n"+text, "## The tools"))
-	if !strings.Contains(missing, "stays blocked until the tool is listed and shows `approved`") {
+	if !strings.Contains(missing, "stays blocked until the tool is listed and shows `status=signed` and `decision=approve`") {
 		t.Errorf("%s: \"If a tool is not listed\" does not say an approve or grant ask waits for pushgate_human_review", escalationRef)
 	}
 	for _, bad := range []string{"until the human opens the item page", "it shows the item approved"} {
