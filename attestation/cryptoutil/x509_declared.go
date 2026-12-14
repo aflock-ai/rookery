@@ -218,6 +218,51 @@ func permitsCodeSigning(c *x509.Certificate) bool {
 	return slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageCodeSigning)
 }
 
+// ErrLeafAlgorithmNotDeclared is returned when the declarations a leaf
+// reaches choose another scheme than the one the verifier checked it under.
+var ErrLeafAlgorithmNotDeclared = errors.New("signing leaf was verified under a scheme its roots do not declare")
+
+// RootDeclaration is one root's leaf algorithm declaration
+// (WithLeafAlgorithms) for a verifier built without it.
+type RootDeclaration struct {
+	Root *x509.Certificate
+	IDs  []string
+}
+
+// CheckLeafAlgorithms asks of a verifier built without declarations whether
+// the scheme it checked the leaf under is the one decls would have chosen:
+// the same reach (through the verifier's chain and the extra certificates,
+// a policy's other roots), fit and undecided rules as WithLeafAlgorithms. It
+// returns nil when no declaring root is reached or the declared id is the
+// verified one, ErrLeafAlgorithmNotDeclared when they differ, and
+// ErrLeafAlgorithmUndecided when reach or fit cannot be decided.
+func (v *X509Verifier) CheckLeafAlgorithms(decls []RootDeclaration, extra ...*x509.Certificate) error {
+	w := *v
+	w.intermediates = append(append([]*x509.Certificate(nil), v.intermediates...), extra...)
+	w.leafAlgorithms = nil
+	for _, d := range decls {
+		w.leafAlgorithms = append(w.leafAlgorithms, rootLeafAlgorithms{root: d.Root, ids: append([]string(nil), d.IDs...)})
+	}
+	allowed, undecided, err := w.allowedLeafAlgorithms()
+	if err != nil {
+		return err
+	}
+	if _, err := w.leafVerifierFrom(allowed, undecided); err != nil {
+		return err
+	}
+	if allowed == nil {
+		return nil
+	}
+	id, err := w.fitLeafAlgorithm(allowed)
+	if err != nil {
+		return err
+	}
+	if inferred := w.inferredLeafAlgorithm(); id != inferred {
+		return fmt.Errorf("%w: declared %s, verified under %q", ErrLeafAlgorithmNotDeclared, id, inferred)
+	}
+	return nil
+}
+
 // chainsTo reports whether the leaf chains to root through path, under the
 // same time and key usage as verifyChain. Each declaring root is asked on its
 // own, so a declaration binds even when chain building would have reported

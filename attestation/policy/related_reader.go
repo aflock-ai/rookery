@@ -122,10 +122,10 @@ func (p Policy) VerifiedSourceFor(src source.Sourcer) (*source.VerifiedSource, e
 		certs := append([]*x509.Certificate{t.Root}, t.Intermediates...)
 		verifiers = append(verifiers, timestamp.NewVerifier(timestamp.VerifyWithCerts(certs)))
 	}
-	return source.NewVerifiedSource(src,
+	return source.NewVerifiedSource(src, append([]dsse.VerificationOption{
 		dsse.VerifyWithVerifiers(pubkeys...),
 		dsse.VerifyWithRoots(roots...),
 		dsse.VerifyWithIntermediates(intermediates...),
 		dsse.VerifyWithTimestampVerifiers(verifiers...),
-	), nil
+	}, LeafAlgorithmOptions(bundles)...)...), nil
 }

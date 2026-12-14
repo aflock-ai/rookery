@@ -89,6 +89,12 @@ type Policy struct {
 type Root struct {
 	Certificate   []byte   `json:"certificate" jsonschema:"title=Certificate,description=PEM-encoded root certificate"`
 	Intermediates [][]byte `json:"intermediates,omitempty" jsonschema:"title=Intermediates,description=PEM-encoded intermediate certificates in the chain"`
+	// LeafAlgorithms are the registry ids (cryptoutil.LookupAlgorithm) a
+	// signing leaf chaining to this root may sign under (crypto-agility.md
+	// §3.2, D-1). The leaf's scheme is the one id its key fits; none or
+	// several refuses it. Empty keeps the scheme inferred from the leaf's key.
+	// Roots only: a timestamp authority may not declare.
+	LeafAlgorithms []string `json:"leafAlgorithms,omitempty" jsonschema:"title=Leaf algorithms,description=Registry ids of the signature algorithms a leaf under this root may sign with (e.g. ecdsa-p384-sha384); empty infers it from the leaf key"`
 }
 
 // +kubebuilder:object:generate=true
@@ -221,21 +227,48 @@ func kmsVerifier(ref string, ko map[string][]func(signer.SignerProvider) (signer
 type TrustBundle struct {
 	Root          *x509.Certificate
 	Intermediates []*x509.Certificate
+	// LeafAlgorithms is the root's declaration (Root.LeafAlgorithms).
+	LeafAlgorithms []string
 }
 
-// TrustBundles returns the policy's x509 roots and intermediates grouped by the root's ID
+// TrustBundles returns the policy's x509 roots and intermediates grouped by
+// the root's ID. It refuses a leaf algorithm the registry does not list or
+// this binary cannot verify under, and, under RequireDeclaredAlgorithms, a
+// root that declares none (D-2: refused when the policy loads).
 func (p Policy) TrustBundles() (map[string]TrustBundle, error) {
+	for id, root := range p.Roots {
+		if len(root.LeafAlgorithms) == 0 && hardening.RequireDeclaredAlgorithms {
+			return nil, fmt.Errorf("root %s declares no leaf algorithms, and hardening requires them", id)
+		}
+		for _, alg := range root.LeafAlgorithms {
+			a, ok := cryptoutil.LookupAlgorithm(alg)
+			if !ok {
+				return nil, fmt.Errorf("root %s: leaf algorithm: %w: %q", id, cryptoutil.ErrAlgorithmNotRegistered, alg)
+			}
+			if !a.Available() {
+				return nil, fmt.Errorf("root %s: leaf algorithm %s is not available in this binary", id, alg)
+			}
+		}
+	}
 	return trustBundlesFromRoots(p.Roots)
 }
 
+// TimestampAuthorityTrustBundles refuses a timestamp authority that declares
+// leaf algorithms: a token's signer is not checked under them, so the
+// declaration would bind nothing.
 func (p Policy) TimestampAuthorityTrustBundles() (map[string]TrustBundle, error) {
+	for id, root := range p.TimestampAuthorities {
+		if len(root.LeafAlgorithms) > 0 {
+			return nil, fmt.Errorf("timestamp authority %s declares leaf algorithms, which only a root may", id)
+		}
+	}
 	return trustBundlesFromRoots(p.TimestampAuthorities)
 }
 
 func trustBundlesFromRoots(roots map[string]Root) (map[string]TrustBundle, error) {
 	bundles := make(map[string]TrustBundle)
 	for id, root := range roots {
-		bundle := TrustBundle{}
+		bundle := TrustBundle{LeafAlgorithms: root.LeafAlgorithms}
 		var err error
 		bundle.Root, err = cryptoutil.TryParseCertificate(root.Certificate)
 		if err != nil {
@@ -255,6 +288,19 @@ func trustBundlesFromRoots(roots map[string]Root) (map[string]TrustBundle, error
 	}
 
 	return bundles, nil
+}
+
+// LeafAlgorithmOptions is the dsse option for every bundle whose root
+// declares leaf algorithms. Every verifier that checks envelopes under a
+// policy's roots passes it, or the declaration binds nowhere.
+func LeafAlgorithmOptions(bundles map[string]TrustBundle) []dsse.VerificationOption {
+	var opts []dsse.VerificationOption
+	for _, b := range bundles {
+		if len(b.LeafAlgorithms) > 0 {
+			opts = append(opts, dsse.VerifyWithLeafAlgorithms(b.Root, b.LeafAlgorithms...))
+		}
+	}
+	return opts
 }
 
 type VerifyOption func(*verifyOptions)

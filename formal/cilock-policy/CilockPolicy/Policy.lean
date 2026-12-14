@@ -139,11 +139,11 @@ deriving DecidableEq, Repr
     refuses the public demo key in PublicKeyVerifiers, before any functionary
     check this model covers. RequireDeclaredAlgorithms (off, pending) is not
     modelled for the same reason: it refuses an undeclared publickeys entry
-    when PublicKeyVerifiers loads it. EnforceRegoComparableTypes and
+    or root when PublicKeyVerifiers or TrustBundles loads it. EnforceRegoComparableTypes and
     EnforceRegoTraceUndefined (both off, pending a replay) only add Rego
     refusals beside the missing-field check that runs after an admit; the
     evaluator model takes the combined report as an input.
-    -- cite: attestation/policy/hardening.go:39-185 sha256:a261ff76e4ad4d4640453cf4ec7fd3cd1dc86b340e554cfadfa5831739effd4f
+    -- cite: attestation/policy/hardening.go:39-186 sha256:ab07b5cb6dee4e2a333985d7e6ffc829a05b6a973cadaa73ba06906aaa44212a
     -- cite: cilock/cli/hardening.go:54-66 sha256:5bf7dcd3cc6f05480ecd9a6bba75fc3e49df12329a3bab28bca55de8941966e3
     -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/
@@ -164,7 +164,7 @@ def Hardening.le (g h : Hardening) : Prop :=
     (g.sigFresh → h.sigFresh)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:243-281 sha256:c187928b98e7204e1961c5ac6e18e700b57d4f66a2181a6a1cde52acd09e9331
+  -- cite: attestation/policy/policy.go:281-332 sha256:8a8e406d31fb794d9cf719f536dd33d45d7341d065195329b64543b6119909fe
 -/
 structure Options where
   now       : Time

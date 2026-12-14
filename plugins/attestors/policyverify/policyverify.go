@@ -496,10 +496,12 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	// identity once the bytes are gone.
 	verifiedSource := source.NewVerifiedSource(
 		a.collectionSource,
-		dsse.VerifyWithVerifiers(pubkeys...),
-		dsse.VerifyWithRoots(roots...),
-		dsse.VerifyWithIntermediates(intermediates...),
-		dsse.VerifyWithTimestampVerifiers(timestampVerifiers...),
+		append([]dsse.VerificationOption{
+			dsse.VerifyWithVerifiers(pubkeys...),
+			dsse.VerifyWithRoots(roots...),
+			dsse.VerifyWithIntermediates(intermediates...),
+			dsse.VerifyWithTimestampVerifiers(timestampVerifiers...),
+		}, policy.LeafAlgorithmOptions(trustBundlesById)...)...,
 	).WithEvidenceHashes(ctx.Hashes())
 
 	lookup := a.inventoryLookup

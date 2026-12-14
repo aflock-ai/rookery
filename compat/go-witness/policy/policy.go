@@ -67,3 +67,4 @@ var EvaluateAIPolicyWithProvider = rookery.EvaluateAIPolicyWithProvider
 var ExecuteAiPolicy = rookery.ExecuteAiPolicy
 var ExecuteAiPolicyContext = rookery.ExecuteAiPolicyContext
 var ExecuteAiPolicyWithProvider = rookery.ExecuteAiPolicyWithProvider
+var LeafAlgorithmOptions = rookery.LeafAlgorithmOptions

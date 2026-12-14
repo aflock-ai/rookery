@@ -147,9 +147,10 @@ type HardeningOptions struct {
 	EnforceRegoTraceUndefined bool
 
 	// RequireDeclaredAlgorithms refuses, when the policy's keys load, a
-	// publickeys entry with no algorithm (crypto-agility.md §3.2): without one
-	// the key's type and its PEM header pick the signature scheme. Off, an
-	// undeclared entry verifies as before. Not in EnforcedHardening: every
+	// publickeys entry with no algorithm and a root with no leafAlgorithms
+	// (crypto-agility.md §3.2): without one the key's type and its PEM header
+	// pick the signature scheme. Off, an undeclared entry or root verifies as
+	// before. Not in EnforcedHardening: every
 	// policy written so far declares nothing.
 	RequireDeclaredAlgorithms bool
 }

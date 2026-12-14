@@ -210,11 +210,13 @@ type publicKeyEntry struct {
 }
 
 type rootEntry struct {
-	Certificate string `json:"certificate"`
+	Certificate    string   `json:"certificate"`
+	LeafAlgorithms []string `json:"leafAlgorithms,omitempty"`
 }
 
 type timestampAuthority struct {
-	Certificate string `json:"certificate"`
+	Certificate    string   `json:"certificate"`
+	LeafAlgorithms []string `json:"leafAlgorithms,omitempty"`
 }
 
 func ValidatePolicy(ctx context.Context, envelope dsse.Envelope, verifier cryptoutil.Verifier) *ValidationResult {
@@ -938,6 +940,13 @@ func isKMSKeyID(keyID string) bool {
 
 func validateRoots(policy *policyDocument, placeholderRoots map[string]bool, result *ValidationResult) {
 	for rootID, rootEntry := range policy.Roots {
+		// Checked as verify loads them (Policy.TrustBundles).
+		for _, alg := range rootEntry.LeafAlgorithms {
+			if a, ok := cryptoutil.LookupAlgorithm(alg); !ok || !a.Available() {
+				result.Errors = append(result.Errors, fmt.Sprintf("Root '%s': leaf algorithm %q is not a registry id this cilock verifies under", rootID, alg))
+				result.Valid = false
+			}
+		}
 		if rootEntry.Certificate == "" && placeholderRoots[rootID] {
 			// Reported in result.Placeholders; the platform fills it.
 			continue
@@ -950,6 +959,12 @@ func validateRoots(policy *policyDocument, placeholderRoots map[string]bool, res
 
 		if _, err := base64.StdEncoding.DecodeString(rootEntry.Certificate); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("Root '%s': certificate is not valid base64: %v", rootID, err))
+			result.Valid = false
+		}
+	}
+	for tsaID, tsa := range policy.TimestampAuthorities {
+		if len(tsa.LeafAlgorithms) > 0 {
+			result.Errors = append(result.Errors, fmt.Sprintf("Timestamp authority '%s': leafAlgorithms is for roots only", tsaID))
 			result.Valid = false
 		}
 	}

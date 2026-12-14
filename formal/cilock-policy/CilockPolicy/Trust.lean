@@ -274,9 +274,10 @@ def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String
       | some rest => assignGlobs uri ((cs.filter isGlob).map (·, false)) rest
 
 /-- checkTrustBundles (`constraints.go`). The trust bundles are exactly
-    the policy's roots (`policy.go`).
+    the policy's roots (`policy.go`); a root whose `leafAlgorithms` names an
+    unregistered or unavailable id refuses the load, which only narrows.
     -- cite: attestation/policy/constraints.go:293-316 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
-    -- cite: attestation/policy/policy.go:190-192 sha256:470701d7a1361929feaf507ca6bbe65458cafb4a7cada2adddeadf198d16038d
+    -- cite: attestation/policy/policy.go:238-254 sha256:bebfbf431b89dbe84f4c541cb8a92f1ce6a2280582e680aba9cf5f018efe985b
     -/
 def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :=
   if cons.contains "*" then c.chainsTo.any policyRoots.contains
