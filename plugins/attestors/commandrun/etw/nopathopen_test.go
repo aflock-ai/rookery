@@ -99,16 +99,10 @@ func TestNoPathOpensOutsideTheWalk(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", n, err)
 		}
+		for _, line := range ntOpenRefsOutsideTheWalk(fset, f) {
+			t.Errorf("%s:%d: ntOpen named outside walkOpen; open through walkOpen so each component is opened relative to the one above it", n, line)
+		}
 		ast.Inspect(f, func(x ast.Node) bool {
-			// ntOpen opens whatever name it is handed, a whole NT path included: only walkOpen
-			// may call it, one component at a time.
-			if call, ok := x.(*ast.CallExpr); ok {
-				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "ntOpen" && enclosing(call.Pos()) != "walkOpen" {
-					t.Errorf("%s:%d: ntOpen called outside walkOpen; open through walkOpen so each component is opened relative to the one above it",
-						n, fset.Position(call.Pos()).Line)
-				}
-				return true
-			}
 			sel, ok := x.(*ast.SelectorExpr)
 			if !ok {
 				return true
@@ -187,5 +181,61 @@ func TestImportedNamesResolvesEverySpellingOfAnImport(t *testing.T) {
 	}
 	if _, err := importedNames(dot); err == nil {
 		t.Errorf("a dot import was not refused")
+	}
+}
+
+// ntOpenRefsOutsideTheWalk lists the lines that name ntOpen outside walkOpen and ntOpen's own
+// declaration: a call, and equally a function value taken from it, since ntOpen opens a whole NT
+// path as readily as one component.
+func ntOpenRefsOutsideTheWalk(fset *token.FileSet, f *ast.File) []int {
+	var lines []int
+	for _, d := range f.Decls {
+		fd, isFunc := d.(*ast.FuncDecl)
+		if isFunc && (fd.Name.Name == "walkOpen" || fd.Name.Name == "ntOpen") {
+			continue
+		}
+		ast.Inspect(d, func(x ast.Node) bool {
+			if id, ok := x.(*ast.Ident); ok && id.Name == "ntOpen" {
+				lines = append(lines, fset.Position(id.Pos()).Line)
+			}
+			return true
+		})
+	}
+	return lines
+}
+
+// TestNtOpenRefsOutsideTheWalkSeesAFunctionValue holds that the ratchet sees ntOpen taken as a
+// value and called through a variable, and a package-level variable bound to it, not only a
+// direct call; walkOpen and ntOpen itself may name it (review 2 of slice 2).
+func TestNtOpenRefsOutsideTheWalkSeesAFunctionValue(t *testing.T) {
+	src := `package p
+
+func ntOpen(root int, name string) int { return ntOpen(root, name) }
+
+func walkOpen() int { return ntOpen(0, "a") }
+
+var opener = ntOpen
+
+func sneaky() int {
+	f := ntOpen
+	return f(0, "whole path")
+}
+
+func direct() int { return ntOpen(0, "whole path") }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ntOpenRefsOutsideTheWalk(fset, f)
+	want := []int{7, 10, 14}
+	if len(got) != len(want) {
+		t.Fatalf("lines naming ntOpen outside the walk = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("lines naming ntOpen outside the walk = %v, want %v", got, want)
+		}
 	}
 }

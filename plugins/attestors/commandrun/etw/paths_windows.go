@@ -17,6 +17,8 @@
 package etw
 
 import (
+	"fmt"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -34,19 +36,23 @@ func IsRemoteDrive(path string) bool {
 	return windows.GetDriveType(root) == windows.DRIVE_REMOTE
 }
 
-// driveClassified says whether Windows can say what kind of drive path's drive letter is:
-// false for DRIVE_UNKNOWN and DRIVE_NO_ROOT_DIR, which a walk refuses rather than reading as local.
-func driveClassified(path string) bool {
+// checkDrive classifies path's drive letter once and refuses what is not shown to be local: a
+// mapped network drive (ErrNetworkPath), and a drive Windows cannot classify (DRIVE_UNKNOWN,
+// DRIVE_NO_ROOT_DIR, ErrUnsupportedPath). One observation decides both, so a drive that
+// reconnects between two queries cannot pass each of them as a different kind.
+func checkDrive(path string) error {
 	if len(path) < 2 || path[1] != ':' {
-		return false
+		return fmt.Errorf("%q has no drive letter: %w", path, ErrUnsupportedPath)
 	}
 	root, err := windows.UTF16PtrFromString(path[:2] + `\`)
 	if err != nil {
-		return false
+		return fmt.Errorf("%q: %v: %w", path, err, ErrUnsupportedPath)
 	}
 	switch windows.GetDriveType(root) {
+	case windows.DRIVE_REMOTE:
+		return ErrNetworkPath
 	case windows.DRIVE_UNKNOWN, windows.DRIVE_NO_ROOT_DIR:
-		return false
+		return fmt.Errorf("drive %s is not one Windows can classify: %w", path[:2], ErrUnsupportedPath)
 	}
-	return true
+	return nil
 }

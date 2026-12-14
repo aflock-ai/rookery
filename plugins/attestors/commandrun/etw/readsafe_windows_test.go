@@ -54,6 +54,14 @@ func TestRealHostReadNoReparseHashesThroughTheWalk(t *testing.T) {
 			}
 		}
 	}
+	if wf, err := os.OpenFile(real, os.O_WRONLY, 0); err != nil {
+		t.Fatalf("open a writer: %v", err)
+	} else {
+		if ds, _, err := ReadNoReparse(real, sha); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || ds != nil {
+			t.Errorf("a file open for writing: digest %v, err %v; want a sharing violation and no digest", ds, err)
+		}
+		_ = wf.Close()
+	}
 	junc := filepath.Join(dir, "junc")
 	link := filepath.Join(dir, "link.txt")
 	mklink(t, "/J", junc, realDir)

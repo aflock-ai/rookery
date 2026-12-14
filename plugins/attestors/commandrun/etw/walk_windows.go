@@ -132,7 +132,7 @@ func handleAttributes(h windows.Handle) (uint32, error) {
 // walkOpen opens path for o, refusing any reparse point in it, a share, and a path that is not a
 // plain local one. The caller closes the chain.
 func walkOpen(path string, o walkOpts) (*chain, error) {
-	if IsNetworkPath(path) || IsRemoteDrive(path) {
+	if IsNetworkPath(path) {
 		return nil, ErrNetworkPath
 	}
 	root, comps, ok := SplitExtended(path)
@@ -140,13 +140,12 @@ func walkOpen(path string, o walkOpts) (*chain, error) {
 		return nil, fmt.Errorf("not an absolute local path: %q: %w", path, ErrUnsupportedPath)
 	}
 	globalRoot := strings.HasPrefix(strings.ToLower(root), `\\?\globalroot\`)
-	if !globalRoot && len(root) >= 6 && IsRemoteDrive(root[4:6]) {
-		return nil, ErrNetworkPath
-	}
-	if !globalRoot && len(root) >= 6 && !driveClassified(root[4:6]) {
-		// Windows cannot say what the drive is (DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR): it is not shown
-		// to be local, so nothing is opened on it.
-		return nil, fmt.Errorf("drive %s is not one Windows can classify: %w", root[4:6], ErrUnsupportedPath)
+	if !globalRoot {
+		// One classification of the drive: a share, or a drive Windows cannot say is local, is
+		// refused before anything is opened on it.
+		if err := checkDrive(root[4:]); err != nil {
+			return nil, err
+		}
 	}
 	for _, comp := range comps {
 		if comp == "." || comp == ".." || strings.ContainsAny(comp, `:/`) {

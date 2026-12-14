@@ -58,7 +58,9 @@ func ReadNoReparse(path string, hashes []cryptoutil.DigestValue) (cryptoutil.Dig
 		c.close()
 		return nil, true, nil
 	}
-	c, err := walkOpen(path, walkOpts{access: accFileGenericRead, share: windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE})
+	// Shared with readers only: a writer could change the file between two reads of the hash and
+	// sign a digest of neither version. A file open for writing fails here, as a sharing violation.
+	c, err := walkOpen(path, walkOpts{access: accFileGenericRead, share: windows.FILE_SHARE_READ})
 	if err != nil {
 		return nil, false, err
 	}
@@ -87,7 +89,7 @@ func CheckLaunchPath(path string) error { return checkWalk(path, false) }
 func CheckLaunchDir(path string) error { return checkWalk(path, true) }
 
 func checkWalk(path string, wantDir bool) error {
-	if IsNetworkPath(path) || IsRemoteDrive(path) {
+	if IsNetworkPath(path) {
 		return ErrNetworkPath
 	}
 	_, comps, ok := SplitExtended(path)
