@@ -15,13 +15,9 @@
 package cli
 
 import (
-	"context"
 	"os"
 
-	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
-	"github.com/aflock-ai/rookery/cilock/internal/cilockd/cigate"
-	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
 // ownerDaemonConfig is what the per-user daemon serves on its owner-only
@@ -35,31 +31,18 @@ func ownerDaemonConfig(id *cilockd.Identity, platform, version, listener string,
 		return cilockd.Config{}, err
 	}
 	cfg.Listener = listener
-	cfg.CI = daemonCITools(platform)
+	cfg.CI = daemonCITools()
 	cfg.Registry = cilockd.OwnerRegistry{UID: uint32(uid)} // #nosec G115 -- a uid is never negative
 	return cfg, nil
 }
 
-// daemonCITools is the ci_steps, ci_run and ci_result surface: the gate comes
-// from Pushgate's assignment and the platform's signed policy, read with the
-// enrolled agent's own tokens (docs/design/planned/cilockd-mcp-ci.md D24). It
-// has no runner yet, so ci_run answers ci-no-runner until one is wired.
-func daemonCITools(platform string) *cilockd.CITools {
-	canon, err := mcptools.CanonicalPlatformURL(platform)
-	if err != nil {
-		return nil // a platform the daemon cannot canonicalise serves no CI; daemonConfig has already refused it
-	}
-	src := &cigate.Source{Platform: canon,
-		Bearer: func(context.Context) (string, error) { return enrolledAgentBearer(platform) },
-		MCPBearer: func(ctx context.Context) (string, error) {
-			cred, err := auth.ResolveAgentCredential(platform)
-			if err != nil || cred == nil {
-				return "", errNoAgent
-			}
-			return mcpBearerForAgent(ctx, platform, canon+"/mcp", cred)
-		},
-		Hosted: &cilockd.Relay{Endpoint: canon + "/mcp", Platform: canon}}
-	t := cilockd.NewCITools(src, nil)
+// daemonCITools is the ci_run and ci_result surface. cilockd runs what the
+// agent asks in its registered checkout and reads no gate: the agent reads the
+// policy and Pushgate grades the push
+// (docs/design/planned/cilockd-agent-led-gates.md). It has no runner yet, so
+// ci_run answers ci-no-runner until one is wired.
+func daemonCITools() *cilockd.CITools {
+	t := cilockd.NewCITools(cilockd.RegisteredWorkspace{}, nil)
 	t.Log = os.Stderr
 	return t
 }

@@ -36,15 +36,21 @@ func callRaw(t *testing.T, addr, tool, rawArgs string) map[string]any {
 // last of a repeated key; neither may reach a handler.
 func TestCIRequestsAcceptOnlyExactUniqueMembers(t *testing.T) {
 	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), r), callerA)
 	for name, raw := range map[string]string{
-		"capital Step": `{"Step":"unit"}`,
-		"upper STEP":   `{"STEP":"unit"}`,
-		"dup step":     `{"step":"lint","step":"unit"}`,
-		"dup wait":     `{"step":"unit","wait_ms":0,"wait_ms":1}`,
-		"capital Wait": `{"step":"unit","Wait_MS":0}`,
-		"null step":    `{"step":null}`,
-		"array":        `["step","unit"]`,
+		"capital Argv":   `{"Argv":["go"]}`,
+		"upper ARGV":     `{"ARGV":["go"]}`,
+		"dup argv":       `{"argv":["true"],"argv":["go"]}`,
+		"dup wait":       `{"argv":["go"],"wait_ms":0,"wait_ms":1}`,
+		"capital Wait":   `{"argv":["go"],"Wait_MS":0}`,
+		"null argv":      `{"argv":null}`,
+		"array":          `["argv","go"]`,
+		"dup env":        `{"argv":["go"],"env":{"CI":"1","CI":"2"}}`,
+		"dup option":     `{"argv":["go"],"attestors":[{"name":"sarif","options":{"report":"a","report":"b"}}]}`,
+		"dup attestor k": `{"argv":["go"],"attestors":[{"name":"git","name":"sarif"}]}`,
+		"capital Name":   `{"argv":["go"],"attestors":[{"Name":"git"}]}`,
+		"null option":    `{"argv":["go"],"attestors":[{"name":"sarif","options":{"report":null}}]}`,
+		"nested option":  `{"argv":["go"],"attestors":[{"name":"sarif","options":{"report":{"a":"b"}}}]}`,
 	} {
 		if got := codeOf(t, callRaw(t, addr, toolCIRun, raw)); got != CodeCIRequestSchema {
 			t.Errorf("%s: code %q, want %q", name, got, CodeCIRequestSchema)
@@ -79,14 +85,14 @@ func stateOf(t *testing.T, res map[string]any) string {
 // A failed observation is not a verdict: the run stays live and keeps its slot.
 func TestCIPollErrorKeepsTheRunLive(t *testing.T) {
 	r := &flakyRunner{failing: true}
-	ci := NewCITools(newFakeGate(), r)
+	ci := NewCITools(newFakeWorkspace(), r)
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	id := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"].(string)
 	if st := stateOf(t, callCI(t, addr, toolCIResult, map[string]any{"run_id": id})); st != "running" {
 		t.Fatalf("state %q after a failed poll, want running", st)
 	}
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+	if got := codeOf(t, callCI(t, addr, toolCIRun, lintReq())); got != CodeCIBusy {
 		t.Fatalf("the slot was freed by a failed poll: %q", got)
 	}
 	r.failing = false
@@ -100,24 +106,24 @@ func TestCIPollErrorKeepsTheRunLive(t *testing.T) {
 // the quota decide: the same step starts a fresh run, another step is not busy.
 func TestCIReconcilesFinishedRunsBeforeDedupAndQuota(t *testing.T) {
 	r := &recRunner{}
-	ci := NewCITools(newFakeGate(), r)
+	ci := NewCITools(newFakeWorkspace(), r)
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	first := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	first := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"].(string)
 	r.finish(first, CIOutcome{CommandStatus: "exited-0", TestsStatus: "passed"})
-	second := callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})
+	second := callCI(t, addr, toolCIRun, lintReq())
 	if second["isError"] == true {
 		t.Fatalf("a finished run still held the only slot: %v", second)
 	}
 	r.finish(second["structuredContent"].(map[string]any)["run_id"].(string), CIOutcome{})
-	if again := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"]; again == first {
+	if again := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"]; again == first {
 		t.Fatal("the finished run's id was returned for a new request")
 	}
 }
 
 func TestCIRetainsBoundedFinishedRuns(t *testing.T) {
 	r := &recRunner{}
-	g := newFakeGate()
+	g := newFakeWorkspace()
 	ci := NewCITools(g, r)
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
@@ -127,9 +133,9 @@ func TestCIRetainsBoundedFinishedRuns(t *testing.T) {
 	}
 	for i := 0; i < maxCIRetained+20; i++ {
 		g.mu.Lock()
-		g.gate.Commit = "commit" + strconv.Itoa(i)
+		g.ws.Commit = "commit" + strconv.Itoa(i)
 		g.mu.Unlock()
-		id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+		id := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"].(string)
 		r.finish(id, CIOutcome{CommandStatus: "exited-0", Log: big})
 		callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
 	}
@@ -146,7 +152,7 @@ func TestCIRetainsBoundedFinishedRuns(t *testing.T) {
 }
 
 func TestCIRunIsNotAdvertisedIdempotent(t *testing.T) {
-	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeGate(), &recRunner{})})
+	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeWorkspace(), &recRunner{})})
 	if err != nil {
 		t.Fatal(err)
 	}

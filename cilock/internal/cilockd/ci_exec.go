@@ -27,46 +27,38 @@ import (
 	"strings"
 )
 
-// What a step runs with, and where. The pin on a step's argv means nothing if
-// the agent that asked for the run also chooses the PATH `go` is found on,
-// the environment the command inherits, or the checkout it runs in
-// (docs/design/planned/cilockd-mcp-ci.md section 2). These functions take no
-// caller input: the Runner builds the step's environment, executable and
-// directory through them from the operator's profile, the verified policy and
-// the registered workspace.
+// What a run executes with, and where. The agent chooses the command
+// (docs/design/planned/cilockd-agent-led-gates.md section 3), but not the PATH
+// it is found on, the loader, or the environment cilock signs under: the
+// Runner builds the environment, executable and directory through these
+// functions from the operator's profile, the agent's checked env and the
+// registered workspace.
 
-// ciProfileNames are the environment names a step may receive from the
+// ciProfileNames are the environment names a run may receive from the
 // operator's profile. Anything else the profile offers is dropped.
 var ciProfileNames = map[string]bool{
 	"PATH": true, "HOME": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "TZ": true,
 	"GOCACHE": true, "GOMODCACHE": true, "GOTMPDIR": true, "GOPATH": true,
 }
 
-// ciPolicyNames are the names the signed policy may set. None of them selects
-// an executable or a library: PATH, HOME, TMPDIR and the loader variables are
-// never the policy's, let alone the agent's.
-var ciPolicyNames = map[string]bool{
-	"CI": true, "GOFLAGS": true, "GOTOOLCHAIN": true, "GOPROXY": true, "GOSUMDB": true, "PIP_REQUIRE_HASHES": true,
-}
-
 var ciEnvName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
-// CIStepEnv builds the environment of a step as NAME=value pairs in name
-// order. profile is the operator's, policy the verified release's. The
-// calling agent's environment is not a parameter, so nothing it exports
-// reaches the step. A policy value for a name outside ciPolicyNames, or a
-// malformed name or value, is an error, never dropped silently: the step then
-// does not run.
-func CIStepEnv(profile, policy map[string]string) ([]string, error) {
+// CIStepEnv builds the environment of a run as NAME=value pairs in name
+// order. profile is the operator's, request the agent's checked env. The
+// calling agent's process environment is not a parameter, so nothing it
+// exports reaches the run. A request name ciEnvDenied refuses, or a malformed
+// name or value, is an error, never dropped silently: the run then does not
+// start.
+func CIStepEnv(profile, request map[string]string) ([]string, error) {
 	out := map[string]string{}
 	for n, v := range profile {
 		if ciProfileNames[n] && ciEnvValueOK(v) {
 			out[n] = v
 		}
 	}
-	for n, v := range policy {
-		if !ciEnvName.MatchString(n) || !ciPolicyNames[n] || !ciEnvValueOK(v) {
-			return nil, fmt.Errorf("the policy sets %q, which a step may not receive", n)
+	for n, v := range request {
+		if !ciEnvName.MatchString(n) || ciEnvDenied(n) || !ciEnvValueOK(v) {
+			return nil, fmt.Errorf("the request sets %q, which a run may not receive", n)
 		}
 		out[n] = v
 	}

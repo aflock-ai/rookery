@@ -30,8 +30,9 @@ import (
 	"testing"
 )
 
-// The calling agent's environment never reaches a step: it is not a
-// parameter, and the profile and policy can set only the names listed.
+// The calling agent's process environment never reaches a run: it is not a
+// parameter, the profile can set only the names listed, and the request only
+// names ciEnvDenied admits.
 func TestCIStepEnvIgnoresTheCallersEnvironment(t *testing.T) {
 	t.Setenv("PATH", "/evil/bin:/usr/bin")
 	t.Setenv("LD_PRELOAD", "/evil/x.so")
@@ -48,16 +49,20 @@ func TestCIStepEnvIgnoresTheCallersEnvironment(t *testing.T) {
 	}
 }
 
-func TestCIStepEnvRefusesWhatThePolicyMayNotSet(t *testing.T) {
+func TestCIStepEnvRefusesWhatTheRequestMayNotSet(t *testing.T) {
 	for name, pol := range map[string]map[string]string{
 		"PATH":         {"PATH": "/evil"},
 		"HOME":         {"HOME": "/evil"},
+		"TMPDIR":       {"TMPDIR": "/evil"},
 		"loader":       {"LD_PRELOAD": "/evil.so"},
 		"dyld":         {"DYLD_INSERT_LIBRARIES": "/evil"},
+		"cilock":       {"CILOCK_PLATFORM_URL": "https://evil"},
+		"tls trust":    {"SSL_CERT_FILE": "/evil.pem"},
+		"proxy":        {"HTTPS_PROXY": "http://evil"},
+		"godebug":      {"GODEBUG": "x509ignoreCN=0"},
 		"lowercase":    {"goflags": "-x"},
 		"equals":       {"A=B": "x"},
 		"nul in value": {"GOFLAGS": "a\x00b"},
-		"unlisted":     {"AWS_SECRET_ACCESS_KEY": "x"},
 	} {
 		if env, err := CIStepEnv(map[string]string{"PATH": "/opt/tc/bin"}, pol); err == nil {
 			t.Errorf("%s: accepted, env %q", name, env)
@@ -275,18 +280,18 @@ func TestVerifyCICheckoutRunsNoProgramFromTheRepositoryConfig(t *testing.T) {
 	}
 }
 
-// The job's directory is the gate's registered workspace. No request field can
+// The job's directory is the registered workspace's. No request field can
 // carry one.
-func TestCIJobWorkdirIsTheGatesNeverTheRequests(t *testing.T) {
-	g, r := newFakeGate(), &recRunner{}
-	g.gate.Workdir = "/srv/ws/acme-api"
-	addr := serveCI(t, NewCITools(g, r), callerA)
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "unit", "cwd": "/tmp/evil"})); got != CodeCIRequestSchema {
+func TestCIJobWorkdirIsTheWorkspacesNeverTheRequests(t *testing.T) {
+	w, r := newFakeWorkspace(), &recRunner{}
+	w.ws.Workdir = "/srv/ws/other"
+	addr := serveCI(t, NewCITools(w, r), callerA)
+	if got := codeOf(t, callCI(t, addr, toolCIRun, with(unitReq(), "cwd", "/tmp/evil"))); got != CodeCIRequestSchema {
 		t.Fatalf("a request naming a directory: code %q", got)
 	}
-	callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})
-	if r.count() != 1 || r.started[0].Workdir != "/srv/ws/acme-api" {
-		t.Fatalf("jobs %+v: the directory must be the gate's", r.started)
+	callCI(t, addr, toolCIRun, unitReq())
+	if r.count() != 1 || r.started[0].Workdir != "/srv/ws/other" {
+		t.Fatalf("jobs %+v: the directory must be the workspace's", r.started)
 	}
 }
 

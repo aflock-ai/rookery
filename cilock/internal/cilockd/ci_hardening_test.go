@@ -70,12 +70,12 @@ func runIDOf(res map[string]any) string {
 // ci-run-unknown.
 func TestCIDuplicateRequestSharesAFailedStart(t *testing.T) {
 	g := &gatedStart{entered: make(chan struct{}), release: make(chan struct{}), failure: errors.New("backend refused")}
-	ci := NewCITools(newFakeGate(), g)
+	ci := NewCITools(newFakeWorkspace(), g)
 	addr := serveCI(t, ci, callerA)
 	results := make(chan map[string]any, 2)
-	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	go func() { results <- callCI(t, addr, toolCIRun, unitReq()) }()
 	<-g.entered
-	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	go func() { results <- callCI(t, addr, toolCIRun, unitReq()) }()
 	waitForDuplicate(t, ci) // the second request is parked on the first one's start
 	close(g.release)
 	for i := 0; i < 2; i++ {
@@ -95,36 +95,17 @@ func TestCIDuplicateRequestSharesAFailedStart(t *testing.T) {
 
 func TestCIDuplicateRequestSharesASuccessfulStart(t *testing.T) {
 	g := &gatedStart{entered: make(chan struct{}), release: make(chan struct{})}
-	ci := NewCITools(newFakeGate(), g)
+	ci := NewCITools(newFakeWorkspace(), g)
 	addr := serveCI(t, ci, callerA)
 	results := make(chan map[string]any, 2)
-	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	go func() { results <- callCI(t, addr, toolCIRun, unitReq()) }()
 	<-g.entered
-	go func() { results <- callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}) }()
+	go func() { results <- callCI(t, addr, toolCIRun, unitReq()) }()
 	waitForDuplicate(t, ci)
 	close(g.release)
 	a, b := runIDOf(<-results), runIDOf(<-results)
 	if a == "" || a != b || g.count() != 1 {
 		t.Fatalf("ids %q and %q, %d starts: want one run shared", a, b, g.count())
-	}
-}
-
-// A start that fails must not displace the step's previous last_run.
-func TestCIFailedStartKeepsThePreviousLastRun(t *testing.T) {
-	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
-	first := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
-	r.finish(first, CIOutcome{CommandStatus: "exited-0"})
-	r.mu.Lock()
-	r.err = errors.New("backend down")
-	r.mu.Unlock()
-	if code := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})); code != CodeCIStartFailed {
-		t.Fatalf("code %q", code)
-	}
-	steps := callCI(t, addr, toolCISteps, map[string]any{})["structuredContent"].(map[string]any)["steps"].([]any)
-	last, _ := steps[0].(map[string]any)["last_run"].(map[string]any)
-	if last == nil || last["run_id"] != first {
-		t.Fatalf("last_run %v after a failed start, want the earlier run %s", last, first)
 	}
 }
 
@@ -140,16 +121,16 @@ func (l *lostRunner) Poll(context.Context, string) (CIOutcome, bool, error) {
 
 func TestCILostJobEndsTheRunAndFreesTheSlot(t *testing.T) {
 	l := &lostRunner{err: ErrCIRunLost}
-	ci := NewCITools(newFakeGate(), l)
+	ci := NewCITools(newFakeWorkspace(), l)
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
 	sc := res["structuredContent"].(map[string]any)
 	if sc["state"] != stateErrored || sc["error"] == nil {
 		t.Fatalf("a lost job reads %v, want state errored with an error", sc)
 	}
-	if res := callCI(t, addr, toolCIRun, map[string]any{"step": "lint"}); res["isError"] == true {
+	if res := callCI(t, addr, toolCIRun, lintReq()); res["isError"] == true {
 		t.Fatalf("the lost job still holds the only slot: %v", res)
 	}
 }
@@ -162,10 +143,10 @@ func TestCIRepeatedPollFailuresNeverFreeTheSlot(t *testing.T) {
 	ciObservationWindow = time.Hour
 	defer func() { ciObservationWindow = old }()
 	l := &lostRunner{err: errors.New("read failed: secret-path")}
-	ci := NewCITools(newFakeGate(), l)
+	ci := NewCITools(newFakeWorkspace(), l)
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	for i := 0; i < 5*ciMaxPollFailures; i++ {
 		res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
 		sc := res["structuredContent"].(map[string]any)
@@ -173,10 +154,10 @@ func TestCIRepeatedPollFailuresNeverFreeTheSlot(t *testing.T) {
 			t.Fatalf("look %d: %v; failures inside the window must change nothing", i, sc)
 		}
 	}
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+	if got := codeOf(t, callCI(t, addr, toolCIRun, lintReq())); got != CodeCIBusy {
 		t.Fatalf("a read outage freed the slot: %q", got)
 	}
-	if got := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})); got != id {
+	if got := runIDOf(callCI(t, addr, toolCIRun, unitReq())); got != id {
 		t.Fatalf("a retry started a second run %q beside the live one %q", got, id)
 	}
 	ciObservationWindow = 0
@@ -195,8 +176,8 @@ func TestCIAGoodLookClearsTheUnobservableFlag(t *testing.T) {
 	ciObservationWindow = 0
 	defer func() { ciObservationWindow = old }()
 	l := &lostRunner{err: errors.New("transient")}
-	addr := serveCI(t, NewCITools(newFakeGate(), l), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), l), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	for i := 0; i < ciMaxPollFailures; i++ {
 		callCI(t, addr, toolCIResult, map[string]any{"run_id": id})
 	}
@@ -209,8 +190,8 @@ func TestCIAGoodLookClearsTheUnobservableFlag(t *testing.T) {
 
 func TestCIClippedLineIsReportedTruncated(t *testing.T) {
 	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), r), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	r.finish(id, CIOutcome{CommandStatus: "exited-nonzero", Log: []string{"short", strings.Repeat("x", 4000)}, TotalLines: 2,
 		FailingTests: []CIFailingTest{{Name: "TestA", Message: strings.Repeat("m", 3000)}, {Name: "TestB", Message: "short"}}})
 	sc := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"].(map[string]any)
@@ -223,8 +204,8 @@ func TestCIClippedLineIsReportedTruncated(t *testing.T) {
 	}
 	// Untouched lines stay untruncated.
 	r2 := &recRunner{}
-	addr2 := serveCI(t, NewCITools(newFakeGate(), r2), callerA)
-	id2 := runIDOf(callCI(t, addr2, toolCIRun, map[string]any{"step": "unit"}))
+	addr2 := serveCI(t, NewCITools(newFakeWorkspace(), r2), callerA)
+	id2 := runIDOf(callCI(t, addr2, toolCIRun, unitReq()))
 	r2.finish(id2, CIOutcome{CommandStatus: "exited-0", Log: []string{"a", "b"}})
 	if lg := callCI(t, addr2, toolCIResult, map[string]any{"run_id": id2})["structuredContent"].(map[string]any)["log"].(map[string]any); lg["truncated"] != false {
 		t.Fatalf("log %v: nothing was cut", lg)
@@ -250,8 +231,8 @@ func (h *hangPoll) Poll(ctx context.Context, _ string) (CIOutcome, bool, error) 
 
 func TestCIPollIsBoundedByTheWait(t *testing.T) {
 	h := &hangPoll{}
-	addr := serveCI(t, NewCITools(newFakeGate(), h), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), h), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	start := time.Now()
 	res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 0})
 	if took := time.Since(start); took > 2*time.Second {
@@ -287,16 +268,16 @@ func TestCIPollBound(t *testing.T) {
 // is not a lost job, so no number of them frees the slot or ends the run.
 func TestCISlowBackendIsNeverLost(t *testing.T) {
 	h := &hangPoll{}
-	ci := NewCITools(newFakeGate(), h)
+	ci := NewCITools(newFakeWorkspace(), h)
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	for i := 0; i < 2*ciMaxPollFailures; i++ {
 		if st := stateOf(t, callCI(t, addr, toolCIResult, map[string]any{"run_id": id})); st != stateRunning {
 			t.Fatalf("look %d: state %q, want running", i, st)
 		}
 	}
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+	if got := codeOf(t, callCI(t, addr, toolCIRun, lintReq())); got != CodeCIBusy {
 		t.Fatalf("the slot was freed under a live job: %q", got)
 	}
 }
@@ -305,8 +286,8 @@ func TestCISlowBackendIsNeverLost(t *testing.T) {
 // the contract is that anything cut says so.
 func TestCIClippedTestFieldAloneMarksTruncated(t *testing.T) {
 	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), r), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	r.finish(id, CIOutcome{CommandStatus: "exited-nonzero", Log: []string{"short"}, TotalLines: 1,
 		FailingTests: []CIFailingTest{{Name: "TestA", Message: strings.Repeat("m", maxCILogLine+1)}}})
 	sc := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"].(map[string]any)
@@ -319,8 +300,8 @@ func TestCIClippedTestFieldAloneMarksTruncated(t *testing.T) {
 // second look after the wait has elapsed.
 func TestCIWaitThatRanOutPollsNoFurther(t *testing.T) {
 	h := &countPoll{}
-	addr := serveCI(t, NewCITools(newFakeGate(), h), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), h), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	before := h.n()
 	callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 1})
 	if got := h.n() - before; got != 1 {
@@ -352,8 +333,8 @@ func (p *countPoll) n() int {
 // not null.
 func TestCISilentStepHasAnEmptyArrayLog(t *testing.T) {
 	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), r), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	r.finish(id, CIOutcome{CommandStatus: "exited-0", TestsStatus: "not-reported"})
 	body, _ := json.Marshal(callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"])
 	if !strings.Contains(string(body), `"lines":[]`) {
@@ -365,8 +346,8 @@ func TestCISilentStepHasAnEmptyArrayLog(t *testing.T) {
 // Runner.Poll receives is about the wait, not the zero-wait floor.
 func TestCIPositiveWaitBoundsTheLook(t *testing.T) {
 	h := &hangPoll{}
-	addr := serveCI(t, NewCITools(newFakeGate(), h), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit", "wait_ms": 0}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), h), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, with(unitReq(), "wait_ms", 0)))
 	h.mu2.Lock()
 	h.deadline = 0
 	h.mu2.Unlock()
@@ -384,10 +365,10 @@ func TestCIDaemonTimeoutsCountTowardObservation(t *testing.T) {
 	old := ciObservationWindow
 	ciObservationWindow = 0
 	defer func() { ciObservationWindow = old }()
-	ci := NewCITools(newFakeGate(), &hangPoll{})
+	ci := NewCITools(newFakeWorkspace(), &hangPoll{})
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	var sc map[string]any
 	for i := 0; i <= ciMaxPollFailures; i++ {
 		sc = callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 0})["structuredContent"].(map[string]any)
@@ -395,7 +376,7 @@ func TestCIDaemonTimeoutsCountTowardObservation(t *testing.T) {
 	if sc["state"] != stateRunning || sc["observation_unavailable"] != true {
 		t.Fatalf("after %d full-bound timeouts: %v, want running and observation_unavailable", ciMaxPollFailures+1, sc)
 	}
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+	if got := codeOf(t, callCI(t, addr, toolCIRun, lintReq())); got != CodeCIBusy {
 		t.Fatalf("the slot was freed: %q", got)
 	}
 }
@@ -406,8 +387,8 @@ func TestCIShortWaitTimeoutsDoNotCount(t *testing.T) {
 	old := ciObservationWindow
 	ciObservationWindow = 0
 	defer func() { ciObservationWindow = old }()
-	addr := serveCI(t, NewCITools(newFakeGate(), &hangPoll{}), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), &hangPoll{}), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	var sc map[string]any
 	for i := 0; i < 4*ciMaxPollFailures; i++ {
 		sc = callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": 5})["structuredContent"].(map[string]any)
@@ -443,8 +424,8 @@ func (d *deadlinePoll) Poll(ctx context.Context, _ string) (CIOutcome, bool, err
 // wait, and the request ends when the wait does.
 func TestCIExpiringWaitNeverGetsTheFloor(t *testing.T) {
 	d := &deadlinePoll{}
-	addr := serveCI(t, NewCITools(newFakeGate(), d), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), d), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	d.mu4.Lock()
 	d.max, d.n = 0, 0
 	d.mu4.Unlock()
@@ -469,8 +450,8 @@ func TestCIWaitOfExactlyTheFloorCountsItsTimeouts(t *testing.T) {
 	old := ciObservationWindow
 	ciObservationWindow = 0
 	defer func() { ciObservationWindow = old }()
-	addr := serveCI(t, NewCITools(newFakeGate(), &hangPoll{}), callerA)
-	id := runIDOf(callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}))
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), &hangPoll{}), callerA)
+	id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
 	var sc map[string]any
 	for i := 0; i <= ciMaxPollFailures; i++ {
 		sc = callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "wait_ms": int(ciPollFloor / time.Millisecond)})["structuredContent"].(map[string]any)

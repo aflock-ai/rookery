@@ -68,10 +68,9 @@ plugin registers the server, and the skill installer reports its registration
 status and prints manual setup instructions when needed.
 
 Run each step with `cilock run` (step 3 below). cilock's MCP server also lists
-`ci_steps`, `ci_run` and `ci_result`; `ci_run` answers `ci-no-runner` until
-the runner ships, so do not depend on it yet.
-<!-- TODO(pass 2, #25540): replace this paragraph with ci_run's live request
-(argv, attestors, step, env, wait_ms) and drop ci_steps once they land. -->
+`ci_run` (argv, attestors, step, env, wait_ms) and `ci_result`; `ci_run`
+answers `ci-no-runner` until the runner ships, so do not depend on it yet.
+<!-- TODO(pass 2, #25540): say ci_run runs and attests once the runner lands. -->
 
 ## When you need a person
 

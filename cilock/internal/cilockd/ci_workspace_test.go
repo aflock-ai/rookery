@@ -125,26 +125,26 @@ func TestReadCIWorkspaceRunsNothingFromTheConfig(t *testing.T) {
 	}
 }
 
-// ctxGate records the workspace the request carried.
-type ctxGate struct {
-	fakeGate
+// ctxWorkspace records the workspace the request carried.
+type ctxWorkspace struct {
+	fakeWorkspace
 	mu2 sync.Mutex
 	dir string
 	ok  bool
 }
 
-func (g *ctxGate) Gate(ctx context.Context, c mcptools.Caller) (CIGate, error) {
+func (g *ctxWorkspace) Checkout(ctx context.Context, c mcptools.Caller) (CICheckout, error) {
 	g.mu2.Lock()
 	g.dir, g.ok = WorkspaceFrom(ctx)
 	g.mu2.Unlock()
-	return g.fakeGate.Gate(ctx, c)
+	return g.fakeWorkspace.Checkout(ctx, c)
 }
 
 func workspaceSeen(t *testing.T, listener string, hdr map[string]string) (string, bool) {
 	t.Helper()
-	g := &ctxGate{fakeGate: *newFakeGate()}
+	g := &ctxWorkspace{fakeWorkspace: *newFakeWorkspace()}
 	addr := serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(g, &recRunner{}), Listener: listener}, &callerA)
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ci_steps","arguments":{}}}`
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ci_run","arguments":{"argv":["go"]}}}`
 	h := legacy("")
 	for k, v := range hdr {
 		h[k] = v

@@ -24,8 +24,8 @@ import (
 )
 
 func TestCIRefusesNullMembers(t *testing.T) {
-	addr := serveCI(t, NewCITools(newFakeGate(), &recRunner{}), callerA)
-	for _, raw := range []string{`{"step":"unit","wait_ms":null}`, `{"step":null}`} {
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), &recRunner{}), callerA)
+	for _, raw := range []string{`{"argv":["go"],"wait_ms":null}`, `{"argv":null}`, `{"argv":["go"],"step":null}`, `{"argv":["go"],"env":null}`, `{"argv":["go"],"attestors":null}`} {
 		if got := codeOf(t, callRaw(t, addr, toolCIRun, raw)); got != CodeCIRequestSchema {
 			t.Errorf("ci_run %s: code %q", raw, got)
 		}
@@ -39,8 +39,8 @@ func TestCIRefusesNullMembers(t *testing.T) {
 
 func TestCIKeepsTheTrueLogTotal(t *testing.T) {
 	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
-	id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	addr := serveCI(t, NewCITools(newFakeWorkspace(), r), callerA)
+	id := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"].(string)
 	log := make([]string, 500)
 	for i := range log {
 		log[i] = "line"
@@ -49,18 +49,6 @@ func TestCIKeepsTheTrueLogTotal(t *testing.T) {
 	lg := callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "log_lines": maxCILogLines})["structuredContent"].(map[string]any)["log"].(map[string]any)
 	if lg["total_lines"].(float64) != 500 || lg["truncated"] != true {
 		t.Fatalf("log %v: the 500 lines the runner produced must be reported as the total, and the excerpt as truncated", lg)
-	}
-}
-
-func TestCIStepsSeesAFinishedRun(t *testing.T) {
-	r := &recRunner{}
-	addr := serveCI(t, NewCITools(newFakeGate(), r), callerA)
-	id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
-	r.finish(id, CIOutcome{CommandStatus: "exited-0"})
-	steps := callCI(t, addr, toolCISteps, map[string]any{})["structuredContent"].(map[string]any)["steps"].([]any)
-	last := steps[0].(map[string]any)["last_run"].(map[string]any)
-	if last["state"] != "finished" {
-		t.Fatalf("ci_steps shows %v for a run that finished", last["state"])
 	}
 }
 
@@ -81,12 +69,12 @@ func (s *slowStart) Start(ctx context.Context, j CIJob) error {
 // reads need.
 func TestCISlowStartDoesNotBlockOtherCallers(t *testing.T) {
 	r := &slowStart{entered: make(chan struct{}), release: make(chan struct{})}
-	ci := NewCITools(newFakeGate(), r)
+	ci := NewCITools(newFakeWorkspace(), r)
 	a, b := serveCI(t, ci, callerA), serveCI(t, ci, callerB)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		callCI(t, a, toolCIRun, map[string]any{"step": "unit"})
+		callCI(t, a, toolCIRun, unitReq())
 	}()
 	<-r.entered
 	read := make(chan struct{})

@@ -126,7 +126,7 @@ func ciModelPath(t *testing.T) string {
 
 func servedCITools(t *testing.T) map[string]bool {
 	t.Helper()
-	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeGate(), &recRunner{})})
+	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeWorkspace(), &recRunner{})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +171,14 @@ func TestCIToolsAreModeled(t *testing.T) {
 }
 
 func TestUnmodeledCIToolsRefuses(t *testing.T) {
-	model := map[string]string{"ci_steps": "read", "ci_run": "propose", "ci_gone": "read"}
-	served := map[string]bool{"ci_steps": false, "ci_run": true, "ci_sign": false}
+	model := map[string]string{"ci_result": "read", "ci_run": "propose", "ci_gone": "read"}
+	served := map[string]bool{"ci_result": false, "ci_run": true, "ci_sign": false}
 	got := unmodeledCITools(served, model)
 	want := []string{
 		"ci_gone is in the Lean model but not served; the model is stale",
+		"ci_result is modeled as a read but served without readOnlyHint",
 		"ci_run is served read-only but modeled as propose",
 		"ci_sign is served but not in the Lean model's cilockd list; model it in Run.lean so ci_adds_no_authority covers it",
-		"ci_steps is modeled as a read but served without readOnlyHint",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got\n%q\nwant\n%q", got, want)
@@ -188,36 +188,94 @@ func TestUnmodeledCIToolsRefuses(t *testing.T) {
 	}
 }
 
-// The recipe is a function of the verified policy and the step name: the job a
-// step starts is that step's own argv from the policy, and no wait or other
-// variation changes it.
-func TestCIRecipeDependsOnTheStepNameOnly(t *testing.T) {
-	want := map[string][]string{}
-	for _, st := range newFakeGate().gate.Steps {
-		if st.NotRunnable == nil {
-			want[st.Name] = st.Argv
+var (
+	leanRequestField  = regexp.MustCompile(`^  ([a-z_]+) : `)
+	leanRequestFields = regexp.MustCompile(`(?m)^def requestFields : List String := \[([^\]]*)\]$`)
+)
+
+// parseLeanRequest returns the fields of `structure Request where` in Run.lean,
+// one `  name : Type` per line up to the first line that is not one.
+func parseLeanRequest(src string) ([]string, error) {
+	const head = "\nstructure Request where\n"
+	i := strings.Index(src, head)
+	if i < 0 || strings.Count(src, head) != 1 {
+		return nil, fmt.Errorf("want exactly one %q", strings.TrimSpace(head))
+	}
+	var fields []string
+	for _, line := range strings.Split(src[i+len(head):], "\n") {
+		m := leanRequestField.FindStringSubmatch(line)
+		if m == nil {
+			break
 		}
+		fields = append(fields, m[1])
 	}
-	if len(want) < 2 || reflect.DeepEqual(want["unit"], want["lint"]) {
-		t.Fatalf("the fixture needs two steps with distinct argv: %v", want)
+	if len(fields) == 0 {
+		return nil, errors.New("Request has no field")
 	}
-	for step, argv := range want {
-		var jobs []CIJob
-		for _, args := range []map[string]any{{"step": step}, {"step": step, "wait_ms": 5}, {"step": step, "wait_ms": 50}} {
-			r := &recRunner{}
-			callCI(t, serveCI(t, NewCITools(newFakeGate(), r), callerA), toolCIRun, args)
-			if r.count() != 1 {
-				t.Fatalf("%s %v started %d runs", step, args, r.count())
+	return fields, nil
+}
+
+// The Lean Request is exactly ci_run's served input schema, so
+// request_names_no_authority is about the fields the daemon really takes.
+func TestCIRunRequestIsModeled(t *testing.T) {
+	src, err := os.ReadFile(ciModelPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := parseLeanRequest(string(src))
+	if err != nil {
+		t.Fatalf("%s: %v", ciModelRel, err)
+	}
+	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeWorkspace(), &recRunner{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	var served []string
+	for _, tool := range list.Tools {
+		if tool.Name == toolCIRun {
+			for p := range tool.InputSchema.Properties {
+				served = append(served, p)
 			}
-			j := r.started[0]
-			j.RunID = ""
-			jobs = append(jobs, j)
 		}
-		if !reflect.DeepEqual(jobs[0].Step.Argv, argv) {
-			t.Errorf("%s ran %v, the policy's argv is %v", step, jobs[0].Step.Argv, argv)
-		}
-		if !reflect.DeepEqual(jobs[0], jobs[1]) || !reflect.DeepEqual(jobs[0], jobs[2]) {
-			t.Errorf("%s: jobs differ with the wait: %+v", step, jobs)
+	}
+	named := leanRequestFields.FindStringSubmatch(string(src))
+	if named == nil {
+		t.Fatalf("%s: no one-line `def requestFields : List String := [...]`", ciModelRel)
+	}
+	parts := strings.Split(named[1], ",")
+	listed := make([]string, 0, len(parts))
+	for _, f := range parts {
+		listed = append(listed, strings.Trim(strings.TrimSpace(f), `"`))
+	}
+	if !reflect.DeepEqual(listed, model) {
+		t.Fatalf("requestFields %v is not Request's fields %v; request_names_no_authority would be about another list", listed, model)
+	}
+	sort.Strings(served)
+	sort.Strings(model)
+	if len(served) == 0 || !reflect.DeepEqual(served, model) {
+		t.Fatalf("ci_run serves %v, the Lean Request has %v", served, model)
+	}
+}
+
+func TestParseLeanRequestRefuses(t *testing.T) {
+	got, err := parseLeanRequest("x\nstructure Request where\n  argv : List String\n  wait_ms : Nat\n\n/-- doc -/\n")
+	if err != nil || !reflect.DeepEqual(got, []string{"argv", "wait_ms"}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, bad := range []string{"no structure", "\nstructure Request where\n\n", "\nstructure Request where\n  a : Nat\n\nstructure Request where\n  b : Nat\n"} {
+		if _, err := parseLeanRequest(bad); err == nil {
+			t.Errorf("%q parsed", bad)
 		}
 	}
 }

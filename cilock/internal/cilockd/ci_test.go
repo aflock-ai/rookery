@@ -28,28 +28,22 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
-var ciRelease = CIRelease{Gitoid: "gitoid-1", Digest: "sha256:aa", ReleaseID: "r1"}
-
-type fakeGate struct {
+type fakeWorkspace struct {
 	mu    sync.Mutex
-	gate  CIGate
+	ws    CICheckout
 	err   error
 	calls int
 }
 
-func (f *fakeGate) Gate(context.Context, mcptools.Caller) (CIGate, error) {
+func (f *fakeWorkspace) Checkout(context.Context, mcptools.Caller) (CICheckout, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
-	return f.gate, f.err
+	return f.ws, f.err
 }
 
-func newFakeGate() *fakeGate {
-	return &fakeGate{gate: CIGate{Repo: "acme/api", Commit: "c0ffee", Clean: true, Release: ciRelease, Steps: []CIStep{
-		{Name: "unit", Argv: []string{"go", "test", "./..."}, Attestors: []string{"git", "command-run"}},
-		{Name: "lint", Argv: []string{"golangci-lint", "run"}, Attestors: []string{"git", "command-run"}},
-		{Name: "vet", NotRunnable: &CIReason{Code: "pin-not-exact", Why: "the rego accepts a second command"}},
-	}}}
+func newFakeWorkspace() *fakeWorkspace {
+	return &fakeWorkspace{ws: CICheckout{Repo: "acme/api", Commit: "c0ffee", Workdir: "/srv/ws/acme-api", Clean: true}}
 }
 
 type recRunner struct {
@@ -121,30 +115,12 @@ func codeOf(t *testing.T, res map[string]any) string {
 	return c
 }
 
-func TestCIRunRefusesEveryFieldButStep(t *testing.T) {
-	g, r := newFakeGate(), &recRunner{}
-	addr := serveCI(t, NewCITools(g, r), callerA)
-	for _, extra := range []string{"argv", "command", "cmd", "cwd", "workdir", "env", "attestors", "signer", "key", "repo", "policy", "commit", "tree", "step_argv", "Step", "STEP2"} {
-		res := callCI(t, addr, toolCIRun, map[string]any{"step": "unit", extra: []string{"/bin/sh", "-c", "id"}})
-		if got := codeOf(t, res); got != CodeCIRequestSchema {
-			t.Errorf("extra field %q: code %q, want %q", extra, got, CodeCIRequestSchema)
-		}
-	}
-	if g.calls != 0 || r.count() != 0 {
-		t.Fatalf("a refused request read the gate %d times and started %d runs; it must do neither", g.calls, r.count())
-	}
-}
-
 func TestCIRunRefusesMalformedRequests(t *testing.T) {
-	g, r := newFakeGate(), &recRunner{}
+	g, r := newFakeWorkspace(), &recRunner{}
 	addr := serveCI(t, NewCITools(g, r), callerA)
-	long := strings.Repeat("a", maxCIStepName+1)
 	for name, args := range map[string]any{
-		"no step": map[string]any{}, "null": nil, "array": []any{"unit"}, "string": "unit",
-		"empty step": map[string]any{"step": ""}, "number step": map[string]any{"step": 7}, "array step": map[string]any{"step": []string{"unit"}},
-		"long step": map[string]any{"step": long}, "nul": map[string]any{"step": "un\x00it"},
-		"negative wait": map[string]any{"step": "unit", "wait_ms": -1}, "huge wait": map[string]any{"step": "unit", "wait_ms": maxCIWaitMS + 1},
-		"string wait": map[string]any{"step": "unit", "wait_ms": "10"}, "float wait": map[string]any{"step": "unit", "wait_ms": 1.5},
+		"no argv": map[string]any{}, "step only": map[string]any{"step": "unit"}, "null": nil, "array": []any{"go"}, "string": "go test",
+		"string wait": with(unitReq(), "wait_ms", "10"),
 	} {
 		if got := codeOf(t, callCI(t, addr, toolCIRun, args)); got != CodeCIRequestSchema {
 			t.Errorf("%s: code %q, want %q", name, got, CodeCIRequestSchema)
@@ -155,63 +131,21 @@ func TestCIRunRefusesMalformedRequests(t *testing.T) {
 	}
 }
 
-func TestCIRunRefusesUnknownStep(t *testing.T) {
-	g, r := newFakeGate(), &recRunner{}
-	addr := serveCI(t, NewCITools(g, r), callerA)
-	for _, name := range []string{"UNIT", "unit ", " unit", "../unit", "unit/../lint", "uni", "units", "./unit", "go test ./..."} {
-		if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": name})); got != CodeCIStepUnknown {
-			t.Errorf("step %q: code %q, want %q", name, got, CodeCIStepUnknown)
-		}
-	}
-	if r.count() != 0 {
-		t.Fatalf("an unknown step started %d runs", r.count())
-	}
-}
-
-func TestCIRunRunsThePolicysArgvAndNothingElse(t *testing.T) {
-	g, r := newFakeGate(), &recRunner{}
-	addr := serveCI(t, NewCITools(g, r), callerA)
-	res := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})
-	if res["isError"] == true {
-		t.Fatalf("refused: %v", res)
-	}
-	if r.count() != 1 {
-		t.Fatalf("started %d runs, want 1", r.count())
-	}
-	job := r.started[0]
-	if !reflect.DeepEqual(job.Step.Argv, []string{"go", "test", "./..."}) || !reflect.DeepEqual(job.Step.Attestors, []string{"git", "command-run"}) {
-		t.Errorf("job step %+v is not the policy's", job.Step)
-	}
-	if job.Caller.UID != "1000" || job.Release != ciRelease || job.Repo != "acme/api" || job.Commit != "c0ffee" {
-		t.Errorf("job %+v does not carry the verified caller, release, repo and commit", job)
-	}
-	sc := res["structuredContent"].(map[string]any)
-	if sc["argv_source"] != "assigned-policy" || sc["policy_verdict"] != "not-evaluated" || sc["state"] != "running" {
-		t.Errorf("result %v", sc)
-	}
-}
-
 func TestCIRunRefusalsAreFailClosed(t *testing.T) {
 	secret := "SECRET-TOKEN-IN-AN-ERROR"
 	for name, tc := range map[string]struct {
-		mut  func(*fakeGate)
+		mut  func(*fakeWorkspace)
 		code string
 	}{
-		"gate unreadable": {func(g *fakeGate) { g.err = errors.New(secret) }, CodeCIGateUnreadable},
-		"no gate assigned": {func(g *fakeGate) {
-			g.err = &CIError{Code: CodeCINoGate, Why: "no policy is assigned to this repository"}
-		}, CodeCINoGate},
-		"policy unverified": {func(g *fakeGate) { g.err = &CIError{Code: CodeCIPolicyUnverified, Why: "digest differs"} }, CodeCIPolicyUnverified},
-		"not runnable":      {func(g *fakeGate) {}, CodeCIStepNotRunnable},
-		"dirty tree":        {func(g *fakeGate) { g.gate.Clean = false }, CodeCITreeDirty},
+		"workspace unreadable": {func(g *fakeWorkspace) { g.err = errors.New(secret) }, CodeCIWorkspace},
+		"not a checkout": {func(g *fakeWorkspace) {
+			g.err = &CIError{Code: CodeCIWorkspace, Why: "the workspace is not a git checkout"}
+		}, CodeCIWorkspace},
+		"dirty tree": {func(g *fakeWorkspace) { g.ws.Clean = false }, CodeCITreeDirty},
 	} {
-		g, r := newFakeGate(), &recRunner{}
+		g, r := newFakeWorkspace(), &recRunner{}
 		tc.mut(g)
-		step := "unit"
-		if name == "not runnable" {
-			step = "vet"
-		}
-		res := callCI(t, serveCI(t, NewCITools(g, r), callerA), toolCIRun, map[string]any{"step": step})
+		res := callCI(t, serveCI(t, NewCITools(g, r), callerA), toolCIRun, unitReq())
 		if got := codeOf(t, res); got != tc.code {
 			t.Errorf("%s: code %q, want %q", name, got, tc.code)
 		}
@@ -222,52 +156,57 @@ func TestCIRunRefusalsAreFailClosed(t *testing.T) {
 			t.Errorf("%s: started %d runs", name, r.count())
 		}
 	}
-	g := newFakeGate()
-	if got := codeOf(t, callCI(t, serveCI(t, NewCITools(g, nil), callerA), toolCIRun, map[string]any{"step": "unit"})); got != CodeCINoRunner {
+	if got := codeOf(t, callCI(t, serveCI(t, NewCITools(nil, &recRunner{}), callerA), toolCIRun, unitReq())); got != CodeCIWorkspace {
+		t.Errorf("no workspace source: code %q", got)
+	}
+	g := newFakeWorkspace()
+	if got := codeOf(t, callCI(t, serveCI(t, NewCITools(g, nil), callerA), toolCIRun, unitReq())); got != CodeCINoRunner {
 		t.Errorf("no runner: code %q", got)
 	}
-	if got := codeOf(t, callCI(t, serveCI(t, NewCITools(g, &recRunner{err: errors.New(secret)}), callerA), toolCIRun, map[string]any{"step": "unit"})); got != CodeCIStartFailed {
+	if got := codeOf(t, callCI(t, serveCI(t, NewCITools(g, &recRunner{err: errors.New(secret)}), callerA), toolCIRun, unitReq())); got != CodeCIStartFailed {
 		t.Errorf("start failure: code %q", got)
 	}
 }
 
 func TestCIRunIsIdempotentPerKey(t *testing.T) {
-	g, r := newFakeGate(), &recRunner{}
+	g, r := newFakeWorkspace(), &recRunner{}
 	ci := NewCITools(g, r)
 	a, b := serveCI(t, ci, callerA), serveCI(t, ci, callerB)
-	id := func(addr, step string) string {
-		res := callCI(t, addr, toolCIRun, map[string]any{"step": step})
+	id := func(addr string) string {
+		res := callCI(t, addr, toolCIRun, unitReq())
 		return res["structuredContent"].(map[string]any)["run_id"].(string)
 	}
-	first := id(a, "unit")
-	if again := id(a, "unit"); again != first || r.count() != 1 {
-		t.Fatalf("same caller, step, commit and release: id %q then %q, %d starts; want one run", first, again, r.count())
+	first := id(a)
+	if again := id(a); again != first || r.count() != 1 {
+		t.Fatalf("same caller, request and commit: id %q then %q, %d starts; want one run", first, again, r.count())
 	}
-	if other := id(b, "unit"); other == first || r.count() != 2 {
+	if other := id(b); other == first || r.count() != 2 {
 		t.Fatalf("another caller shared run %q (%d starts)", first, r.count())
 	}
-	g.gate.Release.Gitoid = "gitoid-2" // the policy was reassigned
-	if reassigned := id(a, "unit"); reassigned == first {
-		t.Fatalf("a run of the previous release was reused after reassignment")
+	g.mu.Lock()
+	g.ws.Commit = "c0ffee2" // a new commit
+	g.mu.Unlock()
+	if moved := id(a); moved == first {
+		t.Fatalf("a run of the previous commit was reused after HEAD moved")
 	}
 }
 
 func TestCIBusyCapsLiveRunsPerCaller(t *testing.T) {
-	ci := NewCITools(newFakeGate(), &recRunner{})
+	ci := NewCITools(newFakeWorkspace(), &recRunner{})
 	ci.MaxLive = 1
 	addr := serveCI(t, ci, callerA)
-	if res := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"}); res["isError"] == true {
+	if res := callCI(t, addr, toolCIRun, unitReq()); res["isError"] == true {
 		t.Fatalf("first run refused: %v", res)
 	}
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "lint"})); got != CodeCIBusy {
+	if got := codeOf(t, callCI(t, addr, toolCIRun, lintReq())); got != CodeCIBusy {
 		t.Fatalf("second live run: code %q, want %q", got, CodeCIBusy)
 	}
 }
 
 func TestCIResultIsScopedToItsCaller(t *testing.T) {
-	ci := NewCITools(newFakeGate(), &recRunner{})
+	ci := NewCITools(newFakeWorkspace(), &recRunner{})
 	a, b := serveCI(t, ci, callerA), serveCI(t, ci, callerB)
-	id := callCI(t, a, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	id := callCI(t, a, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"].(string)
 	foreign := refusalOf(t, callCI(t, b, toolCIResult, map[string]any{"run_id": id}))
 	missing := refusalOf(t, callCI(t, b, toolCIResult, map[string]any{"run_id": "ffffffffffffffffffffffffffffffff"}))
 	if foreign["code"] != CodeCIRunUnknown || !reflect.DeepEqual(foreign, missing) {
@@ -280,9 +219,9 @@ func TestCIResultIsScopedToItsCaller(t *testing.T) {
 
 func TestCIResultIsStructuredAndBounded(t *testing.T) {
 	r := &recRunner{}
-	ci := NewCITools(newFakeGate(), r)
+	ci := NewCITools(newFakeWorkspace(), r)
 	addr := serveCI(t, ci, callerA)
-	id := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"].(string)
+	id := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"].(string)
 	zero := 0
 	var log []string
 	for i := 0; i < 500; i++ {
@@ -292,7 +231,7 @@ func TestCIResultIsStructuredAndBounded(t *testing.T) {
 		FailingTests: []CIFailingTest{{Name: "TestA", Message: "boom"}}, Evidence: []CIEvidence{{Gitoid: "g1", SignerID: "spiffe://t/tenant/1/agent/2"}}})
 	res := callCI(t, addr, toolCIResult, map[string]any{"run_id": id, "log_lines": 10})
 	sc := res["structuredContent"].(map[string]any)
-	if sc["state"] != "finished" || sc["command_status"] != "exited-0" || sc["tests_status"] != "passed" || sc["policy_verdict"] != "not-evaluated" {
+	if sc["state"] != "finished" || sc["command_status"] != "exited-0" || sc["tests_status"] != "passed" || sc["policy_verdict"] != nil {
 		t.Fatalf("result %v: a finished run must report the command and tests apart and no policy verdict", sc)
 	}
 	lg := sc["log"].(map[string]any)
@@ -301,31 +240,15 @@ func TestCIResultIsStructuredAndBounded(t *testing.T) {
 		t.Fatalf("log not bounded: %d lines, first %d bytes, %v", len(lines), len(lines[0].(string)), lg["truncated"])
 	}
 	// A finished run frees its key: the same step starts a fresh run.
-	if again := callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})["structuredContent"].(map[string]any)["run_id"]; again == id {
+	if again := callCI(t, addr, toolCIRun, unitReq())["structuredContent"].(map[string]any)["run_id"]; again == id {
 		t.Fatal("a finished run was returned for a new request")
 	}
 }
 
-func TestCIStepsListsTheVerifiedReleaseOnly(t *testing.T) {
-	addr := serveCI(t, NewCITools(newFakeGate(), &recRunner{}), callerA)
-	sc := callCI(t, addr, toolCISteps, map[string]any{})["structuredContent"].(map[string]any)
-	steps := sc["steps"].([]any)
-	if len(steps) != 3 || sc["argv_source"] != "assigned-policy" {
-		t.Fatalf("steps %v", sc)
-	}
-	vet := steps[2].(map[string]any)
-	if vet["runnable"] != false || vet["refusal"] != "pin-not-exact" || vet["argv"] != nil {
-		t.Errorf("a step the resolver refused must show no argv: %v", vet)
-	}
-	if got := codeOf(t, callCI(t, addr, toolCISteps, map[string]any{"step": "unit"})); got != CodeCIRequestSchema {
-		t.Errorf("ci_steps took an argument: %q", got)
-	}
-}
-
 func TestCIToolsNeedAnEnrolledCallerAndAConfiguredSurface(t *testing.T) {
-	cfg := Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(false), CI: NewCITools(newFakeGate(), &recRunner{})}
+	cfg := Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(false), CI: NewCITools(newFakeWorkspace(), &recRunner{})}
 	addr := serveWith(t, cfg, &callerA)
-	if got := codeOf(t, callCI(t, addr, toolCIRun, map[string]any{"step": "unit"})); got != CodeCallerUnregistered {
+	if got := codeOf(t, callCI(t, addr, toolCIRun, unitReq())); got != CodeCallerUnregistered {
 		t.Errorf("an unenrolled caller got %q", got)
 	}
 	for _, c := range []Config{{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true)}, cfg} {
@@ -340,8 +263,9 @@ func TestCIToolsNeedAnEnrolledCallerAndAConfiguredSurface(t *testing.T) {
 	}
 }
 
-func TestCINoToolTakesBytesToSignOrACommand(t *testing.T) {
-	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeGate(), &recRunner{})})
+// No tool takes a signer, a key, a policy, a repository or a directory.
+func TestCINoToolTakesASignerOrADirectory(t *testing.T) {
+	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeWorkspace(), &recRunner{})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +281,7 @@ func TestCINoToolTakesBytesToSignOrACommand(t *testing.T) {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"step": true, "wait_ms": true, "run_id": true, "log_lines": true}
+	allowed := map[string]bool{"argv": true, "attestors": true, "step": true, "env": true, "wait_ms": true, "run_id": true, "log_lines": true}
 	seen := 0
 	for _, tool := range list.Tools {
 		if !isCITool(tool.Name) {

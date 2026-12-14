@@ -23,13 +23,15 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
 // WorkspaceHeader carries the directory `cilock mcp` was started in. It is a
-// hint about which checkout the agent works on, not an authority: the gate
-// comes from Pushgate for whatever repository that directory is the top of,
-// the tree is verified against its commit before anything runs, and the
-// header is read only on the owner-only socket (a per-user daemon, whose one
+// hint about which checkout the agent works on, not an authority: a run's
+// directory is the top of whatever checkout that directory is in, the tree is
+// verified against its commit before anything runs, and the header is read
+// only on the owner-only socket (a per-user daemon, whose one
 // admitted uid chooses where it runs `cilock` anyway; design doc D21).
 const WorkspaceHeader = "Cilockd-Workspace"
 
@@ -170,4 +172,25 @@ func ReadCIWorkspace(ctx context.Context, dir string) (CIWorkspace, error) {
 		return CIWorkspace{}, err
 	}
 	return w, nil
+}
+
+// RegisteredWorkspace is the daemon's WorkspaceSource: the checkout the
+// owner-socket connection named, read with ReadCIWorkspace and verified
+// against its commit. It asks nobody about the repository's gate.
+type RegisteredWorkspace struct{}
+
+// Checkout implements WorkspaceSource.
+func (RegisteredWorkspace) Checkout(ctx context.Context, _ mcptools.Caller) (CICheckout, error) {
+	dir, ok := WorkspaceFrom(ctx)
+	if !ok {
+		return CICheckout{}, &CIError{Code: CodeCIWorkspace, Why: "this connection names no workspace; start the MCP server with `cilock mcp` from the repository"}
+	}
+	w, err := ReadCIWorkspace(ctx, dir)
+	if err != nil {
+		return CICheckout{}, &CIError{Code: CodeCIWorkspace, Why: "the workspace is not a GitHub checkout cilockd can read: " + err.Error()}
+	}
+	if w.Ref == "" {
+		return CICheckout{}, &CIError{Code: CodeCIWorkspace, Why: "the checkout is on a detached HEAD; check out a branch"}
+	}
+	return CICheckout{Repo: w.Repo, Commit: w.Commit, Workdir: w.Top, Clean: VerifyCICheckout(ctx, w.Top, w.Commit) == nil}, nil
 }

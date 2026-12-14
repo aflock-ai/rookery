@@ -36,8 +36,8 @@ import (
 // registration verified under it reach the next read together.
 type TrustSource func(context.Context) (Trust, error)
 
-// TrustFromDiscovery is the platform's anchor, TSA and signer, bound the way cilockd's gate binds them
-// (cigate.Source.trust): the self-signed CAs of the discovery trust bundle are the anchor (isSelfSignedCA: a
+// TrustFromDiscovery is the platform's anchor, TSA and signer, bound the way cilockd's retired gate source bound
+// them: the self-signed CAs of the discovery trust bundle are the anchor (isSelfSignedCA: a
 // rollover certificate whose names match but whose signature is the previous key's is not one), tsaPEM is the timestamp
 // chain config.FetchTSACertChain already anchored to that bundle, and the signer is the published platform_signer. A
 // platform that publishes no signer credits no grant (boundaryjudge.RegistrationFacts: no published identity, no
