@@ -98,7 +98,7 @@ func toolCall(id int, name string) map[string]any {
 }
 
 // The daemon serves the live command tools beside status and identity:
-// tools/list carries every one of the 20, a live tool runs for an
+// tools/list carries every one of the 20 and no deferred one, a live tool runs for an
 // unregistered caller, and every deferred tool is refused, at the door for an
 // unregistered caller and by the dispatcher for an enrolled one.
 func TestDaemonServesTheLiveToolsAndRefusesTheDeferred(t *testing.T) {
@@ -136,6 +136,11 @@ func TestDaemonServesTheLiveToolsAndRefusesTheDeferred(t *testing.T) {
 	for _, name := range live {
 		if listed[name] != 1 {
 			t.Errorf("tools/list carries live tool %q %d times, want once", name, listed[name])
+		}
+	}
+	for _, name := range deferred {
+		if listed[name] != 0 {
+			t.Errorf("tools/list carries deferred tool %q, which no caller can run yet (cilock-d-ux.md F16)", name)
 		}
 	}
 

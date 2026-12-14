@@ -66,6 +66,14 @@ var noArguments = map[string]any{jsonType: "object", "properties": map[string]an
 // session whose context is that request's, so a tool sees its own caller.
 func newMCPServer(cfg Config) (http.Handler, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "cilockd", Version: cfg.Version}, nil)
+	tools, err := cfg.commandTools()
+	if err != nil {
+		return nil, err
+	}
+	served := map[string]bool{toolStatus: true, toolIdentity: true}
+	// Added first, so it runs last: after sameDispatch and the hosted router
+	// have judged the request (go-sdk runs the last-added middleware first).
+	srv.AddReceivingMiddleware(cfg.unlistedCall(served))
 	srv.AddReceivingMiddleware(sameDispatch)
 	if cfg.Hosted != nil {
 		srv.AddReceivingMiddleware(routeHosted(cfg.Hosted))
@@ -76,12 +84,9 @@ func newMCPServer(cfg Config) (http.Handler, error) {
 	if cfg.CI != nil {
 		cfg.CI.register(srv)
 	}
-	tools, err := cfg.commandTools()
-	if err != nil {
-		return nil, err
-	}
 	for _, t := range tools {
 		if t.Name != toolStatus && t.Name != toolIdentity && !(cfg.CI != nil && isCITool(t.Name)) {
+			served[t.Name] = true
 			srv.AddTool(t, cfg.command(t.Name))
 		}
 	}
@@ -203,6 +208,30 @@ func (cfg Config) identity(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Ca
 	return structured(r, text, false), nil
 }
 
+// unlistedCall answers a tools/call for a command tool the server does not
+// list: the tool source lists only what a caller can run (a deferred tool is
+// left out, cilock-d-ux.md F16), and a call naming one still gets that tool's
+// own refusal from the source rather than "unknown tool". A name the source
+// does not know, a CI tool and a routed tool pass through unchanged.
+func (cfg Config) unlistedCall(served map[string]bool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			p, ok := req.GetParams().(*mcp.CallToolParamsRaw)
+			if !ok || method != methodToolsCall || cfg.Tools == nil || served[p.Name] || (cfg.CI != nil && isCITool(p.Name)) {
+				return next(ctx, method, req)
+			}
+			if res, known := cfg.Tools.Call(ctx, p.Name, p.Arguments); known {
+				out, err := callResult(res)
+				if err != nil {
+					return nil, err
+				}
+				return out, nil
+			}
+			return next(ctx, method, req)
+		}
+	}
+}
+
 // command runs one cilock command tool for the caller on ctx.
 func (cfg Config) command(name string) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -210,18 +239,23 @@ func (cfg Config) command(name string) mcp.ToolHandler {
 		if !ok {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 		}
-		raw, err := json.Marshal(res)
-		if err != nil {
-			return nil, err
-		}
-		var out mcp.CallToolResult
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, err
-		}
-		return &out, nil
+		return callResult(res)
 	}
 }
 
 func structured(v any, text string, isError bool) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: v, IsError: isError}
+}
+
+// callResult is a tool source's answer as the MCP result the server sends.
+func callResult(res map[string]any) (*mcp.CallToolResult, error) {
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	var out mcp.CallToolResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

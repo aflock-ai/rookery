@@ -22,6 +22,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/stretchr/testify/require"
 )
 
@@ -90,12 +91,13 @@ func TestMCPSurfaceShape(t *testing.T) {
 	reg, err := daemonMCPRegistry()
 	require.NoError(t, err)
 	for _, tl := range reg.Tools() {
-		require.True(t, names[tl.Name], "command tool %s is served", tl.Name)
+		// Only a tool a caller can run is listed (cilock-d-ux.md F16).
+		require.Equal(t, tl.Class == mcptools.Live, names[tl.Name], "command tool %s (class %s) listed", tl.Name, tl.Class)
 	}
 	for _, tl := range doc.Tools {
 		if tl.Name == "status" || tl.Name == "identity" {
 			continue
 		}
-		require.Contains(t, []any{"live", "deferred"}, tl.Meta["class"], "%s: _meta.class", tl.Name)
+		require.Equal(t, "live", tl.Meta["class"], "%s: _meta.class", tl.Name)
 	}
 }

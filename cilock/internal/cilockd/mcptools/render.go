@@ -20,17 +20,18 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/catalog"
 )
 
-// ListTools is the tools/list result: every tool, with its schema, its class
-// and reason in _meta, and the hints an MCP client shows a user. A deferred
-// tool is listed too: parity means the client sees the whole binary, and a
-// call learns why it is refused.
+// ListTools is the tools/list result: every live tool, with its schema, its
+// class and reason in _meta, and the hints an MCP client shows a user. A
+// deferred tool is not listed (cilock-d-ux.md F16: a caller shown tools it can
+// never run gave up); a call naming one still gets its refusal, and
+// `cilock daemon mcp-parity` lists every tool with its class.
 func (r *Registry) ListTools() map[string]any {
 	tools := make([]map[string]any, 0, len(r.tools))
 	for _, t := range r.Tools() {
-		desc := strings.TrimSpace(t.Description)
 		if t.Class != Live {
-			desc += " (cilockd: deferred until the daemon holds custody; " + t.Reason + ")"
+			continue
 		}
+		desc := strings.TrimSpace(t.Description)
 		tools = append(tools, map[string]any{
 			"name":        t.Name,
 			keyDesc:       strings.TrimSpace(desc),

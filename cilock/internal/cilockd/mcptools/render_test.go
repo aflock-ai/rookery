@@ -18,7 +18,6 @@ package mcptools
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/catalog"
@@ -39,7 +38,7 @@ func TestEveryCodeIsCatalogued(t *testing.T) {
 	}
 }
 
-func TestListToolsCarriesEveryToolWithItsClass(t *testing.T) {
+func TestListToolsCarriesOnlyTheLiveTools(t *testing.T) {
 	reg, err := Build(newFixture().tree(), fixtureTable)
 	if err != nil {
 		t.Fatal(err)
@@ -60,16 +59,12 @@ func TestListToolsCarriesEveryToolWithItsClass(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Tools) != len(reg.Tools()) {
-		t.Fatalf("%d listed, %d tools", len(got.Tools), len(reg.Tools()))
+	if len(got.Tools) != len(reg.LiveToolNames()) || len(reg.LiveToolNames()) == len(reg.Tools()) {
+		t.Fatalf("%d listed, %d live of %d tools: want only the live ones, and a fixture with a deferred one", len(got.Tools), len(reg.LiveToolNames()), len(reg.Tools()))
 	}
 	for _, tl := range got.Tools {
-		live := tl.Meta["class"] == string(Live)
-		if tl.InputSchema["type"] != "object" || tl.Annotations["readOnlyHint"] != live {
+		if tl.Meta["class"] != string(Live) || tl.InputSchema["type"] != "object" || tl.Annotations["readOnlyHint"] != true {
 			t.Errorf("%s: %+v", tl.Name, tl)
-		}
-		if !live && !strings.Contains(tl.Description, "deferred") {
-			t.Errorf("%s: a deferred tool does not say so: %q", tl.Name, tl.Description)
 		}
 	}
 }
