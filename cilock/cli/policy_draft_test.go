@@ -50,6 +50,7 @@ type draftRespWire struct {
 	Errors              []string          `json:"errors"`
 	EnforcementEligible bool              `json:"enforcement_eligible"`
 	Summary             *draftSummaryWire `json:"summary,omitempty"`
+	ApprovalLines       *[]string         `json:"approval_lines,omitempty"`
 }
 
 // draftSummaryWire mirrors the platform's authoring-feedback summary.
@@ -133,6 +134,7 @@ func okHydration(req draftReqWire, hydrated string) draftRespWire {
 		HydratedSHA256: draftSHA256(hydrated),
 		Valid:          true,
 		Errors:         []string{},
+		ApprovalLines:  &[]string{"expires 2030-01-01T00:00:00Z"},
 	}
 }
 

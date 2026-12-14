@@ -1,0 +1,81 @@
+{
+  "version": "pushgate.policy-hydration.v1",
+  "tenant_id": "9786c620-0674-4831-9b0b-0e64611166a7",
+  "source_sha256": "3412a4d9ea2776c508cecc4e43c955a38922005764760e28b0b1ecf17e27d7b4",
+  "hydrated_source": "{\"expires\":\"2030-01-01T00:00:00Z\",\"roots\":{\"fulcio-root\":{\"certificate\":\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUIxRENDQVhtZ0F3SUJBZ0lRUlV0LzdORWM3eTZ4YWhpTFBYR3hPREFLQmdncWhrak9QUVFEQWpCSU1Rc3cKQ1FZRFZRUUdFd0pWVXpFVE1CRUdBMVVFQ2hNS1ZHVnpkR2xtZVZObFl6RWtNQ0lHQTFVRUF4TWJWR1Z6ZEdsbQplVk5sWXlCUWJHRjBabTl5YlNCU2IyOTBJRU5CTUI0WERUSTFNREV3TVRBd01EQXdNRm9YRFRRME1USXlOekF3Ck1EQXdNRm93U0RFTE1Ba0dBMVVFQmhNQ1ZWTXhFekFSQmdOVkJBb1RDbFJsYzNScFpubFRaV014SkRBaUJnTlYKQkFNVEcxUmxjM1JwWm5sVFpXTWdVR3hoZEdadmNtMGdVbTl2ZENCRFFUQlpNQk1HQnlxR1NNNDlBZ0VHQ0NxRwpTTTQ5QXdFSEEwSUFCUDhjVHdhL1FqeVZrYmZ5bEliNVdVVlVoc3dnK04wSmJiUUxkckxvRVd4YjFwa2h6dDJRCjl6NVpVVGNTQVo2Z2ZaWFg4LzFZN2M5VFJVTlFHL25GUG5LalJUQkRNQTRHQTFVZER3RUIvd1FFQXdJQkJqQVMKQmdOVkhSTUJBZjhFQ0RBR0FRSC9BZ0VCTUIwR0ExVWREZ1FXQkJSTFIrTkF2UTltWGZVcDVoejFUY3IyTUk2aAp0REFLQmdncWhrak9QUVFEQWdOSkFEQkdBaUVBNzdNSXdIVHZ4VXNYTGlUOFdUN2dURmM5b1lWMU9OZ1MvUVpmCjNmWituNmtDSVFEdVFVbWxmYUNHUFdyckZtbUUxdUwyTzd5NlBMTzZ6SVJWQS9VVWNFZzhXQT09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K\",\"intermediates\":[\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNERENDQWJLZ0F3SUJBZ0lSQUxPNDFFd284NXltRmhHbUl0Q1g3ZVF3Q2dZSUtvWkl6ajBFQXdJd1NERUwKTUFrR0ExVUVCaE1DVlZNeEV6QVJCZ05WQkFvVENsUmxjM1JwWm5sVFpXTXhKREFpQmdOVkJBTVRHMVJsYzNScApabmxUWldNZ1VHeGhkR1p2Y20wZ1VtOXZkQ0JEUVRBZUZ3MHlOVEF4TURFd01EQXdNREJhRncweU9URXlNekV3Ck1EQXdNREJhTUVveEN6QUpCZ05WQkFZVEFsVlRNUk13RVFZRFZRUUtFd3BVWlhOMGFXWjVVMlZqTVNZd0pBWUQKVlFRREV4MVVaWE4wYVdaNVUyVmpJRkJzWVhSbWIzSnRJRVoxYkdOcGJ5QkRRVEJaTUJNR0J5cUdTTTQ5QWdFRwpDQ3FHU000OUF3RUhBMElBQkY1cVBkMm9qZUdNSXhwZzVsem1pM2NCWGtnaEgxY2tGZ3BYZ3dna0FKRDJYelRlClh2SDlUS0hmYWhrTTQ0bG9Pbk0rbEF1ZzlWTE4rWi9CS3ljbCtVcWplekI1TUE0R0ExVWREd0VCL3dRRUF3SUIKQmpBVEJnTlZIU1VFRERBS0JnZ3JCZ0VGQlFjREF6QVNCZ05WSFJNQkFmOEVDREFHQVFIL0FnRUFNQjBHQTFVZApEZ1FXQkJTY2NVTGNSbmJQdW5xUHppbTBpNW9nWUw3cXhEQWZCZ05WSFNNRUdEQVdnQlJMUitOQXZROW1YZlVwCjVoejFUY3IyTUk2aHREQUtCZ2dxaGtqT1BRUURBZ05JQURCRkFpQVRxTnpkL2k1enFKaVFyTnhRYnp2UDVDS2IKRkEzaVBlR3hDUlNMdjVpM0xnSWhBTG1PbGhBRUV6ZXdwbkozZ0MxQm91cW4xck9WbDFMSFlqZ0dRazU4Wi8zVgotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==\"]}},\"steps\":{\"a-lint\":{\"attestations\":[{\"regopolicies\":[{\"module\":\"cGFja2FnZSBjb21tYW5kcnVuX3N1Y2NlZWRlZAoKcHJlZCA6PSBvYmplY3QuZ2V0KGlucHV0LCAiYXR0ZXN0YXRpb24iLCBpbnB1dCkKCmZpZWxkKHgsIGssIGQpID0gdiB7IGlzX29iamVjdCh4KTsgdiA6PSBvYmplY3QuZ2V0KHgsIGssIGQpIH0gZWxzZSA9IGQKCnJlYWRhYmxlX2V4aXQgeyBpc19udW1iZXIoZmllbGQocHJlZCwgImV4aXRjb2RlIiwgbnVsbCkpIH0KCmRlbnlbbXNnXSB7Cglub3QgcmVhZGFibGVfZXhpdAoJbXNnIDo9ICJ1bnJlYWRhYmxlIGV2aWRlbmNlOiBjb21tYW5kLXJ1biBoYXMgbm8gbnVtZXJpYyBleGl0Y29kZSIKfQoKZGVueVttc2ddIHsKCXJlYWRhYmxlX2V4aXQKCXByZWQuZXhpdGNvZGUgIT0gMAoJbXNnIDo9IHNwcmludGYoIndyYXBwZWQgY29tbWFuZCBleGl0ZWQgJXYsIG5vdCAwIiwgW3ByZWQuZXhpdGNvZGVdKQp9Cg==\",\"name\":\"command-succeeded\"}],\"type\":\"https://aflock.ai/attestations/command-run/v0.2\"}],\"functionaries\":[{\"certConstraint\":{\"commonname\":\"*\",\"dnsnames\":[\"*\"],\"emails\":[\"*\"],\"organizations\":[\"*\"],\"roots\":[\"fulcio-root\"],\"uris\":[\"*\"]},\"type\":\"root\"}],\"name\":\"a-lint\"},\"b-test\":{\"attestations\":[{\"regopolicies\":[{\"module\":\"cGFja2FnZSBjb21tYW5kcnVuX3N1Y2NlZWRlZAoKcHJlZCA6PSBvYmplY3QuZ2V0KGlucHV0LCAiYXR0ZXN0YXRpb24iLCBpbnB1dCkKCmZpZWxkKHgsIGssIGQpID0gdiB7IGlzX29iamVjdCh4KTsgdiA6PSBvYmplY3QuZ2V0KHgsIGssIGQpIH0gZWxzZSA9IGQKCnJlYWRhYmxlX2V4aXQgeyBpc19udW1iZXIoZmllbGQocHJlZCwgImV4aXRjb2RlIiwgbnVsbCkpIH0KCmRlbnlbbXNnXSB7Cglub3QgcmVhZGFibGVfZXhpdAoJbXNnIDo9ICJ1bnJlYWRhYmxlIGV2aWRlbmNlOiBjb21tYW5kLXJ1biBoYXMgbm8gbnVtZXJpYyBleGl0Y29kZSIKfQoKZGVueVttc2ddIHsKCXJlYWRhYmxlX2V4aXQKCXByZWQuZXhpdGNvZGUgIT0gMAoJbXNnIDo9IHNwcmludGYoIndyYXBwZWQgY29tbWFuZCBleGl0ZWQgJXYsIG5vdCAwIiwgW3ByZWQuZXhpdGNvZGVdKQp9Cg==\",\"name\":\"command-succeeded\"}],\"type\":\"https://aflock.ai/attestations/command-run/v0.2\"},{\"regopolicies\":[{\"module\":\"cGFja2FnZSB0ZXN0c19wYXNzCgpwcmVkIDo9IG9iamVjdC5nZXQoaW5wdXQsICJhdHRlc3RhdGlvbiIsIGlucHV0KQoKZmllbGQoeCwgaywgZCkgPSB2IHsgaXNfb2JqZWN0KHgpOyB2IDo9IG9iamVjdC5nZXQoeCwgaywgZCkgfSBlbHNlID0gZAoKc3VtbWFyeSA6PSBmaWVsZChmaWVsZChwcmVkLCAicHJlZGljYXRlIiwge30pLCAic3VtbWFyeSIsIG51bGwpCgojIEEgY291bnQgaXMgYSBub25uZWdhdGl2ZSBpbnRlZ2VyOiBhIG5lZ2F0aXZlIGZhaWxlZCBvciBlcnJvcnMgY291bnQgaXMgbm90CiMgIj4gMCIsIHNvIGl0IHdvdWxkIHJlYWQgYXMgYSBwYXNzLgpjb3VudF92YWx1ZSh4KSB7IGlzX251bWJlcih4KTsgeCA+PSAwOyBmbG9vcih4KSA9PSB4IH0KCnJlYWRhYmxlIHsKCWlzX29iamVjdChzdW1tYXJ5KQoJY291bnRfdmFsdWUoZmllbGQoc3VtbWFyeSwgInRvdGFsIiwgbnVsbCkpCgljb3VudF92YWx1ZShmaWVsZChzdW1tYXJ5LCAicGFzc2VkIiwgbnVsbCkpCgljb3VudF92YWx1ZShmaWVsZChzdW1tYXJ5LCAiZmFpbGVkIiwgbnVsbCkpCgljb3VudF92YWx1ZShmaWVsZChzdW1tYXJ5LCAiZXJyb3JzIiwgMCkpCgljb3VudF92YWx1ZShmaWVsZChzdW1tYXJ5LCAic2tpcHBlZCIsIDApKQp9CgpkZW55W21zZ10gewoJbm90IHJlYWRhYmxlCgltc2cgOj0gInVucmVhZGFibGUgZXZpZGVuY2U6IHRlc3QtcmVzdWx0cyBuZWVkcyBwcmVkaWNhdGUuc3VtbWFyeSB3aXRoIHRvdGFsLCBwYXNzZWQgYW5kIGZhaWxlZCAoYW5kIGFueSBlcnJvcnMgb3Igc2tpcHBlZCkgYXMgbm9ubmVnYXRpdmUgaW50ZWdlcnMiCn0KCmRlbnlbbXNnXSB7CglyZWFkYWJsZQoJc3VtbWFyeS50b3RhbCA8IDEKCW1zZyA6PSAidGVzdC1yZXN1bHRzOiB0aGUgcmVwb3J0IHJlY29yZGVkIDAgdGVzdHM7IHplcm8gdGVzdHMgcGFzc2luZyBpcyBub3QgdGVzdHMgcGFzc2luZyIKfQoKIyBBIHJlcG9ydCB3aG9zZSBldmVyeSB0ZXN0IHdhcyBza2lwcGVkIHJhbiBub3RoaW5nOiBpdCBpcyBub3QgdGVzdHMgcGFzc2luZwojIGVpdGhlci4KZGVueVttc2ddIHsKCXJlYWRhYmxlCglzdW1tYXJ5LnRvdGFsID49IDEKCXN1bW1hcnkucGFzc2VkIDwgMQoJbXNnIDo9IHNwcmludGYoInRlc3QtcmVzdWx0czogbm9uZSBvZiAldiB0ZXN0cyBwYXNzZWQgKCV2IHNraXBwZWQpIiwgW3N1bW1hcnkudG90YWwsIGZpZWxkKHN1bW1hcnksICJza2lwcGVkIiwgMCldKQp9CgpkZW55W21zZ10gewoJcmVhZGFibGUKCXN1bW1hcnkuZmFpbGVkID4gMAoJbXNnIDo9IHNwcmludGYoInRlc3QtcmVzdWx0czogJXYgb2YgJXYgdGVzdHMgZmFpbGVkIiwgW3N1bW1hcnkuZmFpbGVkLCBzdW1tYXJ5LnRvdGFsXSkKfQoKZGVueVttc2ddIHsKCXJlYWRhYmxlCglmaWVsZChzdW1tYXJ5LCAiZXJyb3JzIiwgMCkgPiAwCgltc2cgOj0gc3ByaW50ZigidGVzdC1yZXN1bHRzOiAldiB0ZXN0cyBlcnJvcmVkIiwgW2ZpZWxkKHN1bW1hcnksICJlcnJvcnMiLCAwKV0pCn0K\",\"name\":\"tests-pass\"}],\"type\":\"https://aflock.ai/attestations/test-results/v0.1\"}],\"functionaries\":[{\"certConstraint\":{\"commonname\":\"*\",\"dnsnames\":[\"*\"],\"emails\":[\"*\"],\"organizations\":[\"*\"],\"roots\":[\"fulcio-root\"],\"uris\":[\"*\"]},\"type\":\"root\"}],\"name\":\"b-test\"}},\"timestampauthorities\":{\"platform-tsa\":{\"certificate\":\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJsRENDQVRxZ0F3SUJBZ0lVTXY1UTdTdEhLQlJYWU42cS9vU2l0RDc2Wjcwd0NnWUlLb1pJemowRUF3SXcKS0RFT01Bd0dBMVVFQ2hNRmJHOWpZV3d4RmpBVUJnTlZCQU1URFZSbGMzUWdWRk5CSUZKdmIzUXdIaGNOTWpZeApNakUwTVRnek5qRTNXaGNOTXpZeE1qRTBNVGcwTVRFM1dqQW9NUTR3REFZRFZRUUtFd1ZzYjJOaGJERVdNQlFHCkExVUVBeE1OVkdWemRDQlVVMEVnVW05dmREQlpNQk1HQnlxR1NNNDlBZ0VHQ0NxR1NNNDlBd0VIQTBJQUJLMGsKN2FtRHFtTXFtSTlYWGlYeUZqRStNNC9WR2RnQTBaNHVqTm9pN3RNaHJsT3RXU2IzaU0xSnMwWUp5OE9FRXRGLwpXVlJEMXNxWEcyT25qZ1hIKzA2alFqQkFNQTRHQTFVZER3RUIvd1FFQXdJQkJqQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQjBHQTFVZERnUVdCQlRvNHJDRVVFdjFoVWtpMEdVZUhSSU9hNzlHK0RBS0JnZ3Foa2pPUFFRREFnTkkKQURCRkFpRUE5RERpMS9TUy9ibTVIMzhpNzhVQkNjdDN2ZXpodEFPUncwcCtJRTdTUUowQ0lIZUZySFNnZ20yOQp6a09rK0ZtVFN5UlpaRklCbnFwVWs4SlI2L3dyM1p0cwotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==\",\"intermediates\":[\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJ6VENDQVhLZ0F3SUJBZ0lVUW9DMmNQcGo3UHRvc0hoeVc5dGhGOUM0Z1Nnd0NnWUlLb1pJemowRUF3SXcKTURFT01Bd0dBMVVFQ2hNRmJHOWpZV3d4SGpBY0JnTlZCQU1URlZSbGMzUWdWRk5CSUVsdWRHVnliV1ZrYVdGMApaVEFlRncweU5qRXlNVFF4T0RNNE1UZGFGdzB6TlRFeU1UUXhPRFF4TVRkYU1EQXhEakFNQmdOVkJBb1RCV3h2ClkyRnNNUjR3SEFZRFZRUURFeFZVWlhOMElGUlRRU0JVYVcxbGMzUmhiWEJwYm1jd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBU2dJdFRUV2hsaFlzcG9JTGJGUVJBSDdRUitnS0lYMkFnSTNCNE1oWkorUDlPTgpvRklyOVA4N0RVYmdiWWRnektiRXhRZlRGYXJISlBCTDZBMS9odUc3bzJvd2FEQU9CZ05WSFE4QkFmOEVCQU1DCkI0QXdIUVlEVlIwT0JCWUVGRVdMb001QkdqcmFHaGRMV1U4d0hJcTZyMCt3TUI4R0ExVWRJd1FZTUJhQUZIZXoKYy9WVFVQTm9tM0V3NkJSVE9Fb3o1R3JoTUJZR0ExVWRKUUVCL3dRTU1Bb0dDQ3NHQVFVRkJ3TUlNQW9HQ0NxRwpTTTQ5QkFNQ0Ewa0FNRVlDSVFDcmJzQUpCTmVHRHdOOE9heUlyRXpZbGtjeTVXcC9OYkNRRDN5eEZ1THNJZ0loCkFKUW82bVowaTJWUWVQaFBTWFFLZHltbWZRNTBwY3hXaHBTalgvZGg4cE8rCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K\",\"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUIwakNDQVhpZ0F3SUJBZ0lVZkZXRERuMDN6N2RnUjJQZEFrQXk1S0lJM0E0d0NnWUlLb1pJemowRUF3SXcKS0RFT01Bd0dBMVVFQ2hNRmJHOWpZV3d4RmpBVUJnTlZCQU1URFZSbGMzUWdWRk5CSUZKdmIzUXdIaGNOTWpZeApNakUwTVRnek5qRTNXaGNOTXpZeE1qRTBNVGcwTVRFM1dqQXdNUTR3REFZRFZRUUtFd1ZzYjJOaGJERWVNQndHCkExVUVBeE1WVkdWemRDQlVVMEVnU1c1MFpYSnRaV1JwWVhSbE1Ga3dFd1lIS29aSXpqMENBUVlJS29aSXpqMEQKQVFjRFFnQUU1UE0zd2FTTURiT3UwTFc2TEZsMzlodXFxcHF5TmNyZnhZby9EdW16VWFycFVQQVRaSm9kZWhrOAp3YU95dkR1UEZXakN2Uy9iajlsTzZBUDA0RWdrS3FONE1IWXdEZ1lEVlIwUEFRSC9CQVFEQWdFR01CTUdBMVVkCkpRUU1NQW9HQ0NzR0FRVUZCd01JTUE4R0ExVWRFd0VCL3dRRk1BTUJBZjh3SFFZRFZSME9CQllFRkhlemMvVlQKVVBOb20zRXc2QlJUT0VvejVHcmhNQjhHQTFVZEl3UVlNQmFBRk9qaXNJUlFTL1dGU1NMUVpSNGRFZzVydjBiNApNQW9HQ0NxR1NNNDlCQU1DQTBnQU1FVUNJUURGUExMeDRkS3FCelBBeEhhdXEyakZ0cnF6dnlzeDdvOVZLK0VxClpEajIrUUlnRngzR0NIazBGR0lyYVFKRGZDV3ZoRHVTZy93MytPSmZCSGNEZWo0dndQcz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=\"]}}}",
+  "hydrated_sha256": "83e3eb53b671cb233b623f3267ecdf3499173870e28038b0b97914ec8d501b5c",
+  "valid": true,
+  "errors": [],
+  "enforcement_eligible": false,
+  "payload_type": "https://aflock.ai/policy/v0.1",
+  "summary": {
+    "requirements": [
+      {
+        "kind": "step_attestation",
+        "step": "a-lint",
+        "attestation_type": "https://aflock.ai/attestations/command-run/v0.2",
+        "rego_policy_count": 1,
+        "ai_policy_count": 0
+      },
+      {
+        "kind": "step_attestation",
+        "step": "b-test",
+        "attestation_type": "https://aflock.ai/attestations/command-run/v0.2",
+        "rego_policy_count": 1,
+        "ai_policy_count": 0
+      },
+      {
+        "kind": "step_attestation",
+        "step": "b-test",
+        "attestation_type": "https://aflock.ai/attestations/test-results/v0.1",
+        "rego_policy_count": 1,
+        "ai_policy_count": 0
+      }
+    ],
+    "expires": "2030-01-01T00:00:00Z",
+    "identity": [
+      "step \"a-lint\" functionary 0: certificate under root fulcio-root; UNCONSTRAINED emails uris dnsnames organizations commonname",
+      "step \"b-test\" functionary 0: certificate under root fulcio-root; UNCONSTRAINED emails uris dnsnames organizations commonname"
+    ],
+    "trust": [
+      "root \"fulcio-root\": platform-injected",
+      "timestamp authority \"platform-tsa\": platform-injected"
+    ],
+    "gaps": [
+      "step \"a-lint\" checks only how its command was run (its exit code, or which command it was), not what the command found",
+      "step \"a-lint\" functionary 0 accepts any emails, uris, dnsnames, organizations, commonname — anyone the root will vouch for satisfies it",
+      "step \"b-test\" functionary 0 accepts any emails, uris, dnsnames, organizations, commonname — anyone the root will vouch for satisfies it"
+    ],
+    "step_rules": [
+      {
+        "step": "a-lint",
+        "checks": [
+          "the command exited 0 (attestation \"https://aflock.ai/attestations/command-run/v0.2\")"
+        ],
+        "checks_only_exit_code": true,
+        "custom_rules": 0,
+        "ai_rules": 0
+      },
+      {
+        "step": "b-test",
+        "checks": [
+          "the command exited 0 (attestation \"https://aflock.ai/attestations/command-run/v0.2\")",
+          "at least one test passed, and none failed or errored (attestation \"https://aflock.ai/attestations/test-results/v0.1\")"
+        ],
+        "checks_only_exit_code": false,
+        "custom_rules": 0,
+        "ai_rules": 0
+      }
+    ]
+  },
+  "approval_lines": [
+    "expires 2030-01-01T00:00:00Z",
+    "step \"a-lint\" checks: the command exited 0 (attestation \"https://aflock.ai/attestations/command-run/v0.2\")",
+    "step \"a-lint\": WARNING: this step checks only how its command was run (its exit code, or which command it was), not what the command found",
+    "step \"b-test\" checks: the command exited 0 (attestation \"https://aflock.ai/attestations/command-run/v0.2\"); at least one test passed, and none failed or errored (attestation \"https://aflock.ai/attestations/test-results/v0.1\")",
+    "step \"a-lint\" functionary 0: certificate under root fulcio-root; UNCONSTRAINED emails uris dnsnames organizations commonname",
+    "step \"b-test\" functionary 0: certificate under root fulcio-root; UNCONSTRAINED emails uris dnsnames organizations commonname",
+    "root \"fulcio-root\": platform-injected",
+    "timestamp authority \"platform-tsa\": platform-injected"
+  ]
+}

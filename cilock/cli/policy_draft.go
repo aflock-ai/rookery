@@ -75,6 +75,13 @@ type policyHydrateResponse struct {
 	// A pointer, and every render is guarded — an older platform omits it and
 	// that is not an error.
 	Summary *policyHydrateSummary `json:"summary"`
+	// ApprovalLines are the exact lines the approve page shows and the
+	// publish endpoint requires in the approval's summary, rendered by the
+	// platform from the hydrated bytes. cilock relays them verbatim and never
+	// renders them itself: the publish endpoint compares them byte for byte,
+	// so a second renderer here only ever drifts (judge: summary_not_platforms).
+	// A pointer so "absent" (an older platform) is not mistaken for "none".
+	ApprovalLines *[]string `json:"approval_lines"`
 }
 
 // policyHydrateSummary mirrors the platform's summary shape. Deliberately
@@ -343,11 +350,18 @@ func printDraftSummary(out io.Writer, summary *policyHydrateSummary) {
 	for _, line := range summary.Trust {
 		_, _ = fmt.Fprintf(out, "  %s\n", line)
 	}
-	if len(summary.Gaps) > 0 {
-		_, _ = fmt.Fprintf(out, "\nGaps — fix these before this policy is worth signing:\n")
-		for _, gap := range summary.Gaps {
-			_, _ = fmt.Fprintf(out, "  ! %s\n", gap)
-		}
+	printSummaryGaps(out, summary.Gaps)
+}
+
+// printSummaryGaps renders the platform's gaps: the findings that make the
+// policy weaker or more vacuous than its author probably intended.
+func printSummaryGaps(out io.Writer, gaps []string) {
+	if len(gaps) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(out, "\nGaps — fix these before this policy is worth signing:\n")
+	for _, gap := range gaps {
+		_, _ = fmt.Fprintf(out, "  ! %s\n", gap)
 	}
 }
 

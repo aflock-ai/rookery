@@ -262,7 +262,7 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 		Tag:          o.tag,
 		PayloadType:  o.datatype,
 		PolicySHA256: hex.EncodeToString(sum[:]),
-		Summary:      publishSummaryLines(hyd.Summary),
+		Summary:      *hyd.ApprovalLines,
 		Description:  o.description,
 	}
 	catalogBytes := catalog.bind(&approval)
@@ -328,8 +328,32 @@ func hydrateForPublish(cmd *cobra.Command, sess *policySession, o policyPublishO
 	if err := checkExpectedHydration(hyd, o.expectSHA256); err != nil {
 		return nil, err
 	}
-	printDraftSummary(out, hyd.Summary)
+	if hyd.ApprovalLines == nil {
+		return nil, errNoApprovalLines(sess.platformURL)
+	}
+	printApprovalLines(out, *hyd.ApprovalLines, hyd.Summary)
 	return hyd, nil
+}
+
+// errNoApprovalLines refuses a hydration that carries no approval_lines. The
+// publish endpoint accepts only the platform's own rendering of the bytes, so
+// cilock does not guess one: a platform that does not say what its approve
+// page shows is one whose ceremony this cilock cannot complete.
+func errNoApprovalLines(platformURL string) error {
+	return fmt.Errorf("the platform at %s returned no approval_lines with the hydrated policy, so cilock cannot know the exact text the approve page must show; cilock does not render that text itself (the platform refuses any rendering but its own). Upgrade the platform, or use the cilock it serves at /api/tools", platformURL)
+}
+
+// printApprovalLines shows the person, before anyone is asked to approve,
+// exactly the lines the approve page will show, as the platform rendered
+// them, followed by the platform's gaps.
+func printApprovalLines(out io.Writer, lines []string, summary *policyHydrateSummary) {
+	_, _ = fmt.Fprintf(out, "\nWhat you will approve (the platform's words, shown verbatim on the approve page):\n")
+	for _, line := range lines {
+		_, _ = fmt.Fprintf(out, "  %s\n", line)
+	}
+	if summary != nil {
+		printSummaryGaps(out, summary.Gaps)
+	}
 }
 
 // normalizeExpectSHA256 accepts --expect-sha256 as draft prints it, bare or
@@ -458,30 +482,6 @@ func publishNextStepPushgateOrigin(platformURL string) string {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
-}
-
-// publishSummaryLines renders the platform's summary as the lines the approve
-// page shows. It is bound by the digest, so it is deliberately the platform's
-// own words about the policy, never a description cilock invents.
-func publishSummaryLines(s *policyHydrateSummary) []string {
-	if s == nil {
-		return nil
-	}
-	lines := make([]string, 0, len(s.Requirements)+len(s.Identity)+len(s.Trust)+1)
-	if s.Expires != "" {
-		lines = append(lines, "expires "+s.Expires)
-	}
-	for _, r := range s.Requirements {
-		lines = append(lines, fmt.Sprintf("step %s requires %s (%d rego, %d ai)",
-			r.Step, r.AttestationType, r.RegoPolicyCount, r.AIPolicyCount))
-	}
-	lines = append(lines, s.Identity...)
-	lines = append(lines, s.Trust...)
-	// Never trimmed: the platform re-derives these lines from the bytes and
-	// refuses a summary the approve page cannot show whole, so a policy that
-	// summarises past the page's limit is refused with the remedy named,
-	// not approved from its first page.
-	return lines
 }
 
 // catalog is the --catalog bytes exactly as read, "" for none; the platform
