@@ -30,7 +30,8 @@ import (
 // (fanotify.preStartNotBuild, #15892). That is sound only while the build is
 // the one child cilock starts as a process-group or session leader: any other
 // such child would pass the same test. So no rookery code but
-// configureProcessReaping may make a child a group or session leader.
+// configureProcessReaping, and cilockd's runner starting the attesting cilock
+// itself, may make a child a group or session leader.
 func TestOnlyTheBuildIsStartedAsAGroupLeader(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -40,7 +41,13 @@ func TestOnlyTheBuildIsStartedAsAGroupLeader(t *testing.T) {
 		t.Fatalf("rookery root not found at %s: %v", root, err)
 	}
 	leaderRe := regexp.MustCompile(`\bSet(pgid|sid)\s*(=|:)\s*true\b|\b(unix|syscall)\.Set(pgid|sid)\(`)
-	allowed := filepath.Join("plugins", "attestors", "commandrun", "process_reaping_unix.go")
+	// The other leader is cilockd's runner, which starts the outer `cilock run` itself as a group leader
+	// so a timed-out step's whole group can be killed. That child is the attesting cilock, not a child of
+	// it, so the pre-start gate never sees it as a candidate build: its group leader is cilock itself.
+	allowed := map[string]bool{
+		filepath.Join("plugins", "attestors", "commandrun", "process_reaping_unix.go"): true,
+		filepath.Join("cilock", "internal", "cilockd", "cirun", "sysproc_unix.go"):     true,
+	}
 	var found []string
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -64,7 +71,7 @@ func TestOnlyTheBuildIsStartedAsAGroupLeader(t *testing.T) {
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			if leaderRe.MatchString(line) && rel != allowed {
+			if leaderRe.MatchString(line) && !allowed[rel] {
 				found = append(found, rel+":"+strconv.Itoa(i+1)+": "+strings.TrimSpace(line))
 			}
 		}

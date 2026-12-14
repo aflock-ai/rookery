@@ -176,7 +176,7 @@ type CIEvidence struct {
 
 // CIOutcome is a finished run's observations.
 type CIOutcome struct {
-	CommandStatus string // exited-0, exited-nonzero, killed, timed-out
+	CommandStatus string // exited-0, exited-nonzero, killed, timed-out, unknown (cilock run failed and no signed record says why)
 	TestsStatus   string // passed, failed, not-reported
 	ExitCode      *int
 	FailingTests  []CIFailingTest

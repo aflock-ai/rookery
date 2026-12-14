@@ -1,0 +1,354 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package cirun is cilockd's run backend for ci_run: it runs the agent's
+// request under `cilock run` as the enrolled agent, in the registered
+// checkout, with an environment the daemon built
+// (docs/design/planned/cilockd-agent-led-gates.md section 9.1, slice R3).
+// This slice runs and observes; reading the evidence the run left is R4, so
+// a run here reports no evidence.
+package cirun
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
+)
+
+const (
+	maxKeptLines = 4000
+	maxLine      = 64 << 10 // bytes of one output line kept
+	maxLogBytes  = 4 << 20  // bytes of output kept per run
+	maxKept      = 128      // finished runs kept for polling
+
+	// NonceVariable is the variable the run's nonce is given under; the
+	// environment attestor records it, and only it (--env-capture-allowlist).
+	NonceVariable = "CILOCKD_RUN"
+	// unnamedStep names the collection of a request that named no step.
+	unnamedStep = "ci-run"
+)
+
+// The run's bounds; variables so a test can shorten them.
+var (
+	runDeadline = 45 * time.Minute
+	// drainDelay is how long after cilock run exits the daemon waits for its
+	// output pipe to close: a background process the command started can
+	// inherit the pipe and hold it open.
+	drainDelay = 5 * time.Second
+)
+
+// Runner starts `cilock run` for a job and reports its outcome.
+type Runner struct {
+	// Cilock is the absolute path of the cilock binary the run executes. A
+	// relative one would be found from the checkout, which the change under
+	// test writes, so it starts no run, and neither does an empty one.
+	Cilock string
+	// Platform is the installed platform, passed to the run.
+	Platform string
+	// Profile is the operator environment the run's is built from.
+	Profile map[string]string
+
+	mu   sync.Mutex
+	runs map[string]*run
+	done []string
+}
+
+type run struct {
+	mu       sync.Mutex
+	lines    []string
+	total    int
+	clipped  bool
+	logBytes int
+	finished bool
+	outcome  cilockd.CIOutcome
+	started  time.Time
+	readDone chan struct{}
+	outDir   string // the daemon's private directory the collection is written to
+	nonce    string
+}
+
+var _ cilockd.Runner = (*Runner)(nil)
+
+var errNoCilock = errors.New("no absolute cilock binary is configured for runs")
+
+// RunArgs is the cilock run command line for a job: the request's step (or
+// unnamedStep), the collection written where the daemon says, the run's nonce
+// recorded and given as a subject, each requested attestor with its own
+// options as --attestor-<name>-<option>, and the three every run carries
+// (git, alps-evidence, environment). Options are written in name order so a
+// request has one command line. The request's shapes were checked by ci_run
+// (ci_request.go): no name or value here can read as another flag.
+func RunArgs(job cilockd.CIJob, platform, outFile, nonce string) []string {
+	step := job.Request.Step
+	if step == "" {
+		step = unnamedStep
+	}
+	args := []string{"run", "--step", step, "--platform-url", platform, "--outfile", outFile,
+		"--env-capture-allowlist", NonceVariable, "--subjects", "cilockd-run:" + nonce}
+	seen := map[string]bool{}
+	var opts []string
+	for _, a := range job.Request.Attestors {
+		seen[a.Name] = true
+		args = append(args, "-a", a.Name)
+		names := make([]string, 0, len(a.Options))
+		for k := range a.Options {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			opts = append(opts, "--attestor-"+a.Name+"-"+k+"="+a.Options[k])
+		}
+	}
+	for _, need := range []string{"git", "alps-evidence", "environment"} {
+		if !seen[need] {
+			args = append(args, "-a", need)
+		}
+	}
+	args = append(args, opts...)
+	args = append(args, "--")
+	return append(args, job.Request.Argv...)
+}
+
+// absolutePath keeps the absolute entries of a PATH, cleaned, in order. A
+// relative or empty entry names the current directory, which is the checkout
+// under test: it must never decide which tool runs.
+func absolutePath(path string) string {
+	var keep []string
+	for _, d := range filepath.SplitList(path) {
+		if filepath.IsAbs(d) {
+			keep = append(keep, filepath.Clean(d))
+		}
+	}
+	return strings.Join(keep, string(os.PathListSeparator))
+}
+
+// env is the run's whole environment: the operator's profile names with an
+// absolute-only PATH, the request's checked env, and the nonce.
+func (r *Runner) env(job cilockd.CIJob, nonce string) ([]string, error) {
+	profile := make(map[string]string, len(r.Profile))
+	for k, v := range r.Profile {
+		profile[k] = v
+	}
+	profile["PATH"] = absolutePath(profile["PATH"])
+	env, err := cilockd.CIStepEnv(profile, job.Request.Env)
+	if err != nil {
+		return nil, err
+	}
+	return append(env, "CILOCK_SKIP_VERSION_CHECK=1", NonceVariable+"="+nonce), nil
+}
+
+// Start launches the run and returns once the process has started; the
+// outcome arrives through Poll.
+func (r *Runner) Start(_ context.Context, job cilockd.CIJob) error {
+	if !filepath.IsAbs(r.Cilock) {
+		return errNoCilock
+	}
+	nonce, err := newNonce()
+	if err != nil {
+		return err
+	}
+	env, err := r.env(job, nonce)
+	if err != nil {
+		return err
+	}
+	outDir, err := os.MkdirTemp("", "cilockd-run-")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), runDeadline)
+	cmd := exec.CommandContext(ctx, r.Cilock, RunArgs(job, r.Platform, filepath.Join(outDir, "collection.json"), nonce)...) // #nosec G204 -- the request was checked by ci_run; the binary is the operator's
+	cmd.Dir = job.Workdir
+	cmd.Env = env
+	setProcessGroup(cmd)
+	// The deadline is judged by whether it stopped the process, not by the
+	// clock after the output drained: a run that exited in time while a
+	// background child held the pipe past the deadline did not time out.
+	var cut atomic.Bool
+	if kill := cmd.Cancel; kill != nil {
+		cmd.Cancel = func() error { cut.Store(true); return kill() }
+	} else {
+		cmd.Cancel = func() error { cut.Store(true); return cmd.Process.Kill() }
+	}
+	cmd.WaitDelay = drainDelay
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	rn := &run{started: time.Now(), readDone: make(chan struct{}), outDir: outDir, nonce: nonce}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = os.RemoveAll(outDir)
+		return err
+	}
+	r.mu.Lock()
+	if r.runs == nil {
+		r.runs = map[string]*run{}
+	}
+	r.runs[job.RunID] = rn
+	r.mu.Unlock()
+	go func() {
+		rn.read(pr)
+		close(rn.readDone)
+	}()
+	go func() {
+		_ = cmd.Wait() // returns within drainDelay of the process exiting
+		killGroup(cmd)
+		_ = pw.Close()
+		cancel()
+		<-rn.readDone // every line the run printed is in before the outcome is published
+		rn.finish(cut.Load(), cmd.ProcessState)
+		r.retire(job.RunID)
+	}()
+	return nil
+}
+
+// read keeps the last maxKeptLines lines of the run's output, at most
+// maxLogBytes in all, each cut to maxLine bytes. A signed envelope printed to
+// the output is evidence, not output, and is never kept.
+func (rn *run) read(pr io.Reader) {
+	br := bufio.NewReaderSize(pr, 64<<10)
+	var line []byte
+	over := false
+	flush := func() {
+		text := string(line)
+		line = line[:0]
+		if isEnvelope(text) {
+			over = false
+			return
+		}
+		rn.mu.Lock()
+		rn.total++
+		rn.lines = append(rn.lines, text)
+		rn.logBytes += len(text)
+		for len(rn.lines) > maxKeptLines || (rn.logBytes > maxLogBytes && len(rn.lines) > 1) {
+			rn.logBytes -= len(rn.lines[0])
+			rn.lines[0] = ""
+			rn.lines = rn.lines[1:]
+			over = true
+		}
+		rn.clipped = rn.clipped || over
+		rn.mu.Unlock()
+		over = false
+	}
+	for {
+		chunk, isPrefix, err := br.ReadLine()
+		if room := maxLine - len(line); len(chunk) > room {
+			chunk, over = chunk[:max(room, 0)], true
+		}
+		line = append(line, chunk...)
+		if err != nil {
+			if len(line) > 0 {
+				flush()
+			}
+			return
+		}
+		if !isPrefix {
+			flush()
+		}
+	}
+}
+
+// isEnvelope reports a line that is a DSSE envelope: a JSON object with a
+// payload type, a payload and at least one signature. An ordinary JSON log
+// line that merely has a "payload" key is output and is kept.
+func isEnvelope(line string) bool {
+	if !strings.HasPrefix(line, "{") {
+		return false
+	}
+	var env struct {
+		PayloadType string            `json:"payloadType"`
+		Payload     []byte            `json:"payload"`
+		Signatures  []json.RawMessage `json:"signatures"`
+	}
+	return json.Unmarshal([]byte(line), &env) == nil && env.PayloadType != "" && len(env.Payload) > 0 && len(env.Signatures) > 0
+}
+
+// finish publishes the outcome. Without the run's evidence (R4) the command's
+// status comes from cilock run's own exit alone: cilock run exits with the
+// command's code, so 0 is the command's 0, but a nonzero exit may be cilock
+// failing before it wrote anything, and says nothing certain about the
+// command: it is "unknown", never a failure the command did not have.
+func (rn *run) finish(timedOut bool, ps *os.ProcessState) {
+	_ = os.RemoveAll(rn.outDir)
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	o := &rn.outcome
+	o.StartedAt, o.EndedAt = rn.started, time.Now()
+	o.Log, o.TotalLines, o.Clipped = rn.lines, rn.total, rn.clipped
+	o.TestsStatus = "not-reported"
+	wrapper := -1
+	if ps != nil {
+		wrapper = ps.ExitCode()
+	}
+	switch {
+	case timedOut && wrapper < 0: // the deadline stopped it; a run that exited as the deadline fired did not time out
+		o.CommandStatus = "timed-out"
+	case wrapper < 0:
+		o.CommandStatus = "killed"
+	case wrapper == 0:
+		zero := 0
+		o.CommandStatus, o.ExitCode = "exited-0", &zero
+	default:
+		o.CommandStatus = "unknown"
+	}
+	rn.finished = true
+}
+
+func (r *Runner) retire(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.done = append(r.done, id)
+	for len(r.done) > maxKept {
+		delete(r.runs, r.done[0])
+		r.done = r.done[1:]
+	}
+}
+
+// Poll reports a run's outcome once it finished. A run this process never
+// started, or one aged out, is ErrCIRunLost.
+func (r *Runner) Poll(_ context.Context, id string) (cilockd.CIOutcome, bool, error) {
+	r.mu.Lock()
+	rn := r.runs[id]
+	r.mu.Unlock()
+	if rn == nil {
+		return cilockd.CIOutcome{}, false, cilockd.ErrCIRunLost
+	}
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	if !rn.finished {
+		return cilockd.CIOutcome{}, false, nil
+	}
+	return rn.outcome, true, nil
+}
+
+// newNonce is a value no other run has: 128 random bits.
+func newNonce() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "run-" + hex.EncodeToString(b[:]), nil
+}
