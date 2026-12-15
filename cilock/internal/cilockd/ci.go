@@ -184,7 +184,7 @@ type CIOutcome struct {
 	TotalLines    int
 	Evidence      []CIEvidence
 	Clipped       bool          // set by boundOutcome: a log line or test field was cut to its byte bound
-	Executable    *CIExecutable // the file the step ran, with its digest
+	Executable    *CIExecutable // argv[0] observed before and after the run, not the bytes executed (#25463)
 	StartedAt     time.Time
 	EndedAt       time.Time
 }

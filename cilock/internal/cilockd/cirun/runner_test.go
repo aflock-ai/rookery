@@ -76,6 +76,10 @@ helper) "$CIRUN_HELPER_BIN" & wait ;;
 spawn) (sleep 60 &  echo "child=$!") ; exit 0 ;;
 late) (sleep 1; echo late) & exit 0 ;;
 many) i=0; while [ $i -lt 4100 ]; do echo "line $i"; i=$((i+1)); done ;;
+rewrite) printf 'swapped' > "$FAKE_TOOL" ;;
+relink) ln -sf "$FAKE_OTHER" "$FAKE_TOOL" ;;
+remove) rm -f "$FAKE_TOOL" ;;
+create) printf made > "$FAKE_TOOL"; chmod 755 "$FAKE_TOOL" ;;
 esac
 exit "${FAKE_EXIT:-0}"
 `

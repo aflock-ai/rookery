@@ -98,8 +98,10 @@ type run struct {
 	outcome  cilockd.CIOutcome
 	started  time.Time
 	readDone chan struct{}
-	outDir   string          // the daemon's private directory the collection is written to
-	want     cievidence.Want // what the collection must be: signer, step, nonce, commit, argv
+	outDir   string                             // the daemon's private directory the collection is written to
+	want     cievidence.Want                    // what the collection must be: signer, step, nonce, commit, argv
+	before   *cilockd.CIToolFile                // argv[0] as resolved before the run; nil when nothing resolved
+	resolve  func() (cilockd.CIToolFile, error) // resolves argv[0] again, the same way
 }
 
 var _ cilockd.Runner = (*Runner)(nil)
@@ -185,6 +187,11 @@ func (r *Runner) Start(_ context.Context, job cilockd.CIJob) error {
 	if err != nil {
 		return err
 	}
+	resolve := r.resolver(job)
+	var before *cilockd.CIToolFile
+	if f, err := resolve(); err == nil {
+		before = &f
+	}
 	outDir, err := os.MkdirTemp("", "cilockd-run-")
 	if err != nil {
 		return err
@@ -206,7 +213,7 @@ func (r *Runner) Start(_ context.Context, job cilockd.CIJob) error {
 	cmd.WaitDelay = drainDelay
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
-	rn := &run{started: time.Now(), readDone: make(chan struct{}), outDir: outDir,
+	rn := &run{started: time.Now(), readDone: make(chan struct{}), outDir: outDir, before: before, resolve: resolve,
 		want: cievidence.Want{Signer: signer, Step: stepOf(job), Nonce: nonce, Commit: job.Commit, Argv: job.Request.Argv}}
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -305,6 +312,7 @@ func (rn *run) finish(r *Runner, stopped bool, ps *os.ProcessState) {
 		wrapper = ps.ExitCode()
 	}
 	er := rn.readEvidence(r, wrapper, stopped)
+	exe := rn.executable()
 	_ = os.RemoveAll(rn.outDir)
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
@@ -319,7 +327,43 @@ func (rn *run) finish(r *Runner, stopped bool, ps *os.ProcessState) {
 	if er.ev != nil {
 		o.Evidence = append(o.Evidence, *er.ev)
 	}
+	o.Executable = exe
 	rn.finished = true
+}
+
+// resolver finds the request's argv[0] the way cilock run will: on the run's
+// PATH (the operator's, absolute entries only) or under the checkout. Who
+// could replace the file refuses nothing (D-A8); it is recorded.
+func (r *Runner) resolver(job cilockd.CIJob) func() (cilockd.CIToolFile, error) {
+	dirs := filepath.SplitList(absolutePath(r.Profile["PATH"]))
+	return func() (cilockd.CIToolFile, error) {
+		if len(job.Request.Argv) == 0 {
+			return cilockd.CIToolFile{}, errors.New("no command")
+		}
+		return cilockd.ResolveCIExecutable(job.Request.Argv[0], job.Workdir, dirs)
+	}
+}
+
+// executable is the record of argv[0]: the file it resolved to before the
+// run, the file it resolves to now the run has ended, and whether they differ
+// (a symlink retargeted, a file rewritten in place or removed). These are two
+// observations of a name, not the bytes executed: a swap put back before the
+// run ended is not seen, and binding the execution to the hashed bytes is
+// #25463.
+//
+// Each observation is taken on its own, so a tool that resolved only once the
+// run had started is recorded too. Changed is false only when both name the
+// same file with the same known digest; nil means neither resolved.
+func (rn *run) executable() *cilockd.CIExecutable {
+	exe := &cilockd.CIExecutable{Before: rn.before}
+	if now, err := rn.resolve(); err == nil {
+		exe.After = &now
+	}
+	if exe.Before == nil && exe.After == nil {
+		return nil
+	}
+	exe.Changed = exe.Before == nil || exe.After == nil || *exe.After != *exe.Before || exe.Before.SHA256 == ""
+	return exe
 }
 
 // stepOf is the step the run's collection is named for.

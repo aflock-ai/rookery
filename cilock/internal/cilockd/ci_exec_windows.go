@@ -18,10 +18,10 @@ package cilockd
 
 import "os"
 
-// cilockd serves no CI step on Windows: no file is owned by a trusted account
-// here, so nothing resolves.
-func ownedByTrusted(os.FileInfo) bool { return false }
-
+// openNoBlock opens a path read-only. cilockd runs no CI on Windows.
 func openNoBlock(p string) (*os.File, error) {
-	return os.Open(p) // #nosec G304 -- unreachable: ownedByTrusted refuses every file
+	return os.Open(p) // #nosec G304 -- a run's tool or a checkout file, opened only to read
 }
+
+// canExecute is true for any regular file: cilockd runs no CI on Windows.
+func canExecute(string) bool { return true }

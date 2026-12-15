@@ -144,8 +144,7 @@ func TestResolveCIExecutableDoesNotBlockOnAFIFO(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if exe, f, err := ResolveCIExecutable("fifo", root, []string{filepath.Join(root, "bin")}, ""); err == nil {
-			_ = f.Close()
+		if exe, err := ResolveCIExecutable("fifo", root, []string{filepath.Join(root, "bin")}); err == nil {
 			t.Errorf("resolved a FIFO: %+v", exe)
 		}
 	}()

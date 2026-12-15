@@ -21,16 +21,16 @@ import (
 	"syscall"
 )
 
-// ownedByTrusted reports whether root or the daemon's own account owns fi.
-// An owner can chmod and replace what no mode bit forbids, so a path owned by
-// the step's user is not a measured path whatever its mode says.
-func ownedByTrusted(fi os.FileInfo) bool {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && (st.Uid == 0 || int(st.Uid) == os.Geteuid())
-}
-
 // openNoBlock opens a path read-only without blocking on a FIFO, and closes it
 // on exec.
 func openNoBlock(p string) (*os.File, error) {
-	return os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- a path under the operator's toolchain root, checked by the caller
+	return os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- a run's tool or a checkout file, opened only to read
 }
+
+// xOK is X_OK in every Unix's <unistd.h>.
+const xOK = 1
+
+// canExecute asks the kernel whether this account may execute p, as execvp
+// does: an execute bit for another class is not enough (a 0744 file another
+// account owns is passed over).
+func canExecute(p string) bool { return syscall.Access(p, xOK) == nil }

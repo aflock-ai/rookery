@@ -20,7 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,11 +85,11 @@ func writeExe(t *testing.T, path, body string, mode os.FileMode) {
 
 func hexSHA(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// toolchain returns a root (0755) holding bin/go.
+// toolchain returns a directory (0755) holding bin/go.
 func toolchain(t *testing.T) (root string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("no executable is owned by a trusted account on Windows; the resolver refuses every file there")
+		t.Skip("cilockd runs no CI on Windows")
 	}
 	root = t.TempDir()
 	if err := os.Chmod(root, 0o755); err != nil {
@@ -104,13 +104,9 @@ func TestResolveCIExecutableUsesTheOperatorsPathNotTheCallers(t *testing.T) {
 	evil := t.TempDir()
 	writeExe(t, filepath.Join(evil, "go"), "fake go", 0o755)
 	t.Setenv("PATH", evil+":"+os.Getenv("PATH"))
-	exe, f, err := ResolveCIExecutable("go", root, []string{filepath.Join(root, "bin")}, "")
+	exe, err := ResolveCIExecutable("go", t.TempDir(), []string{filepath.Join(root, "bin")})
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	if b, _ := io.ReadAll(f); string(b) != "real go" {
-		t.Fatalf("the returned descriptor reads %q; it must be the file that was hashed", b)
 	}
 	real, _ := filepath.EvalSymlinks(filepath.Join(root, "bin", "go"))
 	if exe.Path != real || exe.SHA256 != hexSHA("real go") {
@@ -118,70 +114,129 @@ func TestResolveCIExecutableUsesTheOperatorsPathNotTheCallers(t *testing.T) {
 	}
 }
 
-func TestResolveCIExecutableRefusals(t *testing.T) {
+// The file recorded is the one execvp would run with the run's PATH and
+// working directory: it passes over what it cannot execute and stops at the
+// first it can.
+func TestResolveCIExecutableFindsWhatTheRunExecutes(t *testing.T) {
 	root := toolchain(t)
-	bin := []string{filepath.Join(root, "bin")}
-	outside := t.TempDir()
-	writeExe(t, filepath.Join(outside, "go"), "outside", 0o755)
-	writeExe(t, filepath.Join(root, "bin", "noexec"), "x", 0o644)
-	writeExe(t, filepath.Join(root, "bin", "gw"), "group writable", 0o775)
-	if err := os.Mkdir(filepath.Join(root, "bin", "adir"), 0o755); err != nil {
+	bin := filepath.Join(root, "bin")
+	first, work := t.TempDir(), t.TempDir()
+	writeExe(t, filepath.Join(first, "go"), "not executable", 0o644)
+	if err := os.Mkdir(filepath.Join(first, "adir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "go"), filepath.Join(root, "bin", "link")); err != nil {
+	writeExe(t, filepath.Join(bin, "adir"), "adir tool", 0o755)
+	writeExe(t, filepath.Join(work, "gradlew"), "wrapper", 0o755)
+	writeExe(t, filepath.Join(work, "bin", "go"), "checkout go", 0o755)
+	// execute for the group only: the owner running the build may not execute it
+	writeExe(t, filepath.Join(first, "grouponly"), "group only", 0o654)
+	writeExe(t, filepath.Join(bin, "grouponly"), "owner may run", 0o755)
+	// current -> releases/v2, so current/../tool is releases/tool, not ./tool
+	writeExe(t, filepath.Join(work, "releases", "tool"), "release tool", 0o755)
+	writeExe(t, filepath.Join(work, "releases", "v2", "keep"), "x", 0o644)
+	writeExe(t, filepath.Join(work, "tool"), "top-level tool", 0o755)
+	if err := os.Symlink(filepath.Join("releases", "v2"), filepath.Join(work, "current")); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(bin, "go"), filepath.Join(first, "golink")); err != nil {
+		t.Fatal(err)
+	}
+	dirs := []string{"relative", first, bin}
+	// The kernel says whether this account may execute the group-only file:
+	// it is not a program, so a permitted exec fails as a bad format, a
+	// refused one as a permission error (root may execute it).
+	groupOnly := "owner may run"
+	if err := exec.Command(filepath.Join(first, "grouponly")).Run(); !errors.Is(err, os.ErrPermission) { // #nosec G204 -- the test's own file
+		groupOnly = "group only"
+	}
+	for name, tc := range map[string]struct{ argv0, body string }{
+		"a bare name passes over a file it cannot execute": {"go", "real go"},
+		"a bare name passes over a directory":              {"adir", "adir tool"},
+		"a symlink is recorded as the file it reaches":     {"golink", "real go"},
+		"a relative path is under the working directory":   {"./gradlew", "wrapper"},
+		"a nested relative path too":                       {"bin/go", "checkout go"},
+		"a .. after a symlink leaves the symlink's target": {"./current/../tool", "release tool"},
+		"execute access is this account's, not any bit's":  {"grouponly", groupOnly},
+		"an absolute path is itself":                       {filepath.Join(bin, "go"), "real go"},
+	} {
+		exe, err := ResolveCIExecutable(tc.argv0, work, dirs)
+		if err != nil || exe.SHA256 != hexSHA(tc.body) {
+			t.Errorf("%s: %+v, %v", name, exe, err)
+		}
 	}
 	for name, tc := range map[string]struct {
-		argv0, digest string
-		dirs          []string
+		argv0, work string
+		dirs        []string
 	}{
-		"relative with slash":  {"./go", "", bin},
-		"relative nested":      {"bin/go", "", bin},
-		"absolute outside":     {filepath.Join(outside, "go"), "", bin},
-		"symlink out of root":  {"link", "", bin},
-		"digest mismatch":      {"go", hexSHA("another go"), bin},
-		"not executable":       {"noexec", "", bin},
-		"group writable file":  {"gw", "", bin},
-		"directory":            {"adir", "", bin},
-		"missing":              {"nope", "", bin},
-		"empty":                {"", "", bin},
-		"not on operator PATH": {"go", "", []string{outside + "/elsewhere"}},
-		"relative PATH entry":  {"go", "", []string{"bin"}},
+		"missing":                    {"nope", work, dirs},
+		"empty":                      {"", work, dirs},
+		"nul":                        {"go\x00", work, dirs},
+		"not executable anywhere":    {"go", work, []string{first}},
+		"only a relative PATH entry": {"go", work, []string{"bin"}},
+		"a relative working dir":     {"./gradlew", "work", dirs},
 	} {
-		if exe, f, err := ResolveCIExecutable(tc.argv0, root, tc.dirs, tc.digest); err == nil {
-			_ = f.Close()
+		if exe, err := ResolveCIExecutable(tc.argv0, tc.work, tc.dirs); err == nil {
 			t.Errorf("%s: resolved %+v", name, exe)
 		}
 	}
-	if _, f, err := ResolveCIExecutable("go", root, bin, "sha256:"+hexSHA("real go")); err != nil {
-		t.Errorf("a matching pinned digest was refused: %v", err)
-	} else {
+}
+
+// execvp stops at the first candidate this account may execute, readable or
+// not, so that is the one recorded, with no digest when it cannot be read; a
+// readable file of the same name later on PATH is never reported instead.
+func TestResolveCIExecutableStopsAtAnExecuteOnlyFile(t *testing.T) {
+	root := toolchain(t)
+	bin := filepath.Join(root, "bin")
+	first := t.TempDir()
+	xonly := filepath.Join(first, "go")
+	writeExe(t, xonly, "execute only", 0o311)
+	want := ""
+	if f, err := os.Open(xonly); err == nil { // #nosec G304 -- the test's own file; this account may read anything (root)
 		_ = f.Close()
+		want = hexSHA("execute only")
+	}
+	real, _ := filepath.EvalSymlinks(xonly)
+	exe, err := ResolveCIExecutable("go", t.TempDir(), []string{first, bin})
+	if err != nil || exe.Path != real || exe.SHA256 != want {
+		t.Fatalf("resolved %+v, %v; want %s with digest %q", exe, err, real, want)
 	}
 }
 
-// A file the executing uid can replace is not the file that was measured: a
-// writable directory above it refuses, even when the file itself is read-only.
-func TestResolveCIExecutableRefusesAWritableAncestor(t *testing.T) {
+// A file over the hash bound is recorded by its path with no digest, so a
+// huge or sparse file delays neither the start of a run nor its result.
+func TestResolveCIExecutableDoesNotHashPastTheBound(t *testing.T) {
+	root := toolchain(t)
+	old := maxHashBytes
+	maxHashBytes = int64(len("real go")) - 1
+	t.Cleanup(func() { maxHashBytes = old })
+	exe, err := ResolveCIExecutable("go", t.TempDir(), []string{filepath.Join(root, "bin")})
+	if err != nil || exe.Path == "" || exe.SHA256 != "" {
+		t.Fatalf("resolved %+v, %v; want the path with no digest", exe, err)
+	}
+	maxHashBytes = int64(len("real go"))
+	if exe, err := ResolveCIExecutable("go", t.TempDir(), []string{filepath.Join(root, "bin")}); err != nil || exe.SHA256 != hexSHA("real go") {
+		t.Fatalf("a file exactly at the bound: %+v, %v", exe, err)
+	}
+}
+
+// D-A8: who could replace the tool is recorded by its path and digest, never
+// refused. A Nix or Homebrew toolchain, a group-writable file and a directory
+// every account can write all resolve.
+func TestResolveCIExecutableRecordsWhatAnotherAccountCouldReplace(t *testing.T) {
 	root := toolchain(t)
 	bin := filepath.Join(root, "bin")
+	writeExe(t, filepath.Join(bin, "gw"), "group writable", 0o775)
 	writeExe(t, filepath.Join(bin, "ro"), "read-only in a writable directory", 0o555)
 	if err := os.Chmod(bin, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if exe, f, err := ResolveCIExecutable("ro", root, []string{bin}, ""); err == nil {
-		_ = f.Close()
-		t.Fatalf("resolved %+v from a world-writable directory", exe)
-	}
-	if err := os.Chmod(bin, 0o755); err != nil {
+	if err := os.Chmod(root, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(root, 0o775); err != nil {
-		t.Fatal(err)
-	}
-	if exe, f, err := ResolveCIExecutable("ro", root, []string{bin}, ""); err == nil {
-		_ = f.Close()
-		t.Fatalf("resolved %+v under a group-writable root", exe)
+	for argv0, body := range map[string]string{"gw": "group writable", "ro": "read-only in a writable directory", "go": "real go"} {
+		if exe, err := ResolveCIExecutable(argv0, t.TempDir(), []string{bin}); err != nil || exe.SHA256 != hexSHA(body) {
+			t.Errorf("%s: %+v, %v", argv0, exe, err)
+		}
 	}
 }
 
@@ -292,23 +347,5 @@ func TestCIJobWorkdirIsTheWorkspacesNeverTheRequests(t *testing.T) {
 	callCI(t, addr, toolCIRun, unitReq())
 	if r.count() != 1 || r.started[0].Workdir != "/srv/ws/other" {
 		t.Fatalf("jobs %+v: the directory must be the workspace's", r.started)
-	}
-}
-
-// The operator may name the toolchain root through a symlink (macOS keeps /tmp
-// and /var behind one); containment is judged on resolved paths.
-func TestResolveCIExecutableAcceptsASymlinkedRoot(t *testing.T) {
-	root := toolchain(t)
-	link := filepath.Join(t.TempDir(), "root")
-	if err := os.Symlink(root, link); err != nil {
-		t.Fatal(err)
-	}
-	exe, f, err := ResolveCIExecutable("go", link, []string{filepath.Join(link, "bin")}, "")
-	if err != nil {
-		t.Fatalf("a root reached through a symlink was refused: %v", err)
-	}
-	_ = f.Close()
-	if exe.SHA256 != hexSHA("real go") {
-		t.Fatalf("resolved %+v", exe)
 	}
 }
