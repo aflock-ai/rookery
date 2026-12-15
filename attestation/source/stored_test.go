@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/evidenceseal"
@@ -58,6 +59,37 @@ func TestArchivistaSourceRecordsTheStoredBytes(t *testing.T) {
 	remarshal, _ := json.Marshal(got[0].Envelope)
 	if evidenceseal.StoredOf(remarshal) == want {
 		t.Fatal("precondition: the fixture must not survive a re-marshal")
+	}
+}
+
+// TestPredicateSearchRecordsTheStoredBytes: an external attestation's signer
+// is decided past a cutoff on the same record, so a predicate search records
+// the served bytes too (#25825), from Archivista and from LoadBytes alike.
+func TestPredicateSearchRecordsTheStoredBytes(t *testing.T) {
+	raw := storedBytesOf(t, "step1")
+	gid := envelopeGitoid(t, raw)
+	var calls int32
+	srv := memoServer(t, map[string][]byte{gid: raw}, &calls)
+	defer srv.Close()
+	got, err := NewArchivistaSource(archivista.New(srv.URL)).SearchByPredicateType(context.Background(), []string{attestation.CollectionType}, []string{subjectSHA})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("search: %d envelopes, %v", len(got), err)
+	}
+	want := evidenceseal.StoredOf(raw)
+	if got[0].Stored == nil || *got[0].Stored != want {
+		t.Fatalf("archivista: Stored %+v, want the digests of the served bytes", got[0].Stored)
+	}
+
+	ms := NewMemorySource()
+	if err := ms.LoadBytes("from-bytes", raw); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ms.SearchByPredicateType(context.Background(), []string{attestation.CollectionType}, []string{subjectSHA})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("memory search: %d envelopes, %v", len(got), err)
+	}
+	if got[0].Stored == nil || *got[0].Stored != want {
+		t.Fatalf("memory: Stored %+v, want the digests of the loaded bytes", got[0].Stored)
 	}
 }
 

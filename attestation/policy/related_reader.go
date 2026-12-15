@@ -78,7 +78,7 @@ func (p Policy) RelatedStatements(ctx context.Context, src source.VerifiedSource
 	if err != nil {
 		return nil, fmt.Errorf("%w: external attestation %q: related: searching the statements of key %q: %w", ErrEvidenceUnavailable, external, key, err)
 	}
-	entries, err := relatedSelection(found, ext, key, digest, trustBundles, "")
+	entries, err := relatedSelection(ctx, nil, found, ext, key, digest, trustBundles, "")
 	if err != nil {
 		return nil, fmt.Errorf("external attestation %q: related: %w", external, err)
 	}

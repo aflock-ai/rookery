@@ -95,13 +95,28 @@ func (c *algorithmCutoff) admit(ctx context.Context, statement source.Collection
 	if c == nil {
 		return statement, nil
 	}
-	// A signature is named by its key id and the scheme it verified under:
-	// retirement is per algorithm, so one key verified under two schemes is
-	// decided twice. A verifier whose key id cannot be read is refused (fail
-	// closed).
+	refusedKeys, reasons := c.decideAll(ctx, statement.ValidFunctionaries, statement.Stored)
+	if len(reasons) == 0 {
+		return statement, nil
+	}
+	refused = fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(reasons, "; "))
+	admitted = withoutSignatures(statement, refusedKeys)
+	for _, r := range reasons {
+		admitted.Warnings = append(admitted.Warnings, "algorithm cutoff: "+r)
+	}
+	return admitted, refused
+}
+
+// decideAll decides each signer once and returns the refused ones
+// (signatureKey) with each reason. A signature is named by its key id and the
+// scheme it verified under: retirement is per algorithm, so one key verified
+// under two schemes is decided twice. A verifier whose key id cannot be read
+// is refused (fail closed). A refusal that rests on a read that failed is
+// kept (noteUnread), so the verify ends with no verdict.
+func (c *algorithmCutoff) decideAll(ctx context.Context, signers []cryptoutil.Verifier, stored *evidenceseal.Stored) (map[string]bool, []string) {
 	refusedKeys, decided := map[string]bool{}, map[string]bool{}
 	var reasons []string
-	for _, v := range statement.ValidFunctionaries {
+	for _, v := range signers {
 		if v == nil {
 			continue
 		}
@@ -110,7 +125,7 @@ func (c *algorithmCutoff) admit(ctx context.Context, statement source.Collection
 			continue
 		}
 		decided[key] = true
-		reason, readErr := c.decide(ctx, v, statement.Stored)
+		reason, readErr := c.decide(ctx, v, stored)
 		if reason == "" {
 			continue
 		}
@@ -121,15 +136,26 @@ func (c *algorithmCutoff) admit(ctx context.Context, statement source.Collection
 		refusedKeys[key] = true
 		reasons = append(reasons, reason)
 	}
+	return refusedKeys, reasons
+}
+
+// admitSigners is admit for signers decided outside a step's triage: the
+// functionary-matched signers of an external attestation candidate and of a
+// statement an external reads (related, subjectFrom)
+// (#25825). kept is signers less every one refused; keptStamps is stamps less
+// every key id a refused signature carries, as withoutSignatures keeps them.
+// refused is nil when none was refused, else ErrAlgorithmRefused with each
+// reason. A nil cutoff admits every signer.
+func (c *algorithmCutoff) admitSigners(ctx context.Context, signers []cryptoutil.Verifier, stamps map[string][]time.Time, stored *evidenceseal.Stored) (kept []cryptoutil.Verifier, keptStamps map[string][]time.Time, refused error) {
+	if c == nil {
+		return signers, stamps, nil
+	}
+	refusedKeys, reasons := c.decideAll(ctx, signers, stored)
 	if len(reasons) == 0 {
-		return statement, nil
+		return signers, stamps, nil
 	}
-	refused = fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(reasons, "; "))
-	admitted = withoutSignatures(statement, refusedKeys)
-	for _, r := range reasons {
-		admitted.Warnings = append(admitted.Warnings, "algorithm cutoff: "+r)
-	}
-	return admitted, refused
+	admitted := withoutSignatures(source.CollectionVerificationResult{Verifiers: signers, VerifiedTimestampsByKeyID: stamps}, refusedKeys)
+	return admitted.Verifiers, admitted.VerifiedTimestampsByKeyID, fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(reasons, "; "))
 }
 
 // withoutSignatures is the collection with the signatures named in refused

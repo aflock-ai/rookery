@@ -207,9 +207,9 @@ func TestSignedByFunctionaryRefusesAnAgentNodeRecord(t *testing.T) {
 	fs := []Functionary{anyFunctionary("root1")}
 	agentEnv := source.StatementEnvelope{Verifiers: []cryptoutil.Verifier{boundaryLeaf(t, w, nil, agentSPIFFE)}}
 	nodeEnv := source.StatementEnvelope{Verifiers: []cryptoutil.Verifier{boundaryLeaf(t, w, nil, node)}}
-	assert.False(t, signedByFunctionary(agentEnv, nodeevidence.BoundaryV6PredicateType, fs, roots))
-	assert.True(t, signedByFunctionary(nodeEnv, nodeevidence.BoundaryV6PredicateType, fs, roots))
-	assert.True(t, signedByFunctionary(agentEnv, signerPredicateType, fs, roots))
+	assert.False(t, signedByFunctionary(context.Background(), nil, agentEnv, nodeevidence.BoundaryV6PredicateType, fs, roots))
+	assert.True(t, signedByFunctionary(context.Background(), nil, nodeEnv, nodeevidence.BoundaryV6PredicateType, fs, roots))
+	assert.True(t, signedByFunctionary(context.Background(), nil, agentEnv, signerPredicateType, fs, roots))
 }
 
 // A node signs no collection (alps2-contract.md A11), so a node record inside

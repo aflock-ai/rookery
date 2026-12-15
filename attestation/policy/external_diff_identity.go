@@ -224,12 +224,12 @@ type diffIdentityBinding struct {
 // candidate binds to the commit under evaluation. A review of the head itself
 // always decides, so a later review of an earlier commit can never stand over
 // it (its rounds are not that commit's peers).
-func (d *DiffIdentityFacts) forExternal(vo *verifyOptions, name string, ext ExternalAttestation, envelopes []source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) *DiffIdentityFacts {
+func (d *DiffIdentityFacts) forExternal(ctx context.Context, vo *verifyOptions, name string, ext ExternalAttestation, envelopes []source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) *DiffIdentityFacts {
 	if d == nil || !ext.DiffIdentity || len(d.Reviewed) == 0 {
 		return nil
 	}
 	for _, env := range envelopes {
-		if _, _, unbound, _ := admitCandidate(vo, name, ext, env, declared, trustBundles, now); !unbound {
+		if _, _, unbound, _ := admitCandidate(ctx, vo, name, ext, env, declared, trustBundles, now); !unbound {
 			return nil
 		}
 	}
@@ -239,13 +239,13 @@ func (d *DiffIdentityFacts) forExternal(vo *verifyOptions, name string, ext Exte
 // rebind tries a candidate the commit under evaluation left unbound against
 // each listed commit in order, with every check admitCandidate makes. nil when
 // it binds none (it stays unbound).
-func (d *DiffIdentityFacts) rebind(vo *verifyOptions, name string, ext ExternalAttestation, env source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) *diffIdentityBinding {
+func (d *DiffIdentityFacts) rebind(ctx context.Context, vo *verifyOptions, name string, ext ExternalAttestation, env source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) *diffIdentityBinding {
 	if d == nil || !ext.DiffIdentity {
 		return nil
 	}
 	for _, r := range d.Reviewed {
 		bvo := boundTo(vo, r)
-		valid, at, unbound, err := admitCandidate(bvo, name, ext, env, declared, trustBundles, now)
+		valid, at, unbound, err := admitCandidate(ctx, bvo, name, ext, env, declared, trustBundles, now)
 		if unbound {
 			continue
 		}

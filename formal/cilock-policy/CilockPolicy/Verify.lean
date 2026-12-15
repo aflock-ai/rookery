@@ -28,7 +28,7 @@
   * A verify with an algorithm cutoff (`WithAlgorithmCutoff`,
     algorithm_cutoff.go, #25757) is outside this model: it drops refused
     signers at triage and can end the verify with no verdict.
-  -- cite: attestation/policy/policy.go:857-1024 sha256:30b272dd72414158fabdc6384f55d4c3f0b2a62cc97b3d65fa9988441ecc9a3f
+  -- cite: attestation/policy/policy.go:857-1033 sha256:006c9f0939ced04deb1fd0f117b0df10d60dfec89c2bd7f342bf6e13fb159e5d
   -- cite: attestation/policy/policy.go:1169 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1328 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
@@ -383,7 +383,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:2037-2311 sha256:382192a9b10b050cc474183def021f1e495a1218a47516c976106cd28f6d2d01
+  -- cite: attestation/policy/policy.go:2099-2373 sha256:4e7716567b547bf50f69206c611098097000cf80b9362b7c54b50469a47e6276
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard
@@ -470,7 +470,7 @@ def admissible (p : Policy) (o : Options) : Bool :=
 
 /-- Verdict over final step results (`policy.go`): every step has a
     surviving collection, every external passes, and SOMETHING was verified.
-    -- cite: attestation/policy/policy.go:743-762 sha256:84a7dbf5546cac74352d8efc8f8e938012eee1d3c83bd1557759df0219a83bdc
+    -- cite: attestation/policy/policy.go:994-1030 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
     -/
 def verdictOn (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (F : State) : Bool :=

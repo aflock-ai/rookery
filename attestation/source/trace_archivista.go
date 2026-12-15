@@ -36,7 +36,7 @@ func (s *ArchivistaSource) searchTrace(ctx context.Context, digest string) ([]St
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		env, err := s.client.DownloadBounded(ctx, id, attestation.MaxTraceCompanionEnvelopeBytes)
+		env, stored, err := s.downloadStored(ctx, id, attestation.MaxTraceCompanionEnvelopeBytes)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -45,7 +45,7 @@ func (s *ArchivistaSource) searchTrace(ctx context.Context, digest string) ([]St
 			continue
 		}
 		if stmt, ok := traceStatement(env, digest); ok {
-			return []StatementEnvelope{{Envelope: env, Statement: stmt, Reference: id, Attestor: attestation.NewRawAttestation(stmt.PredicateType, stmt.Predicate)}}, nil
+			return []StatementEnvelope{{Envelope: env, Statement: stmt, Reference: id, Attestor: attestation.NewRawAttestation(stmt.PredicateType, stmt.Predicate), Stored: stored}}, nil
 		}
 	}
 	if lastErr != nil {

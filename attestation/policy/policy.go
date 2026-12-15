@@ -854,7 +854,7 @@ func (p Policy) topologicalSort() ([]string, error) {
 // VerifyWithExternals is the richer entry point that returns external
 // attestation results alongside step results. Policy.Verify is preserved for
 // backward compatibility and internally delegates to VerifyWithExternals.
-func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (bool, map[string]StepResult, map[string]ExternalResult, error) { //nolint:gocognit,gocyclo,funlen // canonical top-level verification entry point; linear flow (opts → validate → externals → steps → aggregate) benefits from locality
+func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (bool, map[string]StepResult, map[string]ExternalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return false, nil, nil, err
 	}
@@ -863,7 +863,19 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	for _, opt := range opts {
 		opt(vo)
 	}
+	pass, stepResults, externalResults, err := p.verifyWithExternals(ctx, vo)
+	// A signer past its cutoff whose records could not be read ends the
+	// verify with no verdict wherever it was met: a step, an external that
+	// failed or was required, or a related or subjectFrom statement
+	// (#25757, #25825). Only another no-verdict outcome is kept, so a
+	// denial or a pass never stands on a record that was not read.
+	if unread := vo.cutoff.unreadRefusal(); unread != nil && !NoVerdict(err) {
+		return false, stepResults, externalResults, unread
+	}
+	return pass, stepResults, externalResults, err
+}
 
+func (p Policy) verifyWithExternals(ctx context.Context, vo *verifyOptions) (bool, map[string]StepResult, map[string]ExternalResult, error) { //nolint:gocognit,gocyclo,funlen // canonical top-level verification entry point; linear flow (opts → validate → externals → steps → aggregate) benefits from locality
 	if err := checkVerifyOpts(vo); err != nil {
 		return false, nil, nil, err
 	}
@@ -975,9 +987,6 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 		}
 	}
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
-		return false, stepResults, externalResults, err
-	}
-	if err := vo.cutoff.unreadRefusal(); err != nil {
 		return false, stepResults, externalResults, err
 	}
 	p.applyWaivers(vo, stepResults, exceptions, match)
@@ -2159,11 +2168,11 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 		var peers []peerEntry
 		var peersErr error
 		if ext.Peers {
-			peers, peersErr = admittedPeers(vo, name, ext, envelopes, declared, trustBundles, now)
+			peers, peersErr = admittedPeers(ctx, vo, name, ext, envelopes, declared, trustBundles, now)
 		}
 
 		// Listed commits are tried only when no candidate is about the head itself.
-		carry := diff.forExternal(vo, name, ext, envelopes, declared, trustBundles, now)
+		carry := diff.forExternal(ctx, vo, name, ext, envelopes, declared, trustBundles, now)
 		// Peers of a candidate bound to a listed commit are that commit's.
 		boundPeers := map[string][]peerEntry{}
 		boundPeersErr := map[string]error{}
@@ -2172,16 +2181,16 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 				return peers, peersErr
 			}
 			if _, ok := boundPeers[bound.Commit]; !ok {
-				boundPeers[bound.Commit], boundPeersErr[bound.Commit] = admittedPeers(candVO, name, ext, envelopes, declared, trustBundles, now)
+				boundPeers[bound.Commit], boundPeersErr[bound.Commit] = admittedPeers(ctx, candVO, name, ext, envelopes, declared, trustBundles, now)
 			}
 			return boundPeers[bound.Commit], boundPeersErr[bound.Commit]
 		}
 
 		for _, env := range envelopes {
-			validFunctionaries, at, unbound, err := admitCandidate(vo, name, ext, env, declared, trustBundles, now)
+			validFunctionaries, at, unbound, err := admitCandidate(ctx, vo, name, ext, env, declared, trustBundles, now)
 			candVO, bound := vo, (*DiffIdentityFact)(nil)
 			if unbound {
-				if b := carry.rebind(vo, name, ext, env, declared, trustBundles, now); b != nil {
+				if b := carry.rebind(ctx, vo, name, ext, env, declared, trustBundles, now); b != nil {
 					validFunctionaries, at, unbound, err = b.valid, b.at, false, b.err
 					candVO, bound = b.vo, &b.fact
 				}

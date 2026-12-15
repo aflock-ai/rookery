@@ -113,10 +113,12 @@ def admission (now : Timestamp) (x : External) (c : Candidate) : Admission :=
       else .admitted sg
     | _, _ => .rejected
 
--- cite: attestation/policy/policy.go:2109-2131 sha256:5279a753023657571c4950258c68a83a52359bcfa63570ece67dbb3ba51d022f
--- cite: attestation/policy/external_peers.go:52-114 sha256:45fc4938725137219f010137ab4fadb600143f0f9bc0d905ed2840acbc0706eb
+-- cite: attestation/policy/policy.go:2189-2211 sha256:f9302e256694076b82d771289ed95393af1da7653d767c7c0b7ec8bb6a53e905
+-- cite: attestation/policy/external_peers.go:53-124 sha256:8c8274fdcdcea60a33af65db71c6ad5e7f9394ed2149176669c1675d7d4812b1
 /-- What the envelope gate decides before admission runs: signature and
-subject errors, commit unbinding, and the functionary check (policy.go). -/
+subject errors, commit unbinding, and the functionary check (policy.go). An
+algorithm cutoff (`WithAlgorithmCutoff`, #25825) that drops refused signers
+after the functionary check is not modelled: `pre` is the verify without one. -/
 def pre (e : Gate.Envelope) : Option Gate.EnvOutcome :=
   if e.sigErrors then some (if e.subjectUnbound then .unbound else .rejected false)
   else if e.commitUnbound then some .unbound

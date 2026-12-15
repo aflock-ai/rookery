@@ -200,6 +200,23 @@ func (s *ArchivistaSource) fetchCollectionEnvelope(ctx context.Context, gitoid s
 	return collectionEnv, true
 }
 
+// downloadStored is one envelope under a wire-byte cap, decoded from the raw
+// bytes so their digests can be kept (Stored): a countersign record binds the
+// stored bytes (#25825). DownloadRawBounded has already checked they hash to
+// gitoid.
+func (s *ArchivistaSource) downloadStored(ctx context.Context, gitoid string, maxBytes int64) (dsse.Envelope, *evidenceseal.Stored, error) {
+	raw, err := s.client.DownloadRawBounded(ctx, gitoid, maxBytes)
+	if err != nil {
+		return dsse.Envelope{}, nil, err
+	}
+	var env dsse.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return dsse.Envelope{}, nil, fmt.Errorf("decode envelope: %w", err)
+	}
+	stored := evidenceseal.StoredOf(raw)
+	return env, &stored, nil
+}
+
 // NOTE ON CANONICAL ORDERING. ArchivistaSource deliberately does NOT implement
 // source.CanonicalOrderSourcer. drainInOrder faithfully preserves the order of
 // client.SearchGitoids, but that order is chosen by a REMOTE server's query
@@ -433,17 +450,14 @@ func (s *ArchivistaSource) SearchByPredicateType(ctx context.Context, predicateT
 	envelopes := make([]StatementEnvelope, 0, len(gitoids))
 	processedGitoids := make([]string, 0, len(gitoids))
 	for _, gitoid := range gitoids {
-		env, err := s.client.Download(ctx, gitoid)
+		env, stored, err := s.downloadStored(ctx, gitoid, archivista.MaxDownloadBytes)
 		if err != nil {
 			log.Debugf("archivista source: SearchByPredicateType skipping gitoid %s: download failed: %v", gitoid, err)
 			processedGitoids = append(processedGitoids, gitoid)
 			continue
 		}
 
-		se := StatementEnvelope{
-			Envelope:  env,
-			Reference: gitoid,
-		}
+		se := StatementEnvelope{Envelope: env, Reference: gitoid, Stored: stored}
 
 		if len(env.Payload) == 0 {
 			se.Errors = append(se.Errors, fmt.Errorf("envelope %s has empty payload", gitoid))

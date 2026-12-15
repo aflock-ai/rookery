@@ -74,12 +74,13 @@ inductive Cand where
   | refused
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/external_subject_from.go:583-655 sha256:9395e1ac410f6e273a060dcff80ed6d9df3c8945e533c870d8b113dd12e3ee7a
+-- cite: attestation/policy/external_subject_from.go:595-674 sha256:47046af5d36c3f10a10504a3976d99eed67f1ce7b085d99c90692584df642a34
 -- cite: attestation/policy/external_subject_from.go:426-453 sha256:bc43ac57508b2c0b8efa52f82e336c9b60f1bf40feefc656773b7d28d7cfcef5
 /-- One candidate for one collection, in the order the engine checks: the
 checks that do not read the collection (subjectFromSearch), then the
 external's rego with the collection as input.collection and reachability
-(subjectFromAdmits). -/
+(subjectFromAdmits). An algorithm cutoff (#25825) that drops refused signers
+after the functionary check is not modelled: this is the verify without one. -/
 def judge (k : String) (ctx : Nat) (b : Build) : Cand :=
   if !b.verified || !b.named || !b.typed || !b.signerAllowed then .rejected
   else if !b.inventoryRead then .refused

@@ -137,6 +137,11 @@ type StatementEnvelope struct {
 	// as CollectionVerificationResult does for collections, so an external's time
 	// constraint judges the functionary-matched signature's time.
 	VerifiedTimestampsByKeyID map[string][]time.Time
+	// Stored is the gitoid and SHA-384 of the exact bytes the source read the
+	// envelope from, as CollectionEnvelope.Stored: past an algorithm cutoff a
+	// countersign record must bind them (#25825). Nil when the source never
+	// held those bytes, and then no record can carry a retired signer.
+	Stored *evidenceseal.Stored
 }
 
 // Sourcer fetches DSSE envelopes from a backing store.

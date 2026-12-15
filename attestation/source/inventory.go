@@ -82,7 +82,7 @@ func (s *ArchivistaSource) searchInventory(ctx context.Context, digest string) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		env, err := s.client.DownloadBounded(ctx, id, MaxInventoryEnvelopeBytes)
+		env, stored, err := s.downloadStored(ctx, id, MaxInventoryEnvelopeBytes)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -91,7 +91,7 @@ func (s *ArchivistaSource) searchInventory(ctx context.Context, digest string) (
 			continue
 		}
 		if stmt, ok := inventoryStatement(env, digest); ok {
-			return []StatementEnvelope{{Envelope: env, Statement: stmt, Reference: id, Attestor: attestation.NewRawAttestation(fileinventory.Type, stmt.Predicate)}}, nil
+			return []StatementEnvelope{{Envelope: env, Statement: stmt, Reference: id, Attestor: attestation.NewRawAttestation(fileinventory.Type, stmt.Predicate), Stored: stored}}, nil
 		}
 	}
 	if lastErr != nil {

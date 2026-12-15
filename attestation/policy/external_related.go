@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
 )
@@ -154,7 +155,7 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 	if err := c.fetch(ctx, vo, name, ext, typ, key, digest, already); err != nil {
 		return err
 	}
-	entries, err := relatedSelection(c.pool[typ], ext, key, digest, trustBundles, selfDigest)
+	entries, err := relatedSelection(ctx, vo.cutoff, c.pool[typ], ext, key, digest, trustBundles, selfDigest)
 	if err != nil {
 		return fmt.Errorf("external attestation %q: related: %w", name, err)
 	}
@@ -172,17 +173,17 @@ func (c *relatedCache) into(ctx context.Context, vo *verifyOptions, name string,
 // and signed by one of its functionaries; each payload once, and never the one
 // whose digest is skip (the candidate itself; "" skips none). It is the one
 // selection the engine's input.related and RelatedStatements both read.
-func relatedSelection(pool []source.StatementEnvelope, ext ExternalAttestation, key, digest string, trustBundles map[string]TrustBundle, skip string) ([]relatedEntry, error) {
+func relatedSelection(ctx context.Context, cutoff *algorithmCutoff, pool []source.StatementEnvelope, ext ExternalAttestation, key, digest string, trustBundles map[string]TrustBundle, skip string) ([]relatedEntry, error) {
 	var entries []relatedEntry
 	counted := map[string]bool{}
-	if skip != "" {
-		counted[skip] = true
-	}
 	for _, other := range pool {
 		d := payloadDigest(other.Envelope.Payload)
 		// A digest is counted once it passed: a copy of the same payload under
-		// a signer no functionary accepts must not hide an accepted copy.
-		if counted[d] || !signedTypeIs(other.Envelope.Payload, ext.PredicateType) || !carriesSubject(other.Envelope.Payload, ext.Related.SubjectPrefix+key, digest) || !signedByFunctionary(other, ext.PredicateType, ext.Functionaries, trustBundles) {
+		// a signer no functionary accepts must not hide an accepted copy. Every
+		// copy's signers are decided before the digest is looked up, so which
+		// copy the source listed first never decides whether a record that
+		// could not be read ends the verify (#25825).
+		if (skip != "" && d == skip) || !signedTypeIs(other.Envelope.Payload, ext.PredicateType) || !carriesSubject(other.Envelope.Payload, ext.Related.SubjectPrefix+key, digest) || !signedByFunctionary(ctx, cutoff, other, ext.PredicateType, ext.Functionaries, trustBundles) || counted[d] {
 			continue
 		}
 		counted[d] = true
@@ -315,15 +316,19 @@ func signedTypeIs(payload []byte, predicateType string) bool {
 
 // signedByFunctionary reports whether a verifier of env satisfies one of the
 // external's functionaries, as the candidate's own must, node-record rule
-// included (boundary_signer.go).
-func signedByFunctionary(env source.StatementEnvelope, predicateType string, functionaries []Functionary, trustBundles map[string]TrustBundle) bool {
+// included (boundary_signer.go), and the algorithm cutoff admits it.
+func signedByFunctionary(ctx context.Context, cutoff *algorithmCutoff, env source.StatementEnvelope, predicateType string, functionaries []Functionary, trustBundles map[string]TrustBundle) bool {
 	if len(env.Errors) > 0 && len(env.Verifiers) == 0 {
 		return false
 	}
+	var matched []cryptoutil.Verifier
 	for _, v := range env.Verifiers {
 		if len(admitExternalSigner(predicateType, functionaries, v, trustBundles)) == 0 {
-			return true
+			matched = append(matched, v)
 		}
 	}
-	return false
+	// The algorithm cutoff decides the matched signers, as the candidate's
+	// own (#25825).
+	matched, _, _ = cutoff.admitSigners(ctx, matched, nil, env.Stored)
+	return len(matched) > 0
 }

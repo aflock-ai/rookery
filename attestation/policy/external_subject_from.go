@@ -641,6 +641,13 @@ func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustB
 			reject(ErrNoFunctionaryMatched{External: name, Causes: causes})
 			continue
 		}
+		// The algorithm cutoff decides the matched signers, as a step's
+		// triage does (#25825).
+		valid, _, refused := vo.cutoff.admitSigners(ctx, valid, nil, c.Stored)
+		if len(valid) == 0 {
+			reject(refused)
+			continue
+		}
 		coll := c.Collection
 		if err := subjectFromProduct(&coll, vo, sf.Product, key); err != nil {
 			if errors.Is(err, attestation.ErrInventoryNotResolved) {

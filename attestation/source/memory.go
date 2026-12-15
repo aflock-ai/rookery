@@ -254,6 +254,7 @@ func (s *MemorySource) SearchByPredicateTypeWithOptions(_ context.Context, predi
 			Envelope:  env.Envelope,
 			Statement: env.Statement,
 			Reference: ref,
+			Stored:    env.Stored,
 		}
 
 		if factory, ok := attestation.FactoryByType(env.Statement.PredicateType); ok {

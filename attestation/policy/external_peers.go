@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -49,7 +50,7 @@ const timeVerifiedKey = "timeVerified"
 // check that comes before its rego. unbound reports an envelope that is not
 // about this verify (err says why); otherwise a non-nil err rejects it. at is
 // the time a nested external orders it by, zero for any other external.
-func admitCandidate(vo *verifyOptions, name string, ext ExternalAttestation, env source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) (valid []cryptoutil.Verifier, at time.Time, unbound bool, err error) {
+func admitCandidate(ctx context.Context, vo *verifyOptions, name string, ext ExternalAttestation, env source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) (valid []cryptoutil.Verifier, at time.Time, unbound bool, err error) {
 	// If the source reported envelope-level errors (e.g. signature
 	// verification failure), surface them as a rejection. A statement
 	// whose signed subjects do not name the requested subject (the
@@ -104,6 +105,15 @@ func admitCandidate(vo *verifyOptions, name string, ext ExternalAttestation, env
 		return nil, at, false, ErrNoFunctionaryMatched{External: name, Causes: functionaryErrs}
 	}
 
+	// The algorithm cutoff decides each matched signer, as a step's triage
+	// does (#25825): a refused one counts nowhere, and its key id's
+	// timestamps leave with it, so a nested external's time is a live
+	// signer's. A read that failed ends the verify with no verdict.
+	valid, env.VerifiedTimestampsByKeyID, err = vo.cutoff.admitSigners(ctx, valid, env.VerifiedTimestampsByKeyID, env.Stored)
+	if len(valid) == 0 {
+		return nil, at, false, err
+	}
+
 	if ext.latestDecides() {
 		at, unbound, err = admitExternal(ext, env, valid, now)
 		if unbound || err != nil {
@@ -126,12 +136,12 @@ type peerEntry struct {
 // copy's, so which copy the source listed first never changes what a rule
 // reads about who signed it. An admitted envelope whose predicate cannot be
 // read is an error: a history with a hole is not a shorter history.
-func admittedPeers(vo *verifyOptions, name string, ext ExternalAttestation, envelopes []source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) ([]peerEntry, error) {
+func admittedPeers(ctx context.Context, vo *verifyOptions, name string, ext ExternalAttestation, envelopes []source.StatementEnvelope, declared []string, trustBundles map[string]TrustBundle, now time.Time) ([]peerEntry, error) {
 	var out []peerEntry
 	byDigest := map[string]int{}
 	signers := map[string][]cryptoutil.Verifier{}
 	for _, env := range envelopes {
-		valid, at, unbound, err := admitCandidate(vo, name, ext, env, declared, trustBundles, now)
+		valid, at, unbound, err := admitCandidate(ctx, vo, name, ext, env, declared, trustBundles, now)
 		if unbound || err != nil {
 			continue
 		}
