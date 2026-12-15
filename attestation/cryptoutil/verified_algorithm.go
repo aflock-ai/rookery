@@ -18,14 +18,21 @@ import "strings"
 
 // VerifiedAlgorithm names the registry id v checks signatures under, from its
 // key, the hash it was built with and, for RSA, its scheme, and the RSA
-// modulus size (0 for other keys). An X.509 verifier answers for its leaf key.
+// modulus size (0 for other keys). An X.509 verifier answers for its leaf key,
+// under the scheme a declaring root chose for it (WithLeafAlgorithms).
 // A shape the registry does not list, or a verifier this package did not
 // build, is AlgorithmUnregistered: an algorithm policy refuses that, so a
 // verifier type nobody taught it about cannot pass as a live algorithm.
 func VerifiedAlgorithm(v Verifier) (id string, rsaBits int) {
 	switch k := v.(type) {
 	case *X509Verifier:
-		return VerifiedAlgorithm(k.verifier)
+		// The scheme Verify checked the leaf under: a declaring root's
+		// (leafAlgorithms) when one is reached, else the inferred one.
+		leaf, err := k.leafVerifier()
+		if err != nil {
+			return AlgorithmUnregistered, 0
+		}
+		return VerifiedAlgorithm(leaf)
 	case *DeclaredVerifier:
 		_, bits := VerifiedAlgorithm(k.inner)
 		return k.alg.ID, bits
