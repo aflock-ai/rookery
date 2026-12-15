@@ -17,9 +17,15 @@ and, on GitLab CI, Buildkite and CircleCI, from the id_tokens variable or the
 vendor's token command (#9839); the GitLab variable is in the job
 environment too:
 -- cite: plugins/signers/fulcio/fulcio.go:410-419 sha256:65e0e25b096b1f251676a72d48b77dcbe12af624d4dd6ba24f77a51811082054
-and runs the tenant's build step as a child with no `Env` set, so the child
-inherits that environment, token-request credential included:
--- cite: plugins/attestors/commandrun/commandrun.go:5192-5193 sha256:7e44ad486ef3ea87e769e144d2133f9624838d1a0ab8325427c5a3c420c75e46
+and runs the tenant's build step as a child whose explicit `Env` withholds
+the CI OIDC credential variables (#9822):
+-- cite: plugins/attestors/commandrun/commandrun.go:5349-5354 sha256:94999b5425cca9e21b03bbc5b77b97cbf98d69ec3143a6d4512c638faa037571
+That scrub covers the wrapped child only. Every other step of the same job
+still holds the token-request credential, and a token under a name or issuer
+the scrub does not know, or in a file, reaches the child anyway:
+-- cite: attestation/ci_oidc_credentials.go:45-46 sha256:de31e44d5bd2aaabf11967cf6b39eaf0ff87e586017184c011d73426bf796fe0
+so a tenant's build steps can still mint the job's identity (`stepsMintIdentity`
+in `cilockInJob`).
 Protecting the in-memory signing key does not change that: the build step
 does not need CI/lock's key when it can mint its own leaf for the same identity.
 -- cite: cilock/internal/keyguard/keyguard.go:7-13 sha256:6775c1d82f440150c325efd8cbe1d84f2331bda53dbad0ea26bac416af4eff95
