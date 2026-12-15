@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
@@ -22,12 +21,30 @@ import (
 // platform's MCP token (the exchange of `cilock agent bearer --resource`),
 // and reuses it until a minute before it expires.
 func agentMCPTokenSource(platformURL string) func(context.Context) (string, error) {
-	var mu sync.Mutex
+	return agentMCPTokenSourceWith(platformURL, auth.ResolveAgentCredential, mcpBearerForAgent)
+}
+
+// agentMCPTokenSourceWith is agentMCPTokenSource with its credential store and
+// exchange named, so a test can hold an exchange open.
+func agentMCPTokenSourceWith(platformURL string, resolve func(string) (*auth.AgentCredential, error),
+	exchange func(ctx context.Context, platformURL, resource string, cred *auth.AgentCredential) (string, error)) func(context.Context) (string, error) {
+	// sem is a channel rather than a mutex so a caller whose request is
+	// cancelled stops waiting for another caller's exchange, as enrolledMinter
+	// does (#25753).
+	sem := make(chan struct{}, 1)
 	var tok string
 	var exp time.Time
 	return func(ctx context.Context) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		defer func() { <-sem }()
+		// Cancelled while it waited: start no exchange of its own.
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if tok != "" && time.Until(exp) > time.Minute {
 			return tok, nil
 		}
@@ -35,14 +52,14 @@ func agentMCPTokenSource(platformURL string) func(context.Context) (string, erro
 		if err != nil {
 			return "", err
 		}
-		cred, err := auth.ResolveAgentCredential(platformURL)
+		cred, err := resolve(platformURL)
 		if err != nil {
 			return "", err
 		}
 		if cred == nil {
 			return "", fmt.Errorf("%w for %s; run `cilock enroll agent --tenant <tenant-uuid> --platform-url %s`", errNoAgent, auth.NormalizeURL(platformURL), auth.NormalizeURL(platformURL))
 		}
-		t, err := mcpBearerForAgent(ctx, platformURL, canon+"/mcp", cred)
+		t, err := exchange(ctx, platformURL, canon+"/mcp", cred)
 		if err != nil {
 			return "", err
 		}

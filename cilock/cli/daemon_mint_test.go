@@ -21,11 +21,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,6 +221,10 @@ func TestCancellingTheHolderStopsItsExchange(t *testing.T) {
 	t.Cleanup(auth.ResetAgentExchangeCache)
 	arrived := make(chan struct{}, 1)
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An HTTP/1 server notices the client's disconnect only once the
+		// body is read, so r.Context() would stay live until the fallback
+		// (#25753).
+		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case arrived <- struct{}{}:
 		default:
@@ -228,7 +235,12 @@ func TestCancellingTheHolderStopsItsExchange(t *testing.T) {
 		}
 		http.Error(w, "late", http.StatusServiceUnavailable)
 	}))
-	t.Cleanup(platform.Close)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			platform.Close()
+		}
+	})
 	m := newEnrolledMinter(platform.URL, platform.URL+"/mcp")
 	m.resolve = func(string) (*auth.AgentCredential, error) {
 		return &auth.AgentCredential{PlatformURL: platform.URL, TenantID: "t-1", AgentID: "a-1", RefreshCredential: "secret-refresh"}, nil
@@ -243,10 +255,58 @@ func TestCancellingTheHolderStopsItsExchange(t *testing.T) {
 		t.Fatal("the exchange never reached the platform")
 	}
 	cancel()
+	cancelled := time.Now()
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(5 * time.Second):
 		t.Fatal("a cancelled holder waited for its exchange to be answered")
 	}
+	// The platform's handler saw the disconnect too: Close waits for every
+	// handler, so it returns within a second only if this one stopped.
+	platform.Close()
+	closed = true
+	assert.Less(t, time.Since(cancelled), time.Second, "the platform's handler kept waiting after the exchange was cancelled")
+}
+
+// TestAgentMCPTokenSourceDoesNotQueueACancelledCaller: the Windows shim's
+// token source, like enrolledMinter, lets a caller whose request is cancelled
+// stop waiting for another caller's exchange (#25753), and a caller cancelled
+// while it waited starts no exchange of its own.
+func TestAgentMCPTokenSourceDoesNotQueueACancelledCaller(t *testing.T) {
+	cred := &auth.AgentCredential{PlatformURL: "https://platform.example", TenantID: "t-1", AgentID: "a-1", RefreshCredential: "secret-refresh"}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var exchanges atomic.Int32
+	src := agentMCPTokenSourceWith("https://platform.example",
+		func(string) (*auth.AgentCredential, error) { return cred, nil },
+		func(context.Context, string, string, *auth.AgentCredential) (string, error) {
+			if exchanges.Add(1) == 1 {
+				close(entered)
+				<-release
+				return "", errors.New("the platform refused")
+			}
+			return mintJWT(time.Now().Add(15 * time.Minute)), nil
+		})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	first := make(chan error, 1)
+	go func() { _, err := src(context.Background()); first <- err }()
+	<-entered
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := src(ctx); done <- err }()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cancelled caller kept waiting for another caller's exchange")
+	}
+	unblock()
+	require.Error(t, <-first)
+	assert.Equal(t, int32(1), exchanges.Load(), "the cancelled caller started an exchange")
+	tok, err := src(context.Background())
+	require.NoError(t, err)
+	assert.NotEmpty(t, tok)
 }

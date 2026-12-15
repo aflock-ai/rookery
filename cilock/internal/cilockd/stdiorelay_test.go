@@ -611,3 +611,81 @@ func TestStdioRelayDoesNotTakeATruncatedEventForTheAnswer(t *testing.T) {
 		t.Fatalf("answers %v, want one error for id 4", got)
 	}
 }
+
+// The sequence #25753 names: a client lists tools beside an older cilockd and
+// sees the restart tool, the person restarts cilockd on this build, and the
+// client's first call after that is the restart tool itself, with no other
+// request in between. The shim rechecks the daemon on that call instead of
+// telling the person to restart again, and the call reaches the new daemon.
+// While the older daemon is still the one running, the shim keeps answering
+// the notice and the older daemon is never sent the restart tool.
+func TestShimRechecksTheDaemonWhenTheRestartToolIsCalledFirst(t *testing.T) {
+	uid := os.Getuid()
+	s := sockAt(shortBase(t))
+	raw, err := ListenOwner(context.Background(), s, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mints atomic.Value // "" is the older daemon; "1" the restarted one
+	mints.Store("")
+	var mu sync.Mutex
+	var seen []string // method, the tool name for a call, and the daemon that got it
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var q relayRequest
+		_ = json.NewDecoder(req.Body).Decode(&q)
+		m, _ := mints.Load().(string)
+		mu.Lock()
+		seen = append(seen, strings.TrimSpace(q.Method+" "+q.Params.Name)+" mints="+m)
+		mu.Unlock()
+		if m != "" {
+			w.Header().Set(MintsHeader, m)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch q.Method {
+		case methodToolsList:
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(q.ID) + `,"result":{"tools":[{"name":"status","inputSchema":{"type":"object"}}]}}`))
+		case methodToolsCall:
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(q.ID) + `,"error":{"code":-32602,"message":"unknown tool"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(q.ID) + `,"result":{}}`))
+		}
+	})}
+	go func() { _ = srv.Serve(raw) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	rr := &StdioRelay{Platform: testPlatform, Socket: s, UID: uid, Log: io.Discard}
+	send := func(msg string) string {
+		var out strings.Builder
+		rr.handle(context.Background(), []byte(msg), &out)
+		return out.String()
+	}
+	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + RestartNoticeTool + `","arguments":{}}}`
+	if got := send(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); !strings.Contains(got, RestartNoticeTool) {
+		t.Fatalf("the older daemon's list carried no restart tool: %s", got)
+	}
+	if got := send(call); !strings.Contains(got, restartNotice) {
+		t.Fatalf("with the older daemon still running the shim did not answer the notice: %s", got)
+	}
+
+	mints.Store("1") // the person restarted cilockd on this build
+	got := send(call)
+	if strings.Contains(got, restartNotice) {
+		t.Fatalf("the restarted daemon was never asked; the shim said to restart again: %s", got)
+	}
+	if !strings.Contains(got, "unknown tool") {
+		t.Fatalf("the call did not reach the restarted daemon: %s", got)
+	}
+	if rr.restartListed.Load() {
+		t.Fatal("the shim still holds the restart tool after the daemon said it mints")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range seen {
+		if strings.Contains(line, RestartNoticeTool) && strings.HasSuffix(line, "mints=") {
+			t.Fatalf("the older daemon was sent the restart tool: %v", seen)
+		}
+	}
+	if last := seen[len(seen)-1]; last != methodToolsCall+" "+RestartNoticeTool+" mints=1" {
+		t.Fatalf("requests %v: the last should be the call relayed to the restarted daemon", seen)
+	}
+}

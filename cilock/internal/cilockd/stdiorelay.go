@@ -232,11 +232,16 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 	// an older cilockd, which knows no such tool), so the shim answers it
 	// while its latest list carried it. A client that kept the tool from a
 	// list before the daemon was restarted is relayed like any other call.
+	// The daemon may have been restarted since that list, with no request in
+	// between to show it, so the shim asks it first (#25753).
 	if r.Bearer == nil && q.Method == methodToolsCall && q.Params.Name == RestartNoticeTool && r.restartListed.Load() {
-		if q.hasID() {
-			r.answerResult(out, q.ID, restartNoticeResult())
+		if !r.daemonSaysWhetherItMints(ctx) {
+			if q.hasID() {
+				r.answerResult(out, q.ID, restartNoticeResult())
+			}
+			return
 		}
-		return
+		r.restartListed.Store(false)
 	}
 	// Before the token is fetched, let alone sent: a path that is not the
 	// owner's own socket gets nothing.
@@ -265,6 +270,35 @@ func (r *StdioRelay) handle(ctx context.Context, msg []byte, out io.Writer) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	r.deliver(out, q, resp)
+}
+
+// restartCheck is the ping the shim sends to learn whether the daemon now
+// answering is of this build; its answer is read for MintsHeader and dropped.
+var restartCheck = []byte(`{"jsonrpc":"2.0","id":"cilock-mcp-restart-check","method":"ping"}`)
+
+// daemonSaysWhetherItMints pings the daemon on its owner channel and reports
+// whether the answer carries MintsHeader, which only a daemon of this build
+// sets (on every /mcp answer, an error included). A daemon that cannot be
+// reached, or an older one, is a no: the shim keeps the restart notice.
+func (r *StdioRelay) daemonSaysWhetherItMints(ctx context.Context) bool {
+	if r.channel().Check() != nil {
+		return false
+	}
+	var q relayRequest
+	if json.Unmarshal(restartCheck, &q) != nil {
+		return false
+	}
+	req, err := r.newRequest(ctx, q, restartCheck)
+	if err != nil {
+		return false
+	}
+	resp, err := r.httpClient().Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxRelayAnswer))
+	return resp.Header.Get(MintsHeader) != ""
 }
 
 // newRequest is the POST for one message: the daemon's Host and protocol
