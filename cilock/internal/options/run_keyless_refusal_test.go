@@ -108,3 +108,28 @@ func TestKeylessSignTokenRefusalIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// #25123: a credential with no creator email gets a plain-text 422 from the
+// exchange. Before, that went to debug and the human read only "failed to load
+// any signers"; it is the platform's reason, so it is logged at error level.
+func TestKeylessSignTokenMissingEmailIsAnError(t *testing.T) {
+	const msg = "credential has no associated email identity"
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, msg, http.StatusUnprocessableEntity)
+	}))
+	t.Cleanup(refusing.Close)
+	logs := &levelLogger{lines: map[string][]string{}}
+	log.SetLogger(logs)
+	t.Cleanup(func() { log.SetLogger(log.SilentLogger{}) })
+
+	cmd, _ := newRunCmd(t)
+	if err := cmd.ParseFlags([]string{"--platform-url", refusing.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if a, refresh := applyKeylessFulcioToken(cmd, refusing.URL, refusing.URL+"/fulcio", "session-token"); a != nil || refresh != nil {
+		t.Fatal("a refused exchange must leave keyless signing unselected")
+	}
+	if errs := logs.at("error"); !strings.Contains(errs, msg) {
+		t.Fatalf("the platform's reason must be logged at error level; error=%q debug=%q", errs, logs.at("debug"))
+	}
+}

@@ -89,19 +89,78 @@ func TestCheckSignTokenUnreadableAnswersAreErrors(t *testing.T) {
 	}
 }
 
-// A gate that refuses in plain text (a missing sign scope) is still the
-// platform saying no: it is a refusal carrying the platform's reason.
-func TestCheckSignTokenPlainTextForbiddenIsARefusal(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "credential is missing the 'sign' scope", http.StatusForbidden)
-	}))
-	defer server.Close()
-
-	_, err := CheckSignToken(server.URL, "session-token")
-	if !errors.Is(err, ErrSignTokenRefused) {
-		t.Fatalf("a plain-text 403 from the check is a refusal: %v", err)
+// signTokenCalls drives both sign-token routes: the check doctor asks and the
+// exchange a run makes. A refusal must read the same on both (#25123).
+func signTokenCalls(platformURL string) map[string]func() error {
+	return map[string]func() error{
+		"check": func() error {
+			_, err := CheckSignToken(platformURL, "session-token")
+			return err
+		},
+		"exchange": func() error {
+			_, err := ExchangeSignTokenResult(platformURL, "session-token")
+			return err
+		},
 	}
-	if !strings.Contains(err.Error(), "missing the 'sign' scope") {
-		t.Errorf("the platform's reason must reach the human: %q", err)
+}
+
+// A gate that refuses in plain text is still the platform saying no: a 403
+// for a missing sign scope, and the 422 for a credential with no creator email
+// (#25123), are refusals carrying the platform's reason verbatim on both
+// routes, not an unreachable platform.
+func TestSignTokenPlainTextRefusalsAreRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		msg    string
+	}{
+		{http.StatusForbidden, "credential is missing the 'sign' scope"},
+		{http.StatusUnprocessableEntity, "credential has no associated email identity"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, tc.msg, tc.status)
+		}))
+		for name, call := range signTokenCalls(server.URL) {
+			err := call()
+			if !errors.Is(err, ErrSignTokenRefused) {
+				t.Errorf("%s %d: a plain-text refusal from the platform is a refusal: %v", name, tc.status, err)
+				continue
+			}
+			if err.Error() != tc.msg {
+				t.Errorf("%s %d: the platform's reason must reach the human verbatim: %q", name, tc.status, err)
+			}
+		}
+		server.Close()
+	}
+}
+
+// A refusal must say something, and only 403 and 422 refuse. A 403 or 422
+// with no body names no reason, and every other status is an unreadable
+// answer whatever its body says: neither is a refusal on either route.
+func TestSignTokenOtherAnswersAreNotRefusals(t *testing.T) {
+	const reason = "credential has no associated email identity"
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusForbidden, ""},
+		{http.StatusUnprocessableEntity, ""},
+		{http.StatusUnprocessableEntity, "  \n"},
+		{http.StatusBadRequest, reason},
+		{http.StatusUnauthorized, reason},
+		{http.StatusNotFound, reason},
+		{http.StatusConflict, reason},
+		{http.StatusInternalServerError, reason},
+		{http.StatusBadGateway, reason},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		for name, call := range signTokenCalls(server.URL) {
+			if err := call(); err == nil || errors.Is(err, ErrSignTokenRefused) {
+				t.Errorf("%s %d %q: want an error that is not a refusal, got %v", name, tc.status, tc.body, err)
+			}
+		}
+		server.Close()
 	}
 }

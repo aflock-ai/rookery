@@ -151,8 +151,9 @@ func withStepUpURL(remediation, platformURL, stepUpPath string) string {
 }
 
 // ErrSignTokenRefused is the platform answering a sign-token exchange with a
-// policy refusal and a remediation (403 with error+remediation, e.g.
-// aal2_required): the session is valid but may not sign until the human acts.
+// policy refusal: a 403 with error+remediation (e.g. aal2_required), or a 403
+// or 422 whose plain-text body is the reason (a missing sign scope, no creator
+// email). The session may not sign until the human acts.
 // It differs from an unreachable platform, which callers that fail open may
 // keep quiet about; this one the human has to see (#24906).
 var ErrSignTokenRefused = errors.New("the platform refused this session a signing token")
@@ -268,7 +269,8 @@ func signTokenRequest(platformURL, sessionToken, method, path string) (*http.Res
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024)) //nolint:errcheck // diagnostic only
-	if resp.StatusCode == http.StatusForbidden {
+	switch resp.StatusCode {
+	case http.StatusForbidden:
 		var refusal struct {
 			Error       string `json:"error"`
 			Remediation string `json:"remediation"`
@@ -282,11 +284,16 @@ func signTokenRequest(platformURL, sessionToken, method, path string) (*http.Res
 			// `cilock login` alone never raises the session's level.
 			return nil, signTokenRefusal(withStepUpURL(refusal.Remediation, platformURL, refusal.StepUpURL))
 		}
-		// Some gates (a missing sign scope) refuse in plain text. To the
-		// check that is still the platform saying no, not an unreachable
-		// platform, so doctor shows the reason instead of connectivity advice.
-		if path == signTokenCheckPath {
-			return nil, signTokenRefusal(strings.TrimSpace(string(body)))
+		fallthrough
+	case http.StatusUnprocessableEntity:
+		// Some gates refuse in plain text: a missing sign scope (403), a
+		// credential with no creator email to sign as (422, #25123). That is
+		// still the platform saying no, not an unreachable platform, so doctor
+		// shows the reason instead of connectivity advice and a run logs it
+		// where the human sees it. Both routes read it the same way. A refusal
+		// that names no reason is not one: it falls through to the plain error.
+		if reason := strings.TrimSpace(string(body)); reason != "" {
+			return nil, signTokenRefusal(reason)
 		}
 	}
 	what := "sign-token exchange"
