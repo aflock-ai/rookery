@@ -91,7 +91,7 @@ func parseScope(s string) (scopeSpec, error) {
 }
 
 // ScanScope is recorded in the predicate whenever the operator narrowed or
-// widened the scan from its default, so a verifier can see exactly what the
+// widened the scan or changed its configuration (ScanConfig), so a verifier can see exactly what the
 // findings cover. It is absent on a default scan, which keeps the predicate
 // of every existing user byte-identical.
 type ScanScope struct {
@@ -305,6 +305,14 @@ func scopeConfigOptions() []registry.Configurer {
 func (a *Attestor) scopeIsDefault() bool {
 	return a.scope == defaultScope && a.scanPriorAttestations &&
 		a.includeGlob == defaultIncludeGlob && a.excludeGlob == defaultExcludeGlob
+}
+
+// configIsDefault reports whether every option ScanConfig records is at its
+// default. A changed one is recorded whatever the scope: an allowlist hides a
+// key from a products scan as well as from a tree scan.
+func (a *Attestor) configIsDefault() bool {
+	return a.configPath == defaultConfigPath && a.allowList == nil && a.maxFileSizeMB == defaultMaxFileSizeMB &&
+		a.maxDecodeLayers == defaultMaxDecodeLayers && !a.ignoreGitleaksAllow
 }
 
 // compileScope parses the scope and compiles the globs. Any failure is a

@@ -130,8 +130,8 @@ type Attestor struct {
 	// (unexported) and is cleared when Attest returns; see digest.go.
 	fingerprintKey []byte
 
-	// Scope records what the scan covered whenever the operator changed it
-	// from the default; it is absent on a default scan so existing
+	// Scope records what the scan covered whenever the operator changed its
+	// scope or its configuration from the default; it is absent on a default scan so existing
 	// predicates keep their shape. See ScanScope.
 	Scope *ScanScope `json:"scope,omitempty"`
 

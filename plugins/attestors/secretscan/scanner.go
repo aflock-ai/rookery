@@ -906,8 +906,10 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 
 	// A disagreement has to be reportable even on a wholly default scan, or the
 	// one configuration where nobody set an option is the one where the
-	// evidence of a changed file goes missing.
-	if !a.scopeIsDefault() || len(a.productDigestMismatches) > 0 {
+	// evidence of a changed file goes missing. A changed configuration is
+	// recorded the same way, or a products scan under an allowlist of ".*"
+	// signs a clean result indistinguishable from a default scan's.
+	if !a.scopeIsDefault() || !a.configIsDefault() || len(a.productDigestMismatches) > 0 {
 		a.Scope = a.scanScope(spec, baseCommit)
 	}
 

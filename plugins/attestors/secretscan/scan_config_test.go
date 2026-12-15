@@ -91,3 +91,48 @@ func TestScopedScanRecordsTheMaxFileSize(t *testing.T) {
 	require.Equal(t, 500, scan.Scope.Config.MaxFileSizeMB)
 	require.Equal(t, 0, scan.Scope.Config.MaxDecodeLayers)
 }
+
+// A default-scope scan is a products scan, and it reads its configuration the
+// way a scoped one does. Before, only a changed scope recorded it, so
+// `--attestor-cred-leak-allowlist-regex=.*` on a products scan hid a key and
+// signed a predicate that read as an untouched default scan. Each option that
+// changes what a scan can find is set alone, every other option at its
+// default, and the predicate must carry it.
+func TestADefaultScopeScanRecordsAChangedConfiguration(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "gitleaks.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("[[rules]]\nid = \"r\"\nregex = '''x{40}'''\n"), 0o600))
+	for name, tc := range map[string]struct {
+		opt  Option
+		want func(*testing.T, *ScanConfig)
+	}{
+		"allowlist-regex": {WithAllowList(&AllowList{Regexes: []string{".*"}}), func(t *testing.T, c *ScanConfig) {
+			require.Equal(t, &AllowList{Regexes: []string{".*"}}, c.Allowlist)
+		}},
+		"allowlist-stopword": {WithAllowList(&AllowList{StopWords: []string{"ghp_"}}), func(t *testing.T, c *ScanConfig) {
+			require.Equal(t, &AllowList{StopWords: []string{"ghp_"}}, c.Allowlist)
+		}},
+		"config-path": {WithConfigPath(cfgPath), func(t *testing.T, c *ScanConfig) {
+			require.NotEmpty(t, c.ConfigDigest)
+		}},
+		"max-file-size-mb": {WithMaxFileSize(1), func(t *testing.T, c *ScanConfig) {
+			require.Equal(t, 1, c.MaxFileSizeMB)
+		}},
+		"max-decode-layers": {WithMaxDecodeLayers(0), func(t *testing.T, c *ScanConfig) {
+			require.Equal(t, 0, c.MaxDecodeLayers)
+		}},
+		"ignore-gitleaks-allow": {WithIgnoreGitleaksAllow(true), func(t *testing.T, c *ScanConfig) {
+			require.True(t, c.IgnoreGitleaksAllow)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"config.yaml": "github_token: " + scopePAT + "\n"})
+			scan := runScoped(t, dir, tc.opt)
+			require.NotNil(t, scan.Scope, "a changed configuration is recorded on a default-scope scan")
+			require.Equal(t, ScopeProducts, scan.Scope.Files)
+			require.True(t, scan.Scope.Attestations)
+			require.NotNil(t, scan.Scope.Config)
+			tc.want(t, scan.Scope.Config)
+		})
+	}
+}
