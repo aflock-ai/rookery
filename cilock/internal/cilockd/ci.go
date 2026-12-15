@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -258,22 +259,27 @@ func ciSchema(props map[string]any, required ...string) map[string]any {
 	return s
 }
 
+// register serves the CI tools. JSON Schema's maxLength counts characters and
+// the daemon counts bytes, so a bounded string states its bound in bytes in its
+// description; maxLength appears only beside a pattern that holds the string
+// to ASCII, where the two agree (#25802).
 func (c *CITools) register(srv *mcp.Server) {
 	str := func(max int, desc string) map[string]any {
-		return map[string]any{jsonType: jsonString, jsonMaxLen: max, jsonDesc: desc}
+		return map[string]any{jsonType: jsonString, jsonDesc: desc + " At most " + strconv.Itoa(max) + " bytes of UTF-8, no NUL."}
 	}
+	nonEmpty := func(m map[string]any) map[string]any { m["minLength"] = 1; return m }
 	strMap := func(max int) map[string]any {
-		return map[string]any{jsonType: jsonObject, "maxProperties": max, jsonAddProps: map[string]any{jsonType: jsonString, jsonMaxLen: maxCIArg}}
+		return map[string]any{jsonType: jsonObject, "maxProperties": max, jsonAddProps: str(maxCIArg, "A value.")}
 	}
 	srv.AddTool(&mcp.Tool{Name: toolCIRun, Description: "Run a command you choose under `cilock run` in this checkout and sign its evidence as your enrolled agent. You read the assigned policy and decide what satisfies it; Pushgate grades the push, not this run. Returns a run id; poll ci_result.",
 		InputSchema: ciSchema(map[string]any{
-			"argv": map[string]any{jsonType: "array", "minItems": 1, "maxItems": maxCIArgv, "items": str(maxCIArg, "one argument"),
+			"argv": map[string]any{jsonType: "array", "minItems": 1, "maxItems": maxCIArgv, "items": str(maxCIArg, "One argument."),
 				jsonDesc: "The command and its arguments. argv[0] is a name found on the operator's PATH or an absolute path."},
 			"attestors": map[string]any{jsonType: "array", "maxItems": maxCIAttestors, "items": ciSchema(map[string]any{
-				fieldName: str(64, "An attestor `cilock run` registers, such as command-run, git or sarif."),
+				fieldName: map[string]any{jsonType: jsonString, jsonMaxLen: 64, "pattern": ciName.String(), jsonDesc: "An attestor `cilock run` registers, such as command-run, git or sarif."},
 				"options": strMap(maxCIOptions),
 			}, fieldName)},
-			"step":      map[string]any{jsonType: jsonString, "minLength": 1, jsonMaxLen: maxCIStepName, jsonDesc: "Optional: the policy step this evidence is for, passed as `cilock run --step`."},
+			"step":      nonEmpty(str(maxCIStepName, "Optional: the policy step this evidence is for, passed as `cilock run --step`.")),
 			"env":       strMap(maxCIEnv),
 			fieldWaitMS: intRange(maxCIWaitMS),
 		}, "argv"),
@@ -282,7 +288,7 @@ func (c *CITools) register(srv *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false}}, c.run)
 	srv.AddTool(&mcp.Tool{Name: toolCIResult, Description: "The state and structured result of a run you started: command and test status, failing tests, a bounded log excerpt and the evidence signed. The policy verdict is not evaluated here; Pushgate judges the full step.",
 		InputSchema: ciSchema(map[string]any{
-			"run_id":    map[string]any{jsonType: jsonString, "minLength": 1, jsonMaxLen: 64},
+			"run_id":    nonEmpty(str(64, "The run id ci_run returned.")),
 			fieldWaitMS: intRange(maxCIWaitMS),
 			"log_lines": intRange(maxCILogLines),
 		}, "run_id"),
@@ -316,9 +322,19 @@ func ciRefusal(code, why string) *mcp.CallToolResult {
 // the keys of fields (case-sensitive, each at most once) and decodes each
 // value into the pointer fields names. encoding/json alone matches names
 // case-insensitively and keeps the last of a duplicate, so a hand-written
-// walk holds a request to the documented spelling. The schema is advisory to
+// walk holds a request to the documented spelling, and the raw bytes are
+// refused first when any string would not decode to exactly what was sent
+// (exactJSONText). The schema is advisory to
 // a client; this is what the daemon holds a request to.
 func decodeCIArgs(raw json.RawMessage, fields map[string]any) error {
+	if !exactJSONText(raw) {
+		return errors.New("a string is not exact UTF-8")
+	}
+	return decodeCIMembers(raw, fields)
+}
+
+// decodeCIMembers is decodeCIArgs's walk over raw that exactJSONText passed.
+func decodeCIMembers(raw json.RawMessage, fields map[string]any) error {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = json.RawMessage("{}")
 	}

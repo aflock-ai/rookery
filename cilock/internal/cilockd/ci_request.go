@@ -21,7 +21,9 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -103,6 +105,58 @@ func checkEnv(raw json.RawMessage) (map[string]string, bool) {
 		}
 	}
 	return m, true
+}
+
+// exactJSONText says whether every string in raw decodes to exactly the text
+// sent: the bytes are valid UTF-8 and no \u escape names a lone surrogate.
+// encoding/json replaces both with U+FFFD before any check could see them, so
+// this reads the raw bytes before decoding (#25802). It walks escapes in order,
+// so an escaped backslash is never read as the start of a \u escape; a
+// backslash outside a string is a syntax error the decoder refuses anyway.
+func exactJSONText(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		r, ok := jsonEscape(raw, i)
+		switch {
+		case !ok:
+			return false
+		case r < 0:
+			i++ // a one-character escape
+		case utf16.IsSurrogate(r):
+			lo, ok := jsonEscape(raw, i+6)
+			if !ok || r >= 0xdc00 || lo < 0xdc00 || lo > 0xdfff {
+				return false
+			}
+			i += 11
+		default:
+			i += 5
+		}
+	}
+	return true
+}
+
+// jsonEscape reads the escape at raw[i] (a backslash): the code unit of a \u
+// escape, -1 for any other escape, and false for a truncated one.
+func jsonEscape(raw []byte, i int) (rune, bool) {
+	if i+1 >= len(raw) || raw[i] != '\\' {
+		return 0, false
+	}
+	if raw[i+1] != 'u' {
+		return -1, true
+	}
+	if i+6 > len(raw) {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+	if err != nil {
+		return 0, false
+	}
+	return rune(n), true
 }
 
 // safeText is valid UTF-8 with no NUL.
