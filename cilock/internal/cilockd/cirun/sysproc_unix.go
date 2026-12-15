@@ -17,6 +17,8 @@
 package cirun
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -38,4 +40,20 @@ func killGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+// openRegular opens p read-only, without following a final symlink and
+// without blocking on a FIFO, and only if it is a regular file: the command
+// under test can write the directory the collection is in.
+func openRegular(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0) // #nosec G304 -- the daemon's own outfile path
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("not a regular file")
+	}
+	return f, nil
 }

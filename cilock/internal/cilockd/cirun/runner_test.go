@@ -61,7 +61,11 @@ func fakeCilock(t *testing.T) string {
 	p := filepath.Join(t.TempDir(), "cilock")
 	script := `#!/bin/sh
 echo "pwd=$(pwd -P)"
-for a in "$@"; do echo "arg=$a"; done
+prev=""
+for a in "$@"; do echo "arg=$a"; [ "$prev" = "--outfile" ] && out="$a"; prev="$a"; done
+if [ -n "$FAKE_COLL" ]; then
+  if [ -n "$FAKE_LINK" ]; then ln -s "$FAKE_COLL" "$out"; else cat "$FAKE_COLL" > "$out"; fi
+fi
 env | sed 's/^/env=/'
 echo '{"payloadType":"application/vnd.in-toto+json","payload":"e30=","signatures":[{"sig":"AA=="}]}'
 echo '{"payload":"compile failed"}'
@@ -72,7 +76,7 @@ spawn) (sleep 60 &  echo "child=$!") ; exit 0 ;;
 late) (sleep 1; echo late) & exit 0 ;;
 many) i=0; while [ $i -lt 4100 ]; do echo "line $i"; i=$((i+1)); done ;;
 esac
-exit 0
+exit "${FAKE_EXIT:-0}"
 `
 	require.NoError(t, os.WriteFile(p, []byte(script), 0o700)) // #nosec G306 -- a test executable
 	return p
@@ -81,14 +85,15 @@ exit 0
 func runner(t *testing.T) *Runner {
 	t.Helper()
 	return &Runner{Cilock: fakeCilock(t), Platform: "https://platform.example",
-		Profile: map[string]string{"PATH": "relative/bin:/usr/bin:/bin:", "HOME": t.TempDir(), "SECRET_TOKEN": "s3cret"}}
+		Profile: map[string]string{"PATH": "relative/bin:/usr/bin:/bin:", "HOME": t.TempDir(), "SECRET_TOKEN": "s3cret"},
+		Signer:  func() (string, error) { return testSigner, nil }}
 }
 
 func start(t *testing.T, r *Runner, id string, env map[string]string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	job := cilockd.CIJob{RunID: id, Workdir: dir, Request: cilockd.CIRequest{Argv: []string{"make", "test"}, Env: env}}
+	job := cilockd.CIJob{RunID: id, Workdir: dir, Commit: testCommit, Request: cilockd.CIRequest{Argv: []string{"make", "test"}, Env: env}}
 	require.NoError(t, r.Start(context.Background(), job))
 	return dir
 }
@@ -126,7 +131,7 @@ func TestStartRunsInTheCheckoutWithTheBuiltEnvironment(t *testing.T) {
 	require.NotNil(t, o.ExitCode)
 	require.Equal(t, 0, *o.ExitCode)
 	require.Equal(t, "not-reported", o.TestsStatus)
-	require.Empty(t, o.Evidence, "this slice offers no evidence")
+	require.Empty(t, o.Evidence, "a run that left no collection offers no evidence")
 
 	pwd, _ := logHas(o, "pwd=")
 	require.Equal(t, dir, pwd, "the run's directory is the job's workdir")

@@ -16,8 +16,7 @@
 // request under `cilock run` as the enrolled agent, in the registered
 // checkout, with an environment the daemon built
 // (docs/design/planned/cilockd-agent-led-gates.md section 9.1, slice R3).
-// This slice runs and observes; reading the evidence the run left is R4, so
-// a run here reports no evidence.
+// The evidence is read from the collection the run left (evidence.go, R4).
 package cirun
 
 import (
@@ -38,6 +37,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/cievidence"
 )
 
 const (
@@ -46,9 +46,6 @@ const (
 	maxLogBytes  = 4 << 20  // bytes of output kept per run
 	maxKept      = 128      // finished runs kept for polling
 
-	// NonceVariable is the variable the run's nonce is given under; the
-	// environment attestor records it, and only it (--env-capture-allowlist).
-	NonceVariable = "CILOCKD_RUN"
 	// unnamedStep names the collection of a request that named no step.
 	unnamedStep = "ci-run"
 )
@@ -72,6 +69,19 @@ type Runner struct {
 	Platform string
 	// Profile is the operator environment the run's is built from.
 	Profile map[string]string
+	// Signer is the enrolled agent identity the evidence must be signed by,
+	// read when the run starts and fixed for it. Nil starts no run.
+	Signer func() (string, error)
+	// Verify says whether a collection is this run's (cievidence.Verify with
+	// the platform's trust). Nil offers no evidence.
+	Verify func(raw []byte, want cievidence.Want) error
+	// Collections lists the gitoids of every stored collection carrying the
+	// run's nonce subject. Nil offers no evidence.
+	Collections func(ctx context.Context, nonce string) ([]string, error)
+	// Stored says whether the platform holds exactly these bytes under this
+	// gitoid: the file can be rewritten after cilock uploaded it. Nil offers no
+	// evidence.
+	Stored func(ctx context.Context, gitoid string, raw []byte) error
 
 	mu   sync.Mutex
 	runs map[string]*run
@@ -88,13 +98,16 @@ type run struct {
 	outcome  cilockd.CIOutcome
 	started  time.Time
 	readDone chan struct{}
-	outDir   string // the daemon's private directory the collection is written to
-	nonce    string
+	outDir   string          // the daemon's private directory the collection is written to
+	want     cievidence.Want // what the collection must be: signer, step, nonce, commit, argv
 }
 
 var _ cilockd.Runner = (*Runner)(nil)
 
-var errNoCilock = errors.New("no absolute cilock binary is configured for runs")
+var (
+	errNoCilock = errors.New("no absolute cilock binary is configured for runs")
+	errNoSigner = errors.New("the enrolled agent identity is not known, so a run could not be checked against it")
+)
 
 // RunArgs is the cilock run command line for a job: the request's step (or
 // unnamedStep), the collection written where the daemon says, the run's nonce
@@ -104,12 +117,8 @@ var errNoCilock = errors.New("no absolute cilock binary is configured for runs")
 // request has one command line. The request's shapes were checked by ci_run
 // (ci_request.go): no name or value here can read as another flag.
 func RunArgs(job cilockd.CIJob, platform, outFile, nonce string) []string {
-	step := job.Request.Step
-	if step == "" {
-		step = unnamedStep
-	}
-	args := []string{"run", "--step", step, "--platform-url", platform, "--outfile", outFile,
-		"--env-capture-allowlist", NonceVariable, "--subjects", "cilockd-run:" + nonce}
+	args := []string{"run", "--step", stepOf(job), "--platform-url", platform, "--outfile", outFile,
+		"--env-capture-allowlist", cievidence.NonceVariable, "--subjects", cievidence.NonceSubject(nonce)}
 	seen := map[string]bool{}
 	var opts []string
 	for _, a := range job.Request.Attestors {
@@ -159,7 +168,7 @@ func (r *Runner) env(job cilockd.CIJob, nonce string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(env, "CILOCK_SKIP_VERSION_CHECK=1", NonceVariable+"="+nonce), nil
+	return append(env, "CILOCK_SKIP_VERSION_CHECK=1", cievidence.NonceVariable+"="+nonce), nil
 }
 
 // Start launches the run and returns once the process has started; the
@@ -168,7 +177,7 @@ func (r *Runner) Start(_ context.Context, job cilockd.CIJob) error {
 	if !filepath.IsAbs(r.Cilock) {
 		return errNoCilock
 	}
-	nonce, err := newNonce()
+	signer, nonce, err := r.identity()
 	if err != nil {
 		return err
 	}
@@ -197,7 +206,8 @@ func (r *Runner) Start(_ context.Context, job cilockd.CIJob) error {
 	cmd.WaitDelay = drainDelay
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
-	rn := &run{started: time.Now(), readDone: make(chan struct{}), outDir: outDir, nonce: nonce}
+	rn := &run{started: time.Now(), readDone: make(chan struct{}), outDir: outDir,
+		want: cievidence.Want{Signer: signer, Step: stepOf(job), Nonce: nonce, Commit: job.Commit, Argv: job.Request.Argv}}
 	if err := cmd.Start(); err != nil {
 		cancel()
 		_ = os.RemoveAll(outDir)
@@ -219,7 +229,7 @@ func (r *Runner) Start(_ context.Context, job cilockd.CIJob) error {
 		_ = pw.Close()
 		cancel()
 		<-rn.readDone // every line the run printed is in before the outcome is published
-		rn.finish(cut.Load(), cmd.ProcessState)
+		rn.finish(r, cut.Load(), cmd.ProcessState)
 		r.retire(job.RunID)
 	}()
 	return nil
@@ -286,12 +296,15 @@ func isEnvelope(line string) bool {
 	return json.Unmarshal([]byte(line), &env) == nil && env.PayloadType != "" && len(env.Payload) > 0 && len(env.Signatures) > 0
 }
 
-// finish publishes the outcome. Without the run's evidence (R4) the command's
-// status comes from cilock run's own exit alone: cilock run exits with the
-// command's code, so 0 is the command's 0, but a nonzero exit may be cilock
-// failing before it wrote anything, and says nothing certain about the
-// command: it is "unknown", never a failure the command did not have.
-func (rn *run) finish(timedOut bool, ps *os.ProcessState) {
+// finish publishes the outcome. The command's status and the evidence come
+// from the collection cilock run wrote, read and confirmed before the run's
+// directory is removed (readEvidence), never from what the command printed.
+func (rn *run) finish(r *Runner, stopped bool, ps *os.ProcessState) {
+	wrapper := -1
+	if ps != nil {
+		wrapper = ps.ExitCode()
+	}
+	er := rn.readEvidence(r, wrapper, stopped)
 	_ = os.RemoveAll(rn.outDir)
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
@@ -299,22 +312,22 @@ func (rn *run) finish(timedOut bool, ps *os.ProcessState) {
 	o.StartedAt, o.EndedAt = rn.started, time.Now()
 	o.Log, o.TotalLines, o.Clipped = rn.lines, rn.total, rn.clipped
 	o.TestsStatus = "not-reported"
-	wrapper := -1
-	if ps != nil {
-		wrapper = ps.ExitCode()
+	if er.tests != nil {
+		o.TestsStatus, o.FailingTests = er.tests.Status, er.tests.Failing
 	}
-	switch {
-	case timedOut && wrapper < 0: // the deadline stopped it; a run that exited as the deadline fired did not time out
-		o.CommandStatus = "timed-out"
-	case wrapper < 0:
-		o.CommandStatus = "killed"
-	case wrapper == 0:
-		zero := 0
-		o.CommandStatus, o.ExitCode = "exited-0", &zero
-	default:
-		o.CommandStatus = "unknown"
+	o.CommandStatus, o.ExitCode = commandStatus(wrapper, stopped, er.kind, er.code)
+	if er.ev != nil {
+		o.Evidence = append(o.Evidence, *er.ev)
 	}
 	rn.finished = true
+}
+
+// stepOf is the step the run's collection is named for.
+func stepOf(job cilockd.CIJob) string {
+	if job.Request.Step == "" {
+		return unnamedStep
+	}
+	return job.Request.Step
 }
 
 func (r *Runner) retire(id string) {
@@ -342,6 +355,21 @@ func (r *Runner) Poll(_ context.Context, id string) (cilockd.CIOutcome, bool, er
 		return cilockd.CIOutcome{}, false, nil
 	}
 	return rn.outcome, true, nil
+}
+
+// identity is the signer the run's evidence must carry, read once at the
+// start, and the nonce only this run has.
+func (r *Runner) identity() (signer, nonce string, err error) {
+	if r.Signer == nil {
+		return "", "", errNoSigner
+	}
+	if signer, err = r.Signer(); err != nil || signer == "" {
+		return "", "", errNoSigner
+	}
+	if nonce, err = newNonce(); err != nil {
+		return "", "", err
+	}
+	return signer, nonce, nil
 }
 
 // newNonce is a value no other run has: 128 random bits.

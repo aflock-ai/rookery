@@ -16,10 +16,17 @@
 
 package cirun
 
-import "os/exec"
+import (
+	"errors"
+	"os"
+	"os/exec"
+)
 
 // setProcessGroup is a no-op: cilockd's CI runs on Linux and macOS only.
 func setProcessGroup(*exec.Cmd) {}
 
 // killGroup is a no-op: cilockd's CI runs on Linux and macOS only.
 func killGroup(*exec.Cmd) {}
+
+// openRegular opens nothing: cilockd's CI runs on Linux and macOS only.
+func openRegular(string) (*os.File, error) { return nil, errors.New("not supported on this platform") }
