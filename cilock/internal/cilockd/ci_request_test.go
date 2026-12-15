@@ -66,7 +66,7 @@ func TestCIRunTakesTheAgentsRequest(t *testing.T) {
 	if !reflect.DeepEqual(j.Request, want) {
 		t.Errorf("job request %+v, want %+v", j.Request, want)
 	}
-	if j.Caller.UID != "1000" || j.Repo != "acme/api" || j.Commit != "c0ffee" || j.Workdir != "/srv/ws/acme-api" {
+	if j.Caller.UID != "1000" || j.Commit != "c0ffee" || j.Workdir != "/srv/ws/acme-api" {
 		t.Errorf("job %+v does not carry the verified caller and the registered checkout", j)
 	}
 	sc := res["structuredContent"].(map[string]any)

@@ -176,7 +176,7 @@ var entries = []Entry{
 	// The CI tools (cilockd-agent-led-gates.md section 3), answered on ci_run and ci_result.
 	{
 		Code: "ci-workspace", Actor: ActorOperator, Binding: "workspace", Evaluated: true,
-		FirstLine: "this directory is not a registered workspace's GitHub checkout on a branch, so cilockd ran nothing",
+		FirstLine: "this directory is not a registered workspace's git checkout on a branch, so cilockd ran nothing",
 		Remedy:    "no client action; operator: register the workspace, then retry",
 	},
 	{

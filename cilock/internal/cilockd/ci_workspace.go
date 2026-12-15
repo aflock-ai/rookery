@@ -18,9 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
 
@@ -73,69 +71,17 @@ func (cfg Config) workspaceFromRequest(r *http.Request) context.Context {
 }
 
 // CIWorkspace is what git says about a checkout, read without trusting its
-// configuration to run anything.
+// configuration to run anything. It holds no repository: cilockd asks nobody
+// about one, so what the origin remote says is not read.
 type CIWorkspace struct {
 	Top    string // the checkout's top directory, symlinks resolved
 	Commit string // HEAD
 	Ref    string // refs/heads/<branch>, empty on a detached HEAD
-	Repo   string // owner/name on github.com, from remote.origin.url
 }
 
-var githubOwnerName = regexp.MustCompile(`^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})$`)
-
-var errNotGitHub = errors.New("the origin remote is not a github.com repository")
-
-// GitHubRepo is owner/name for a GitHub remote URL in the spellings git
-// writes, or an error for any other host or shape. A URL is parsed once and
-// its hostname must be exactly github.com: matching the text with a pattern
-// would admit a host hidden after a "?" or "#", or a userinfo that says
-// github.com in front of another host.
-func GitHubRepo(remote string) (string, error) {
-	r := strings.TrimSpace(remote)
-	if r == "" || strings.ContainsAny(r, "\x00\n\r\t ") {
-		return "", errNotGitHub
-	}
-	var path string
-	switch {
-	case strings.HasPrefix(r, "https://"), strings.HasPrefix(r, "ssh://"):
-		var err error
-		if path, err = githubURLPath(r); err != nil {
-			return "", err
-		}
-	case strings.HasPrefix(r, "git@github.com:"):
-		path = strings.TrimPrefix(r, "git@github.com:")
-	default:
-		return "", errNotGitHub
-	}
-	path = strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/"), ".git")
-	m := githubOwnerName.FindStringSubmatch(path)
-	if m == nil || m[2] == "." || m[2] == ".." {
-		return "", errNotGitHub
-	}
-	return m[1] + "/" + m[2], nil
-}
-
-// githubURLPath is the path of an https or ssh remote URL whose host is exactly
-// github.com, with no port, query or fragment, and no password in its userinfo.
-func githubURLPath(r string) (string, error) {
-	u, err := url.Parse(r)
-	if err != nil || u.Hostname() != "github.com" || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-		return "", errNotGitHub
-	}
-	if u.Scheme == "ssh" && (u.User == nil || u.User.Username() != "git") {
-		return "", errNotGitHub
-	}
-	if u.User != nil {
-		if _, hasPassword := u.User.Password(); hasPassword {
-			return "", errors.New("the origin remote carries a credential")
-		}
-	}
-	return u.Path, nil
-}
-
-// ReadCIWorkspace reads dir's checkout: its top, HEAD, branch and GitHub
-// repository. It runs only the git reads VerifyCICheckout runs, in the same
-// daemon-built environment.
+// ReadCIWorkspace reads dir's checkout: its top, HEAD and branch. It runs
+// only the git reads VerifyCICheckout runs, in the same daemon-built
+// environment.
 func ReadCIWorkspace(ctx context.Context, dir string) (CIWorkspace, error) {
 	if !validWorkspacePath(dir) {
 		return CIWorkspace{}, errors.New("the workspace is not a clean absolute path")
@@ -156,21 +102,6 @@ func ReadCIWorkspace(ctx context.Context, dir string) (CIWorkspace, error) {
 	if ref, err := ciGit(ctx, dir, "", "symbolic-ref", "-q", "HEAD"); err == nil && strings.HasPrefix(strings.TrimSpace(ref), "refs/heads/") {
 		w.Ref = strings.TrimSpace(ref)
 	}
-	// `config --get remote.origin.url` returns the LAST url of a remote that has
-	// several, while git fetches from the first: a primary with a mirror would be
-	// judged by its mirror. get-url --all lists them all, and more than one is
-	// refused as ambiguous.
-	remotes, err := ciGit(ctx, dir, "", "remote", "get-url", "--all", "origin")
-	if err != nil {
-		return CIWorkspace{}, errors.New("the checkout has no origin remote")
-	}
-	urls := strings.Fields(remotes)
-	if len(urls) != 1 {
-		return CIWorkspace{}, errors.New("the origin remote has more than one URL, so which repository this checkout is cannot be told")
-	}
-	if w.Repo, err = GitHubRepo(urls[0]); err != nil {
-		return CIWorkspace{}, err
-	}
 	return w, nil
 }
 
@@ -187,10 +118,10 @@ func (RegisteredWorkspace) Checkout(ctx context.Context, _ mcptools.Caller) (CIC
 	}
 	w, err := ReadCIWorkspace(ctx, dir)
 	if err != nil {
-		return CICheckout{}, &CIError{Code: CodeCIWorkspace, Why: "the workspace is not a GitHub checkout cilockd can read: " + err.Error()}
+		return CICheckout{}, &CIError{Code: CodeCIWorkspace, Why: "the workspace is not a checkout cilockd can read: " + err.Error()}
 	}
 	if w.Ref == "" {
 		return CICheckout{}, &CIError{Code: CodeCIWorkspace, Why: "the checkout is on a detached HEAD; check out a branch"}
 	}
-	return CICheckout{Repo: w.Repo, Commit: w.Commit, Workdir: w.Top, Clean: VerifyCICheckout(ctx, w.Top, w.Commit) == nil}, nil
+	return CICheckout{Commit: w.Commit, Workdir: w.Top, Clean: VerifyCICheckout(ctx, w.Top, w.Commit) == nil}, nil
 }

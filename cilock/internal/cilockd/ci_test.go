@@ -43,7 +43,7 @@ func (f *fakeWorkspace) Checkout(context.Context, mcptools.Caller) (CICheckout, 
 }
 
 func newFakeWorkspace() *fakeWorkspace {
-	return &fakeWorkspace{ws: CICheckout{Repo: "acme/api", Commit: "c0ffee", Workdir: "/srv/ws/acme-api", Clean: true}}
+	return &fakeWorkspace{ws: CICheckout{Commit: "c0ffee", Workdir: "/srv/ws/acme-api", Clean: true}}
 }
 
 type recRunner struct {

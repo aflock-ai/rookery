@@ -147,7 +147,6 @@ type CIRequest struct {
 // CICheckout is the caller's registered checkout as the daemon read it.
 // Clean is the fact that the tree equals Commit.
 type CICheckout struct {
-	Repo    string
 	Commit  string
 	Workdir string // the registered workspace's checkout root, never a request's
 	Clean   bool
@@ -164,7 +163,6 @@ type WorkspaceSource interface {
 type CIJob struct {
 	RunID   string
 	Caller  mcptools.Caller
-	Repo    string
 	Commit  string
 	Workdir string
 	Request CIRequest
@@ -426,7 +424,7 @@ func (c *CITools) checkout(ctx context.Context, caller mcptools.Caller) (CICheck
 // retained run does not keep a second copy of its request.
 func runKey(caller mcptools.Caller, w CICheckout, req CIRequest) string {
 	b, _ := json.Marshal(req) // strings and string maps always marshal
-	sum := sha256.Sum256([]byte(strings.Join([]string{caller.Key(), w.Repo, w.Workdir, w.Commit, string(b)}, "\x00")))
+	sum := sha256.Sum256([]byte(strings.Join([]string{caller.Key(), w.Workdir, w.Commit, string(b)}, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -531,7 +529,7 @@ func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, w CICheckou
 		c.mu.Unlock()
 		return "", ciRefusal(CodeCIStartFailed, "cilockd could not start the run")
 	}
-	job := CIJob{RunID: id, Caller: caller, Repo: w.Repo, Commit: w.Commit, Workdir: w.Workdir, Request: req}
+	job := CIJob{RunID: id, Caller: caller, Commit: w.Commit, Workdir: w.Workdir, Request: req}
 	r := &ciRun{id: id, owner: caller.Key(), key: key, step: req.Step, state: stateStarting, started: time.Now(), job: job, ready: make(chan struct{})}
 	c.runs[id] = r
 	c.live[key] = id
@@ -559,7 +557,6 @@ func (c *CITools) admit(ctx context.Context, caller mcptools.Caller, w CICheckou
 
 type ciResultView struct {
 	RunID         string     `json:"run_id"`
-	Repo          string     `json:"repo"`
 	Commit        string     `json:"commit"`
 	Step          string     `json:"step,omitempty"`
 	State         string     `json:"state"`
@@ -594,7 +591,7 @@ func clipLine(s string) (string, bool) {
 }
 
 func (c *CITools) view(r *ciRun, logLines int) ciResultView {
-	v := ciResultView{RunID: r.id, Repo: r.job.Repo, Commit: r.job.Commit, Step: r.step, State: r.state, Argv: r.job.Request.Argv}
+	v := ciResultView{RunID: r.id, Commit: r.job.Commit, Step: r.step, State: r.state, Argv: r.job.Request.Argv}
 	st := r.started
 	v.StartedAt = &st
 	v.ObservationUnavailable = r.state == stateRunning && r.failStreak >= ciMaxPollFailures && time.Since(r.failSince) >= ciObservationWindow

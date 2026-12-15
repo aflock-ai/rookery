@@ -29,48 +29,15 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
-func TestGitHubRepoSpellings(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://github.com/acme/api":                "acme/api",
-		"https://github.com/acme/api.git":            "acme/api",
-		"https://github.com/acme/api/":               "acme/api",
-		"https://x-access-token@github.com/acme/api": "acme/api",
-		"git@github.com:acme/api.git":                "acme/api",
-		"ssh://git@github.com/acme/api.git":          "acme/api",
-		"https://github.com/acme/my.repo_x-1.git":    "acme/my.repo_x-1",
-	} {
-		got, err := GitHubRepo(in)
-		if err != nil || got != want {
-			t.Errorf("GitHubRepo(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-	for _, in := range []string{
-		"", "https://gitlab.com/acme/api", "https://github.com.evil.example/acme/api", "https://evil.example/github.com/acme/api",
-		"https://github.com/acme", "https://github.com/acme/api/extra", "https://github.com/-acme/api", "https://github.com/acme/..",
-		"https://user:secret@github.com/acme/api", "file:///github.com/acme/api", "pushgate::https://pushgate.dev/gh/acme/api.git",
-		"https://github.com/acme/api\nhttps://github.com/other/x",
-		"https://evil.example/?@github.com/acme/api", "https://evil.example/#@github.com/acme/api",
-		"https://github.com@evil.example/acme/api", "https://github.com:8443/acme/api",
-		"https://github.com/acme/api?x=1", "https://github.com/acme/api#frag", "https://github.com./acme/api",
-		"ssh://evil@github.com/acme/api", "ssh://github.com/acme/api", "HTTPS://github.com/acme/api",
-		"git@github.com.evil.example:acme/api",
-	} {
-		if got, err := GitHubRepo(in); err == nil {
-			t.Errorf("GitHubRepo(%q) = %q; want a refusal", in, got)
-		}
-	}
-}
-
 func TestReadCIWorkspace(t *testing.T) {
 	dir, head := repo(t)
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/acme/api.git")
 	gitIn(t, dir, "checkout", "-q", "-b", "feature")
 	w, err := ReadCIWorkspace(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	top, _ := filepath.EvalSymlinks(dir)
-	if w.Top != top || w.Commit != head || w.Ref != "refs/heads/feature" || w.Repo != "acme/api" {
+	if w.Top != top || w.Commit != head || w.Ref != "refs/heads/feature" {
 		t.Fatalf("workspace %+v", w)
 	}
 	sub := filepath.Join(dir, "sub")
@@ -88,13 +55,6 @@ func TestReadCIWorkspace(t *testing.T) {
 
 func TestReadCIWorkspaceRefusals(t *testing.T) {
 	dir, _ := repo(t)
-	if _, err := ReadCIWorkspace(context.Background(), dir); err == nil {
-		t.Error("a checkout with no origin was read")
-	}
-	gitIn(t, dir, "remote", "add", "origin", "https://gitlab.com/acme/api.git")
-	if _, err := ReadCIWorkspace(context.Background(), dir); err == nil {
-		t.Error("a non-GitHub origin was read")
-	}
 	if _, err := ReadCIWorkspace(context.Background(), t.TempDir()); err == nil {
 		t.Error("a directory that is no checkout was read")
 	}
@@ -106,7 +66,7 @@ func TestReadCIWorkspaceRefusals(t *testing.T) {
 }
 
 // A hostile repository configuration must not launch a program while the
-// daemon reads which repository it is.
+// daemon reads the checkout.
 func TestReadCIWorkspaceRunsNothingFromTheConfig(t *testing.T) {
 	dir, _ := repo(t)
 	marker := filepath.Join(t.TempDir(), "ran")
@@ -172,17 +132,40 @@ func TestWorkspaceHeaderIsReadOnlyOnTheOwnerSocket(t *testing.T) {
 	}
 }
 
-// A remote with a primary URL and a mirror is ambiguous: git fetches from the
-// first and `config --get` answers the last, so the daemon refuses rather than
-// ask Pushgate about the wrong repository.
-func TestReadCIWorkspaceRefusesAnOriginWithMoreThanOneURL(t *testing.T) {
-	dir, _ := repo(t)
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/acme/api.git")
-	if w, err := ReadCIWorkspace(context.Background(), dir); err != nil || w.Repo != "acme/api" {
-		t.Fatalf("one URL: %+v, %v", w, err)
-	}
-	gitIn(t, dir, "config", "--add", "remote.origin.url", "https://github.com/acme/mirror.git")
-	if w, err := ReadCIWorkspace(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "more than one URL") {
-		t.Fatalf("two URLs: %+v, %v; want a refusal naming the ambiguity", w, err)
+// cilockd asks nobody about the repository (design cilockd-agent-led-gates
+// section 6), so origin is not its business: a checkout reads the same with no
+// remote, another host's, a primary and a mirror, a remote helper, a URL that
+// carries a credential, or a local path.
+func TestReadCIWorkspaceReadsNoRemote(t *testing.T) {
+	for name, urls := range map[string][]string{
+		"no origin":         nil,
+		"another host":      {"https://gitlab.com/acme/api.git"},
+		"two urls":          {"https://github.com/acme/api.git", "https://github.com/acme/mirror.git"},
+		"a remote helper":   {"pushgate::https://pushgate.dev/gh/acme/api.git"},
+		"a credential":      {"https://user:secret@github.com/acme/api"},
+		"a local path":      {"/srv/git/api.git"},
+		"github.com":        {"https://github.com/acme/api.git"},
+		"a userinfo host":   {"https://github.com@evil.example/acme/api"},
+		"an ssh other host": {"git@gitlab.com:acme/api.git"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, head := repo(t)
+			for i, u := range urls {
+				if i == 0 {
+					gitIn(t, dir, "remote", "add", "origin", u)
+				} else {
+					gitIn(t, dir, "config", "--add", "remote.origin.url", u)
+				}
+			}
+			gitIn(t, dir, "checkout", "-q", "-b", "feature")
+			w, err := ReadCIWorkspace(context.Background(), dir)
+			if err != nil {
+				t.Fatalf("refused on its remote: %v", err)
+			}
+			top, _ := filepath.EvalSymlinks(dir)
+			if w.Top != top || w.Commit != head || w.Ref != "refs/heads/feature" {
+				t.Fatalf("workspace %+v", w)
+			}
+		})
 	}
 }

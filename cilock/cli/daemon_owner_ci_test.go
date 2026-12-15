@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
@@ -81,9 +80,11 @@ func wiringGit(t *testing.T, dir string, args ...string) {
 }
 
 // The workspace source in that configuration reads the workspace the
-// connection carried and refuses with ci-workspace: no workspace, a directory
-// that is no checkout, and a checkout whose origin is not a GitHub repository.
-func TestOwnerConfigWorkspaceSourceRefusesWhatIsNotAGitHubCheckout(t *testing.T) {
+// connection carried and refuses with ci-workspace what is no checkout on a
+// branch: no workspace, a directory that is no checkout, a detached HEAD. The
+// origin remote is not read, so a checkout whose origin is not on GitHub is
+// read like any other.
+func TestOwnerConfigWorkspaceSourceReadsTheCheckoutNotItsRemote(t *testing.T) {
 	cfg, err := ownerDaemonConfig(nil, wiringPlatform, "test", "unix:/s", 1000)
 	require.NoError(t, err)
 	gate := func(ctx context.Context) string {
@@ -103,14 +104,14 @@ func TestOwnerConfigWorkspaceSourceRefusesWhatIsNotAGitHubCheckout(t *testing.T)
 	wiringGit(t, dir, "add", "a.txt")
 	wiringGit(t, dir, "commit", "-q", "-m", "init")
 	wiringGit(t, dir, "remote", "add", "origin", "https://gitlab.com/acme/api.git")
-	got := gate(cilockd.WithWorkspace(context.Background(), dir))
-	require.Equal(t, cilockd.CodeCIWorkspace, got, "a non-GitHub origin")
-	_, err = cfg.CI.Workspaces.Checkout(cilockd.WithWorkspace(context.Background(), dir), mcptools.Caller{})
-	require.True(t, strings.Contains(err.Error(), "github"), "the refusal says why: %v", err)
-
-	wiringGit(t, dir, "remote", "set-url", "origin", "https://github.com/acme/api.git")
+	wiringGit(t, dir, "checkout", "-q", "-b", "feature")
 	w, err := cfg.CI.Workspaces.Checkout(cilockd.WithWorkspace(context.Background(), dir), mcptools.Caller{})
+	require.NoError(t, err, "a checkout whose origin is not on GitHub")
+	top, err := filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
-	require.Equal(t, "acme/api", w.Repo)
+	require.Equal(t, top, w.Workdir)
 	require.True(t, w.Clean, "a fresh commit is the committed tree")
+
+	wiringGit(t, dir, "checkout", "-q", "--detach")
+	require.Equal(t, cilockd.CodeCIWorkspace, gate(cilockd.WithWorkspace(context.Background(), dir)), "a detached HEAD")
 }
