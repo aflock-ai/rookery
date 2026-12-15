@@ -1047,9 +1047,14 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		return fmt.Errorf("--script-capture: %w", err)
 	}
 	var testCache *testCachePlan
+	commandEnv, err := takeCommandEnv(len(args) > 0)
+	if err != nil {
+		return err
+	}
 	if len(args) > 0 {
 		cmdOpts := []commandrun.Option{
 			commandrun.WithCommand(args),
+			commandrun.WithCommandEnv(commandEnv),
 			commandrun.WithTracing(ro.Tracing),
 			commandrun.WithIgnoreExitCode(ro.IgnoreCommandExitCode),
 			commandrun.WithPrewalkSkipDirs(ro.PrewalkSkipDirs),

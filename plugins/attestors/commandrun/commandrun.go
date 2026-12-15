@@ -2627,6 +2627,8 @@ type CommandRun struct {
 	inheritCIOIDC bool
 	// withholdSignerCreds is WithWithholdSignerCredentials.
 	withholdSignerCreds bool
+	// commandEnv is WithCommandEnv: variables only the wrapped command gets.
+	commandEnv map[string]string
 
 	// keepArgs is --attestor-command-run-keep-arg: the argv elements the
 	// URL-userinfo scrub leaves as they are, sorted and deduplicated
@@ -5351,9 +5353,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// own environment is untouched, so the signer still reads its token.
 	// Built from c.Environ(), not os.Environ(): with Env still nil it applies
 	// os/exec's PWD=<Dir> rewrite, which a hand-built Env would lose.
-	c.Env = r.childEnviron(c.Environ())
+	c.Env = r.childEnviron(r.withCommandEnv(c.Environ()))
 	r.childEnv0 = c.Env
-	r.secrets = newSecretValues(ctx)
+	// The command's own variables are secrets to find in its output too.
+	r.secrets = newSecretValuesFromEnv(append(os.Environ(), r.commandEnvPairs()...), ctx.EnvAdditionalKeys(), ctx.EnvExcludeKeys())
 	// Snapshot the dir the tracee will actually run in, before any
 	// post-exec cwd changes happen on the parent. Used by TraceOutputs
 	// to resolve relative paths in fileOps.Writes / Renames.

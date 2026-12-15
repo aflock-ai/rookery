@@ -46,6 +46,7 @@ var envRegistry = []envVar{
 	{"CILOCK_ARCHIVISTA_ID_TOKEN", "GitLab CI: the documented id_tokens name for the Archivista audience. Any name works; this one wins a tie."},
 	{"CILOCK_BPF_COMPILE", `Hardening (Linux): "off" forbids compiling the eBPF object with the clang and bpftool on PATH when the built-in one does not load; the load failure stands. On when unset; any other value is read as off. Always off under file capabilities.`},
 	{"CILOCK_COLLECTION_DIR", "Set by the node shim inside a launch: where a node-signed collection is written."},
+	{"CILOCK_COMMAND_ENV", "Set by cilockd for a ci_run: a JSON object of variables cilock run gives only the wrapped command, never itself or its attestors."},
 	{"CILOCK_COMPILED_REGO", `Development only: "1" evaluates policy Rego with the compiled backend where it supports the policy set, falling back to the interpreter, for measurement. Off unless set.`},
 	{"CILOCK_DETECTION_SIDECAR", `"1" writes <outfile>.detection.json beside a cilock run outfile: the attestors auto-detection would pick. Off unless set.`},
 	{"CILOCK_DEV_BPF_OBJECT_PATH", "Development only (Linux): load the eBPF object from this file instead of the embedded one."},

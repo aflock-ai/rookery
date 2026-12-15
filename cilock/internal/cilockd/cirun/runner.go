@@ -158,19 +158,38 @@ func absolutePath(path string) string {
 	return strings.Join(keep, string(os.PathListSeparator))
 }
 
-// env is the run's whole environment: the operator's profile names with an
-// absolute-only PATH, the request's checked env, and the nonce.
+// CommandEnvVariable is how `cilock run` is given variables for the measured
+// command alone (cli/run_command_env.go): a JSON object it removes from its
+// own environment before any attestor runs.
+const CommandEnvVariable = "CILOCK_COMMAND_ENV"
+
+// env is the environment `cilock run` itself gets: the operator's profile
+// names with an absolute-only PATH, and the nonce. The request's checked env
+// is not in it, so it cannot change what the signer or an attestor reads (an
+// XDG_CONFIG_HOME redirecting the git attestor's `git status`, #25802); it
+// rides in CommandEnvVariable to the measured command only.
 func (r *Runner) env(job cilockd.CIJob, nonce string) ([]string, error) {
 	profile := make(map[string]string, len(r.Profile))
 	for k, v := range r.Profile {
 		profile[k] = v
 	}
 	profile["PATH"] = absolutePath(profile["PATH"])
-	env, err := cilockd.CIStepEnv(profile, job.Request.Env)
+	env, err := cilockd.CIStepEnv(profile, nil)
 	if err != nil {
 		return nil, err
 	}
-	return append(env, "CILOCK_SKIP_VERSION_CHECK=1", cievidence.NonceVariable+"="+nonce), nil
+	env = append(env, "CILOCK_SKIP_VERSION_CHECK=1", cievidence.NonceVariable+"="+nonce)
+	if len(job.Request.Env) == 0 {
+		return env, nil
+	}
+	if _, err := cilockd.CIStepEnv(nil, job.Request.Env); err != nil {
+		return nil, err
+	}
+	carried, err := json.Marshal(job.Request.Env)
+	if err != nil {
+		return nil, err
+	}
+	return append(env, CommandEnvVariable+"="+string(carried)), nil
 }
 
 // Start launches the run and returns once the process has started; the

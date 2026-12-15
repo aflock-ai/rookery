@@ -55,7 +55,10 @@ func TestRunArgsCarriesTheRequestAndTheRequiredAttestors(t *testing.T) {
 }
 
 // fakeCilock is a cilock stand-in: it prints its working directory, its
-// arguments and its environment, then does what FAKE_MODE says.
+// arguments and its own environment, takes the command's variables from
+// CILOCK_COMMAND_ENV as the real one gives them to the command (printing each
+// as childenv=), then does what FAKE_MODE says. Its decoder reads only flat
+// values with no quote or comma, which is all these tests send.
 func fakeCilock(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "cilock")
@@ -63,10 +66,13 @@ func fakeCilock(t *testing.T) string {
 echo "pwd=$(pwd -P)"
 prev=""
 for a in "$@"; do echo "arg=$a"; [ "$prev" = "--outfile" ] && out="$a"; prev="$a"; done
+env | sed 's/^/env=/'
+if [ -n "$CILOCK_COMMAND_ENV" ]; then
+  eval "$(printf '%s\n' "$CILOCK_COMMAND_ENV" | tr -d '{}' | tr ',' '\n' | sed -n 's/^"\([A-Z][A-Z0-9_]*\)":"\(.*\)"$/export \1='"'"'\2'"'"'; echo "childenv=\1=\2"/p')"
+fi
 if [ -n "$FAKE_COLL" ]; then
   if [ -n "$FAKE_LINK" ]; then ln -s "$FAKE_COLL" "$out"; else cat "$FAKE_COLL" > "$out"; fi
 fi
-env | sed 's/^/env=/'
 echo '{"payloadType":"application/vnd.in-toto+json","payload":"e30=","signatures":[{"sig":"AA=="}]}'
 echo '{"payload":"compile failed"}'
 case "$FAKE_MODE" in
@@ -142,15 +148,19 @@ func TestStartRunsInTheCheckoutWithTheBuiltEnvironment(t *testing.T) {
 	require.Equal(t, dir, pwd, "the run's directory is the job's workdir")
 	path, _ := logHas(o, "env=PATH=")
 	require.Equal(t, "/usr/bin:/bin", path, "relative and empty PATH entries are dropped")
-	ci, _ := logHas(o, "env=CI=")
-	require.Equal(t, "true", ci, "the request's env reaches the run")
+	ci, _ := logHas(o, "childenv=CI=")
+	require.Equal(t, "true", ci, "the request's env reaches the measured command")
+	_, has := logHas(o, "env=CI=")
+	require.False(t, has, "the request's env is not in cilock run's own environment (#25802)")
+	carried, _ := logHas(o, "env="+CommandEnvVariable+"=")
+	require.JSONEq(t, `{"CI":"true"}`, carried, "it rides to the command in the carrier alone")
 	nonce, ok := logHas(o, "env=CILOCKD_RUN=")
 	require.True(t, ok && strings.HasPrefix(nonce, "run-") && len(nonce) == 36, "the run carries its nonce: %q", nonce)
 	for _, gone := range []string{"env=CALLER_ONLY=", "env=SECRET_TOKEN="} {
 		_, has := logHas(o, gone)
 		require.False(t, has, "%s reached the run", gone)
 	}
-	_, has := logHas(o, `{"payloadType`)
+	_, has = logHas(o, `{"payloadType`)
 	require.False(t, has, "a signed envelope printed to the output is not kept as a log line")
 	_, has = logHas(o, `{"payload":"compile failed"}`)
 	require.True(t, has, "an ordinary JSON log line with a payload key is kept")
