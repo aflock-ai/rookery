@@ -65,6 +65,12 @@ func trustSourcesToAdd(env dsse.Envelope) []string {
 // in the bundle is never on that path) and names the CA at its top: the
 // subject of a self-signed certificate it reaches, else the issuer of the last
 // certificate it could follow. "" when the leaf does not parse.
+//
+// A step up is taken only to a certificate whose key verifies the signature
+// on the one below, never by subject alone: during a CA rotation two
+// intermediates can share a subject and differ in key and issuer, and bundle
+// order must not decide which root the warning names (#25167). Likewise a
+// self-issued certificate ends the chain only when its own signature verifies.
 func chainTopIssuer(sig dsse.Signature) string {
 	cur := parsePEMCert(sig.Certificate)
 	if cur == nil {
@@ -77,12 +83,12 @@ func chainTopIssuer(sig dsse.Signature) string {
 		}
 	}
 	for range pool {
-		if bytes.Equal(cur.RawIssuer, cur.RawSubject) {
+		if selfSigned(cur) {
 			break
 		}
 		var next *x509.Certificate
 		for _, c := range pool {
-			if c != cur && bytes.Equal(c.RawSubject, cur.RawIssuer) {
+			if c != cur && bytes.Equal(c.RawSubject, cur.RawIssuer) && cur.CheckSignatureFrom(c) == nil {
 				next = c
 				break
 			}
@@ -92,7 +98,7 @@ func chainTopIssuer(sig dsse.Signature) string {
 		}
 		cur = next
 	}
-	if bytes.Equal(cur.RawIssuer, cur.RawSubject) {
+	if selfSigned(cur) {
 		return cur.Subject.String()
 	}
 	return cur.Issuer.String()
