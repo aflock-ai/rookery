@@ -33,6 +33,16 @@ import (
 // hashing the files itself (ci_checkout_test.go). Should the git attestor
 // learn to see these edits, this test fails and D-A5 can be decided again.
 func TestCIGitAttestorStatusAgainstEachDirtyTree(t *testing.T) {
+	status := func(t *testing.T, dir string) map[string]any {
+		t.Helper()
+		var p struct {
+			Status map[string]any `json:"status"`
+		}
+		ciPredicate(t, ciAttestorRun(t, dir, ciRequest([]string{"true"}, "git", nil)), "git", &p)
+		return p.Status
+	}
+	clean := status(t, ciCheckout(t))
+	require.Empty(t, clean, "a clean checkout reports no status")
 	for name, tc := range map[string]struct {
 		hide  []string // git arguments run after the edit
 		shown bool
@@ -48,12 +58,14 @@ func TestCIGitAttestorStatusAgainstEachDirtyTree(t *testing.T) {
 			if tc.hide != nil {
 				ciGit(t, dir, tc.hide...)
 			}
-			var p struct {
-				Status map[string]any `json:"status"`
+			got := status(t, dir)
+			if tc.shown {
+				require.Len(t, got, 1, "status %v", got)
+				require.Contains(t, got, "a.txt")
+				return
 			}
-			ciPredicate(t, ciAttestorRun(t, dir, ciRequest([]string{"true"}, "git", nil)), "git", &p)
-			_, shown := p.Status["a.txt"]
-			require.Equal(t, tc.shown, shown, "status %v", p.Status)
+			// The whole status, under any key, is a clean checkout's.
+			require.Equal(t, clean, got)
 		})
 	}
 }
