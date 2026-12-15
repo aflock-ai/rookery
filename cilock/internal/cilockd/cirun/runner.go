@@ -345,6 +345,8 @@ func (rn *run) finish(r *Runner, stopped bool, ps *os.ProcessState) {
 	o.CommandStatus, o.ExitCode = commandStatus(wrapper, stopped, er.kind, er.code)
 	if er.ev != nil {
 		o.Evidence = append(o.Evidence, *er.ev)
+	} else {
+		o.EvidenceNotRecorded = er.refusal // apart from the command's status, which it never changes (#25625)
 	}
 	o.Executable = exe
 	rn.finished = true

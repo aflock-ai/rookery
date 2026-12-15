@@ -65,8 +65,10 @@ func gitoid(b []byte) string {
 // admits it for this run (signer, step, nonce, commit, argv), the platform
 // lists exactly it under the run's nonce subject (a nested run that named the
 // subject makes two; a file the build replaced is not the one listed), and
-// the outer run completed. It is offered as evidence only when the outer run
-// exited 0 and the platform holds exactly these bytes.
+// the outer run completed. It is offered as evidence only when the platform
+// holds exactly these bytes and the outer run exited 0 or with the command's
+// own nonzero code the collection records: a failed build's stored evidence
+// is recorded too, and a signing or upload failure never is.
 func (rn *run) readEvidence(r *Runner, wrapper int, stopped bool) evidenceResult {
 	raw, why := rn.readVerified(r)
 	if why != "" {
@@ -83,12 +85,9 @@ func (rn *run) readEvidence(r *Runner, wrapper int, stopped bool) evidenceResult
 	}
 	code, hasCode := cievidence.CollectionExitCode(raw)
 	tests := cievidence.CollectionTestResults(raw)
-	if wrapper > 0 {
+	if wrapper > 0 && (!hasCode || code != wrapper) {
 		// cilock run writes the collection recording the command's nonzero exit
 		// and then exits with that code: only a matching code confirms it.
-		if hasCode && code == wrapper {
-			return evidenceResult{refusal: "outer-run-failed", kind: fileSigned, code: code, tests: &tests}
-		}
 		return refused("outer-run-failed", raw)
 	}
 	res := evidenceResult{kind: fileNoCode, tests: &tests}

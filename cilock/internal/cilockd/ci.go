@@ -193,10 +193,14 @@ type CIOutcome struct {
 	Log           []string
 	TotalLines    int
 	Evidence      []CIEvidence
-	Clipped       bool          // set by boundOutcome: a log line or test field was cut to its byte bound
-	Executable    *CIExecutable // argv[0] observed before and after the run, not the bytes executed (#25463)
-	StartedAt     time.Time
-	EndedAt       time.Time
+	// EvidenceNotRecorded says why the run offers no evidence (a signing or
+	// upload failure, a collection the platform does not hold), apart from
+	// CommandStatus, which it never changes. Set, it withholds Evidence.
+	EvidenceNotRecorded string
+	Clipped             bool          // set by boundOutcome: a log line or test field was cut to its byte bound
+	Executable          *CIExecutable // argv[0] observed before and after the run, not the bytes executed (#25463)
+	StartedAt           time.Time
+	EndedAt             time.Time
 }
 
 // Runner executes a job under the daemon's own process and node identity.
@@ -299,7 +303,11 @@ func (c *CITools) register(srv *mcp.Server) {
 		// The command is the agent's: it may delete files or reach the network,
 		// so the destructive and open-world hints keep their true defaults.
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false}}, c.run)
-	srv.AddTool(&mcp.Tool{Name: toolCIResult, Description: "The state and structured result of a run you started: command and test status, failing tests, a bounded log excerpt and the evidence signed. The policy verdict is not evaluated here; Pushgate judges the full step.",
+	srv.AddTool(&mcp.Tool{Name: toolCIResult, Description: "The state and structured result of a run you started: command and test status, failing tests, a bounded log excerpt and the evidence signed. " +
+		"command_status is what the command did; evidence_status says apart whether its signed evidence was stored on the platform. " +
+		"evidence_status not-recorded (evidence_reason says why: signing or upload failed, or the platform holds other bytes) means Pushgate has no evidence from this run; " +
+		"it does not mean the build failed, so fix the reason and run again rather than debugging the build. " +
+		"The policy verdict is not evaluated here; Pushgate judges the full step.",
 		InputSchema: ciSchema(map[string]any{
 			"run_id":    nonEmpty(str(64, "The run id ci_run returned.")),
 			fieldWaitMS: intRange(maxCIWaitMS),
@@ -573,7 +581,13 @@ type ciResultView struct {
 	FailingTests           []CIFailingTest `json:"failing_tests,omitempty"`
 	Log                    *ciLogView      `json:"log,omitempty"`
 	Evidence               []CIEvidence    `json:"evidence,omitempty"`
-	Executable             *CIExecutable   `json:"executable,omitempty"`
+	// EvidenceStatus is recorded when Evidence lists the run's own stored
+	// collection and not-recorded otherwise, with EvidenceReason saying why.
+	// It never changes CommandStatus: a build that passed and whose evidence
+	// was not stored is not a failed build.
+	EvidenceStatus string        `json:"evidence_status,omitempty"`
+	EvidenceReason string        `json:"evidence_reason,omitempty"`
+	Executable     *CIExecutable `json:"executable,omitempty"`
 }
 
 type ciLogView struct {
@@ -603,6 +617,15 @@ func (c *CITools) view(r *ciRun, logLines int) ciResultView {
 		return v
 	}
 	v.CommandStatus, v.TestsStatus, v.ExitCode, v.Evidence, v.Executable = o.CommandStatus, o.TestsStatus, o.ExitCode, o.Evidence, o.Executable
+	v.EvidenceStatus = "recorded"
+	if len(o.Evidence) == 0 || o.EvidenceNotRecorded != "" {
+		// Fail closed: no evidence, or a backend that says it was not
+		// recorded, is not-recorded, and nothing is offered beside it.
+		v.EvidenceStatus, v.EvidenceReason, v.Evidence = "not-recorded", o.EvidenceNotRecorded, nil
+		if v.EvidenceReason == "" {
+			v.EvidenceReason = "not-reported"
+		}
+	}
 	if !o.EndedAt.IsZero() {
 		e := o.EndedAt
 		v.EndedAt = &e

@@ -212,6 +212,34 @@ func TestCIClippedLineIsReportedTruncated(t *testing.T) {
 	}
 }
 
+// TestCIResultSaysWhetherTheEvidenceWasRecorded: evidence_status is recorded
+// only when the result lists evidence, whatever the backend claims, and a run
+// with none names why, "not-reported" when the backend gave no reason (#25625).
+func TestCIResultSaysWhetherTheEvidenceWasRecorded(t *testing.T) {
+	ev := []CIEvidence{{Gitoid: "abc", SignerID: "spiffe://a"}}
+	for name, tc := range map[string]struct {
+		o              CIOutcome
+		status, reason any
+	}{
+		"recorded":                          {CIOutcome{CommandStatus: "exited-0", Evidence: ev}, "recorded", nil},
+		"upload failed":                     {CIOutcome{CommandStatus: "unknown", EvidenceNotRecorded: "collection-not-found-for-nonce"}, "not-recorded", "collection-not-found-for-nonce"},
+		"no reason given":                   {CIOutcome{CommandStatus: "exited-0"}, "not-recorded", "not-reported"},
+		"a reason beside evidence is shown": {CIOutcome{CommandStatus: "exited-0", Evidence: ev, EvidenceNotRecorded: "x"}, "not-recorded", "x"},
+	} {
+		r := &recRunner{}
+		addr := serveCI(t, NewCITools(newFakeWorkspace(), r), callerA)
+		id := runIDOf(callCI(t, addr, toolCIRun, unitReq()))
+		r.finish(id, tc.o)
+		sc := callCI(t, addr, toolCIResult, map[string]any{"run_id": id})["structuredContent"].(map[string]any)
+		if sc["evidence_status"] != tc.status || sc["evidence_reason"] != tc.reason || sc["command_status"] != tc.o.CommandStatus {
+			t.Fatalf("%s: got %v", name, sc)
+		}
+		if tc.status != "recorded" && sc["evidence"] != nil {
+			t.Fatalf("%s: evidence %v offered beside not-recorded", name, sc["evidence"])
+		}
+	}
+}
+
 // hangPoll blocks until its context ends and records the bound it was given.
 type hangPoll struct {
 	recRunner
