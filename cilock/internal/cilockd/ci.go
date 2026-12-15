@@ -58,6 +58,12 @@ const (
 	maxCIRetained   = 512
 	ciLivePerCaller = 2
 	ciPoll          = 50 * time.Millisecond
+
+	// maxCIRetainedArgv bounds the argv bytes all finished runs keep together.
+	// One request's argv is at most maxCIArgv*maxCIArg bytes (1 MiB), so the
+	// newest run always fits and at least eight maximal runs stay readable.
+	maxCIRetainedArgv = 8 * maxCIArgv * maxCIArg
+
 	// ciPollFloor is the bound on one Runner.Poll when the caller asked for no
 	// wait: a wait_ms of 0 is still one fair look. A positive wait bounds each
 	// look by what is left of it, never more than ciPollCeiling.
@@ -212,6 +218,7 @@ type CITools struct {
 	live       map[string]string // dedup key to run id, while the run is live
 	liveN      map[string]int    // live runs per caller
 	finished   []string          // finished run ids, oldest first
+	argvBytes  int               // argv bytes the finished runs retain (argvSize)
 	dupWaiters atomic.Int32      // duplicates parked on a start, for the tests
 }
 
@@ -655,19 +662,38 @@ func (c *CITools) refresh(ctx context.Context, id string, bound time.Duration, f
 	}
 }
 
-// end commits a run's terminal state and frees its slot. c.mu is held.
+// end commits a run's terminal state and frees its slot. c.mu is held. A
+// finished run keeps only what ci_result shows, its argv and step: the
+// attestors and env (up to about 2 MiB of option values) are dropped. The
+// oldest finished runs are forgotten until both the count and the argv bytes
+// retained are within their bounds.
 func (c *CITools) end(r *ciRun, state string, o *CIOutcome) {
 	r.state, r.outcome = state, o
 	if c.live[r.key] == r.id {
 		delete(c.live, r.key)
 	}
 	c.liveN[r.owner]--
+	r.job.Request = CIRequest{Argv: r.job.Request.Argv, Step: r.job.Request.Step}
 	c.finished = append(c.finished, r.id)
-	for len(c.finished) > maxCIRetained {
-		old := c.finished[0]
+	c.argvBytes += argvSize(r.job.Request.Argv)
+	for len(c.finished) > maxCIRetained || (len(c.finished) > 1 && c.argvBytes > maxCIRetainedArgv) {
+		gone := c.finished[0]
 		c.finished = c.finished[1:]
-		delete(c.runs, old)
+		if g := c.runs[gone]; g != nil {
+			c.argvBytes -= argvSize(g.job.Request.Argv)
+		}
+		delete(c.runs, gone)
 	}
+}
+
+// argvSize is what a retained argv costs: its bytes plus one per element, so
+// many empty arguments are not free.
+func argvSize(argv []string) int {
+	n := 0
+	for _, a := range argv {
+		n += len(a) + 1
+	}
+	return n
 }
 
 // boundOutcome keeps what a response can show: the last maxCILogLines lines,

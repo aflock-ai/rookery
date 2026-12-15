@@ -151,6 +151,65 @@ func TestCIRetainsBoundedFinishedRuns(t *testing.T) {
 	}
 }
 
+// A finished run keeps only what ci_result shows (#25802 item 2): its
+// attestors and env are dropped, and the argv all finished runs keep together
+// is bounded by bytes, not only by count. The table is filled past both caps
+// with requests at every field's maximum.
+func TestCIRetainedRunsAreBoundedByBytes(t *testing.T) {
+	arg := strings.Repeat("a", maxCIArg)
+	argv := make([]string, maxCIArgv)
+	for i := range argv {
+		argv[i] = arg
+	}
+	opts := map[string]string{}
+	for i := 0; i < maxCIOptions; i++ {
+		opts["o"+strconv.Itoa(i)] = arg
+	}
+	atts := make([]CIAttestor, maxCIAttestors)
+	for i := range atts {
+		atts[i] = CIAttestor{Name: "a" + strconv.Itoa(i), Options: opts}
+	}
+	env := map[string]string{}
+	for i := 0; i < maxCIEnv; i++ {
+		env["E"+strconv.Itoa(i)] = arg
+	}
+	ci := NewCITools(newFakeWorkspace(), &recRunner{})
+	var last *ciRun
+	for i := 0; i < maxCIRetained+20; i++ {
+		id := "run" + strconv.Itoa(i)
+		req := CIRequest{Argv: argv, Attestors: atts, Step: "unit", Env: env}
+		last = &ciRun{id: id, owner: callerA.Key(), key: id, state: stateRunning, job: CIJob{RunID: id, Request: req}}
+		ci.mu.Lock()
+		ci.runs[id], ci.live[id] = last, id
+		ci.liveN[callerA.Key()]++
+		ci.end(last, "finished", &CIOutcome{})
+		ci.mu.Unlock()
+	}
+	ci.mu.Lock()
+	defer ci.mu.Unlock()
+	if ci.runs[last.id] == nil {
+		t.Fatal("the newest finished run was forgotten")
+	}
+	if len(ci.runs) > maxCIRetained || len(ci.finished) != len(ci.runs) {
+		t.Fatalf("retained %d runs (%d listed finished), cap %d", len(ci.runs), len(ci.finished), maxCIRetained)
+	}
+	total := 0
+	for id, r := range ci.runs {
+		if r.job.Request.Attestors != nil || r.job.Request.Env != nil {
+			t.Fatalf("finished run %s kept its attestors or env", id)
+		}
+		if len(r.job.Request.Argv) != maxCIArgv || r.job.Request.Step != "unit" {
+			t.Fatalf("finished run %s lost what ci_result shows", id)
+		}
+		for _, a := range r.job.Request.Argv {
+			total += len(a)
+		}
+	}
+	if total > 8*maxCIArgv*maxCIArg {
+		t.Fatalf("finished runs retain %d argv bytes, bound %d", total, 8*maxCIArgv*maxCIArg)
+	}
+}
+
 func TestCIRunIsNotAdvertisedIdempotent(t *testing.T) {
 	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: NewCITools(newFakeWorkspace(), &recRunner{})})
 	if err != nil {
