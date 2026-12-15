@@ -718,6 +718,11 @@ type RejectedExternal struct {
 	Envelope    source.StatementEnvelope
 	Reason      error
 	AiResponses []AiResponse `json:"AiResponses,omitempty"`
+	// Signers are, for a candidate the external's functionaries admitted and a
+	// later check (provenance, verdict, rego, AI, ...) refused, the verifiers
+	// that matched a functionary, as on PassedExternal. Empty for a candidate
+	// refused at admission (no verifier, no functionary) and for an unbound one.
+	Signers []cryptoutil.Verifier `json:"-"`
 }
 
 // MarshalJSON implements json.Marshaler for RejectedExternal so that the

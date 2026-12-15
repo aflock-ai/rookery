@@ -186,10 +186,10 @@ func decideLatest(er *ExternalResult, cands []latestCandidate) {
 		t := at[envelopeKey(p.Envelope)]
 		switch {
 		case latestFailed:
-			er.Rejected = append(er.Rejected, RejectedExternal{Envelope: p.Envelope, AiResponses: p.AiResponses,
+			er.Rejected = append(er.Rejected, RejectedExternal{Envelope: p.Envelope, AiResponses: p.AiResponses, Signers: p.Signers,
 				Reason: fmt.Errorf("a child VSA verified at %s failed; the latest VSA decides, so this passing one (at %s) does not count", latest.Format(time.RFC3339), t.Format(time.RFC3339))})
 		case !t.Equal(latest):
-			er.Rejected = append(er.Rejected, RejectedExternal{Envelope: p.Envelope, AiResponses: p.AiResponses,
+			er.Rejected = append(er.Rejected, RejectedExternal{Envelope: p.Envelope, AiResponses: p.AiResponses, Signers: p.Signers,
 				Reason: fmt.Errorf("superseded: a newer child VSA was verified at %s (this one at %s)", latest.Format(time.RFC3339), t.Format(time.RFC3339))})
 		default:
 			kept = append(kept, p)

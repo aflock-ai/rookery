@@ -117,7 +117,7 @@ def stepSlsaOk (h : Hardening) (p : Policy) (s : Step) (e : Envelope) : Bool :=
 /-- The external check: after the functionary match, with the type the policy
     asked for and the statement's own type, against the verifiers that matched
     one of the external's functionaries.
-    -- cite: attestation/policy/policy.go:2106-2112 sha256:2c04099655687808d106356022e3a7e78e8fd3bea3300c6dfe9dc993bf558a04
+    -- cite: attestation/policy/policy.go:2163-2169 sha256:c131bd93ab2f0eb89f33a733212323570f4626c51357df56e1c6ae3a24d1e995
     -/
 def extSlsaOk (h : Hardening) (p : Policy) (x : External) (e : Envelope) : Bool :=
   slsaOk [x.predicateType, e.payload.predicateType] e.payload.predBuilder

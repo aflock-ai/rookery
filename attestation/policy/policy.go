@@ -2198,7 +2198,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			// their Rego input is the bare predicate (same shape as when a
 			// step has no AttestationsFrom/ExternalFrom). Pass nil stepCtx.
 			if env.Attestor == nil {
-				er.Rejected = append(er.Rejected, RejectedExternal{
+				er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries,
 					Envelope: env,
 					Reason:   fmt.Errorf("external attestation %q: envelope has no attestor", name),
 				})
@@ -2207,7 +2207,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 
 			if err := checkSLSAProvenance(env.Attestor, validFunctionaries, ext.PredicateType, env.Statement.PredicateType); err != nil {
-				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+				er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries, Envelope: env, Reason: err})
 				// A refused latest candidate must still decide the external, or
 				// an older admitted one would stand in for it.
 				mark(false)
@@ -2215,7 +2215,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 
 			if err := checkVerdict(name, ext.AdmitFailedVerdicts, env.Statement.PredicateType, env.Envelope.Payload); err != nil {
-				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+				er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries, Envelope: env, Reason: err})
 				mark(false)
 				continue
 			}
@@ -2232,14 +2232,14 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 				regoCtx[mergeBaseContextKey] = map[string]interface{}{commitInputKey: bound.MergeBase}
 			}
 			if err := stepAttestationsInto(ext, steps, regoCtx); err != nil {
-				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+				er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries, Envelope: env, Reason: err})
 				mark(false)
 				continue
 			}
 			if ext.Peers {
 				ps, psErr := peersOf(bound, candVO)
 				if psErr != nil {
-					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: psErr})
+					er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries, Envelope: env, Reason: psErr})
 					mark(false)
 					continue
 				}
@@ -2247,20 +2247,20 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 			if ext.Related != nil {
 				if err := related.into(ctx, candVO, name, ext, env, envelopes, trustBundles, regoCtx); err != nil {
-					er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+					er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries, Envelope: env, Reason: err})
 					mark(false)
 					continue
 				}
 			}
 			if err := EvaluateRegoPolicyForPredicateType(env.Attestor, env.Statement.PredicateType, ext.RegoPolicies, regoCtx); err != nil {
-				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+				er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries, Envelope: env, Reason: err})
 				mark(false)
 				continue
 			}
 
 			aiResponses, err := EvaluateAIPolicyWithProvider(ctx, env.Attestor, ext.AiPolicies, vo.aiServerURL, vo.aiProvider)
 			if err != nil {
-				er.Rejected = append(er.Rejected, RejectedExternal{
+				er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries,
 					Envelope:    env,
 					Reason:      err,
 					AiResponses: aiResponses,
@@ -2279,7 +2279,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 					if policyName == "" {
 						policyName = fmt.Sprintf("AI Policy %d", i+1)
 					}
-					er.Rejected = append(er.Rejected, RejectedExternal{
+					er.Rejected = append(er.Rejected, RejectedExternal{Signers: validFunctionaries,
 						Envelope:    env,
 						Reason:      fmt.Errorf("external attestation %q: AI policy %q failed: %s", name, policyName, resp.Reason),
 						AiResponses: aiResponses,

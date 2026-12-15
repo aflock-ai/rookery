@@ -142,7 +142,7 @@ def latest (ms : List (Timestamp × Bool)) : Timestamp := ms.foldr (fun m acc =>
 def latestFailed (ms : List (Timestamp × Bool)) : Bool :=
   ms.any fun m => m.1 == latest ms && !m.2
 
--- cite: attestation/policy/external_latest.go:164-199 sha256:c0e6f84aed2703f321ca393afb603cd7cdc5fb3525b5c37095e42e0c07346228
+-- cite: attestation/policy/external_latest.go:164-199 sha256:1236522b616e43cfd8e5c50e87f173634510406058ec35bc423e10fd15696f53
 /-- decideLatest: a pass stays a pass only at the latest time with no failure
 there; every other pass is demoted to a (non-refusal) rejection. -/
 def final (now : Timestamp) (x : External) (cs : List Candidate) (c : Candidate) : Gate.EnvOutcome :=

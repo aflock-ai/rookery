@@ -1,5 +1,5 @@
 -- cite: attestation/policy/step.go:1281-1475 sha256:19a715b8bf2ff26eb9d935abd699180b796d8b560b4f28dc65174af20317fcd3
--- cite: attestation/policy/policy.go:2085-2234 sha256:d8337c62d4714cf6d40244e4f898158aebf473face65c3a0c346fa39cdc8948b
+-- cite: attestation/policy/policy.go:2103-2252 sha256:4ee575ccc1758e56d21cd8c7412b32e97cd6aa5846898d20934cd2d8b78a5f25
 -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:701-706 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
 -- cite: attestation/policy/policy.go:789-984 sha256:78ab70a1f88189902a9f6047e6d061ed0221e611b6496cb22bb46217433f3000
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:2019-2293 sha256:54fb12e847a3d21f552fa832fe7c7470cc2b635b646a29e393380f3d10f328b3
+-- cite: attestation/policy/policy.go:2037-2311 sha256:382192a9b10b050cc474183def021f1e495a1218a47516c976106cd28f6d2d01
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
@@ -213,7 +213,7 @@ structure Envelope where
   signerAllowed : Bool
   hasAttestor : Bool
   -- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7
-  -- cite: attestation/policy/policy.go:2114-2118 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
+  -- cite: attestation/policy/policy.go:2171-2175 sha256:683b96a76e3078b9a03bf251d60dbac806baa77d690691a83d238be6d0fd3bf3
   /-- `checkVerdict` refused the candidate: a SLSA or Pushgate verification
   summary whose signed `predicate.verificationResult` is not exactly `PASSED`,
   on an external that does not set `admitFailedVerdicts` (vsa_verdict.go). The
