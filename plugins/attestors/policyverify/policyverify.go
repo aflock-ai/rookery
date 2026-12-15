@@ -440,6 +440,25 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	return opts
 }
 
+// collectionVerificationOptions are the dsse options every collection is
+// checked with: the policy's keys, roots, intermediates and timestamp
+// authorities, and each root's declared leaf algorithms, so a leaf under a
+// declaring root verifies only under the declared scheme.
+func collectionVerificationOptions(pubkeys []cryptoutil.Verifier, bundles map[string]policy.TrustBundle, timestampVerifiers []timestamp.TimestampVerifier) []dsse.VerificationOption {
+	roots := make([]*x509.Certificate, 0, len(bundles))
+	intermediates := make([]*x509.Certificate, 0)
+	for _, b := range bundles {
+		roots = append(roots, b.Root)
+		intermediates = append(intermediates, b.Intermediates...)
+	}
+	return append([]dsse.VerificationOption{
+		dsse.VerifyWithVerifiers(pubkeys...),
+		dsse.VerifyWithRoots(roots...),
+		dsse.VerifyWithIntermediates(intermediates...),
+		dsse.VerifyWithTimestampVerifiers(timestampVerifiers...),
+	}, policy.LeafAlgorithmOptions(bundles)...)
+}
+
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:funlen,gocyclo // policy verification requires extensive setup
 	if err := policysig.VerifyPolicySignature(ctx.Context(), a.policyEnvelope, a.VerifyPolicySignatureOptions); err != nil {
 		return fmt.Errorf("failed to verify policy signature: %w", err)
@@ -470,13 +489,6 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 		return fmt.Errorf("failed to load policy trust bundles: %w", err)
 	}
 
-	roots := make([]*x509.Certificate, 0)
-	intermediates := make([]*x509.Certificate, 0)
-	for _, trustBundle := range trustBundlesById {
-		roots = append(roots, trustBundle.Root)
-		intermediates = append(intermediates, trustBundle.Intermediates...)
-	}
-
 	timestampAuthoritiesById, err := pol.TimestampAuthorityTrustBundles()
 	if err != nil {
 		return fmt.Errorf("failed to load policy timestamp authorities: %w", err)
@@ -496,12 +508,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	// identity once the bytes are gone.
 	verifiedSource := source.NewVerifiedSource(
 		a.collectionSource,
-		append([]dsse.VerificationOption{
-			dsse.VerifyWithVerifiers(pubkeys...),
-			dsse.VerifyWithRoots(roots...),
-			dsse.VerifyWithIntermediates(intermediates...),
-			dsse.VerifyWithTimestampVerifiers(timestampVerifiers...),
-		}, policy.LeafAlgorithmOptions(trustBundlesById)...)...,
+		collectionVerificationOptions(pubkeys, trustBundlesById, timestampVerifiers)...,
 	).WithEvidenceHashes(ctx.Hashes())
 
 	lookup := a.inventoryLookup

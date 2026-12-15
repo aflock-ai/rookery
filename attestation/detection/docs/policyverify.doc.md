@@ -68,6 +68,7 @@ None. The attestor is configured programmatically by `cilock verify` via setter 
 - **Policy identity, not policy contents.** The VSA records the policy envelope digest plus the predicate-type URI in `policy.uri` — it does not embed the policy body. Consumers must dereference the digest against their policy store.
 - **Verifier ID is fixed.** The `verifier.id` is always `https://aflock.ai/cilock/verify/policy@v1`; it does not reflect the signing identity or hostname of the verifier. The envelope's signature says who verified.
 - **Rejected attestations only listed on failure.** When `verificationResult == "PASSED"`, `inputAttestations` contains only the passing collections that satisfied each step.
+- **A root's `leafAlgorithms` binds the evidence too.** When a policy root declares `leafAlgorithms`, every collection signed by a leaf that chains to that root (through any of the policy's roots) is checked under the one declared id its key fits, never the scheme the key implies. A leaf whose key fits none or several of the declared ids, or whose signature does not verify under the declared id, does not verify: the collection is rejected, and the step fails unless another collection passes. A root with no `leafAlgorithms` keeps the scheme inferred from the leaf's key.
 - **Policy signature is verified first.** If the policy envelope signature fails to verify, `Attest` returns an error before any VSA is produced — no failed VSA is emitted for signature-level failures.
 
 ## CLI example

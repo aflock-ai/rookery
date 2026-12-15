@@ -363,3 +363,43 @@ func TestLeafAlgorithmsIgnoreAnExpiredUnrelatedBranch(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, v.Verify(bytes.NewReader(msg), leaf.sign(msg)))
 }
+
+// CheckLeafAlgorithms refuses a leaf whose key fits the declared id when the
+// verifier checked it under another one: a P-384 key fits ecdsa-p384-sha384,
+// but the undeclared verifier hashed SHA-256; an RSA key fits rsa-pkcs1-sha256,
+// but the undeclared verifier checked RSASSA-PSS. Only the comparison of the
+// declared id with the verified one catches either (#25819).
+func TestCheckLeafAlgorithmsComparesTheVerifiedScheme(t *testing.T) {
+	root, rootPriv, err := createRoot()
+	require.NoError(t, err)
+	other, _, err := createRoot()
+	require.NoError(t, err)
+	leaves := declaredLeaves(t, root, rootPriv)
+
+	for _, c := range []struct {
+		leaf string
+		decl RootDeclaration
+		want error // nil: agrees
+	}{
+		{"p384-sha384", RootDeclaration{Root: root, IDs: []string{"ecdsa-p384-sha384"}}, ErrLeafAlgorithmNotDeclared},
+		{"p384-sha384", RootDeclaration{Root: root, IDs: []string{"ecdsa-p384-sha256"}}, nil},
+		{"rsa-pss-sha256", RootDeclaration{Root: root, IDs: []string{"rsa-pkcs1-sha256"}}, ErrLeafAlgorithmNotDeclared},
+		{"rsa-pss-sha256", RootDeclaration{Root: root, IDs: []string{"rsa-pss-sha384"}}, ErrLeafAlgorithmNotDeclared},
+		{"rsa-pss-sha256", RootDeclaration{Root: root, IDs: []string{"rsa-pss-sha256"}}, nil},
+		{"p256-sha256", RootDeclaration{Root: root, IDs: []string{"ecdsa-p256-sha256", "ed25519"}}, nil},
+		{"ed25519", RootDeclaration{Root: root, IDs: []string{"ecdsa-p256-sha256", "ed25519"}}, nil},
+		// No declared id fits the key: undecided, never agreed.
+		{"p256-sha256", RootDeclaration{Root: root, IDs: []string{"ecdsa-p384-sha384"}}, ErrLeafAlgorithmUndecided},
+		// A declaring root the leaf does not chain to does not apply.
+		{"p256-sha256", RootDeclaration{Root: other, IDs: []string{"ecdsa-p384-sha384"}}, nil},
+	} {
+		v, err := NewX509Verifier(leaves[c.leaf].cert, nil, []*x509.Certificate{root}, time.Time{})
+		require.NoError(t, err)
+		err = v.CheckLeafAlgorithms([]RootDeclaration{c.decl}, other)
+		if c.want == nil {
+			require.NoError(t, err, "leaf %s, declared %v", c.leaf, c.decl.IDs)
+		} else {
+			require.ErrorIs(t, err, c.want, "leaf %s, declared %v", c.leaf, c.decl.IDs)
+		}
+	}
+}
