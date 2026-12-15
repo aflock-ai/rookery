@@ -38,16 +38,11 @@ func TestNoPathOpensOutsideTheWalk(t *testing.T) {
 	}
 	// What each function may name, and why: file -> function. ntOpen in walk_windows.go is the
 	// primitive itself, and nothing else in that file is exempt. The root package's program digest
-	// opens are the others: they open the path whole today, and no Windows trace runs yet (the ETW backend is
-	// not wired; docs/design/planned/cilock-windows-etw-tracer.md, "Landing piece B"). The slice
-	// that routes a privileged process's digest open through the walk narrows these two entries
-	// to the unprivileged open alone.
+	// open is the other: openProgramPlain, reached only when the process is not privileged
+	// (openProgramForDigest).
 	allowedFunc := map[string]map[string]string{
-		"walk_windows.go": {"ntOpen": "the walk's one open: walkOpen hands it one component relative to a held directory handle (RootDirectory), or the volume root"},
-		"../file_identity_windows.go": {
-			"openForHashing":         "the program digest open, not yet routed through the walk; no traced Windows run reaches it as SYSTEM until the backend is wired",
-			"openForHashingNoFollow": "the program digest open, not yet routed through the walk; no traced Windows run reaches it as SYSTEM until the backend is wired",
-		},
+		"walk_windows.go":             {"ntOpen": "the walk's one open: walkOpen hands it one component relative to a held directory handle (RootDirectory), or the volume root"},
+		"../file_identity_windows.go": {"openProgramPlain": "an unprivileged process opening a program it was asked to run: a link it follows authenticates as the user"},
 	}
 	var files []string
 	ents, err := os.ReadDir(".")

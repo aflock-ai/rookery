@@ -89,6 +89,62 @@ func (d *heldDir) sd(info windows.SECURITY_INFORMATION) (*windows.SECURITY_DESCR
 	return sd, nil
 }
 
+// ErrKeyReadable is why the build is not started: its token can read a file the signer's key
+// material lives in, as the file's own access list says, so the build could forge attestations.
+var ErrKeyReadable = errors.New("key-readable: the build's token may read the signer's key material")
+
 // ErrWorkdirNotUsable is why the build is not started: its token may not read, execute and write
 // the working directory, and cilock changes no access list to make it so.
 var ErrWorkdirNotUsable = errors.New("workdir-not-usable: the build's token may not use the working directory")
+
+// CheckBuildAccess is what a SYSTEM caller's build needs before it starts, and it only ever
+// refuses. First the signer's key material (the protect paths) must be files the build's token may
+// NOT read: each is opened once and AccessChecked against its own access list through that handle,
+// so a link in the path does not hide it, a file that is not there is refused (it is not known to be
+// unreadable), and nothing is decided from path strings. Then the working directory must be one the
+// token may read, execute and write, asked of Windows the way the file system asks. No access list is
+// changed.
+func CheckBuildAccess(tok windows.Token, dir string, protect []string) error {
+	h, err := HoldBuildAccess(tok, dir, protect)
+	h.Close()
+	return err
+}
+
+// KeyHold keeps the signer's key files, and every directory above them, open (shared for read and
+// write, never for delete) so that none of them can be renamed, replaced or deleted while it is
+// held: a build that holds rename rights on a directory of the chain cannot move it between this
+// check and its own end (review round 38, C1). The caller closes it after the build job has ended.
+type KeyHold struct{ keys []*heldKey }
+
+// Close releases every handle; it is safe on a nil hold and idempotent.
+func (h *KeyHold) Close() {
+	if h != nil {
+		closeKeys(h.keys)
+		h.keys = nil
+	}
+}
+
+// HoldBuildAccess is CheckBuildAccess that keeps the key files and their directories open: the
+// returned hold is non-nil only when the check passed, and the caller closes it once the build
+// has ended.
+func HoldBuildAccess(tok windows.Token, dir string, protect []string) (*KeyHold, error) {
+	keys, err := openKeys(protect)
+	if err != nil {
+		return nil, err
+	}
+	if err := keysUnreadable(tok, keys, dir); err != nil {
+		closeKeys(keys)
+		return nil, err
+	}
+	d, err := openHeldDir(dir, accReadControl)
+	if err != nil {
+		closeKeys(keys)
+		return nil, err
+	}
+	defer d.close()
+	if err := d.canUse(tok); err != nil {
+		closeKeys(keys)
+		return nil, fmt.Errorf("%w: %v", ErrWorkdirNotUsable, err)
+	}
+	return &KeyHold{keys: keys}, nil
+}

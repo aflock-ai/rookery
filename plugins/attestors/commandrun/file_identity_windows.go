@@ -17,11 +17,14 @@
 package commandrun
 
 import (
+	"errors"
 	"os"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/etw"
 )
 
 // fileBasicInfo and fileIDInfo are FILE_BASIC_INFO and FILE_ID_INFO, which
@@ -45,39 +48,80 @@ type fileIDInfo struct {
 // like any unreadable program: the digest is withheld, not weakened.
 func openForHashing(path string) (*os.File, error) {
 	pathResolutions.Add(1)
-	p, err := windows.UTF16PtrFromString(path)
+	f, err := openProgramForDigest(path, false)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(h), path), nil
+	return f, nil
 }
 
-// openForHashingNoFollow is openForHashing with the final component not followed: the
-// reparse point itself is opened, and one is refused with ELOOP instead of
-// reaching its target.
+// openForHashingNoFollow is openForHashing with the final component not followed: a link is
+// refused with ELOOP instead of reaching its target.
 func openForHashingNoFollow(path string) (*os.File, error) {
 	pathResolutions.Add(1)
+	f, err := openProgramForDigest(path, true)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return f, nil
+}
+
+// privilegedProcess says whether this process can be made to authenticate with a machine or
+// administrator credential: it runs as SYSTEM or with an elevated token. A token it cannot read is
+// treated as privileged (fail closed). It is a variable so a test can force either branch.
+var privilegedProcess = func() bool {
+	if system, err := etw.CallerIsSystem(); err != nil || system {
+		return true
+	}
+	return windows.GetCurrentProcessToken().IsElevated()
+}
+
+// openProgramForDigest is the ONE place the program's digest open chooses how to resolve a path. A
+// privileged process opens it through the volume-root walk (etw.OpenFileNoReparse): a path opened
+// whole is resolved link by link as it goes, so a link swapped in above the program between the
+// launch walk and this open would be followed, to a share if it points at one, and the machine
+// would authenticate to that share with its own credential (review round 35, C1). Any link or a
+// share then withholds the digest (ELOOP), like any unreadable program. An unprivileged process
+// opens the path as it always did: a link it follows authenticates as the user, as the user's own
+// shell would, and withholding the digest there would lose evidence for nothing (scoop installs
+// programs behind junctions). TestNoPathOpensOutsideTheWalk allows the plain open only inside
+// openProgramPlain.
+func openProgramForDigest(path string, noFollow bool) (*os.File, error) {
+	if !privilegedProcess() {
+		return openProgramPlain(path, noFollow)
+	}
+	f, err := etw.OpenFileNoReparse(path)
+	if err != nil && errors.Is(err, etw.ErrReparsePoint) {
+		err = syscall.ELOOP
+	}
+	return f, err
+}
+
+// openProgramPlain opens path for reading, shared with readers only. Links are followed, except
+// that with noFollow a final component that is a link is refused with ELOOP.
+func openProgramPlain(path string, noFollow bool) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, err
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	flags := uint32(windows.FILE_ATTRIBUTE_NORMAL)
+	if noFollow {
+		flags |= windows.FILE_FLAG_OPEN_REPARSE_POINT
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, flags, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, err
 	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		_ = windows.CloseHandle(h)
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		_ = windows.CloseHandle(h)
-		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
+	if noFollow {
+		var info windows.ByHandleFileInformation
+		if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+			_ = windows.CloseHandle(h)
+			return nil, err
+		}
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			_ = windows.CloseHandle(h)
+			return nil, syscall.ELOOP
+		}
 	}
 	return os.NewFile(uintptr(h), path), nil
 }

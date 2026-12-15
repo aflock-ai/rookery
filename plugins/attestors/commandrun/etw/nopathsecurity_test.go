@@ -20,6 +20,7 @@ func TestNoPathTakingSecurityCalls(t *testing.T) {
 	forbidden := map[string]bool{
 		"SetNamedSecurityInfo": true, "GetNamedSecurityInfo": true,
 		"TreeSetNamedSecurityInfo": true, "TreeResetNamedSecurityInfo": true,
+		"TreeSetNamedSecurityInfoW": true, "TreeResetNamedSecurityInfoW": true,
 		"SetFileSecurity": true, "GetFileSecurity": true,
 		"SetNamedSecurityInfoW": true, "GetNamedSecurityInfoW": true,
 		"SetFileSecurityW": true, "GetFileSecurityW": true,
