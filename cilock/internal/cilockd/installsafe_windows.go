@@ -671,7 +671,18 @@ func (t *tree) holdParent(child string) (func(), error) {
 // createFileAtomic writes a file that appears under its name only whole: it is
 // written, flushed and read back as a temporary file in the same directory,
 // then renamed into place without replacing anything.
-func createFileAtomic(dest, sddl string, body []byte) (err error) {
+func createFileAtomic(dest, sddl string, body []byte) error {
+	return writeFileAtomic(dest, sddl, body, false)
+}
+
+// replaceFileAtomic is createFileAtomic over a file this run wrote itself (the
+// install record's first form, writeIntent): the rename replaces it, so a
+// reader sees the old record or the new one, never neither.
+func replaceFileAtomic(dest, sddl string, body []byte) error {
+	return writeFileAtomic(dest, sddl, body, true)
+}
+
+func writeFileAtomic(dest, sddl string, body []byte, replace bool) (err error) {
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return err
@@ -700,7 +711,11 @@ func createFileAtomic(dest, sddl string, body []byte) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := windows.MoveFileEx(from, to, 0); err != nil {
+	var flags uint32
+	if replace {
+		flags = windows.MOVEFILE_REPLACE_EXISTING | windows.MOVEFILE_WRITE_THROUGH
+	}
+	if err := windows.MoveFileEx(from, to, flags); err != nil {
 		return fmt.Errorf("creating %s: %w", dest, err)
 	}
 	return nil

@@ -17,6 +17,7 @@
 package cilockd
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,10 +58,12 @@ type Installer struct {
 
 	roots      map[InstallRoot]string // tests only: where the known folders are
 	checkOwner func(string) error     // tests only: replaces the account lookup
+	stopAfter  func(step int) bool    // tests only: the process ends after this step, as if killed
 
 	created       []RecordEntry
 	recordStep    *PlanStep
 	recordWritten bool
+	intentWritten bool           // the record writeIntent wrote is on disk
 	rec           *InstallRecord // the verified record an uninstall works from
 	left          []leftover
 	foreignSvc    bool
@@ -123,12 +126,26 @@ func (in *Installer) Run(steps []PlanStep) error {
 			in.recordPartial()
 			return fmt.Errorf("step %d (%s): %w", i+1, s.Op, err)
 		}
+		if in.recordStep != nil && !in.intentWritten && s.Op == OpMkdir && s.Root == RootProgramData && s.Path == installDir {
+			if err := in.writeIntent(steps[i+1:]); err != nil {
+				in.recordPartial()
+				return fmt.Errorf("step %d (%s): recording what the install will create, before creating it: %w", i+1, s.Op, err)
+			}
+		}
+		if in.stopAfter != nil && in.stopAfter(i) {
+			return errStoppedForTest
+		}
 	}
 	if bad := in.problems(); len(bad) > 0 {
 		return fmt.Errorf("uninstall left %d item(s) in place (listed above) and removed nothing else; cilockd's install record names only what the install created", len(bad))
 	}
 	return nil
 }
+
+// errStoppedForTest is what Run returns when a test ends it after a step, the
+// way a killed process or a reboot would: nothing after that step runs, and
+// recordPartial does not either.
+var errStoppedForTest = errors.New("stopped after a step, as if the process had been killed")
 
 func (in *Installer) problems() []leftover {
 	var bad []leftover
@@ -233,6 +250,13 @@ func (in *Installer) preflightInstall(steps []PlanStep) error {
 		}
 		if err := in.checkAdoptable(); err != nil {
 			return err
+		}
+		// A state root with no record is one an install made and was killed
+		// before it could record (writeIntent). A temporary record it left is
+		// the installer's own: remove it, so the directory holds nothing this
+		// install would not name and a later uninstall would have to keep.
+		if err := removeStaleTemps(root, recordFile, &tree{trusted: trustedOwners(in.service)}); err != nil {
+			return fmt.Errorf("install: %w; remove it and run again", err)
 		}
 	case errors.Is(err, os.ErrNotExist):
 	default:
@@ -362,11 +386,8 @@ func (in *Installer) apply(s PlanStep) error {
 		}
 		created, err := ensureDirStrict(dir, sddl, in.service)
 		if created {
-			kind := KindTree
-			if s.Path == installDir {
-				kind = KindDir
-			}
-			in.created = append(in.created, RecordEntry{Root: s.Root, Path: s.Path, Kind: kind})
+			e, _ := plannedEntry(s)
+			in.created = append(in.created, e)
 		}
 		return err
 	case OpPlaceBinary:
@@ -518,15 +539,64 @@ func (in *Installer) placeBinary(s PlanStep) error {
 	if err := installVerifiedCopy(src, in.Image.ID, dest, sddl); err != nil {
 		return err
 	}
-	in.created = append(in.created, RecordEntry{Root: s.Root, Path: s.Path, Kind: KindFile})
+	e, _ := plannedEntry(s)
+	in.created = append(in.created, e)
 	return nil
 }
 
-// recordBody renders the record from what the install has created so far,
-// with the record itself last, and refuses a body its own reader would refuse.
-func (in *Installer) recordBody(content string) (string, error) {
+// plannedEntry is the record entry a creating step makes: a directory is a
+// tree, except the two install directories, which are removed only when
+// empty; the binary is a file. Other steps create nothing.
+func plannedEntry(s PlanStep) (RecordEntry, bool) {
+	switch s.Op {
+	case OpMkdir:
+		kind := KindTree
+		if s.Path == installDir {
+			kind = KindDir
+		}
+		return RecordEntry{Root: s.Root, Path: s.Path, Kind: kind}, true
+	case OpPlaceBinary:
+		return RecordEntry{Root: s.Root, Path: s.Path, Kind: KindFile}, true
+	}
+	return RecordEntry{}, false
+}
+
+// writeIntent writes the install record as soon as the state root exists:
+// what the install has made so far, then every directory and file the rest of
+// the plan will make, before it makes any of them (#25420). A process killed
+// or a machine rebooted part way can write nothing afterwards, so without this
+// the next install refuses the directories it finds and uninstall refuses for
+// want of a record. Uninstall skips an entry that is not there, and every path
+// the plan names is one preflight found free, under a directory only
+// administrators can write. The record step replaces this with exactly what
+// was created, and so does recordPartial after a step that fails.
+func (in *Installer) writeIntent(rest []PlanStep) error {
+	planned := append([]RecordEntry(nil), in.created...)
+	for _, s := range rest {
+		if s.Op == OpWriteRecord {
+			break
+		}
+		if e, ok := plannedEntry(s); ok && !slices.Contains(planned, e) {
+			planned = append(planned, e)
+		}
+	}
+	dest, sddl, body, err := in.renderRecord(*in.recordStep, planned)
+	if err != nil {
+		return err
+	}
+	if err := createFileAtomic(dest, sddl, []byte(body+"\n")); err != nil {
+		return err
+	}
+	in.intentWritten = true
+	return nil
+}
+
+// recordBody renders the record from the entries given (what the install has
+// created, or will), with the record itself last, and refuses a body its own
+// reader would refuse.
+func (in *Installer) recordBody(content string, entries []RecordEntry) (string, error) {
 	self := RecordEntry{Root: RootProgramData, Path: installDir + `\` + recordFile, Kind: KindFile}
-	created := in.withAdopted(append([]RecordEntry(nil), in.created...))
+	created := in.withAdopted(append([]RecordEntry(nil), entries...))
 	created = append(created, self)
 	list, err := json.Marshal(created)
 	if err != nil {
@@ -545,20 +615,32 @@ func (in *Installer) recordBody(content string) (string, error) {
 	return body, nil
 }
 
+func (in *Installer) renderRecord(s PlanStep, entries []RecordEntry) (dest, sddl, body string, err error) {
+	if dest, err = in.path(s); err != nil {
+		return "", "", "", err
+	}
+	if sddl, err = in.subst(s.SDDL); err != nil {
+		return "", "", "", err
+	}
+	if body, err = in.recordBody(s.Content, entries); err != nil {
+		return "", "", "", err
+	}
+	return dest, sddl, body, nil
+}
+
+// writeRecord writes the record of what the install created. It replaces only
+// the record writeIntent wrote in this run; any other record is refused (and
+// preflight refused one before the install began).
 func (in *Installer) writeRecord(s PlanStep) error {
-	dest, err := in.path(s)
+	dest, sddl, body, err := in.renderRecord(s, in.created)
 	if err != nil {
 		return err
 	}
-	sddl, err := in.subst(s.SDDL)
-	if err != nil {
-		return err
+	write := createFileAtomic
+	if in.intentWritten {
+		write = replaceFileAtomic
 	}
-	body, err := in.recordBody(s.Content)
-	if err != nil {
-		return err
-	}
-	if err := createFileAtomic(dest, sddl, []byte(body+"\n")); err != nil {
+	if err := write(dest, sddl, []byte(body+"\n")); err != nil {
 		return err
 	}
 	in.recordWritten = true
@@ -570,7 +652,7 @@ func (in *Installer) writeRecord(s PlanStep) error {
 // `uninstall` can remove exactly that. Best effort: with no state root of its
 // own there is nothing it may write into, and what was created is listed.
 func (in *Installer) recordPartial() {
-	if in.recordStep == nil || in.recordWritten || len(in.created) == 0 {
+	if in.recordStep == nil || in.recordWritten || (len(in.created) == 0 && !in.intentWritten) {
 		return
 	}
 	root, err := in.stateRoot()
@@ -588,6 +670,9 @@ func (in *Installer) recordPartial() {
 	if err := in.writeRecord(*in.recordStep); err != nil {
 		for _, e := range in.created {
 			_, _ = fmt.Fprintf(in.Log, "   created and left in place: %s\\%s (no record could be written: %v)\n", e.Root, e.Path, err)
+		}
+		if in.intentWritten {
+			_, _ = fmt.Fprintln(in.Log, "   the record written when the install began still names all of it, so cilock daemon uninstall removes what is there")
 		}
 		return
 	}
@@ -926,6 +1011,13 @@ func (in *Installer) removeRecorded(root InstallRoot) error {
 			in.leave(abs, "kept: something else was left in place, and this is the proof of what is still cilockd's", false)
 			continue
 		}
+		if e.Kind == KindFile {
+			// An install killed while it wrote this file left its temporary
+			// copy beside it; the entry names that file, so the copy goes too.
+			if err := removeStaleTemps(filepath.Dir(abs), filepath.Base(abs), t); err != nil {
+				in.leave(filepath.Dir(abs), err.Error(), false)
+			}
+		}
 		if isRecord {
 			// The record goes only when the state directory holds nothing
 			// else, so a retry after a refusal still has its proof.
@@ -1122,6 +1214,60 @@ func (in *Installer) removeLooseLogs(dir string, t *tree) {
 			in.leave(p, err.Error(), false)
 		}
 	}
+}
+
+// isStaleTemp reports whether name is a temporary copy of the file `of`, as
+// createFileAtomic and installVerifiedCopy name one: <of>.<16 hex>.tmp.
+func isStaleTemp(name, of string) bool {
+	mid, ok := strings.CutPrefix(strings.ToLower(name), strings.ToLower(of)+".")
+	if !ok {
+		return false
+	}
+	mid, ok = strings.CutSuffix(mid, ".tmp")
+	if !ok || len(mid) != 16 {
+		return false
+	}
+	_, err := hex.DecodeString(mid)
+	return err == nil
+}
+
+// removeStaleTemps removes from dir the temporary copies of `of` an install
+// killed while writing it left behind. dir is one only Administrators (or
+// SYSTEM and the service) can write, and only the installer makes a file by
+// that name there, so it is the installer's own; each is removed only as a
+// plain file a trusted account owns (removeFileNoFollow). A missing dir is
+// nothing to do. Anything else is left for the emptiness checks to name.
+func removeStaleTemps(dir, of string, t *tree) error {
+	names, err := listDirPath(dir)
+	if err != nil {
+		if _, serr := os.Lstat(dir); errors.Is(serr, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var stale []string
+	for _, n := range names {
+		if isStaleTemp(n, of) {
+			stale = append(stale, n)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	release, err := t.holdParent(filepath.Join(dir, stale[0]))
+	if err != nil {
+		return err
+	}
+	defer release()
+	for _, n := range stale {
+		t.fileOnly = true
+		err := removeFileNoFollow(filepath.Join(dir, n), t)
+		t.fileOnly = false
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // removalEntries is the record's removal order plus the install-logs
