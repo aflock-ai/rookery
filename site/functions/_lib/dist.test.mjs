@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Node 22.18+ strips TypeScript types on import; dist.ts has no relative imports.
-import { contentTypeFor, isDownloadPagePath, logDownloadPageView, logPageView, pageViewCounter, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject, signHubEvent } from './dist.ts';
+import { contentTypeFor, isDownloadPagePath, logDownload, logDownloadPageView, logPageView, pageViewCounter, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject, signHubEvent } from './dist.ts';
 
 const manifest = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [] }] };
 
@@ -380,6 +380,33 @@ test('logPageView marks internal views and leaves external bodies unchanged', as
       { source: 'cilock.dev', kind: 'event', type: 'pv_home', path: '/' },
       { source: 'cilock.dev', kind: 'event', type: 'pv_install_docs', path: '/getting-started/installation', audience: 'internal' },
     ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// The SALESPOT service binding (CilockProducer, salespot/deploy/src/producer.ts; wrangler.toml [[services]]). Bound,
+// every hub event goes through it unsigned and the hub key is never read: salespot signs for its own container.
+test('hub events go through the SALESPOT binding with no signature and no key read', async () => {
+  const viaBinding = [];
+  const realFetch = globalThis.fetch;
+  let direct = 0;
+  globalThis.fetch = async () => { direct++; return new Response(null, { status: 202 }); };
+  try {
+    const env = new Proxy({ SALESPOT: { fetch: async (url, init) => { viaBinding.push({ url, init }); return new Response(null, { status: 202 }); } } }, {
+      get(t, p) { if (p === 'CILOCK_ANALYTICS_HUB_KEY') throw new Error('the hub key was read while the binding is present'); return t[p]; },
+    });
+    const { ctx, pending } = hubContext(env);
+    logDownloadPageView(ctx);
+    logDownload({ ...ctx, request: new Request('https://cilock.dev/dl/x') }, { path: '/dl/x', asset: 'cilock-1.0.0-linux-amd64.tar.gz', version: '1.0.0' });
+    await Promise.all(pending);
+    assert.equal(direct, 0, 'nothing goes to the public hub URL');
+    assert.equal(viaBinding.length, 2);
+    for (const c of viaBinding) {
+      assert.equal(new URL(c.url).pathname, '/ingest/web');
+      assert.equal(c.init.headers['X-Ingest-Signature'], undefined);
+      assert.equal(JSON.parse(c.init.body).source, 'cilock.dev');
+    }
   } finally {
     globalThis.fetch = realFetch;
   }

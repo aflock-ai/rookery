@@ -30,6 +30,9 @@ export interface Env {
   // which is the correct failure: the hub refuses unsigned writes, so sending
   // them would only produce 401s.
   CILOCK_ANALYTICS_HUB_KEY?: string;
+  // The CilockProducer service binding (wrangler.toml [[services]], salespot/deploy/src/producer.ts). Bound, events go
+  // through it unsigned and CILOCK_ANALYTICS_HUB_KEY is never read: salespot signs for its own container.
+  SALESPOT?: { fetch(input: string, init?: RequestInit): Promise<Response> };
 }
 
 /**
@@ -301,6 +304,18 @@ export function logPageView(context: { env: Env; waitUntil: (p: Promise<unknown>
 
 /** Sign and POST one hub event in the background; failures are logged, never thrown. */
 function relayHubEvent(context: { env: Env; waitUntil: (p: Promise<unknown>) => void }, body: string, tag: string): void {
+  const binding = context.env.SALESPOT;
+  if (typeof binding?.fetch === 'function') {
+    // The entrypoint takes the path only, signs with salespot's own key and forwards to its own origin.
+    context.waitUntil(
+      binding
+        .fetch(ANALYTICS_HUB_DEFAULT, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+        // A refused event (403, 503) resolves the fetch: say so, or lost download counts go unseen.
+        .then((res) => { if (!res.ok) console.log(`${tag}_HUB_REFUSED ${res.status}`); })
+        .catch((e) => console.log(`${tag}_HUB_ERR ${String(e)}`)),
+    );
+    return;
+  }
   const secret = context.env.CILOCK_ANALYTICS_HUB_KEY;
   if (!secret) {
     console.log(`${tag}_HUB_SKIP CILOCK_ANALYTICS_HUB_KEY unset; event not reported`);

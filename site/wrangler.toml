@@ -45,3 +45,13 @@ bucket_name = "cilock-dist"
 # [[analytics_engine_datasets]]
 # binding = "ANALYTICS"
 # dataset = "cilock_web"
+
+# salespot (the cross-property analytics sink): download and page-view events (functions/_lib/dist.ts) and the
+# journey relay (functions/_lib/journey-relay.ts) call it through this binding, unsigned. The CilockProducer
+# entrypoint (salespot/deploy/src/producer.ts) signs for its own container, so this project holds no
+# CILOCK_ANALYTICS_HUB_KEY or SALESPOT_JOURNEY_HMAC_KEY once the keyed fallback is gone. The entrypoint must be
+# live on salespot before a deploy that carries this block.
+[[services]]
+binding = "SALESPOT"
+service = "salespot"
+entrypoint = "CilockProducer"
