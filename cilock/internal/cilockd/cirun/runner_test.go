@@ -72,6 +72,7 @@ echo '{"payload":"compile failed"}'
 case "$FAKE_MODE" in
 fail) exit 3 ;;
 hang) sleep 60 & echo "child=$!"; wait ;;
+helper) "$CIRUN_HELPER_BIN" & wait ;;
 spawn) (sleep 60 &  echo "child=$!") ; exit 0 ;;
 late) (sleep 1; echo late) & exit 0 ;;
 many) i=0; while [ $i -lt 4100 ]; do echo "line $i"; i=$((i+1)); done ;;
