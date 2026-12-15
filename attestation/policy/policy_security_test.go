@@ -807,7 +807,7 @@ func TestSecurity_R3_158_CheckFunctionariesMutatesInput(t *testing.T) {
 		t.Fatal("precondition failed: expected no ValidFunctionaries before call")
 	}
 
-	_ = step.checkFunctionaries(input, nil)
+	_ = step.checkFunctionaries(context.Background(), nil, input, nil)
 
 	// After: checkFunctionaries mutated the input slice.
 	if len(input[0].ValidFunctionaries) > 0 {
@@ -1447,7 +1447,7 @@ func TestSecurity_R3_168_NoFunctionariesRejectsAllCollections(t *testing.T) {
 		},
 	}
 
-	result := step.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 
 	if len(result.Passed) > 0 {
 		t.Fatal("SECURITY ISSUE: Collection passed functionary check despite step " +

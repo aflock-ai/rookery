@@ -602,7 +602,7 @@ func TestSecurity_R3_186_NoAttestationsRequiredAutoPassesAnyCollection(t *testin
 	}
 
 	// First pass: functionary check
-	funcResult := step.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	funcResult := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	if len(funcResult.Passed) == 0 {
 		t.Fatal("expected collection to pass functionary check")
 	}

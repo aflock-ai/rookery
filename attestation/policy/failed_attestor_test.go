@@ -3,6 +3,7 @@
 package policy
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -42,7 +43,7 @@ func failedCVR(predicateType string, failed []attestation.FailedAttestor, atts .
 func TestFailedAttestor_V02CollectionIsTriagedAsACollection(t *testing.T) {
 	failed := []attestation.FailedAttestor{{Name: "test-results", Class: attestation.FailureNoInput}}
 	step, cvr := failedCVR(attestation.CollectionTypeV02, failed, attestation.CollectionAttestation{Type: "https://example.com/git/v1", Attestation: &dummyAttestor{}})(t)
-	res := step.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	require.Empty(t, res.Rejected, "%+v", res.Rejected)
 	require.Len(t, res.Passed, 1)
 }
@@ -50,7 +51,7 @@ func TestFailedAttestor_V02CollectionIsTriagedAsACollection(t *testing.T) {
 func TestFailedAttestor_V01CarryingARecordIsRefused(t *testing.T) {
 	failed := []attestation.FailedAttestor{{Name: "test-results", Class: attestation.FailureNoInput}}
 	step, cvr := failedCVR(attestation.CollectionType, failed)(t)
-	res := step.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	require.Len(t, res.Rejected, 1)
 	require.Contains(t, res.Rejected[0].Reason.Error(), "failedattestors")
 }

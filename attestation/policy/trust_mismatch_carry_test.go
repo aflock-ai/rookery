@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -56,7 +57,7 @@ func TestCheckFunctionaries_CarriesTrustMismatchIntoReason(t *testing.T) {
 	}
 
 	step := Step{Name: "source-git"}
-	result := step.checkFunctionaries([]source.CollectionVerificationResult{statement}, map[string]TrustBundle{})
+	result := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{statement}, map[string]TrustBundle{})
 
 	require.Empty(t, result.Passed, "a signature-failed collection must not pass")
 	require.Len(t, result.Rejected, 1)

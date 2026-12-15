@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -155,20 +156,20 @@ func TestCheckFunctionariesEnforcesTimestampConstraint(t *testing.T) {
 	}
 
 	t.Run("fresh TSA timestamp passes", func(t *testing.T) {
-		res := step.checkFunctionaries([]source.CollectionVerificationResult{makeStatement([]time.Time{now.Add(-time.Hour)})}, nil)
+		res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{makeStatement([]time.Time{now.Add(-time.Hour)})}, nil)
 		assert.Len(t, res.Passed, 1)
 		assert.Empty(t, res.Rejected)
 	})
 
 	t.Run("stale TSA timestamp rejected", func(t *testing.T) {
-		res := step.checkFunctionaries([]source.CollectionVerificationResult{makeStatement([]time.Time{now.Add(-31 * 24 * time.Hour)})}, nil)
+		res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{makeStatement([]time.Time{now.Add(-31 * 24 * time.Hour)})}, nil)
 		assert.Empty(t, res.Passed)
 		require.Len(t, res.Rejected, 1)
 		assert.Contains(t, res.Rejected[0].Reason.Error(), "timestamp constraint failed for step scan")
 	})
 
 	t.Run("no verified TSA timestamp rejected fail-closed", func(t *testing.T) {
-		res := step.checkFunctionaries([]source.CollectionVerificationResult{makeStatement(nil)}, nil)
+		res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{makeStatement(nil)}, nil)
 		assert.Empty(t, res.Passed)
 		require.Len(t, res.Rejected, 1)
 		assert.True(t, strings.Contains(res.Rejected[0].Reason.Error(), "fail-closed"), res.Rejected[0].Reason.Error())
@@ -194,7 +195,7 @@ func TestCheckFunctionariesEnforcesTimestampConstraint(t *testing.T) {
 				otherKeyID: {now.Add(-time.Hour)},
 			},
 		}
-		res := step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, nil)
+		res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{stmt}, nil)
 		assert.Empty(t, res.Passed)
 		require.Len(t, res.Rejected, 1)
 		assert.Contains(t, res.Rejected[0].Reason.Error(), "fail-closed")
@@ -202,7 +203,7 @@ func TestCheckFunctionariesEnforcesTimestampConstraint(t *testing.T) {
 
 	t.Run("no constraint leaves behavior unchanged", func(t *testing.T) {
 		unconstrained := Step{Name: "scan", Functionaries: step.Functionaries}
-		res := unconstrained.checkFunctionaries([]source.CollectionVerificationResult{makeStatement(nil)}, nil)
+		res := unconstrained.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{makeStatement(nil)}, nil)
 		assert.Len(t, res.Passed, 1)
 		assert.Empty(t, res.Rejected)
 	})

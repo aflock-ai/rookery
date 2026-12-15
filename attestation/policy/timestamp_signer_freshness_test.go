@@ -97,7 +97,7 @@ func (w freshnessWorld) verifyAsSource(t *testing.T, env dsse.Envelope, opts ...
 }
 
 func triage(step Step, stmt source.CollectionVerificationResult, bundles map[string]TrustBundle) StepResult {
-	return step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, bundles)
+	return step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{stmt}, bundles)
 }
 
 func requireFreshnessRefused(t *testing.T, res StepResult, contains string) {

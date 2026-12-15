@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -60,8 +61,8 @@ func TestEvidenceOlderThan24hDoesNotCount(t *testing.T) {
 			VerifiedTimestampsByKeyID: map[string][]time.Time{keyID: {now.Add(-age)}},
 		}}
 	}
-	assert.Len(t, step.checkFunctionaries(signedAgo(23*time.Hour), nil).Passed, 1)
-	stale := step.checkFunctionaries(signedAgo(25*time.Hour), nil)
+	assert.Len(t, step.checkFunctionaries(context.Background(), nil, signedAgo(23*time.Hour), nil).Passed, 1)
+	stale := step.checkFunctionaries(context.Background(), nil, signedAgo(25*time.Hour), nil)
 	assert.Empty(t, stale.Passed)
 	require.Len(t, stale.Rejected, 1)
 	assert.Contains(t, stale.Rejected[0].Reason.Error(), "exceeding the policy's maxAge 24h0m0s")

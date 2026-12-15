@@ -576,7 +576,7 @@ func TestCheckFunctionaries_NoVerifiers(t *testing.T) {
 		},
 	}
 
-	result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	assert.Empty(t, result.Passed)
 	assert.Len(t, result.Rejected, 1)
 	assert.Contains(t, result.Rejected[0].Reason.Error(), "no verifiers present")
@@ -594,7 +594,7 @@ func TestCheckFunctionaries_NoCollectionsPlaceholder(t *testing.T) {
 		Errors: []error{ErrNoCollections{Step: "build"}},
 	}
 
-	result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	assert.Empty(t, result.Passed)
 	require.Len(t, result.Rejected, 1)
 
@@ -618,7 +618,7 @@ func TestCheckFunctionaries_WrongPredicateType(t *testing.T) {
 		},
 	}
 
-	result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	// Wrong predicate type causes immediate rejection without proceeding to
 	// functionary/verifier checks.
 	found := false
@@ -652,7 +652,7 @@ func TestCheckFunctionaries_PublicKeyIDMatch(t *testing.T) {
 		Verifiers: []cryptoutil.Verifier{verifier},
 	}
 
-	result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	assert.Len(t, result.Passed, 1)
 	assert.Empty(t, result.Rejected)
 }
@@ -676,7 +676,7 @@ func TestCheckFunctionaries_PublicKeyIDMismatch(t *testing.T) {
 		Verifiers: []cryptoutil.Verifier{verifier},
 	}
 
-	result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	assert.Empty(t, result.Passed)
 	assert.NotEmpty(t, result.Rejected)
 }
@@ -1505,7 +1505,7 @@ func TestCheckFunctionaries_WrongPredicateNotInPassed(t *testing.T) {
 		Verifiers: []cryptoutil.Verifier{verifier},
 	}
 
-	result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+	result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 	assert.Empty(t, result.Passed, "wrong predicate type must never appear in Passed")
 	assert.NotEmpty(t, result.Rejected, "wrong predicate type must be in Rejected")
 }

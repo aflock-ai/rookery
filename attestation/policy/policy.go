@@ -360,6 +360,10 @@ type verifyOptions struct {
 	// every gate is evaluated fresh.
 	gateMemo *gateMemo
 	stepGate *stepGate
+
+	// cutoff decides functionary-matched signers under an algorithm policy
+	// (WithAlgorithmCutoff); nil decides nothing.
+	cutoff *algorithmCutoff
 }
 
 // withStepGate returns vo scoped to gating step under stepCtx. With no memo it
@@ -973,6 +977,9 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
 	}
+	if err := vo.cutoff.unreadRefusal(); err != nil {
+		return false, stepResults, externalResults, err
+	}
 	p.applyWaivers(vo, stepResults, exceptions, match)
 
 	// A policy must affirmatively verify something to pass. A step imposes a real
@@ -1337,7 +1344,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 					// Passed and no Rejected entries to merge or expand from.
 					if diag := diagnoseEmptyResultOnce(ctx, vo.verifiedSource, stepName, resultsByStep[stepName], gateVO.subjectDigests, attestationsByStep[stepName]); diag != nil {
 						placeholder := source.CollectionVerificationResult{Errors: []error{diag}}
-						if _, rejected := step.triageOne(placeholder, trustBundles); rejected != nil {
+						if _, rejected := step.triageOne(ctx, vo.cutoff, placeholder, trustBundles); rejected != nil {
 							stepResult.Rejected = append(stepResult.Rejected, *rejected)
 						}
 					}
@@ -1370,7 +1377,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 				}
 
 				// Verify the functionaries
-				functionaryCheckResults := step.checkFunctionaries(collections, trustBundles)
+				functionaryCheckResults := step.checkFunctionaries(ctx, vo.cutoff, collections, trustBundles)
 
 				// Subject fan-out guard: confine this verify to the dispatch
 				// subject's evidence closure — candidates connected only through
@@ -1628,7 +1635,7 @@ func (p Policy) verifyStepStreamed(ctx context.Context, streamer source.Streamin
 
 	err := streamer.SearchStream(ctx, step.Name, vo.subjectDigests, attestations, func(cvr source.CollectionVerificationResult) error {
 		candidates++
-		triaged, rejected := step.triageOne(cvr, trustBundles)
+		triaged, rejected := step.triageOne(ctx, vo.cutoff, cvr, trustBundles)
 		if rejected != nil {
 			funcRejected = append(funcRejected, *rejected)
 			return nil
@@ -2533,10 +2540,10 @@ func (step Step) triageTrustedCollection(statement source.CollectionVerification
 	return nil
 }
 
-func (step Step) checkFunctionaries(statements []source.CollectionVerificationResult, trustBundles map[string]TrustBundle) StepResult {
+func (step Step) checkFunctionaries(ctx context.Context, cutoff *algorithmCutoff, statements []source.CollectionVerificationResult, trustBundles map[string]TrustBundle) StepResult {
 	result := StepResult{Step: step.Name}
 	for i := range statements {
-		triaged, rejected := step.triageOne(statements[i], trustBundles)
+		triaged, rejected := step.triageOne(ctx, cutoff, statements[i], trustBundles)
 		statements[i] = triaged
 		if rejected != nil {
 			result.Rejected = append(result.Rejected, *rejected)
@@ -2556,7 +2563,7 @@ func (step Step) checkFunctionaries(statements []source.CollectionVerificationRe
 // and the batch path share one triage implementation. Exactly one outcome
 // applies: a non-nil rejection, or the returned statement is
 // functionary-AUTHORIZED for this step.
-func (step Step) triageOne(statement source.CollectionVerificationResult, trustBundles map[string]TrustBundle) (source.CollectionVerificationResult, *RejectedCollection) { //nolint:gocognit
+func (step Step) triageOne(ctx context.Context, cutoff *algorithmCutoff, statement source.CollectionVerificationResult, trustBundles map[string]TrustBundle) (source.CollectionVerificationResult, *RejectedCollection) { //nolint:gocognit
 	// If the caller supplied a placeholder result carrying an authoritative
 	// error (e.g. ErrNoCollections when the source returned zero matches),
 	// surface that error directly instead of misclassifying the empty
@@ -2613,11 +2620,15 @@ func (step Step) triageOne(statement source.CollectionVerificationResult, trustB
 		}
 	}
 
+	// The algorithm cutoff decides each matched signer before anything
+	// counts it: a refused one leaves, so the match, the threshold, the gate
+	// and every cross-step read see admitted signers only (#25757).
+	statement, refused := cutoff.admit(ctx, statement)
 	if reason := step.triageTrustedCollection(statement); reason != nil {
-		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: reason}
+		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: withCutoffRefusal(reason, refused)}
 	}
 	if reason := step.checkThreshold(statement, trustBundles, time.Now()); reason != nil {
-		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: reason}
+		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: withCutoffRefusal(reason, refused)}
 	}
 	return statement, nil
 }

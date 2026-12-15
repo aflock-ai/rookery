@@ -242,7 +242,7 @@ func (p Policy) tentativeConsumers(ctx context.Context, vo *verifyOptions, trust
 	if err != nil {
 		return nil, fmt.Errorf("%w: searching step %q for tentative consumers: %w", ErrEvidenceUnavailable, step.Name, err)
 	}
-	authorized := step.checkFunctionaries(candidates, trustBundles).Passed
+	authorized := step.checkFunctionaries(ctx, vo.cutoff, candidates, trustBundles).Passed
 	out := make([]PassedCollection, 0, len(authorized))
 	for _, pc := range authorized {
 		if vo.commitBinding != "" && checkCommitBinding(step.Name, pc.Collection, vo.commitBinding) != nil {

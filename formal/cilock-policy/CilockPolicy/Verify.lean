@@ -25,7 +25,10 @@
   * Policy v0.4 additions and waivers (policy_inputs_verify.go) are modelled in
     formal/policy-exceptions, not here; a policy declaring them is outside this
     model.
-  -- cite: attestation/policy/policy.go:789-953 sha256:f264cd04f880a328b0ab29f36ea4648fd3a64bed309c61aba8a8eba01955ab22
+  * A verify with an algorithm cutoff (`WithAlgorithmCutoff`,
+    algorithm_cutoff.go, #25757) is outside this model: it drops refused
+    signers at triage and can end the verify with no verdict.
+  -- cite: attestation/policy/policy.go:857-1024 sha256:30b272dd72414158fabdc6384f55d4c3f0b2a62cc97b3d65fa9988441ecc9a3f
   -- cite: attestation/policy/policy.go:1169 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1328 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
@@ -256,7 +259,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1086-1258 sha256:489cda8dbd1e1d0659996d595442cbb06d0db0dc170f3b671996ddd2eee70ea0
+    -- cite: attestation/policy/policy.go:1224-1396 sha256:cc0f5e113bd86d9e8eccc17186abb5b5c27f0b87340f20a6724940b1a1dd586c
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=

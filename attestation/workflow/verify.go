@@ -80,6 +80,7 @@ type verifyOptions struct {
 	diffIdentity                 policy.DiffIdentity
 	classScope                   *policy.ClassScope
 	change                       *policy.ChangeContext
+	algorithmCutoff              *policy.AlgorithmCutoff
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
 	traceLookup                  func(string) ([]byte, bool)
@@ -265,6 +266,13 @@ func VerifyWithChange(cc policy.ChangeContext) VerifyOption {
 	return func(vo *verifyOptions) { vo.change = &cc }
 }
 
+// VerifyWithAlgorithmCutoff supplies policy.WithAlgorithmCutoff: every
+// step's functionary-matched signers are decided under it. An attestor that
+// cannot take it refuses rather than verify without the cutoff.
+func VerifyWithAlgorithmCutoff(c policy.AlgorithmCutoff) VerifyOption {
+	return func(vo *verifyOptions) { vo.algorithmCutoff = &c }
+}
+
 // VerifyWithMaterialManifests supplies legacy manifests and modern inventories
 // to policy.WithMaterialManifests. Legacy digests bind compact JSON; modern
 // digests bind exact predicate bytes.
@@ -402,6 +410,14 @@ func applyMainAnswers(att attestation.Attestor, vo *verifyOptions) error {
 		ch.SetChange(vo.change)
 	} else if vo.change != nil {
 		return fmt.Errorf("policyverify attestor %T cannot take a change; refusing to verify without it", att)
+	}
+	// Written on every call, nil included, like the change.
+	if ac, ok := att.(interface {
+		SetAlgorithmCutoff(*policy.AlgorithmCutoff)
+	}); ok {
+		ac.SetAlgorithmCutoff(vo.algorithmCutoff)
+	} else if vo.algorithmCutoff != nil {
+		return fmt.Errorf("policyverify attestor %T cannot take an algorithm cutoff; refusing to verify without it", att)
 	}
 	return nil
 }

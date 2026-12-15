@@ -2,7 +2,7 @@
 -- cite: attestation/policy/policy.go:2103-2252 sha256:4ee575ccc1758e56d21cd8c7412b32e97cd6aa5846898d20934cd2d8b78a5f25
 -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:701-706 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:789-984 sha256:78ab70a1f88189902a9f6047e6d061ed0221e611b6496cb22bb46217433f3000
+-- cite: attestation/policy/policy.go:857-1055 sha256:29f6f86f03ee7564951ec40fa58aa35213f2cc0864c7a38f72c3181fbaa05fa4
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -325,8 +325,11 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:789-984 sha256:78ab70a1f88189902a9f6047e6d061ed0221e611b6496cb22bb46217433f3000
-/-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
+-- cite: attestation/policy/policy.go:857-1055 sha256:29f6f86f03ee7564951ec40fa58aa35213f2cc0864c7a38f72c3181fbaa05fa4
+/-! ## Aggregation (`VerifyWithExternals`, policy.go)
+A verify with an algorithm cutoff (`WithAlgorithmCutoff`, #25757) has one
+more no-verdict exit, `algorithmCutoff.unreadRefusal`, which this model does not
+carry: it is the verify without a cutoff. -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
 `StepResult.Analyze()`; `hasPassed` is `HasPassed()`; `refusal` says some

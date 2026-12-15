@@ -192,7 +192,7 @@ func frozenEagerVerifySteps(p Policy, ctx context.Context, vo *verifyOptions, tr
 					// Passed and no Rejected entries to merge or expand from.
 					if diag := diagnoseEmptyResultOnce(ctx, vo.verifiedSource, stepName, resultsByStep[stepName], vo.subjectDigests, attestationsByStep[stepName]); diag != nil {
 						placeholder := source.CollectionVerificationResult{Errors: []error{diag}}
-						if _, rejected := step.triageOne(placeholder, trustBundles); rejected != nil {
+						if _, rejected := step.triageOne(context.Background(), nil, placeholder, trustBundles); rejected != nil {
 							stepResult.Rejected = append(stepResult.Rejected, *rejected)
 						}
 					}
@@ -225,7 +225,7 @@ func frozenEagerVerifySteps(p Policy, ctx context.Context, vo *verifyOptions, tr
 				}
 
 				// Verify the functionaries
-				functionaryCheckResults := step.checkFunctionaries(collections, trustBundles)
+				functionaryCheckResults := step.checkFunctionaries(context.Background(), nil, collections, trustBundles)
 
 				// Subject fan-out guard: confine this verify to the dispatch
 				// subject's evidence closure — candidates connected only through
@@ -332,7 +332,7 @@ func frozenEagerVerifyStepStreamed(p Policy, ctx context.Context, streamer sourc
 
 	err := streamer.SearchStream(ctx, step.Name, vo.subjectDigests, attestations, func(cvr source.CollectionVerificationResult) error {
 		candidates++
-		triaged, rejected := step.triageOne(cvr, trustBundles)
+		triaged, rejected := step.triageOne(context.Background(), nil, cvr, trustBundles)
 		if rejected != nil {
 			funcRejected = append(funcRejected, *rejected)
 			return nil

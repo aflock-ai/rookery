@@ -78,6 +78,7 @@ type Attestor struct {
 	diffIdentity       policy.DiffIdentity
 	classScope         *policy.ClassScope
 	change             *policy.ChangeContext
+	algorithmCutoff    *policy.AlgorithmCutoff
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
 	traceLookup        func(string) ([]byte, bool)
@@ -437,6 +438,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	if a.change != nil {
 		opts = append(opts, policy.WithChange(*a.change))
 	}
+	if a.algorithmCutoff != nil {
+		opts = append(opts, policy.WithAlgorithmCutoff(*a.algorithmCutoff))
+	}
 	return opts
 }
 
@@ -457,6 +461,12 @@ func collectionVerificationOptions(pubkeys []cryptoutil.Verifier, bundles map[st
 		dsse.VerifyWithIntermediates(intermediates...),
 		dsse.VerifyWithTimestampVerifiers(timestampVerifiers...),
 	}, policy.LeafAlgorithmOptions(bundles)...)
+}
+
+// SetAlgorithmCutoff supplies the algorithm cutoff every step's signers are
+// decided under (policy.WithAlgorithmCutoff). Nil clears it.
+func (a *Attestor) SetAlgorithmCutoff(c *policy.AlgorithmCutoff) {
+	a.algorithmCutoff = c
 }
 
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:funlen,gocyclo // policy verification requires extensive setup

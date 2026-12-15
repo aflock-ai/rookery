@@ -8,6 +8,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestNoVerifiersReasonLeadsWithTheCause(t *testing.T) {
 				},
 				Errors: tc.errs,
 			}
-			result := s.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+			result := s.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 			require.Len(t, result.Rejected, 1)
 			msg := result.Rejected[0].Reason.Error()
 			first, _, _ := strings.Cut(msg, "\n")

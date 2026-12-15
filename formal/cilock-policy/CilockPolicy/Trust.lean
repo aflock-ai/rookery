@@ -533,8 +533,10 @@ def signerFreshOk (h : Hardening) (p : Policy) (s : Step) (e : Envelope) (now : 
   verifiers' times (`tscOk`), then the signer-freshness rule (`signerFreshOk`),
   which reads the constraint only under EnforceTimestampSignerFreshness with
   maxAge or notBefore set. With the flag off `signerFreshOk` is true and the
-  check is `tscOk` alone.
-  -- cite: attestation/policy/policy.go:2419-2517 sha256:b6561f9c071f66ac08d7c799a14f90f15e3d00d50be7d208e7b6f2eb1cad1fad
+  check is `tscOk` alone. An algorithm cutoff (`WithAlgorithmCutoff`,
+  algorithm_cutoff.go, #25757) drops refused signers before the match and is
+  not modelled: `triage` is the verify without one (`cutoff` nil).
+  -- cite: attestation/policy/policy.go:2516-2614 sha256:080d1fdf2302b43ae2e7932e951104b6f237f0e514272381055462adeda66429
   -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
 -/
 

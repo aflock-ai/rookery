@@ -18,6 +18,7 @@ package policy
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -168,7 +169,7 @@ func TestStepThreshold_Verify(t *testing.T) {
 	twoOfTwo := Step{Name: "build", Functionaries: []Functionary{keyFunctionary(a), keyFunctionary(b)}, Threshold: 2}
 
 	check := func(step Step, stmt source.CollectionVerificationResult) StepResult {
-		return step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, nil)
+		return step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{stmt}, nil)
 	}
 	requireMissing := func(t *testing.T, res StepResult, missing string) {
 		t.Helper()
@@ -234,7 +235,7 @@ func TestStepThreshold_Verify(t *testing.T) {
 			Verifiers:          []cryptoutil.Verifier{certVerifier, raw},
 			CollectionEnvelope: source.CollectionEnvelope{Statement: intoto.Statement{PredicateType: attestation.CollectionType}},
 		}
-		res := step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, map[string]TrustBundle{"ca": {Root: ca}})
+		res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{stmt}, map[string]TrustBundle{"ca": {Root: ca}})
 		assert.Empty(t, res.Passed, "one key behind a cert and a raw key ID must not count twice")
 		require.Len(t, res.Rejected, 1)
 		var thr ErrFunctionaryThresholdNotMet
@@ -298,7 +299,7 @@ func TestStepThreshold_DistinctSigners(t *testing.T) {
 			Verifiers:          vs,
 			CollectionEnvelope: source.CollectionEnvelope{Statement: intoto.Statement{PredicateType: attestation.CollectionType}},
 		}
-		return step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, bundles)
+		return step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{stmt}, bundles)
 	}
 	requireMatched := func(t *testing.T, res StepResult, n int) {
 		t.Helper()
@@ -426,5 +427,5 @@ func uriThreshold(t *testing.T, pattern string, ci bool, uris ...string) StepRes
 		Verifiers:          vs,
 		CollectionEnvelope: source.CollectionEnvelope{Statement: intoto.Statement{PredicateType: attestation.CollectionType}},
 	}
-	return step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, map[string]TrustBundle{"ca": {Root: ca}})
+	return step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{stmt}, map[string]TrustBundle{"ca": {Root: ca}})
 }

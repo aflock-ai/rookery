@@ -3,6 +3,7 @@
 package policy
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -43,7 +44,7 @@ func TestChainCollectionRefusesWhatHydratedCollectionRefuses(t *testing.T) {
 				}
 				_, keyID := tgVerifier(t)
 				step := Step{Name: "build", Functionaries: []Functionary{{PublicKeyID: keyID}}}
-				res := step.checkFunctionaries([]source.CollectionVerificationResult{cvr}, nil)
+				res := step.checkFunctionaries(context.Background(), nil, []source.CollectionVerificationResult{cvr}, nil)
 				for _, p := range res.Passed {
 					pcs["checkFunctionaries"] = p
 				}
