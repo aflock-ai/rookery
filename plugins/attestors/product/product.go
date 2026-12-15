@@ -236,6 +236,9 @@ type Attestor struct {
 	// coverageGaps is signed in the predicate; limitWarning and
 	// limitContributors are the operator-facing account of the same gap.
 	coverageGaps []CoverageGap
+	// selection is the signed selection a decoded predicate carried
+	// (#25854). The producer does not write one yet (#25866).
+	selection *Selection
 	// treePairs is the product set the tree was built from, kept so
 	// DetachForSize can move the leaves into the inventory after the fact.
 	treePairs         []productPair
@@ -945,6 +948,10 @@ func hashSurvivorOrWitness(path, mimeType string, fi os.FileInfo) attestation.Pr
 // we dedup equal digests to a single leaf here, via the one shared helper that
 // BuildSidecar and material.buildLeaves also route through.
 func (a *Attestor) buildTree() error {
+	// A produced predicate carries no selection until the serving verifier
+	// accepts the member in a compact parent (#25866); a selection left by an
+	// earlier decode is not this run's.
+	a.selection = nil
 	pairs := a.includedProductPairs()
 
 	// Counted AFTER the include/exclude globs, so the remedy the error
@@ -1212,6 +1219,34 @@ type Predicate struct {
 	// CoverageGaps names a limit this run crossed (#15872). Absent unless one
 	// was, so a predicate under every limit is byte-identical to before.
 	CoverageGaps []CoverageGap `json:"coverageGaps,omitempty"`
+	// Selection names the globs that chose the products (#25854). Verifiers
+	// accept it now; the producer writes it, only for a non-default
+	// selection, once they are deployed (#25866).
+	Selection *Selection `json:"selection,omitempty"`
+}
+
+// Selection is the product selection a run applied when it was not the
+// default: include-glob "*", exclude-glob "", include-glob not user-set.
+// Without it a path missing from the tree reads the same whether the command
+// never wrote it or a glob excluded it, and a policy cannot grade the globs a
+// caller chose (docs/design/planned/product-records-selection-globs.md).
+type Selection struct {
+	IncludeGlob string `json:"includeGlob"`
+	ExcludeGlob string `json:"excludeGlob"`
+	// IncludeGlobSet is true when the include-glob came from operator
+	// intent, which lets it rescue paths the cache classifier would drop,
+	// even when the glob is "*".
+	IncludeGlobSet bool `json:"includeGlobSet,omitempty"`
+}
+
+// Selection returns the selection this predicate records, or nil for the
+// default selection.
+func (a *Attestor) Selection() *Selection {
+	if a.selection == nil {
+		return nil
+	}
+	s := *a.selection
+	return &s
 }
 
 // MarshalJSON preserves the selected inline or compact representation.
@@ -1223,6 +1258,7 @@ func (a *Attestor) MarshalJSON() ([]byte, error) {
 		Construction:  a.ConstructionField,
 		Inventory:     a.Inventory,
 		CoverageGaps:  a.coverageGaps,
+		Selection:     a.selection,
 	}
 	// Hydrated leaves are derived data, never a replacement for a signed reference.
 	if a.Inventory == nil {
@@ -1257,6 +1293,7 @@ func (a *Attestor) UnmarshalJSON(data []byte) error {
 	a.inventoryBytes = nil
 	a.Inventory = p.Inventory
 	a.coverageGaps = p.CoverageGaps
+	a.selection = p.Selection
 	a.MerkleRoot = p.MerkleRoot
 	a.TreeSize = p.TreeSize
 	a.HashAlgorithmField = p.HashAlgorithm

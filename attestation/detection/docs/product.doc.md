@@ -67,6 +67,12 @@ The CLI attaches it by default. Its `always_on` detector declares the output con
 
 Both globs match against the forward-slash-normalized relative path inside the working directory. On Windows, write patterns with `/` even when the on-disk separator is `\`.
 
+Verifiers accept an optional `selection` member that names the selection a run applied when it was not the default: `includeGlob` and `excludeGlob` verbatim, plus `includeGlobSet: true` when the include-glob was passed on the command line (an explicit include-glob, even `*`, also keeps paths the cache classifier would drop). cilock does not write it yet; it starts once deployed verifiers accept it, because an older verifier refuses the member in a compact parent. The member names the configured globs only: it cannot show whether a particular path was written, since the cache classifier and `require-exists-at-exit` can still omit a written file at the default globs, and evidence from an older producer never carries it.
+
+```json
+"selection": { "includeGlob": "*", "excludeGlob": "{**/,}node_modules/**" }
+```
+
 ## Subject behavior
 
 `Subjects()` returns exactly one entry, `tree:products`. The digest is the Merkle root computed via the following two-step leaf encoding:
@@ -149,7 +155,7 @@ For detached inventories, consumers first verify the exact bytes against the sig
 
 - **Globs operate on forward-slash-normalized paths.** Write `dist/**/*` even on Windows.
 - **MIME and kind are metadata.** Full inventories bind them by exact predicate digest. Inline leaves bind them through the parent signature.
-- **Include/exclude globs affect the tree, not just the subject.** Excluded files are not leaves and do not contribute to the root. (v0.2 globs affected only the subject; v0.3 globs affect the full tree.)
+- **Include/exclude globs affect the tree, not just the subject.** Excluded files are not leaves and do not contribute to the root. (v0.2 globs affected only the subject; v0.3 globs affect the full tree.) Once cilock writes `selection`, an empty tree from `exclude-glob=**` names the glob that emptied it.
 - **The material baseline remains active.** Unchanged baseline files are not products. Existing mtime rules still capture byte-identical rebuilds.
 - **Empty product set still emits a tree subject.** Per the v0.3 spec the predicate ALWAYS carries a root — an empty workdir produces the RFC 6962 empty-tree root (`sha256("")`). Verifiers must refuse a missing-root predicate, not treat "empty" as "absent."
 
