@@ -90,8 +90,15 @@ var callerB = mcptools.Caller{OS: "linux", UID: "1001", Username: "bob", Verifie
 
 func serveCI(t *testing.T, ci *CITools, caller Caller) string {
 	t.Helper()
+	if ci.Attestors == nil {
+		ci.Attestors = anyAttestor
+	}
 	return serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true), CI: ci}, &caller)
 }
+
+// anyAttestor is a registry with every attestor and option, for the tests
+// whose subject is not the registry (ci_registry_test.go is).
+func anyAttestor(string, string) bool { return true }
 
 func callCI(t *testing.T, addr, tool string, args any) map[string]any {
 	t.Helper()

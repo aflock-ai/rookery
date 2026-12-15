@@ -115,7 +115,7 @@ For each location, it searches for the actual values of sensitive environment va
 
 ## Scan Scope
 
-By default the attestor scans every recorded product and every prior attestation, and records nothing about that choice. The four scope options narrow or widen it, and whenever any of them is set the predicate gains a `scope` object saying exactly what was covered:
+By default the attestor scans every recorded product and every prior attestation, and records nothing about that choice. The four scope options narrow or widen it, and whenever any of them is set the predicate gains a `scope` object saying exactly what was covered. A scan whose configuration changed (`allowlist-regex`, `allowlist-stopword`, `config-path`, `max-file-size-mb`, `max-decode-layers`, `ignore-gitleaks-allow`) gains the same object on any scope, with `scope.config` saying how it scanned, because an allowlist of `.*` hides a key from a products scan as well:
 
 ```json
 {

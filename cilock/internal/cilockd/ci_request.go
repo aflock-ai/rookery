@@ -187,9 +187,34 @@ func checkArgv(in []*string) ([]string, bool) {
 	return out, true
 }
 
+// registered says whether cilock's registry has every attestor atts names and
+// every option given to each, looked up under that attestor: the flag
+// --attestor-git-changes-target-ref is git-changes' target-ref, and reached as
+// git's changes-target-ref it is an option git does not have. With no registry
+// only a request naming no attestor passes.
+func registered(has AttestorRegistry, atts []CIAttestor) bool {
+	if len(atts) == 0 {
+		return true
+	}
+	if has == nil {
+		return false
+	}
+	for _, a := range atts {
+		if !has(a.Name, "") {
+			return false
+		}
+		for k := range a.Options {
+			if !has(a.Name, k) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // checkAttestors decodes each attestor as exactly {name, options}. Names are
 // unique; options are a strict string map whose values have a safe shape.
-// Whether cilock knows a name or an option is cilock's to refuse.
+// Whether cilock registers a name or an option is checked by registered.
 func checkAttestors(in []json.RawMessage) ([]CIAttestor, bool) {
 	if len(in) > maxCIAttestors {
 		return nil, false

@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
@@ -74,8 +75,27 @@ func daemonCITools(platform string) *cilockd.CITools {
 		runner = r
 	}
 	t := cilockd.NewCITools(cilockd.RegisteredWorkspace{}, runner)
+	t.Attestors = registryHas
 	t.Log = os.Stderr
 	return t
+}
+
+// registryHas reads the attestor registry this cilock was built with, the
+// same one `cilock run` resolves -a and the --attestor-<name>-<option> flags
+// from (options.RunOptions.AddFlags).
+func registryHas(attestor, option string) bool {
+	if _, ok := attestation.FactoryByName(attestor); !ok {
+		return false
+	}
+	if option == "" {
+		return true
+	}
+	for _, o := range attestation.AttestorOptions(attestor) {
+		if o.Name() == option {
+			return true
+		}
+	}
+	return false
 }
 
 // daemonCIRunner is the run backend: the daemon's own cilock image runs the

@@ -115,6 +115,11 @@ const (
 	CodeCIStartFailed   = "ci-start-failed"
 )
 
+// AttestorRegistry is cilock's attestor registry as ci_run reads it: whether
+// it registers attestor, and, when option is not empty, whether it registers
+// that option for that attestor.
+type AttestorRegistry func(attestor, option string) bool
+
 // CIError is a refusal a WorkspaceSource names itself. Its Why is constant
 // text the source measured; the agent's input is never in it.
 type CIError struct{ Code, Why string }
@@ -209,6 +214,9 @@ type CITools struct {
 	Workspaces WorkspaceSource
 	Runner     Runner
 	MaxLive    int // live runs per caller; 0 means ciLivePerCaller
+	// Attestors is cilock's attestor registry; a request naming an attestor or
+	// option it lacks is refused. Nil refuses every request naming an attestor.
+	Attestors AttestorRegistry
 	// Log receives the operator-side cause of a refusal the agent is told only
 	// in constant text (an unreadable workspace, a failed start). Nil logs nothing.
 	Log io.Writer
@@ -457,6 +465,10 @@ func (c *CITools) run(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 	request, wait, ok := runArgs(req.Params.Arguments)
 	if !ok {
 		return schemaRefusal(toolCIRun), nil
+	}
+	if !registered(c.Attestors, request.Attestors) {
+		return ciRefusal(CodeCIRequestSchema, "an attestor this request names, or an option given to one, is not in this cilock's registry; "+
+			"name each attestor as `cilock attestors list` prints it, and each option as its --attestor-<name>-<option> flag in `cilock run --help`"), nil
 	}
 	caller, err := ciCaller(ctx)
 	if err != nil {
