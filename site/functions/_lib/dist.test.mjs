@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Node 22.18+ strips TypeScript types on import; dist.ts has no relative imports.
-import { contentTypeFor, isDownloadPagePath, logDownload, logDownloadPageView, logPageView, pageViewCounter, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject, signHubEvent } from './dist.ts';
+import { contentTypeFor, isDownloadPagePath, logDownload, logDownloadPageView, logPageView, pageViewCounter, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject } from './dist.ts';
 
 const manifest = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [] }] };
 
@@ -294,6 +294,8 @@ function hubContext(env) {
   const pending = [];
   return { ctx: { env, waitUntil: (p) => pending.push(p) }, pending };
 }
+// The SALESPOT binding, as the tests below stub the network: its calls land on the stubbed global fetch.
+const bound = () => ({ SALESPOT: { fetch: (url, init) => globalThis.fetch(url, init) } });
 
 test('isDownloadPagePath matches the download page only', () => {
   for (const p of ['/download', '/download/']) assert.equal(isDownloadPagePath(p), true, p);
@@ -302,35 +304,33 @@ test('isDownloadPagePath matches the download page only', () => {
   }
 });
 
-test('logDownloadPageView posts one signed identity-free event', async () => {
+test('logDownloadPageView posts one identity-free event through the binding, unsigned', async () => {
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 202 }); };
   try {
-    const { ctx, pending } = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k', CILOCK_ANALYTICS_HUB: 'https://hub.example/ingest/web' });
+    const { ctx, pending } = hubContext(bound());
     logDownloadPageView(ctx);
     await Promise.all(pending);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'https://hub.example/ingest/web');
-    const body = calls[0].init.body;
-    assert.deepEqual(JSON.parse(body), { source: 'cilock.dev', kind: 'event', type: 'pv_download', path: '/download' });
-    const sig = calls[0].init.headers['X-Ingest-Signature'];
-    const ts = Number(/^t=(\d+),v1=[0-9a-f]{64}$/.exec(sig)?.[1]);
-    assert.equal(sig, await signHubEvent('k', body, ts), 'the signature must cover these exact bytes');
+    assert.equal(new URL(calls[0].url).pathname, '/ingest/web');
+    assert.deepEqual(JSON.parse(calls[0].init.body), { source: 'cilock.dev', kind: 'event', type: 'pv_download', path: '/download' });
+    assert.equal(calls[0].init.headers['X-Ingest-Signature'], undefined, 'salespot signs inside the entrypoint');
   } finally {
     globalThis.fetch = realFetch;
   }
 });
 
-test('logDownloadPageView sends nothing without the hub key and swallows hub failures', async () => {
+test('logDownloadPageView sends nothing without the binding (a leftover key is no fallback) and swallows hub failures', async () => {
   const realFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async () => { calls++; throw new Error('hub down'); };
   try {
-    const off = hubContext({});
+    const off = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k' });
     logDownloadPageView(off.ctx);
     assert.equal(off.pending.length, 0);
-    const down = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k' });
+    assert.equal(calls, 0);
+    const down = hubContext(bound());
     logDownloadPageView(down.ctx);
     await Promise.all(down.pending);
     assert.equal(calls, 1);
@@ -369,7 +369,7 @@ test('logPageView marks internal views and leaves external bodies unchanged', as
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => { calls.push(JSON.parse(init.body)); return new Response(null, { status: 202 }); };
   try {
-    const { ctx, pending } = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k' });
+    const { ctx, pending } = hubContext(bound());
     logPageView(ctx, 'pv_home', false);
     logPageView(ctx, 'pv_install_docs', true);
     await Promise.all(pending);
@@ -385,17 +385,15 @@ test('logPageView marks internal views and leaves external bodies unchanged', as
   }
 });
 
-// The SALESPOT service binding (CilockProducer, salespot/deploy/src/producer.ts; wrangler.toml [[services]]). Bound,
-// every hub event goes through it unsigned and the hub key is never read: salespot signs for its own container.
-test('hub events go through the SALESPOT binding with no signature and no key read', async () => {
+// The SALESPOT service binding (CilockProducer, salespot/deploy/src/producer.ts; wrangler.toml [[services]]): every
+// hub event goes through it unsigned, whatever key is left in the environment; salespot signs for its own container.
+test('hub events go through the SALESPOT binding with no signature', async () => {
   const viaBinding = [];
   const realFetch = globalThis.fetch;
   let direct = 0;
   globalThis.fetch = async () => { direct++; return new Response(null, { status: 202 }); };
   try {
-    const env = new Proxy({ SALESPOT: { fetch: async (url, init) => { viaBinding.push({ url, init }); return new Response(null, { status: 202 }); } } }, {
-      get(t, p) { if (p === 'CILOCK_ANALYTICS_HUB_KEY') throw new Error('the hub key was read while the binding is present'); return t[p]; },
-    });
+    const env = { CILOCK_ANALYTICS_HUB_KEY: 'k', SALESPOT: { fetch: async (url, init) => { viaBinding.push({ url, init }); return new Response(null, { status: 202 }); } } };
     const { ctx, pending } = hubContext(env);
     logDownloadPageView(ctx);
     logDownload({ ...ctx, request: new Request('https://cilock.dev/dl/x') }, { path: '/dl/x', asset: 'cilock-1.0.0-linux-amd64.tar.gz', version: '1.0.0' });

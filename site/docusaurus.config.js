@@ -133,9 +133,9 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
         // own first-party beacon (ep, above) is untouched.
         //
         // Downloads DO still reach salespot, from functions/_lib/dist.ts logDownload, which
-        // runs server-side and signs with CILOCK_ANALYTICS_HUB_KEY. If cross-property page
-        // views are wanted here, they need the same shape: a same-origin Pages Function that
-        // holds the secret and signs, like testifysec.com's /api/beacon.
+        // runs server-side and reaches salespot through the SALESPOT service binding. If
+        // cross-property page views are wanted here, they need the same shape: a same-origin
+        // Pages Function that calls the binding, like testifysec.com's /api/beacon.
       } catch (e) {}
     }
     window.addEventListener('scroll', function () {

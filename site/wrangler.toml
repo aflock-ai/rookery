@@ -24,10 +24,10 @@ database_id = "629a819f-a221-4d47-8d60-1403a92b538b"
 # R2 — release artifact distribution (functions/dl, functions/install.sh, functions/policy).
 # The bucket is PRIVATE; the only public read path is through these Pages Functions,
 # which gate on the manifest and relay every download to the cross-property analytics sink
-# (salespot.testifysec.com/ingest/web; see functions/_lib/dist.ts logDownload — overridable
-# via CILOCK_ANALYTICS_HUB). That relay is CREDENTIALED: the sink refuses unsigned
-# writes, so `wrangler secret put CILOCK_ANALYTICS_HUB_KEY` (matching salespot's
-# SALESPOT_INGEST_HMAC_KEY) is required or downloads simply are not reported.
+# (salespot.testifysec.com/ingest/web; see functions/_lib/dist.ts logDownload and the
+# SALESPOT service binding at the foot of this file). That relay is CREDENTIALED: the
+# sink refuses unsigned writes, so the binding (whose entrypoint signs inside salespot)
+# is required or downloads simply are not reported. This project holds no hub key.
 # Publishing is done by scripts/publish-release.mjs, an uploader with no
 # verification of its own: it runs in release-fanout.yml only after the blocking
 # `verify` job passes. Never write to this bucket by hand.
@@ -49,8 +49,8 @@ bucket_name = "cilock-dist"
 # salespot (the cross-property analytics sink): download and page-view events (functions/_lib/dist.ts) and the
 # journey relay (functions/_lib/journey-relay.ts) call it through this binding, unsigned. The CilockProducer
 # entrypoint (salespot/deploy/src/producer.ts) signs for its own container, so this project holds no
-# CILOCK_ANALYTICS_HUB_KEY or SALESPOT_JOURNEY_HMAC_KEY once the keyed fallback is gone. The entrypoint must be
-# live on salespot before a deploy that carries this block.
+# CILOCK_ANALYTICS_HUB_KEY or SALESPOT_JOURNEY_HMAC_KEY. The entrypoint must be live on salespot before a deploy
+# that carries this block.
 [[services]]
 binding = "SALESPOT"
 service = "salespot"

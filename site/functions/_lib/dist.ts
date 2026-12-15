@@ -21,17 +21,8 @@
 
 export interface Env {
   DIST?: R2Bucket;
-  // Override for the canonical cross-property analytics hub ingest endpoint that
-  // logDownload() POSTs download events to. Defaults to ANALYTICS_HUB_DEFAULT.
-  CILOCK_ANALYTICS_HUB?: string;
-  // SECRET (`wrangler secret put CILOCK_ANALYTICS_HUB_KEY`): the shared HMAC key
-  // logDownload signs each event with. It must equal salespot's
-  // SALESPOT_INGEST_HMAC_KEY. Unset = download events are not reported at all,
-  // which is the correct failure: the hub refuses unsigned writes, so sending
-  // them would only produce 401s.
-  CILOCK_ANALYTICS_HUB_KEY?: string;
-  // The CilockProducer service binding (wrangler.toml [[services]], salespot/deploy/src/producer.ts). Bound, events go
-  // through it unsigned and CILOCK_ANALYTICS_HUB_KEY is never read: salespot signs for its own container.
+  // The CilockProducer service binding (wrangler.toml [[services]], salespot/deploy/src/producer.ts). Events go through
+  // it unsigned: salespot signs for its own container, so this project holds no hub key. Unbound, no event is sent.
   SALESPOT?: { fetch(input: string, init?: RequestInit): Promise<Response> };
 }
 
@@ -44,24 +35,6 @@ export interface Env {
  * downloads as per-day WebMetric counters.
  */
 const ANALYTICS_HUB_DEFAULT = 'https://salespot.testifysec.com/ingest/web';
-/**
- * Header the hub reads the event signature from.
- *
- * WHAT REPLACED WHAT (judge#8086). This used to be a constant write key sent in
- * the request BODY, described here as "low-security, not a secret — real abuse
- * protection is edge rate-limiting". Both halves were wrong. The key was
- * published in this open-source repository and in the page source of two
- * websites, so it admitted anyone who could read a web page; and no
- * rate-limiting ruleset existed on the hub's zone, so the protection it deferred
- * to was not there either.
- *
- * The hub now requires an HMAC-SHA256 over "<unix seconds>.<body>" under a
- * shared secret, presented as `t=<ts>,v1=<hex>`. This relay is a Pages Function
- * — it runs server-side and CAN hold a secret, which is exactly why the browser
- * beacons were moved behind their own signing proxy rather than given one.
- */
-const ANALYTICS_SIGNATURE_HEADER = 'X-Ingest-Signature';
-
 /** One published file inside a version, as recorded in the manifest. */
 export interface ManifestFile {
   name: string; // file name only, e.g. cilock-v1.2.0-linux-amd64.tar.gz
@@ -208,16 +181,15 @@ export function manifestResponse(manifest: Manifest, method: string): Response {
  * (cilock-<version>-<os>-<arch>.tar.gz) for version/os/arch display. Failures are
  * swallowed (logged) so a hub outage never breaks a download.
  *
- * Reporting is CREDENTIALED (judge#8086): each event is signed with
- * CILOCK_ANALYTICS_HUB_KEY. Without that secret the event is not sent — the hub
- * refuses unsigned writes, so an unsigned POST would be nothing but a 401 and a
- * misleading log line.
+ * Reporting is CREDENTIALED (judge#8086), by the SALESPOT service binding: the
+ * CilockProducer entrypoint signs each event inside salespot. Without the binding
+ * the event is not sent — the hub refuses unsigned writes, so a direct POST would
+ * be nothing but a 401 and a misleading log line.
  */
 export function logDownload(
   context: { env: Env; waitUntil: (p: Promise<unknown>) => void; request: Request },
   rec: { path: string; asset: string; version: string | null },
 ): void {
-  const endpoint = context.env.CILOCK_ANALYTICS_HUB || ANALYTICS_HUB_DEFAULT;
   // `query` carries the asset key/filename; the hub parses os/arch/version from it.
   const asset = (rec.asset.split('/').pop() || rec.asset).slice(0, 256);
   const body = JSON.stringify({
@@ -228,7 +200,7 @@ export function logDownload(
     query: asset,
   });
 
-  console.log(`DOWNLOAD ${JSON.stringify({ asset, version: rec.version, endpoint })}`);
+  console.log(`DOWNLOAD ${JSON.stringify({ asset, version: rec.version, endpoint: ANALYTICS_HUB_DEFAULT })}`);
   relayHubEvent(context, body, 'DOWNLOAD');
 }
 
@@ -302,60 +274,24 @@ export function logPageView(context: { env: Env; waitUntil: (p: Promise<unknown>
   }
 }
 
-/** Sign and POST one hub event in the background; failures are logged, never thrown. */
+/**
+ * POST one hub event through the SALESPOT binding in the background; failures are logged, never thrown. The
+ * entrypoint takes the path only, signs with salespot's own key and forwards to its own origin, so nothing here is
+ * signed. Unbound, the event is not reported (and said so), the correct failure: the hub refuses unsigned writes.
+ */
 function relayHubEvent(context: { env: Env; waitUntil: (p: Promise<unknown>) => void }, body: string, tag: string): void {
   const binding = context.env.SALESPOT;
-  if (typeof binding?.fetch === 'function') {
-    // The entrypoint takes the path only, signs with salespot's own key and forwards to its own origin.
-    context.waitUntil(
-      binding
-        .fetch(ANALYTICS_HUB_DEFAULT, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
-        // A refused event (403, 503) resolves the fetch: say so, or lost download counts go unseen.
-        .then((res) => { if (!res.ok) console.log(`${tag}_HUB_REFUSED ${res.status}`); })
-        .catch((e) => console.log(`${tag}_HUB_ERR ${String(e)}`)),
-    );
+  if (typeof binding?.fetch !== 'function') {
+    console.log(`${tag}_HUB_SKIP SALESPOT binding missing; event not reported`);
     return;
   }
-  const secret = context.env.CILOCK_ANALYTICS_HUB_KEY;
-  if (!secret) {
-    console.log(`${tag}_HUB_SKIP CILOCK_ANALYTICS_HUB_KEY unset; event not reported`);
-    return;
-  }
-  const endpoint = context.env.CILOCK_ANALYTICS_HUB || ANALYTICS_HUB_DEFAULT;
   context.waitUntil(
-    signHubEvent(secret, body)
-      .then((signature) =>
-        fetch(endpoint, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', [ANALYTICS_SIGNATURE_HEADER]: signature },
-          body,
-        }),
-      )
-      .then(() => undefined)
+    binding
+      .fetch(ANALYTICS_HUB_DEFAULT, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+      // A refused event (403, 503) resolves the fetch: say so, or lost download counts go unseen.
+      .then((res) => { if (!res.ok) console.log(`${tag}_HUB_REFUSED ${res.status}`); })
       .catch((e) => console.log(`${tag}_HUB_ERR ${String(e)}`)),
   );
-}
-
-/**
- * Signs one hub event: HMAC-SHA256 over "<unix seconds>.<body>", hex, in the
- * `t=<ts>,v1=<hex>` shape the hub parses.
- *
- * The timestamp is INSIDE the signed string rather than merely alongside it, so
- * an observed signature cannot be re-dated; the hub only accepts a few minutes
- * of skew either way.
- */
-export async function signHubEvent(secret: string, body: string, nowSeconds?: number): Promise<string> {
-  const ts = nowSeconds ?? Math.floor(Date.now() / 1000);
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${ts}.${body}`));
-  const hex = [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `t=${ts},v1=${hex}`;
 }
 
 /**
