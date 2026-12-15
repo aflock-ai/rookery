@@ -51,9 +51,28 @@ func TestDownServerCompletesTheHandshakeWithInstructions(t *testing.T) {
 		t.Fatalf("instructions %q", res["instructions"])
 	}
 	for _, must := range []string{"cilockd is not running", "`cilock -d`", "serves loopback TCP instead", "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon status", DownTool,
-		"on this machine with this user's own toolchain", "signs what they find as that ships", "Pushgate can trust the result", "not root"} {
+		"on this machine with this user's own toolchain", "not root"} {
 		if !strings.Contains(DownInstructions, must) {
 			t.Errorf("the instructions lack %q", must)
+		}
+	}
+}
+
+// cilockd chooses no check and grades nothing (cilockd-agent-led-gates.md
+// section 6): what the agent is told while cilockd is down says the agent
+// chooses what runs and Pushgate decides, on every OS, and never that cilockd
+// runs the gate's checks.
+func TestDownInstructionsSayTheAgentChoosesAndPushgateDecides(t *testing.T) {
+	for name, ins := range map[string]string{"unix": DownInstructions, "windows": WindowsDownInstructions} {
+		for _, must := range []string{"commands this agent chooses", "Pushgate decides"} {
+			if !strings.Contains(ins, must) {
+				t.Errorf("%s instructions lack %q", name, must)
+			}
+		}
+		for _, mustNot := range []string{"gate's checks", "pinned step"} {
+			if strings.Contains(ins, mustNot) {
+				t.Errorf("%s instructions say %q", name, mustNot)
+			}
 		}
 	}
 }

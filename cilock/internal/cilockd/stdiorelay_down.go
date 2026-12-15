@@ -55,7 +55,7 @@ const DownInstructions = `cilockd is not running, so this server has no CI tools
 1. Run ` + "`" + StartCommand + "`" + ` in a terminal as the current user (not root) and leave it running. Unset CILOCKD_LISTEN first if it is set: with it set, cilock -d serves loopback TCP instead of the socket this server uses.
 2. Check it: call the ` + DownTool + ` tool; its running_now is true once cilockd answers on the socket this server uses. (` + "`" + CheckCommand + "`" + ` also reports it, but it can pass for a daemon that serves loopback TCP only.)
 3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
-Why: CI for this repository runs on this machine with this user's own toolchain, and cilockd is how this agent reaches it: it relays the platform's tools now and runs the gate's checks and signs what they find as that ships, so Pushgate can trust the result. Nothing can be run or signed from this session until it is running; do not look for another way to run or sign the gate.`
+Why: CI for this repository runs on this machine with this user's own toolchain, and cilockd is how this agent reaches it: it relays the platform's tools now and, as that ships, runs the commands this agent chooses for the repository's policy and signs what they find; Pushgate decides whether that meets the policy. Nothing can be run or signed from this session until it is running; do not look for another way to run or sign the gate.`
 
 // probe says whether cilockd answers on the owner's socket: the path is what
 // Verify demands and a cilockd answers its protocol there (a socket that only
