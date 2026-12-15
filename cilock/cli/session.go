@@ -142,7 +142,12 @@ var sessionPrincipal = func(platform string) (string, error) {
 	if cred == nil || cred.TrustDomain == "" {
 		return "", fmt.Errorf("no redeemed agent principal is enrolled for %s; a session belongs to an enrolled agent", auth.NormalizeURL(platform))
 	}
-	return "spiffe://" + cred.TrustDomain + "/tenant/" + cred.TenantID + "/agent/" + cred.AgentID, nil
+	return agentSPIFFEID(cred), nil
+}
+
+// agentSPIFFEID is the SPIFFE ID an enrolled agent credential signs as.
+func agentSPIFFEID(cred *auth.AgentCredential) string {
+	return "spiffe://" + cred.TrustDomain + "/tenant/" + cred.TenantID + "/agent/" + cred.AgentID
 }
 
 func (f *sessionFlags) store() (agentevent.Store, error) {

@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/cirun"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/stretchr/testify/require"
 )
@@ -40,7 +41,17 @@ func TestOwnerDaemonConfigServesTheCITools(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, cfg.CI)
 	require.IsType(t, cilockd.RegisteredWorkspace{}, cfg.CI.Workspaces, "the checkout comes from the real source, not a fake")
-	require.Nil(t, cfg.CI.Runner, "no runner yet: ci_run answers ci-no-runner")
+	r, ok := cfg.CI.Runner.(*cirun.Runner)
+	require.True(t, ok, "the owner socket serves a live runner, not ci-no-runner: %T", cfg.CI.Runner)
+	require.True(t, filepath.IsAbs(r.Cilock), "a run executes an absolute cilock: %q", r.Cilock)
+	require.Equal(t, wiringPlatform, r.Platform)
+	require.NotEmpty(t, r.Profile["PATH"], "the operator's profile is the daemon's own environment")
+	require.NotNil(t, r.Verify, "evidence is checked against the platform's trust")
+	require.NotNil(t, r.Collections, "and listed under the run's nonce")
+	require.NotNil(t, r.Stored, "and read back from the platform")
+	require.NotNil(t, r.Signer)
+	_, err = r.Signer()
+	require.ErrorIs(t, err, errNoAgent, "with no enrolled agent a run has no signer, so none starts")
 	require.True(t, cfg.Registry.Registered(mcptools.Caller{UID: "1000"}))
 	require.False(t, cfg.Registry.Registered(mcptools.Caller{UID: "1001"}))
 	require.False(t, cfg.Registry.Registered(mcptools.Caller{UID: "0"}))
