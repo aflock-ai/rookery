@@ -292,6 +292,32 @@ func (ft *fanoutTracker) add(ce source.CollectionEnvelope) (map[string]struct{},
 	return ds, provablyRejected
 }
 
+// clone is a tracker holding ft's counts, to count more candidates without
+// changing ft.
+func (ft *fanoutTracker) clone() *fanoutTracker {
+	cp := *ft
+	cp.fanout = make(map[string]int, len(ft.fanout))
+	for d, n := range ft.fanout {
+		cp.fanout[d] = n
+	}
+	return &cp
+}
+
+// guardOver is the fan-out guard's tracker over the authorized candidates,
+// even none, with each one's closure digests in order; a nil tracker when the
+// guard is off (newFanoutTracker).
+func guardOver(passed []PassedCollection, closure []string, maxFanout int, boundCommit string, required []string) (*fanoutTracker, []map[string]struct{}) {
+	ft := newFanoutTracker(closure, maxFanout, boundCommit, required)
+	if ft == nil {
+		return nil, nil
+	}
+	digests := make([]map[string]struct{}, len(passed))
+	for i, pc := range passed {
+		digests[i], _ = ft.add(pc.Collection.CollectionEnvelope)
+	}
+	return ft, digests
+}
+
 // hubs returns the final hub-digest set, valid once every authorized
 // candidate has been added.
 func (ft *fanoutTracker) hubs() map[string]struct{} {

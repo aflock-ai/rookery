@@ -187,7 +187,7 @@ def authorized (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelo
   e.payload.name == s.name && anchored o.seeds e.payload && triage h p o s e
 
 /-! ## Subject fan-out guard (`subject_fanout.go`), opt-in
-  -- cite: attestation/policy/subject_fanout.go:74-329 sha256:dab8b166f78e8ba0a13a0a57419786288d4275aad5e877c1feb9e3350879d1ec
+  -- cite: attestation/policy/subject_fanout.go:74-355 sha256:383b14018d981a978e3096e63fa50ba12fe87973f702d2d39b1c70a41e095e3e
 -/
 
 /-- Admission over the functionary-AUTHORIZED set `auth`: a seed key hit by
@@ -259,7 +259,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1224-1396 sha256:cc0f5e113bd86d9e8eccc17186abb5b5c27f0b87340f20a6724940b1a1dd586c
+    -- cite: attestation/policy/policy.go:1233-1412 sha256:d985ccd131970a719961e03a2f25e695324a5b9724ec2734fa779cacbf0045bc
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=

@@ -65,18 +65,42 @@ type AlgorithmCutoff struct {
 // gate and any cross-step read: a refused signer counts nowhere.
 func WithAlgorithmCutoff(c AlgorithmCutoff) VerifyOption {
 	return func(vo *verifyOptions) {
-		vo.cutoff = &algorithmCutoff{AlgorithmCutoff: c, reads: map[evidenceseal.Gitoid]*recordRead{}}
+		vo.cutoff = &algorithmCutoff{cutoffState: &cutoffState{AlgorithmCutoff: c, reads: map[evidenceseal.Gitoid]*recordRead{}}}
 	}
 }
 
-// algorithmCutoff is one verify's cutoff with its record reads, made once
-// per gitoid, and the first refusal that rested on a read that failed.
+// algorithmCutoff is one verify's cutoff. A scoped view (scoped) shares the
+// verify's state and holds back each unread refusal it meets until the search
+// that met it has run its out-of-scope filters (settle).
 type algorithmCutoff struct {
+	*cutoffState
+	scope *unreadScope
+}
+
+// cutoffState is one verify's record reads, made once per gitoid, and the
+// first refusal that rested on a read that failed.
+type cutoffState struct {
 	AlgorithmCutoff
 	mu     sync.Mutex
 	reads  map[evidenceseal.Gitoid]*recordRead
 	unread error
 	now    time.Time // the decision time, set at the first decision
+}
+
+// unreadScope collects one search's unread refusals.
+type unreadScope struct {
+	mu    sync.Mutex
+	found []unreadCandidate
+}
+
+// unreadCandidate is a collection a signer was refused from on a read that
+// failed. shadow is the collection as it would be had every such record
+// carried its signer: only the signers refused on records that were read are
+// taken out. passed is whether the collection passed triage without them.
+type unreadCandidate struct {
+	shadow source.CollectionVerificationResult
+	passed bool
+	err    error
 }
 
 // recordRead is one gitoid's read; done closes when recs and err are set.
@@ -90,32 +114,46 @@ type recordRead struct {
 // every per-signer field of the collection (withoutSignatures), so the
 // functionary match, the timestamp constraint and the threshold read only
 // admitted signatures. refused is nil when no signer was refused, else
-// ErrAlgorithmRefused with each reason.
-func (c *algorithmCutoff) admit(ctx context.Context, statement source.CollectionVerificationResult) (admitted source.CollectionVerificationResult, refused error) {
+// ErrAlgorithmRefused with each reason. unread is non-nil when a refusal
+// rested on a read that failed: it carries that refusal and the collection
+// with only the signers refused on records that were read taken out.
+func (c *algorithmCutoff) admit(ctx context.Context, statement source.CollectionVerificationResult) (admitted source.CollectionVerificationResult, unread *unreadCandidate, refused error) {
 	if c == nil {
-		return statement, nil
+		return statement, nil, nil
 	}
-	refusedKeys, reasons := c.decideAll(ctx, statement.ValidFunctionaries, statement.Stored)
-	if len(reasons) == 0 {
-		return statement, nil
+	d := c.decideAll(ctx, statement.ValidFunctionaries, statement.Stored)
+	if len(d.reasons) == 0 {
+		return statement, nil, nil
 	}
-	refused = fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(reasons, "; "))
-	admitted = withoutSignatures(statement, refusedKeys)
-	for _, r := range reasons {
+	if d.unread != nil {
+		unread = &unreadCandidate{shadow: withoutSignatures(statement, d.denied), err: d.unread}
+	}
+	refused = fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(d.reasons, "; "))
+	admitted = withoutSignatures(statement, d.refused)
+	for _, r := range d.reasons {
 		admitted.Warnings = append(admitted.Warnings, "algorithm cutoff: "+r)
 	}
-	return admitted, refused
+	return admitted, unread, refused
 }
 
-// decideAll decides each signer once and returns the refused ones
-// (signatureKey) with each reason. A signature is named by its key id and the
-// scheme it verified under: retirement is per algorithm, so one key verified
-// under two schemes is decided twice. A verifier whose key id cannot be read
-// is refused (fail closed). A refusal that rests on a read that failed is
-// kept (noteUnread), so the verify ends with no verdict.
-func (c *algorithmCutoff) decideAll(ctx context.Context, signers []cryptoutil.Verifier, stored *evidenceseal.Stored) (map[string]bool, []string) {
-	refusedKeys, decided := map[string]bool{}, map[string]bool{}
-	var reasons []string
+// signerDecisions is decideAll's answer: the refused signers (signatureKey)
+// with each reason, those of them refused on records that were read (denied),
+// and the first refusal that rested on a read that failed (unread).
+type signerDecisions struct {
+	refused, denied map[string]bool
+	reasons         []string
+	unread          error
+}
+
+// decideAll decides each signer once. A signature is named by its key id and
+// the scheme it verified under: retirement is per algorithm, so one key
+// verified under two schemes is decided twice. A verifier whose key id cannot
+// be read is refused (fail closed). The caller decides what an unread refusal
+// does: a step's triage holds it for the search (hold), anything else notes it
+// for the verify.
+func (c *algorithmCutoff) decideAll(ctx context.Context, signers []cryptoutil.Verifier, stored *evidenceseal.Stored) signerDecisions {
+	d := signerDecisions{refused: map[string]bool{}, denied: map[string]bool{}}
+	decided := map[string]bool{}
 	for _, v := range signers {
 		if v == nil {
 			continue
@@ -131,12 +169,16 @@ func (c *algorithmCutoff) decideAll(ctx context.Context, signers []cryptoutil.Ve
 		}
 		if readErr != nil {
 			reason += fmt.Sprintf(" (countersign records could not be read: %v)", readErr)
-			c.noteUnread(fmt.Errorf("%w: %w: %s", ErrCountersignUnread, ErrAlgorithmRefused, reason))
+			if d.unread == nil {
+				d.unread = fmt.Errorf("%w: %w: %s", ErrCountersignUnread, ErrAlgorithmRefused, reason)
+			}
+		} else {
+			d.denied[key] = true
 		}
-		refusedKeys[key] = true
-		reasons = append(reasons, reason)
+		d.refused[key] = true
+		d.reasons = append(d.reasons, reason)
 	}
-	return refusedKeys, reasons
+	return d
 }
 
 // admitSigners is admit for signers decided outside a step's triage: the
@@ -145,17 +187,21 @@ func (c *algorithmCutoff) decideAll(ctx context.Context, signers []cryptoutil.Ve
 // (#25825). kept is signers less every one refused; keptStamps is stamps less
 // every key id a refused signature carries, as withoutSignatures keeps them.
 // refused is nil when none was refused, else ErrAlgorithmRefused with each
-// reason. A nil cutoff admits every signer.
+// reason. A nil cutoff admits every signer. An unread refusal here is noted
+// for the verify, so it ends with no verdict.
 func (c *algorithmCutoff) admitSigners(ctx context.Context, signers []cryptoutil.Verifier, stamps map[string][]time.Time, stored *evidenceseal.Stored) (kept []cryptoutil.Verifier, keptStamps map[string][]time.Time, refused error) {
 	if c == nil {
 		return signers, stamps, nil
 	}
-	refusedKeys, reasons := c.decideAll(ctx, signers, stored)
-	if len(reasons) == 0 {
+	d := c.decideAll(ctx, signers, stored)
+	if d.unread != nil {
+		c.noteUnread(d.unread)
+	}
+	if len(d.reasons) == 0 {
 		return signers, stamps, nil
 	}
-	admitted := withoutSignatures(source.CollectionVerificationResult{Verifiers: signers, VerifiedTimestampsByKeyID: stamps}, refusedKeys)
-	return admitted.Verifiers, admitted.VerifiedTimestampsByKeyID, fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(reasons, "; "))
+	admitted := withoutSignatures(source.CollectionVerificationResult{Verifiers: signers, VerifiedTimestampsByKeyID: stamps}, d.refused)
+	return admitted.Verifiers, admitted.VerifiedTimestampsByKeyID, fmt.Errorf("%w: %s", ErrAlgorithmRefused, strings.Join(d.reasons, "; "))
 }
 
 // withoutSignatures is the collection with the signatures named in refused
@@ -301,6 +347,132 @@ func (c *algorithmCutoff) read(ctx context.Context, stored *evidenceseal.Stored)
 	return r.recs, r.err
 }
 
+// scoped is a view of c for one search: it holds back each unread refusal
+// triage meets (hold) until the search settles them once its out-of-scope
+// filters are known (settle). Nil without a cutoff.
+func (c *algorithmCutoff) scoped() *algorithmCutoff {
+	if c == nil {
+		return nil
+	}
+	return &algorithmCutoff{cutoffState: c.cutoffState, scope: &unreadScope{}}
+}
+
+// holding reports whether the scope holds an unread refusal to settle.
+func (c *algorithmCutoff) holding() bool {
+	if c == nil || c.scope == nil {
+		return false
+	}
+	c.scope.mu.Lock()
+	defer c.scope.mu.Unlock()
+	return len(c.scope.found) > 0
+}
+
+// hold records the unread refusal triage met on one of step's collections;
+// passed is whether the collection passed triage without the refused
+// signers. A collection that fails the functionary match, its timestamp
+// constraint or the threshold even with every unread signer admitted still
+// ends the verify with no verdict: those are not out-of-scope filters, and
+// the engine does not decide at triage whether the read could have mattered.
+// Without a scope there is no search to settle it, so the refusal stands.
+func (c *algorithmCutoff) hold(step Step, u *unreadCandidate, passed bool, trustBundles map[string]TrustBundle) {
+	if c == nil || u == nil {
+		return
+	}
+	if c.scope == nil || step.triageTrustedCollection(u.shadow) != nil || step.checkThreshold(u.shadow, trustBundles, time.Now()) != nil {
+		c.noteUnread(u.err)
+		return
+	}
+	u.passed = passed
+	c.scope.mu.Lock()
+	defer c.scope.mu.Unlock()
+	c.scope.found = append(c.scope.found, *u)
+}
+
+// settle decides the unread refusals the scope held for one search of step
+// (#25863). Each unread record may or may not carry its signer, so a held
+// collection is out of the verify's scope only when it is out whatever the
+// others say: the subject fan-out guard rejects it, or the gate would never
+// evaluate it (named for another step, gated: a step gate follows this
+// search; or not bound to the verify's commit). guard is the search's fan-out
+// tracker over the collections it authorized, even none, and digests[i] the
+// closure digests of the i-th of them; nil when the guard is off. Admitting
+// the held signers must also leave every authorized collection's fan-out
+// admission as it was, or a counted collection that turns a digest into a
+// hub would have demoted evidence that passed. Anything else ends the verify with no verdict, including a
+// collection only the step's attestation, rego or AI checks, the artifact
+// chain or the orphan rule would have excluded: those are not decided here.
+func (c *algorithmCutoff) settle(step Step, guard *fanoutTracker, digests []map[string]struct{}, boundCommit string, gated bool) {
+	if c == nil || c.scope == nil {
+		return
+	}
+	c.scope.mu.Lock()
+	found := c.scope.found
+	c.scope.found = nil
+	c.scope.mu.Unlock()
+	if len(found) == 0 {
+		return
+	}
+	if demotesAuthorized(guard, digests, found) {
+		c.noteUnread(found[0].err)
+		return
+	}
+	for _, u := range found {
+		if !outOfScope(step, u, guard, boundCommit, gated) {
+			c.noteUnread(u.err)
+			return
+		}
+	}
+}
+
+// demotesAuthorized reports whether counting every held collection into the
+// search's fan-out guard, as if its unread signers were admitted, changes any
+// authorized collection's admission (digests[i] is the i-th one's closure
+// digests). Counts only grow, so the most hubs come with all of them
+// counted: when that set demotes nothing, no subset of the records does.
+func demotesAuthorized(guard *fanoutTracker, digests []map[string]struct{}, found []unreadCandidate) bool {
+	if guard == nil {
+		return false
+	}
+	all := guard.clone()
+	for _, u := range found {
+		if !u.passed { // a collection the search authorized is counted already
+			all.add(u.shadow.CollectionEnvelope)
+		}
+	}
+	was, now := guard.hubs(), all.hubs()
+	for _, ds := range digests {
+		before, _ := classifyAdmission(ds, was)
+		after, _ := classifyAdmission(ds, now)
+		if before != after {
+			return true
+		}
+	}
+	return false
+}
+
+// outOfScope reports whether a held collection never reaches step's verdict
+// with its unread signers admitted, whatever the other held records say: the
+// fan-out guard rejects it even counted beside the authorized collections
+// alone (the fewest hubs it can meet, since counts only grow), or the gate
+// would skip it for its name (gated) or refuse it for another commit before
+// any other check. guard is nil when the guard is off.
+func outOfScope(step Step, u unreadCandidate, guard *fanoutTracker, boundCommit string, gated bool) bool {
+	if guard != nil {
+		alone := guard
+		if !u.passed { // a collection the search authorized is counted already
+			alone = guard.clone()
+			alone.add(u.shadow.CollectionEnvelope)
+		}
+		if admitted, _ := classifyAdmission(closureIntersectOne(u.shadow.CollectionEnvelope, alone.closureSet), alone.hubs()); !admitted {
+			return true
+		}
+	}
+	if gated && u.shadow.Collection.Name != step.Name {
+		return true
+	}
+	return boundCommit != "" && checkCommitBinding(step.Name, u.shadow, boundCommit) != nil
+}
+
 // noteUnread keeps the first refusal that rested on a read that failed.
 func (c *algorithmCutoff) noteUnread(err error) {
 	c.mu.Lock()
@@ -320,13 +492,12 @@ func withCutoffRefusal(reason, refused error) error {
 }
 
 // unreadRefusal is the first refusal of this verify that rested on
-// countersign records that could not be read, wherever it fell: a rejected
-// collection, a signer dropped from a collection that still passed, a
-// tentative consumer, or a collection a later filter would have excluded.
-// Any one ends the verify with no verdict: a record that could not be read is
-// never a permissive answer (CLAUDE.md, "Design rules"), and the engine does
-// not decide whether the read could have mattered. Precedent: a search that
-// fails ends the verify the same way (ErrEvidenceUnavailable,
+// countersign records that could not be read, on a collection the search's
+// out-of-scope filters would keep (settle): a rejected collection, a signer
+// dropped from a collection that still passed, or a tentative consumer. Any
+// one ends the verify with no verdict: a record that could not be read is
+// never a permissive answer (CLAUDE.md, "Design rules"). Precedent: a search
+// that fails ends the verify the same way (ErrEvidenceUnavailable,
 // verifyStepsRound). Nil without a cutoff.
 func (c *algorithmCutoff) unreadRefusal() error {
 	if c == nil {

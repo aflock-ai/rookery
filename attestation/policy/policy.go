@@ -1386,7 +1386,14 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 				}
 
 				// Verify the functionaries
-				functionaryCheckResults := step.checkFunctionaries(ctx, vo.cutoff, collections, trustBundles)
+				cutoff := vo.cutoff.scoped()
+				functionaryCheckResults := step.checkFunctionaries(ctx, cutoff, collections, trustBundles)
+				// An unread countersign record counts only on a collection
+				// this search's fan-out guard and gate would keep (#25863).
+				if cutoff.holding() {
+					guard, digests := guardOver(functionaryCheckResults.Passed, gateVO.subjectDigests, vo.maxSubjectFanout, vo.commitBinding, stepRequiredTypes(step))
+					cutoff.settle(step, guard, digests, vo.commitBinding, true)
+				}
 
 				// Subject fan-out guard: confine this verify to the dispatch
 				// subject's evidence closure — candidates connected only through
@@ -1642,9 +1649,10 @@ func (p Policy) verifyStepStreamed(ctx context.Context, streamer source.Streamin
 	lazyStop := lazyAllowed && tracker == nil
 	truncated := false
 
+	cutoff := vo.cutoff.scoped()
 	err := streamer.SearchStream(ctx, step.Name, vo.subjectDigests, attestations, func(cvr source.CollectionVerificationResult) error {
 		candidates++
-		triaged, rejected := step.triageOne(ctx, vo.cutoff, cvr, trustBundles)
+		triaged, rejected := step.triageOne(ctx, cutoff, cvr, trustBundles)
 		if rejected != nil {
 			funcRejected = append(funcRejected, *rejected)
 			return nil
@@ -1688,6 +1696,16 @@ func (p Policy) verifyStepStreamed(ctx context.Context, streamer source.Streamin
 		// error is the source's: the evidence could not be read, as on the
 		// batch path's Search.
 		return StepResult{}, 0, false, fmt.Errorf("%w: streaming step %q: %w", ErrEvidenceUnavailable, step.Name, err)
+	}
+
+	// An unread countersign record counts only on a collection this search's
+	// fan-out guard and gate would keep (#25863).
+	if cutoff.holding() {
+		digests := make([]map[string]struct{}, len(authorized))
+		for i, ac := range authorized {
+			digests[i] = ac.digests
+		}
+		cutoff.settle(step, tracker, digests, vo.commitBinding, true)
 	}
 
 	// End of stream: final hub classification over the full authorized set,
@@ -2632,11 +2650,13 @@ func (step Step) triageOne(ctx context.Context, cutoff *algorithmCutoff, stateme
 	// The algorithm cutoff decides each matched signer before anything
 	// counts it: a refused one leaves, so the match, the threshold, the gate
 	// and every cross-step read see admitted signers only (#25757).
-	statement, refused := cutoff.admit(ctx, statement)
-	if reason := step.triageTrustedCollection(statement); reason != nil {
-		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: withCutoffRefusal(reason, refused)}
+	statement, unread, refused := cutoff.admit(ctx, statement)
+	reason := step.triageTrustedCollection(statement)
+	if reason == nil {
+		reason = step.checkThreshold(statement, trustBundles, time.Now())
 	}
-	if reason := step.checkThreshold(statement, trustBundles, time.Now()); reason != nil {
+	cutoff.hold(step, unread, reason == nil, trustBundles)
+	if reason != nil {
 		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: withCutoffRefusal(reason, refused)}
 	}
 	return statement, nil
