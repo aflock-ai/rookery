@@ -106,6 +106,10 @@
     "class": "deferred",
     "reason": "the serve role, never a tool"
   },
+  "daemon install": {
+    "class": "deferred",
+    "reason": "writes and loads a login service (LaunchAgent) in the user's home (internal/cilockd/userservice.go)"
+  },
   "daemon mcp-parity": {
     "class": "live",
     "reason": "prints this table and the derived tool set",
@@ -126,6 +130,10 @@
     "allow": [
       "json"
     ]
+  },
+  "daemon uninstall": {
+    "class": "deferred",
+    "reason": "stops and removes the login service install wrote (internal/cilockd/userservice.go)"
   },
   "doctor": {
     "class": "live",
