@@ -1,4 +1,4 @@
--- cite: plugins/attestors/policyverify/policyverify.go:462-765 sha256:f11604bd87466f32fcfb86d012c14b915dd45232ab7c3f55c06f159abe9d1ceb
+-- cite: plugins/attestors/policyverify/policyverify.go:488-791 sha256:c4efa792c6bd8692e1fedacb297e5766297fabf7761a5de2374510a87577f121
 -- cite: attestation/workflow/verify.go:445-498 sha256:ffc875da74be4a5060d7f590e2f0859180088c1972f47ddeb592c5bcb4b7de3a
 -- cite: plugins/attestors/vsa/vsa.go:38 sha256:ea4b5f26d671802f212f2452002bcb25afa9797036154c0f16af56a2abc26f6f
 -- cite: plugins/attestors/vsa/vsa.go:121-133 sha256:a2eb3e2dba50cd06617a6a7dfeba23ae9cd575f715bb008749c71eb5ae7f92dc
@@ -62,8 +62,9 @@ structure Run where
   /-- The exact decoded DSSE payload bytes of the policy. -/
   policyPayload : String
   policyUri : String
-  -- cite: plugins/attestors/policyverify/policyverify.go:408-410 sha256:c230b8950d74bf5783bd434f704317ee37284315367b906a68407c99177c937a
-  /-- `policysig.VerifyPolicySignature` (policyverify.go). -/
+  -- cite: plugins/attestors/policyverify/policyverify.go:489-491 sha256:7f6eec086b92bb8898cb13da593af23b1c3f693836c93871e92a11ed3a1900ae
+  /-- `policysig.VerifyPolicySignature` (policyverify.go), with the policy's
+  signer decided by an algorithm cutoff when one is set (#25825). -/
   policySigOk : Bool
   -- cite: plugins/attestors/policyverify/policyverify.go:416-420 sha256:a524815bd4f3ac2bc1929a3fee8fe8d5d1c2e45b12153d6b18fa6c4cd6e0b0ce
   /-- `policy.DecodePolicyEnvelope` (policyverify.go). -/
@@ -99,7 +100,7 @@ theorem verdict_true_iff (r : Run) : verdict r = some true ↔ r.outcome = .acce
   | accepted b => cases b <;> simp
   | failed b => cases b <;> cases r.externalUnmet <;> simp
 
--- cite: plugins/attestors/policyverify/policyverify.go:408-420 sha256:abcc70a2863fac22524181ed79e94f76e7fff149c29fa316b2b55108f2911946
+-- cite: plugins/attestors/policyverify/policyverify.go:489-501 sha256:22276300998bd8340d49c3a7fca1c0f01c57018c5004a9ff2f465f169539fc71
 -- cite: plugins/attestors/policyverify/policyverify.go:494-501 sha256:455bff5ba8567f5bc2e9ad9ece62692d00ea6b1192a457e241c451eba41f4b9c
 -- cite: plugins/attestors/policyverify/policyverify.go:701-704 sha256:6eb71cb8138ef3a45489c5b202f940a7db63391745ee1f3272531c5fb557a2db
 -- cite: plugins/attestors/policyverify/policyverify.go:696 sha256:02839719c4e110bd96207a38909ffa2888e7722a322a8371f623ce1e38378b65

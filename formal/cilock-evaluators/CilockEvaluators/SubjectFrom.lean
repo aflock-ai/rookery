@@ -74,7 +74,7 @@ inductive Cand where
   | refused
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/external_subject_from.go:595-674 sha256:47046af5d36c3f10a10504a3976d99eed67f1ce7b085d99c90692584df642a34
+-- cite: attestation/policy/external_subject_from.go:595-675 sha256:3160c9f537a82b7ffd7e06e93fb2763e34f9e0fb9a48471a74ecd2a1613649bd
 -- cite: attestation/policy/external_subject_from.go:426-453 sha256:bc43ac57508b2c0b8efa52f82e336c9b60f1bf40feefc656773b7d28d7cfcef5
 /-- One candidate for one collection, in the order the engine checks: the
 checks that do not read the collection (subjectFromSearch), then the

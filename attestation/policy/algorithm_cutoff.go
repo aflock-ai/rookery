@@ -58,6 +58,11 @@ type AlgorithmCutoff struct {
 	Records CountersignRecords
 	// Now is the decision time, read once per verify; nil is time.Now.
 	Now func() time.Time
+	// PolicyStored names the exact bytes the policy envelope was read from,
+	// which a record must bind for the policy's own signer to count past its
+	// cutoff (PolicySignerDecision, #25825). Nil when the caller kept none:
+	// a retired policy signer is then no verdict.
+	PolicyStored *evidenceseal.Stored
 }
 
 // WithAlgorithmCutoff decides every step's functionary-matched signers under

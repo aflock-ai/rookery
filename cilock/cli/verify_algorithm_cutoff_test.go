@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -140,10 +141,16 @@ func TestVerifyAlgorithmCutoffCountersign(t *testing.T) { //nolint:gocognit,funl
 	}
 	policyBytes, err := json.Marshal(pol)
 	require.NoError(t, err)
-	// The gate decides the step's signers, not the policy's, so one key signs
-	// both.
-	policyPub := pub
-	policyEnv, err := dsse.Sign(policy.PolicyPredicate, bytes.NewReader(policyBytes), dsse.SignWithSigners(signer))
+	// The policy's own signer is decided too (#25825), so a live Ed25519 key
+	// signs it: this test is about the step's signer.
+	_, policyKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	policySigner := cryptoutil.NewED25519Signer(policyKey)
+	policyVerifier, err := policySigner.Verifier()
+	require.NoError(t, err)
+	policyPub, err := policyVerifier.Bytes()
+	require.NoError(t, err)
+	policyEnv, err := dsse.Sign(policy.PolicyPredicate, bytes.NewReader(policyBytes), dsse.SignWithSigners(policySigner))
 	require.NoError(t, err)
 	policyRaw, err := json.Marshal(policyEnv)
 	require.NoError(t, err)

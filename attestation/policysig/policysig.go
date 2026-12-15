@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -52,6 +53,19 @@ type VerifyPolicySignatureOptions struct {
 	// (CertConstraint.MinAssuranceLevel): a policy countersigned by a person at AAL2. A raw-key signer
 	// carries no level, so a required minimum refuses it.
 	policyMinAssurance string
+	// signerDecision, when set, decides each signer that met the identity
+	// constraints (the algorithm cutoff, policy.AlgorithmCutoff.PolicySignerDecision).
+	signerDecision func(context.Context, cryptoutil.Verifier) error
+}
+
+// VerifyWithPolicySignerDecision decides each policy signer that met the
+// identity constraints with decide: a signer it refuses does not count, and a
+// refusal that reached no verdict (policy.NoVerdict) ends the check with that
+// error whatever the other signers did (#25825).
+func VerifyWithPolicySignerDecision(decide func(context.Context, cryptoutil.Verifier) error) Option {
+	return func(vo *VerifyPolicySignatureOptions) {
+		vo.signerDecision = decide
+	}
 }
 
 // VerifyWithPolicyMinAssurance requires the policy signer to hold at least this NIST 800-63B
@@ -202,6 +216,7 @@ func VerifyPolicySignature(ctx context.Context, envelope dsse.Envelope, vo *Veri
 	}
 
 	var passed bool
+	var refusals []error
 	for _, verifier := range passedPolicyVerifiers {
 		// On the success path dsse.Envelope.Verify returns the FULL slice of
 		// CheckedVerifiers — including entries whose own signature FAILED
@@ -218,16 +233,14 @@ func VerifyPolicySignature(ctx context.Context, envelope dsse.Envelope, vo *Veri
 			return fmt.Errorf("could not get verifier key id: %w", err)
 		}
 
-		f, trustBundle, skip := policyFunctionaryForVerifier(vo, verifier, kid)
-		if skip {
-			continue
+		ok, refusal := admitPolicySigner(ctx, vo, verifier, kid)
+		if refusal != nil {
+			refusals = append(refusals, refusal)
 		}
-
-		if err := f.Validate(verifier.Verifier, trustBundle); err != nil {
-			log.Debugf("Policy Verifier %s failed to match supplied constraints: %v, continuing...", kid, err)
-			continue
-		}
-		passed = true
+		passed = passed || ok
+	}
+	if err := signerDecisionOutcome(passed, refusals); err != nil {
+		return err
 	}
 
 	if !passed {
@@ -255,6 +268,44 @@ func VerifyPolicySignature(ctx context.Context, envelope dsse.Envelope, vo *Veri
 			"but no signer matched the configured identity constraints (set --policy-uris / --policy-emails to the SAN of the identity that should sign your policies)")
 	}
 
+	return nil
+}
+
+// admitPolicySigner reports whether one verified signer counts as the policy's
+// signer: it meets the configured identity constraints and then the signer
+// decision (the algorithm cutoff), if one is configured. refusal is the
+// decision's refusal of a signer that met the constraints.
+func admitPolicySigner(ctx context.Context, vo *VerifyPolicySignatureOptions, verifier dsse.CheckedVerifier, kid string) (ok bool, refusal error) {
+	f, trustBundle, skip := policyFunctionaryForVerifier(vo, verifier, kid)
+	if skip {
+		return false, nil
+	}
+	if err := f.Validate(verifier.Verifier, trustBundle); err != nil {
+		log.Debugf("Policy Verifier %s failed to match supplied constraints: %v, continuing...", kid, err)
+		return false, nil
+	}
+	if vo.signerDecision != nil {
+		if err := vo.signerDecision(ctx, verifier.Verifier); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// signerDecisionOutcome ends the check once the signer decision refused some
+// signers: a refusal that reached no verdict ends it with no verdict whatever
+// the other signers did, since a record that could not be read is never a
+// permissive answer nor a denial (#25825); with no signer left, the
+// refusals are the denial. Nil otherwise.
+func signerDecisionOutcome(passed bool, refusals []error) error {
+	for _, r := range refusals {
+		if policy.NoVerdict(r) {
+			return fmt.Errorf("could not verify policy: %w", r)
+		}
+	}
+	if !passed && len(refusals) > 0 {
+		return fmt.Errorf("could not verify policy: no policy signer passed the algorithm cutoff: %w", errors.Join(refusals...))
+	}
 	return nil
 }
 

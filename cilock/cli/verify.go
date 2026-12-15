@@ -310,7 +310,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		vo.PolicyFilePath = gitoid
 	}
 
-	policyEnvelope, err := policy.LoadPolicy(ctx, vo.PolicyFilePath, archivistaClient)
+	policyEnvelope, policyStored, err := policy.LoadPolicyStored(ctx, vo.PolicyFilePath, archivistaClient)
 	if err != nil {
 		return fmt.Errorf("failed to open policy file: %w", err)
 	}
@@ -517,6 +517,9 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		// The engine decides every step's signers under it, before any
 		// threshold, gate or cross-step read counts them (#25757).
 		algorithmCutoff.Records = countersignRecordsFrom(archivistaClient)
+		// The policy's own signer is decided over the bytes it was read
+		// from (#25825).
+		algorithmCutoff.PolicyStored = &policyStored
 		verifyOpts = append(verifyOpts, workflow.VerifyWithAlgorithmCutoff(*algorithmCutoff))
 	}
 	if len(signers) > 0 {

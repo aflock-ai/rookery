@@ -469,8 +469,24 @@ func (a *Attestor) SetAlgorithmCutoff(c *policy.AlgorithmCutoff) {
 	a.algorithmCutoff = c
 }
 
+// policySignatureOptions are the configured policy-signature options with, under
+// an algorithm cutoff, the policy's own signers decided by it as the steps'
+// are (#25825). The configured options are copied, never edited.
+func (a *Attestor) policySignatureOptions() *policysig.VerifyPolicySignatureOptions {
+	if a.algorithmCutoff == nil {
+		return a.VerifyPolicySignatureOptions
+	}
+	opts := policysig.NewVerifyPolicySignatureOptions()
+	if a.VerifyPolicySignatureOptions != nil {
+		cp := *a.VerifyPolicySignatureOptions
+		opts = &cp
+	}
+	policysig.VerifyWithPolicySignerDecision(a.algorithmCutoff.PolicySignerDecision())(opts)
+	return opts
+}
+
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:funlen,gocyclo // policy verification requires extensive setup
-	if err := policysig.VerifyPolicySignature(ctx.Context(), a.policyEnvelope, a.VerifyPolicySignatureOptions); err != nil {
+	if err := policysig.VerifyPolicySignature(ctx.Context(), a.policyEnvelope, a.policySignatureOptions()); err != nil {
 		return fmt.Errorf("failed to verify policy signature: %w", err)
 	}
 

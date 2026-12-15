@@ -641,13 +641,6 @@ func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustB
 			reject(ErrNoFunctionaryMatched{External: name, Causes: causes})
 			continue
 		}
-		// The algorithm cutoff decides the matched signers, as a step's
-		// triage does (#25825).
-		valid, _, refused := vo.cutoff.admitSigners(ctx, valid, nil, c.Stored)
-		if len(valid) == 0 {
-			reject(refused)
-			continue
-		}
 		coll := c.Collection
 		if err := subjectFromProduct(&coll, vo, sf.Product, key); err != nil {
 			if errors.Is(err, attestation.ErrInventoryNotResolved) {
@@ -666,6 +659,14 @@ func (p Policy) subjectFromSearch(ctx context.Context, vo *verifyOptions, trustB
 		predicate, err := signedPredicate(c.Envelope.Payload)
 		if err != nil {
 			reject(err)
+			continue
+		}
+		// The algorithm cutoff decides the matched signers last, once the
+		// build is known to have produced the requested product, so a build
+		// that is not a candidate never has its records read (#25825).
+		valid, _, refused := vo.cutoff.admitSigners(ctx, valid, nil, c.Stored)
+		if len(valid) == 0 {
+			reject(refused)
 			continue
 		}
 		out.cands = append(out.cands, sfBuildCandidate{env: env, commit: commit, predicate: predicate, signers: valid})
