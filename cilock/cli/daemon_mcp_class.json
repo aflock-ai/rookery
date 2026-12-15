@@ -108,7 +108,7 @@
   },
   "daemon install": {
     "class": "deferred",
-    "reason": "writes and loads a login service (LaunchAgent) in the user's home (internal/cilockd/userservice.go)"
+    "reason": "writes and loads a login service (LaunchAgent or systemd --user unit) in the user's home (internal/cilockd/userservice.go)"
   },
   "daemon mcp-parity": {
     "class": "live",

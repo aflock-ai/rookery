@@ -20,7 +20,7 @@ package cilockd
 // service file and the binary are the user's own, as `cilock -d` started by
 // hand is. The role-account install (cilock-d.md §3.3, `render`) is a
 // different, root path. This file is what every OS's login service shares;
-// userservice_launchd.go is macOS's. No build tag: the plan is tested on
+// userservice_launchd.go is macOS's and userservice_systemd.go Linux's. No build tag: the plan is tested on
 // every host; only running it needs the OS.
 
 import (
@@ -39,10 +39,12 @@ const userServiceMarker = `written by "cilock daemon install"`
 
 // UserService is what a login-service install acts on.
 type UserService struct {
-	GOOS string // darwin
+	GOOS string // darwin or linux
 	Exe  string // the binary the service starts: absolute, links resolved
 	Home string // the user's home directory
-	UID  int
+	// ConfigHome is XDG_CONFIG_HOME on Linux; empty means Home/.config.
+	ConfigHome string
+	UID        int
 }
 
 // ServiceOps is what an install needs from the machine: run a command (never
@@ -61,14 +63,20 @@ var ErrUserServiceNotInstalled = errors.New("cilockd is not installed as a login
 
 // Path is where the service file is written.
 func (s UserService) Path() string {
+	if s.GOOS == goosLinux {
+		return s.systemdPath()
+	}
 	return s.launchdPath()
 }
 
 func (s UserService) check() error {
-	if s.GOOS != goosDarwin {
-		return fmt.Errorf("cilock daemon install: no login service on %s yet (macOS; Windows installs a service)", s.GOOS)
+	if s.GOOS != goosDarwin && s.GOOS != goosLinux {
+		return fmt.Errorf("cilock daemon install: no login service on %s (macOS and Linux; Windows installs a service)", s.GOOS)
 	}
-	for name, p := range map[string]string{"binary": s.Exe, "home": s.Home} {
+	for name, p := range map[string]string{"binary": s.Exe, "home": s.Home, "XDG_CONFIG_HOME": s.ConfigHome} {
+		if p == "" && name == "XDG_CONFIG_HOME" {
+			continue
+		}
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return fmt.Errorf("cilock daemon install: the %s path %q is not a clean absolute path", name, p)
 		}
@@ -88,6 +96,9 @@ func (s UserService) Render() (string, error) {
 	if err := s.check(); err != nil {
 		return "", err
 	}
+	if s.GOOS == goosLinux {
+		return renderUserUnit(s.Exe), nil
+	}
 	return renderUserPlist(s.Exe, s.LogPath()), nil
 }
 
@@ -98,6 +109,9 @@ func (s UserService) Install(ops ServiceOps) error {
 	if err != nil {
 		return err
 	}
+	if s.GOOS == goosLinux {
+		return s.systemdInstall(ops, []byte(content))
+	}
 	return s.launchdInstall(ops, []byte(content))
 }
 
@@ -106,6 +120,9 @@ func (s UserService) Install(ops ServiceOps) error {
 func (s UserService) Uninstall(ops ServiceOps) error {
 	if err := s.check(); err != nil {
 		return err
+	}
+	if s.GOOS == goosLinux {
+		return s.systemdUninstall(ops)
 	}
 	return s.launchdUninstall(ops)
 }

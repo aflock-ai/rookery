@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Unix paths throughout: the login service exists off Windows only.
+// Unix paths throughout: the login service exists on macOS and Linux only.
 
 //go:build !windows
 
@@ -40,6 +40,9 @@ type recorder struct {
 	// loaded is the plist launchctl print says the job was loaded from; ""
 	// is a launchd with no such service (exit 113).
 	loaded string
+	// unit is what systemctl show says cilockd.service is loaded from,
+	// before and after a daemon-reload ran; nil is nowhere.
+	unit func(reloaded bool) string
 }
 
 type exitErr int
@@ -63,6 +66,16 @@ func (r *recorder) ops() ServiceOps {
 		if err := r.run(argv...); err != nil {
 			return "", err
 		}
+		if argv[0] == "systemctl" {
+			if r.unit == nil {
+				return "\n", nil
+			}
+			reloaded := false
+			for _, a := range r.argv {
+				reloaded = reloaded || strings.Join(a, " ") == "systemctl --user daemon-reload"
+			}
+			return r.unit(reloaded) + "\n", nil
+		}
 		if r.loaded == "" {
 			return "", fmt.Errorf("%s: %w", argv[0], exitErr(launchdNoSuchService))
 		}
@@ -74,7 +87,7 @@ func (r *recorder) ops() ServiceOps {
 func (r *recorder) changed() [][]string {
 	var out [][]string
 	for _, argv := range r.argv {
-		if len(argv) < 2 || argv[1] != "print" {
+		if (len(argv) < 2 || argv[1] != "print") && (len(argv) < 3 || argv[2] != "show") {
 			out = append(out, argv)
 		}
 	}
@@ -152,7 +165,8 @@ func TestUserServiceRefusesWhatItCannotPin(t *testing.T) {
 		"relative home":     {GOOS: "darwin", Exe: "/bin/cilock", Home: "Users/a"},
 		"empty home":        {GOOS: "darwin", Exe: "/bin/cilock"},
 		"negative uid":      {GOOS: "darwin", Exe: "/bin/cilock", Home: "/Users/a", UID: -1},
-		"linux, not yet":    {GOOS: "linux", Exe: "/bin/cilock", Home: "/home/a"},
+		"linux newline":     {GOOS: "linux", Exe: "/home/a/x\nExecStartPre=/bin/evil", Home: "/home/a"},
+		"relative XDG":      {GOOS: "linux", Exe: "/bin/cilock", Home: "/home/a", ConfigHome: "cfg"},
 		"freebsd":           {GOOS: "freebsd", Exe: "/bin/cilock", Home: "/home/a"},
 		"windows":           {GOOS: "windows", Exe: `C:\cilock.exe`, Home: `C:\Users\a`},
 	} {

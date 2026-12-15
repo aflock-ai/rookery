@@ -34,14 +34,14 @@ const installUse = "install"
 
 // daemonInstallCmds are `cilock daemon install` and `uninstall` off Windows:
 // cilockd as a login service of the person running the command, a
-// LaunchAgent on macOS (#25561). No root and no prompt; the role-account
-// install is `render`'s, by the platform's own commands. Elsewhere the plan
-// refuses and says so.
+// LaunchAgent on macOS or a systemd --user unit on Linux (#25561). No root and
+// no prompt; the role-account install is `render`'s, by the platform's own
+// commands. Elsewhere the plan refuses and says so.
 func daemonInstallCmds() []*cobra.Command {
 	install := &cobra.Command{
 		Use:          installUse,
 		SilenceUsage: true,
-		Short:        "Run cilockd as a login service for this user (a LaunchAgent on macOS)",
+		Short:        "Run cilockd as a login service for this user (a LaunchAgent on macOS, a systemd --user unit on Linux)",
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			s, err := thisUserService(true)
@@ -110,7 +110,15 @@ func thisUserService(pin bool) (cilockd.UserService, error) {
 	if err != nil {
 		return cilockd.UserService{}, err
 	}
-	return cilockd.UserService{GOOS: runtime.GOOS, Exe: exe, Home: home, UID: os.Getuid()}, nil
+	// A relative XDG_CONFIG_HOME is ignored, as the XDG spec says; install
+	// then refuses if systemd loads the unit from anywhere else.
+	cfg := os.Getenv("XDG_CONFIG_HOME")
+	if filepath.IsAbs(cfg) {
+		cfg = filepath.Clean(cfg)
+	} else {
+		cfg = ""
+	}
+	return cilockd.UserService{GOOS: runtime.GOOS, Exe: exe, Home: home, ConfigHome: cfg, UID: os.Getuid()}, nil
 }
 
 // serviceOps runs the plan's commands on this machine.
@@ -119,17 +127,17 @@ var serviceOps = cilockd.ServiceOps{Run: runServiceCommand, Output: serviceComma
 // serviceCommandOutput runs argv, never through a shell, and returns its
 // stdout; a nonzero exit keeps its *exec.ExitError in the chain.
 func serviceCommandOutput(argv ...string) (string, error) {
-	out, err := exec.Command(argv[0], argv[1:]...).Output() // #nosec G204 -- argv is the plan's fixed launchctl query
+	out, err := exec.Command(argv[0], argv[1:]...).Output() // #nosec G204 -- argv is the plan's fixed launchctl/systemctl query
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", strings.Join(argv, " "), err)
 	}
 	return string(out), nil
 }
 
-// runServiceCommand runs launchctl, never through a shell, and
+// runServiceCommand runs launchctl or systemctl, never through a shell, and
 // puts what the command said into the error when it fails.
 func runServiceCommand(argv ...string) error {
-	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput() // #nosec G204 -- argv is the plan's fixed launchctl verbs
+	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput() // #nosec G204 -- argv is the plan's fixed launchctl/systemctl verbs
 	if err != nil {
 		return fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, strings.TrimSpace(string(out)))
 	}
