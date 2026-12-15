@@ -427,6 +427,7 @@
     "class": "live",
     "reason": "verifies evidence against a policy. With the call's empty state dir it finds no session, so it never sends a bearer and never reaches the first-use trust pin (internal/options/verify.go:245,390); its os.Stdout verdict is captured (cli/verify.go:571,609)",
     "allow": [
+      "algorithm-retire-after",
       "args",
       "artifactfile",
       "attestations",
@@ -437,6 +438,7 @@
       "class-map",
       "client",
       "commit",
+      "countersign-key-sha256",
       "directory-path",
       "enable-archivista",
       "envelope",

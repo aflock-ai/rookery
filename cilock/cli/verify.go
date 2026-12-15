@@ -205,6 +205,10 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	if err != nil {
 		return err
 	}
+	algorithmCutoff, err := algorithmCutoffFromFlags(vo.AlgorithmRetireAfter, vo.CountersignKeySHA256)
+	if err != nil {
+		return err
+	}
 	memSource := source.NewMemorySource()
 	collectionSource = memSource
 
@@ -508,6 +512,12 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	}
 	if classScope != nil {
 		verifyOpts = append(verifyOpts, workflow.VerifyWithClassScope(*classScope))
+	}
+	if algorithmCutoff != nil {
+		// The engine decides every step's signers under it, before any
+		// threshold, gate or cross-step read counts them (#25757).
+		algorithmCutoff.Records = countersignRecordsFrom(archivistaClient)
+		verifyOpts = append(verifyOpts, workflow.VerifyWithAlgorithmCutoff(*algorithmCutoff))
 	}
 	if len(signers) > 0 {
 		verifyOpts = append(verifyOpts, workflow.VerifyWithSigners(signers...))

@@ -132,6 +132,12 @@ type VerifyOptions struct {
 	PolicyMinAssurance  string
 	PolicyOrganizations []string
 	PolicyURIs          []string
+	// AlgorithmRetireAfter sets algorithm cutoffs (<id>=<RFC 3339 time>);
+	// past one, a signer counts only when a countersign record by a pinned
+	// key (CountersignKeySHA256) carries it
+	// (docs/design/planned/evidence-countersignature.md, slice 3b).
+	AlgorithmRetireAfter []string
+	CountersignKeySHA256 []string
 
 	// OutputFormat selects how the verify verdict is reported. "text"
 	// (default) prints the human-readable evidence + binding line to
@@ -573,6 +579,8 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&vo.PolicyCommonName, "policy-commonname", "", "The common name to use when verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVar(&vo.PolicyDNSNames, "policy-dns-names", []string{}, "The DNS names to use when verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVar(&vo.PolicyEmails, "policy-emails", []string{}, "The email addresses to use when verifying a policy signed with x.509")
+	cmd.Flags().StringArrayVar(&vo.AlgorithmRetireAfter, "algorithm-retire-after", nil, "Retire a signature algorithm from a time, <id>=<RFC 3339 time> (e.g. ecdsa-p256-sha256=2027-01-01T00:00:00Z), repeatable. After it, a step's signer under that algorithm counts only when an Archivista countersign record by a --countersign-key-sha256 key covers its envelope's exact stored bytes and states a created time (when the store first recorded them) before the cutoff; when the record was signed does not matter")
+	cmd.Flags().StringArrayVar(&vo.CountersignKeySHA256, "countersign-key-sha256", nil, "Pin a countersign key by the SHA-256 of its SubjectPublicKeyInfo DER (64 lowercase hex), repeatable; only records by a pinned key carry a retired signer (with --algorithm-retire-after)")
 	cmd.Flags().StringVar(&vo.PolicyMinAssurance, "policy-min-assurance", "", "Require the x.509 policy signer's platform Fulcio leaf to carry at least this authenticator assurance level (aal1, aal2, aal3); a raw-key signer is refused when set")
 	cmd.Flags().StringSliceVar(&vo.PolicyOrganizations, "policy-organizations", []string{}, "The organizations to use when verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVar(&vo.PolicyURIs, "policy-uris", []string{}, "The URIs to use when verifying a policy signed with x.509")
