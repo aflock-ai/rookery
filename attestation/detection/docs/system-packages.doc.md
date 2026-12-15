@@ -17,8 +17,12 @@ Top-level fields on the predicate:
 - `packages` — list of installed packages, each with:
   - `name` — package name
   - `version` — package version string
-- `digest` — `cryptoutil.DigestSet` SHA-256 over the marshalled predicate (excluding the `digest` field itself).
-- `database` — optional `path` and `digest` (SHA-256) of the package database the list was read from (`/var/lib/dpkg/status` on Debian). Present only when parsing that file yields the same list as the package manager; never set by the RPM backend.
+- `digest`: `cryptoutil.DigestSet`, the SHA-256 of the package set alone: the JSON of `os`, `distribution`, `version` and `packages` (beside an empty `digest`). It covers none of `database`, `mounts`, `mountNamespace` or `postCommand`, so it is the same for the same package set on any host and at any time; the signature over the whole predicate is what binds those.
+- `database` — optional `path` and `digest` (SHA-256) of the package database the list was read from (`/var/lib/dpkg/status` on Debian). Present only when parsing that file yields the same list as the package manager; never set by the RPM backend. On Linux it also carries `stat` (`device`, `inode`, `size`, `mtimeNs`, `ctimeNs`) of the file the bytes came from, taken from the open handle; the database is recorded only when that stat is the same before the read, after the read, and after the package query.
+- `mounts` and `mountNamespace`: the mount table (`/proc/self/mountinfo`: `id`, `parent`, `device`, `root`, `mountPoint`, `fsType`, `source`, octal escapes undone) and the mount namespace (`/proc/self/ns/mnt`) the attestor ran under. Absent when the table could not be read and parsed whole.
+- `postCommand`: a second read made after the command finished (the attestor's `Finalize`, which runs after every stage): `database` (the same path with its `digest` and `stat` again; absent when there was no first-read database, or the file is gone or changed during the read), `mounts` and `mountNamespace`. A consumer compares it with the first read: a different digest, inode or ctime means the database changed while the build ran, even when an update was rolled back to the same bytes.
+
+Predicate type `https://aflock.ai/attestations/system-packages/v0.2`. v0.1 envelopes (no `stat`, `mounts` or `postCommand`) still decode.
 
 Supported backends:
 
@@ -51,7 +55,17 @@ None. Backend selection is automatic based on `/etc/os-release`.
   },
   "database": {
     "path": "/var/lib/dpkg/status",
-    "digest": { "sha256": "..." }
+    "digest": { "sha256": "..." },
+    "stat": { "device": 2049, "inode": 1835321, "size": 2541033, "mtimeNs": 1765700000000000000, "ctimeNs": 1765700000000000000 }
+  },
+  "mounts": [
+    { "id": 22, "parent": 1, "device": "8:1", "root": "/", "mountPoint": "/", "fsType": "ext4", "source": "/dev/sda1" }
+  ],
+  "mountNamespace": "mnt:[4026531841]",
+  "postCommand": {
+    "database": { "path": "/var/lib/dpkg/status", "digest": { "sha256": "..." }, "stat": { "inode": 1835321 } },
+    "mounts": [ { "id": 22, "mountPoint": "/" } ],
+    "mountNamespace": "mnt:[4026531841]"
   }
 }
 ```
@@ -62,7 +76,9 @@ None. Backend selection is automatic based on `/etc/os-release`.
 - **Unknown distributions fall through to the Debian backend.** Running on Alpine, Arch, or any distro whose `ID` and `ID_LIKE` name no RPM family will attempt `/usr/bin/dpkg-query` and fail at `Attest` time with the underlying exec error.
 - **Hard-coded absolute paths** (`/usr/bin/dpkg-query`, `/usr/bin/rpm`) are used to defeat PATH manipulation. Distros that ship these binaries elsewhere will not work without symlinks.
 - **Package metadata is minimal.** Only `name` and `version` are captured — no architecture, epoch, release, source package, or signing key info.
-- **Digest is computed over a clone of the predicate** with `Digest` zeroed, so it is reproducible for a given package set.
+- **The post-command read needs a finalizing run.** `cilock run` finalizes every attestor after the command and so fills `postCommand`; a run without that pass leaves it absent, which a consumer must read as "not checked".
+- **ctime has the kernel's timestamp granularity.** Two replacements of the database inside one timestamp tick that also reuse the inode number would look unchanged; dpkg's own runs take far longer than a tick.
+- **`digest` names the package set, not the predicate.** It is computed over `os`, `distribution`, `version` and `packages` only, so two runs over the same package set carry the same digest whatever their database, mounts or post-command read.
 
 ## CLI example
 

@@ -2010,7 +2010,7 @@
       "primaryCategory": null,
       "description": "The cilock system-packages attestor records the build host's installed OS package inventory (name and version) before materials are gathered, signing it into in-toto evidence.",
       "emitsFormats": [],
-      "predicateType": "https://aflock.ai/attestations/system-packages/v0.1",
+      "predicateType": "https://aflock.ai/attestations/system-packages/v0.2",
       "runType": "prematerial",
       "hasDoc": true
     },

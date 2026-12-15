@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"crypto"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,36 +33,77 @@ import (
 )
 
 const (
-	Name    = "system-packages"
-	Type    = "https://aflock.ai/attestations/system-packages/v0.1"
+	Name = "system-packages"
+	// TypeV01 is the list and its database digest, read once before the command.
+	TypeV01 = "https://aflock.ai/attestations/system-packages/v0.1"
+	// Type (v0.2) is v0.1 plus the database file's identity (stat), the mount table the attestor ran under, and a
+	// second read of the database after the command (postCommand), so a consumer can tell that the database the
+	// list came from was not changed while the build ran (#25882, docs/design/planned/installed-version-binding.md).
+	Type    = "https://aflock.ai/attestations/system-packages/v0.2"
 	RunType = attestation.PreMaterialRunType
 )
 
+// The post-command read is Finalize, which the attestation context runs after every stage, the command included.
+var _ attestation.Finalizer = &Attestor{}
+
+// init registers both versions, so a stored v0.1 envelope still decodes into this attestor.
 func init() {
-	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
+	attestation.RegisterAttestationWithTypes(Name, []string{TypeV01, Type}, RunType, func() attestation.Attestor {
 		return NewSystemPackagesAttestor()
 	})
 }
 
 type Attestor struct {
-	OS           string               `json:"os"`
-	Distribution string               `json:"distribution"`
-	Version      string               `json:"version"`
-	Packages     []Package            `json:"packages"`
-	Digest       cryptoutil.DigestSet `json:"digest"`
+	OS           string    `json:"os"`
+	Distribution string    `json:"distribution"`
+	Version      string    `json:"version"`
+	Packages     []Package `json:"packages"`
+	// Digest names the package set: the sha256 of the JSON of OS, Distribution, Version and Packages alone. It
+	// covers none of Database, Mounts, MountNamespace or PostCommand (all omitempty, so absent from those bytes), and
+	// so is the same for one package set on any host and at any time; the signature binds the rest.
+	Digest cryptoutil.DigestSet `json:"digest"`
 	// Database is the package database the list was read from, as its path and digest. It is recorded only when
 	// the list parsed from exactly those bytes equals the package manager's answer, so the digest supports every
 	// version listed. A consumer binds the list to a traced build by requiring the build to have read those bytes.
 	// Absent when the backend cannot parse its database (rpm) or the two lists differ.
 	Database *Database `json:"database,omitempty"`
-	backend  Backend
-	dbRoot   string // prefix for DatabasePaths (tests); "" is the real root
+	// Mounts is the mount table the attestor's process saw before the command, and MountNamespace its mount
+	// namespace (/proc/self/ns/mnt). Absent when /proc/self/mountinfo could not be read whole.
+	Mounts         []Mount `json:"mounts,omitempty"`
+	MountNamespace string  `json:"mountNamespace,omitempty"`
+	// PostCommand is the second read, made after the command ran. Absent when the attestor ran outside a context
+	// that finalizes it.
+	PostCommand *PostCommand `json:"postCommand,omitempty"`
+	backend     Backend
+	dbRoot      string // prefix for DatabasePaths (tests); "" is the real root
+	procRoot    string // where proc is mounted (tests); "" is /proc
 }
 
 // Database names the file a package list was read from.
 type Database struct {
 	Path   string               `json:"path"`
 	Digest cryptoutil.DigestSet `json:"digest"`
+	// Stat is the identity of the file the digest is of, taken from the open handle around the read. Absent off
+	// Linux.
+	Stat *FileStat `json:"stat,omitempty"`
+}
+
+// FileStat identifies a file beyond its bytes. Equal digests at two reads do not exclude a write and a rollback
+// between them; a different inode or ctime shows one (ctime cannot be set from userspace).
+type FileStat struct {
+	Device  uint64 `json:"device"`
+	Inode   uint64 `json:"inode"`
+	Size    int64  `json:"size"`
+	MtimeNs int64  `json:"mtimeNs"`
+	CtimeNs int64  `json:"ctimeNs"`
+}
+
+// PostCommand is what the attestor read again after the command: the database at the pre-command record's path
+// (absent when there was no pre-command database, or the file could not be read steadily) and the mount table.
+type PostCommand struct {
+	Database       *Database `json:"database,omitempty"`
+	Mounts         []Mount   `json:"mounts,omitempty"`
+	MountNamespace string    `json:"mountNamespace,omitempty"`
 }
 
 type Package struct {
@@ -175,7 +217,9 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	a.Version = version
 
 	a.Database = nil
-	dbPath, dbBytes := a.readDatabase()
+	a.PostCommand = nil
+	a.Mounts, a.MountNamespace = readMounts(a.proc())
+	dbPath, dbBytes, dbStat := a.readDatabase()
 	if dbPath != "" {
 		a.backend.UseDatabase(filepath.Join(a.dbRoot, dbPath))
 	}
@@ -186,14 +230,14 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	a.Packages = packages
 	// Bind the list to bytes only when those bytes alone yield it: a database that changed (and maybe changed back)
 	// during the query, or a dpkg journal not yet folded into the status file, makes the two differ.
-	if parsed, perr := a.backend.ParseDatabase(dbBytes); dbPath != "" && perr == nil && samePackages(parsed, packages) {
-		ds, err := cryptoutil.CalculateDigestSetFromBytes(dbBytes, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
-		if err == nil {
-			a.Database = &Database{Path: dbPath, Digest: ds}
-		}
+	// The file is stat'ed again after the query: the query read the bytes that were hashed only if the path still
+	// names the same inode with the same change time.
+	if parsed, perr := a.backend.ParseDatabase(dbBytes); dbPath != "" && perr == nil && samePackages(parsed, packages) &&
+		a.statUnchanged(dbPath, dbStat) {
+		a.Database = databaseRecord(dbPath, dbBytes, dbStat)
 	}
 
-	// Define required digest algorithms
+	// The package-set digest (see Digest): Finalize adds PostCommand after it and leaves it as it is.
 	requiredDigestValues := []cryptoutil.DigestValue{
 		{Hash: crypto.SHA256},
 	}
@@ -220,21 +264,95 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	return nil
 }
 
+// Finalize makes the post-command read: the database at the path the pre-command record bound, hashed and stat'ed
+// again, and the mount table. It never fails the attestor; what it cannot read is absent, and a consumer reads an
+// absent post-command database as writes it could not rule out.
+func (a *Attestor) Finalize(*attestation.AttestationContext) error {
+	post := &PostCommand{}
+	post.Mounts, post.MountNamespace = readMounts(a.proc())
+	if a.Database != nil {
+		if b, st, ok := readSteady(filepath.Join(a.dbRoot, a.Database.Path)); ok {
+			post.Database = databaseRecord(a.Database.Path, b, st)
+		}
+	}
+	a.PostCommand = post
+	return nil
+}
+
+func (a *Attestor) proc() string {
+	if a.procRoot != "" {
+		return a.procRoot
+	}
+	return "/proc"
+}
+
+// databaseRecord is the path, sha256 and identity of bytes read from the database, or nil if they cannot be hashed.
+func databaseRecord(path string, b []byte, st *FileStat) *Database {
+	ds, err := cryptoutil.CalculateDigestSetFromBytes(b, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+	if err != nil {
+		return nil
+	}
+	return &Database{Path: path, Digest: ds, Stat: st}
+}
+
 // readDatabase reads the first of the backend's DatabasePaths that is a regular file, once.
-func (a *Attestor) readDatabase() (string, []byte) {
+func (a *Attestor) readDatabase() (string, []byte, *FileStat) {
 	for _, p := range a.backend.DatabasePaths() {
 		full := filepath.Join(a.dbRoot, p)
 		fi, err := os.Stat(full)
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		b, err := os.ReadFile(full) //nolint:gosec // G304: a fixed package database path
-		if err != nil {
-			return "", nil
+		b, st, ok := readSteady(full)
+		if !ok {
+			return "", nil, nil
 		}
-		return p, b
+		return p, b, st
 	}
-	return "", nil
+	return "", nil, nil
+}
+
+// readSteady reads a regular file through one handle and returns its identity, but only when the handle's stat is
+// the same before and after the read: a file written during the read yields torn bytes that no stat describes.
+func readSteady(path string) ([]byte, *FileStat, bool) {
+	f, err := os.Open(path) //nolint:gosec // G304: a fixed package database path
+	if err != nil {
+		return nil, nil, false
+	}
+	defer func() { _ = f.Close() }()
+	before, err := f.Stat()
+	if err != nil || !before.Mode().IsRegular() {
+		return nil, nil, false
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, false
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, nil, false
+	}
+	st := fileStat(before)
+	if !sameStat(st, fileStat(after)) {
+		return nil, nil, false
+	}
+	return b, st, true
+}
+
+// statUnchanged: the path still names the file read with identity st (always true off Linux, where st is nil).
+func (a *Attestor) statUnchanged(path string, st *FileStat) bool {
+	fi, err := os.Stat(filepath.Join(a.dbRoot, path))
+	if err != nil {
+		return false
+	}
+	return sameStat(st, fileStat(fi))
+}
+
+func sameStat(a, b *FileStat) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // samePackages: the two lists hold the same (name, version) pairs, as multisets.

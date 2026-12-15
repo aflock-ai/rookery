@@ -849,7 +849,15 @@
     },
     {
       "name": "system-packages",
-      "predicate_type": "https://aflock.ai/attestations/system-packages/v0.1",
+      "predicate_type": "https://aflock.ai/attestations/system-packages/v0.2",
+      "predicate_types": [
+        "https://aflock.ai/attestations/system-packages/v0.1",
+        "https://aflock.ai/attestations/system-packages/v0.2"
+      ],
+      "registered_types": [
+        "https://aflock.ai/attestations/system-packages/v0.1",
+        "https://aflock.ai/attestations/system-packages/v0.2"
+      ],
       "run_type": "prematerial",
       "registered": true,
       "has_contract": false
