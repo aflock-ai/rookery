@@ -137,6 +137,11 @@ type CertConstraint struct {
 	// no constraint. Either one needs roots named by ID, never "*".
 	EDIPIs   []string `json:"edipis,omitempty" jsonschema:"title=EDIPIs,description=DoD EDIPIs (ten digits) read from the leaf's subject CN and @mil UPN; exact match; needs named roots"`
 	Subjects []string `json:"subjects,omitempty" jsonschema:"title=Subjects,description=Leaf subject DNs in RFC 4514 form; exact match; needs named roots"`
+
+	// Issuers pins the CA keys that may have signed the leaf, as lower-case
+	// hex SHA-256 of each CA's SubjectPublicKeyInfo (constraints_issuers.go).
+	// Empty means no constraint; a malformed entry refuses.
+	Issuers []string `json:"issuers,omitempty" jsonschema:"title=Issuers,description=Lower-case hex SHA-256 of the SubjectPublicKeyInfo of each CA allowed to have signed the leaf; empty means no constraint"`
 }
 
 // IsSet reports whether the certificate constraint carries any configured field.
@@ -201,6 +206,10 @@ func (cc CertConstraint) Check(verifier *cryptoutil.X509Verifier, trustBundles m
 	}
 
 	if err := cc.checkPKIIdentifiers(cert); err != nil {
+		return ErrConstraintCheckFailed{[]error{err}}
+	}
+
+	if err := cc.checkIssuers(verifier); err != nil {
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 

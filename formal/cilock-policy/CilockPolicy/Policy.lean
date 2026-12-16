@@ -23,9 +23,9 @@ namespace CilockPolicy
 
 /-- CertConstraint (`constraints.go`). `exts` lists the Fulcio extension
     constraints; an empty value is "no constraint" for that field. The
-    `edipis` and `subjects` pins (#24733) are not modelled: they add one
-    conjunct to Check and only narrow acceptance (see `ccCheck`).
-    -- cite: attestation/policy/constraints.go:109-140 sha256:366f4a8e576108c9171e56b12853803e3a9a80de09d9807f1c71ad3f8ae543ed
+    `edipis`, `subjects` and `issuers` pins (#24733) are not modelled: each adds a
+    conjunct to Check and only narrows acceptance (see `ccCheck`).
+    -- cite: attestation/policy/constraints.go:109-145 sha256:f73f4aa2432f6a5acba424e9061996262c07d2bcb19dc37c1b8f7e1b5eca50f3
     -/
 structure CertConstraint where
   cn     : String := ""
@@ -41,7 +41,7 @@ structure CertConstraint where
 deriving DecidableEq, Repr
 
 /-- CertConstraint.IsSet (`constraints.go`): anything but the zero value.
-  -- cite: attestation/policy/constraints.go:148 sha256:76e124931953bfa3be191751652b90cbc17bcbe064713d643da240af1ea56de4
+  -- cite: attestation/policy/constraints.go:153 sha256:76e124931953bfa3be191751652b90cbc17bcbe064713d643da240af1ea56de4
 -/
 def CertConstraint.isSet (cc : CertConstraint) : Bool := cc != {}
 

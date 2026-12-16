@@ -353,6 +353,7 @@ func TestSignatureTrust_EmbeddedSignerConstraintIsCarriedWhole(t *testing.T) {
 	for _, pin := range []func(*policy.CertConstraint){
 		func(c *policy.CertConstraint) { c.EDIPIs = []string{"1234567890"} },
 		func(c *policy.CertConstraint) { c.Subjects = []string{"CN=x"} },
+		func(c *policy.CertConstraint) { c.Issuers = []string{"00"} },
 	} {
 		s := releaseSigner()
 		pin(&s.CertConstraint)

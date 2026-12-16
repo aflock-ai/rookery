@@ -35,6 +35,7 @@ import (
 var (
 	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
 	oidUPN            = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2, 3}
+	oidCommonName     = asn1.ObjectIdentifier{2, 5, 4, 3}
 )
 
 const edipiDigits = 10
@@ -178,14 +179,24 @@ func dnStringValue(v asn1.RawValue) (string, bool) {
 	return "", false
 }
 
-// edipiOf is the leaf's EDIPI: the ten digits after the last "." of the
+// edipiOf is the leaf's EDIPI: the ten digits after the last "." of each
 // subject CN (LAST.FIRST.MIDDLE.1234567890), and those of a "<digits>@mil"
-// UPN in the subject alternative name. When both are present they must name
-// the same EDIPI; two different ones, or none, is "".
+// UPN in the subject alternative name. Every CN counts, not only the last one
+// Go keeps in Subject.CommonName. All present must name the same EDIPI; two
+// different ones, a CN that is not a string, or none, is "".
 func edipiOf(cert *x509.Certificate) string {
 	var found []string
-	if i := strings.LastIndexByte(cert.Subject.CommonName, '.'); i > 0 && isEDIPI(cert.Subject.CommonName[i+1:]) {
-		found = append(found, cert.Subject.CommonName[i+1:])
+	for _, a := range cert.Subject.Names {
+		if !a.Type.Equal(oidCommonName) {
+			continue
+		}
+		cn, ok := a.Value.(string)
+		if !ok {
+			return ""
+		}
+		if i := strings.LastIndexByte(cn, '.'); i > 0 && isEDIPI(cn[i+1:]) {
+			found = append(found, cn[i+1:])
+		}
 	}
 	upns, err := upnsOf(cert)
 	if err != nil {
@@ -251,10 +262,14 @@ func upnsOf(cert *x509.Certificate) ([]string, error) {
 // upnOf reads one GeneralName: an otherName [0] holding exactly a type OID
 // and an explicit [0] holding exactly one UTF8String. Anything else in an
 // otherName of the UPN type is malformed, never a UPN; another name type or
-// otherName type is skipped.
+// otherName type is skipped. A primitive [0] is no other name type: it is a
+// malformed otherName, so the whole SAN is unreadable.
 func upnOf(gn asn1.RawValue) (string, bool, error) {
-	if gn.Class != asn1.ClassContextSpecific || gn.Tag != 0 || !gn.IsCompound {
+	if gn.Class != asn1.ClassContextSpecific || gn.Tag != 0 {
 		return "", false, nil
+	}
+	if !gn.IsCompound {
+		return "", false, fmt.Errorf("unreadable otherName")
 	}
 	var typeID asn1.ObjectIdentifier
 	value, err := asn1.Unmarshal(gn.Bytes, &typeID)

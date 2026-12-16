@@ -115,6 +115,19 @@ func upnOtherNameWithTrailer(t *testing.T, upn string) []byte {
 	return append(append(typeID, explicit...), 0x05, 0x00)
 }
 
+// sanWithPrimitiveOtherName is a subjectAltName whose first GeneralName is a
+// primitive [0], then an email.
+func sanWithPrimitiveOtherName(t *testing.T) pkix.Extension {
+	t.Helper()
+	bad, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: []byte("1234567890@mil")})
+	require.NoError(t, err)
+	email, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, Bytes: []byte("jane.doe@mail.mil")})
+	require.NoError(t, err)
+	seq, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: append(bad, email...)})
+	require.NoError(t, err)
+	return pkix.Extension{Id: oidSubjectAltName, Value: seq}
+}
+
 func mustIA5(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := asn1.MarshalWithParams(s, "ia5")
@@ -200,6 +213,23 @@ func TestPKIIdentifierConstraints(t *testing.T) {
 			func(c CertConstraint) CertConstraint { c.Subjects = []string{"CN=Jane"}; return c }, true},
 		{"UTF8String CN matches as the same text", rawSubjectLeaf(t, f.inter, pkix.AttributeTypeAndValue{Type: oidCN, Value: utf8String("Jane")}), f.inter,
 			func(c CertConstraint) CertConstraint { c.Subjects = []string{"CN=Jane"}; return c }, true},
+		// Go's Subject.CommonName is the last CN; every CN counts.
+		{"two CNs with different EDIPIs, pin the last", rawSubjectLeaf(t, f.inter,
+			pkix.AttributeTypeAndValue{Type: oidCN, Value: "DOE.JANE.Q.1234567890"}, pkix.AttributeTypeAndValue{Type: oidCN, Value: "ROE.RICH.1234567891"}), f.inter,
+			func(c CertConstraint) CertConstraint { c.EDIPIs = []string{"1234567891"}; return c }, false},
+		{"two CNs with different EDIPIs, pin the first", rawSubjectLeaf(t, f.inter,
+			pkix.AttributeTypeAndValue{Type: oidCN, Value: "DOE.JANE.Q.1234567890"}, pkix.AttributeTypeAndValue{Type: oidCN, Value: "ROE.RICH.1234567891"}), f.inter,
+			func(c CertConstraint) CertConstraint { c.EDIPIs = []string{"1234567890"}; return c }, false},
+		{"two CNs with the same EDIPI", rawSubjectLeaf(t, f.inter,
+			pkix.AttributeTypeAndValue{Type: oidCN, Value: "DOE.JANE.Q.1234567890"}, pkix.AttributeTypeAndValue{Type: oidCN, Value: "DOE.J.1234567890"}), f.inter,
+			func(c CertConstraint) CertConstraint { c.EDIPIs = []string{"1234567890"}; return c }, true},
+		{"a CN that is not a string yields no EDIPI", rawSubjectLeaf(t, f.inter,
+			pkix.AttributeTypeAndValue{Type: oidCN, Value: "DOE.JANE.Q.1234567890"}, pkix.AttributeTypeAndValue{Type: oidCN, Value: 1234567890}), f.inter,
+			func(c CertConstraint) CertConstraint { c.EDIPIs = []string{"1234567890"}; return c }, false},
+		// A primitive [0] is a malformed otherName, not some other name: the
+		// SAN is unreadable, so even a matching CN yields no EDIPI.
+		{"primitive [0] in the SAN, matching CN", pkiLeaf(t, f.inter, "DOE.JANE.Q.1234567890", sanWithPrimitiveOtherName(t)), f.inter,
+			func(c CertConstraint) CertConstraint { c.EDIPIs = []string{"1234567890"}; return c }, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

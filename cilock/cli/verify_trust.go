@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/cilock/internal/embeddedtrust"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
@@ -280,6 +281,19 @@ func (st *policySignatureTrust) addDiscoveredTSA(chain []byte) error {
 // identity at all (CN/DNS/email/org/URIs/Fulcio extensions): gating on
 // --policy-uris alone would silently overwrite an operator who pinned the
 // signer via --policy-emails / --policy-fulcio-* without --policy-uris.
+// refuseUnenforceableSignerPins refuses an embedded policy signer that pins a
+// field the policy-signer check has no option for: copying the rest and
+// dropping it would verify a signer the embedded trust did not admit.
+func refuseUnenforceableSignerPins(cc policy.CertConstraint) error {
+	if len(cc.RequiredPolicyOIDs) > 0 {
+		return fmt.Errorf("embedded policy signer requires certificate policy OIDs (requiredpolicyoids %v), which policy-signature verification cannot enforce; refusing rather than ignoring them", cc.RequiredPolicyOIDs)
+	}
+	if len(cc.EDIPIs) > 0 || len(cc.Subjects) > 0 || len(cc.Issuers) > 0 {
+		return fmt.Errorf("embedded policy signer pins edipis %v / subjects %v / issuers %v, which policy-signature verification cannot enforce; refusing rather than ignoring them", cc.EDIPIs, cc.Subjects, cc.Issuers)
+	}
+	return nil
+}
+
 func (st *policySignatureTrust) applyEmbedded(vo *options.VerifyOptions, emb *embeddedPolicyTrust, applyEmbeddedSigner bool) error {
 	if emb == nil {
 		return nil
@@ -301,14 +315,8 @@ func (st *policySignatureTrust) applyEmbedded(vo *options.VerifyOptions, emb *em
 			return fmt.Errorf("embedded trust defines %d policy signers; selecting among multiple embedded signers is not yet supported; pass --policy-uris / --policy-fulcio-* to choose", len(signers))
 		}
 		cc := signers[0].CertConstraint
-		// The policy-signer check has no required-policy-OID option: copying the
-		// rest and dropping this would verify a signer the embedded trust did
-		// not admit. Refuse instead.
-		if len(cc.RequiredPolicyOIDs) > 0 {
-			return fmt.Errorf("embedded policy signer requires certificate policy OIDs (requiredpolicyoids %v), which policy-signature verification cannot enforce; refusing rather than ignoring them", cc.RequiredPolicyOIDs)
-		}
-		if len(cc.EDIPIs) > 0 || len(cc.Subjects) > 0 {
-			return fmt.Errorf("embedded policy signer pins edipis %v / subjects %v, which policy-signature verification cannot enforce; refusing rather than ignoring them", cc.EDIPIs, cc.Subjects)
+		if err := refuseUnenforceableSignerPins(cc); err != nil {
+			return err
 		}
 		vo.PolicyMinAssurance = cc.MinAssuranceLevel
 		vo.PolicyCommonName = cc.CommonName
