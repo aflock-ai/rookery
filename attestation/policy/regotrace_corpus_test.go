@@ -38,6 +38,8 @@ func TestTraceShippedPoliciesAreAdmitted(t *testing.T) {
 		{"commandrun-keyguard.rego", `{"_meta":{"keyGuard":{"applied":true,"dumpable":false}}}`},
 		{"commandrun-keyguard.rego", `{"attestation":{"_meta":{"keyGuard":{"applied":true,"dumpable":false}}}}`},
 		{"release-tag-at-commit.rego", `{"commithash":"0123456789abcdef0123456789abcdef01234567","tags":[{"name":"v4.7.0","target":"0123456789abcdef0123456789abcdef01234567"}],"refs":[]}`},
+		{"material-conflicts-explained.rego", `{"hashAlgorithm":"sha256","treeSize":0,"leaves":[]}`},
+		{"material-conflicts-explained.rego", `{"attestation":{"conflicts":[{"path":"/tmp/go-build1/b002/_pkg_.a","fileDigests":["aa","bb"],"source":"trace-own-write"},{"path":"/c.count","fileDigests":["aa","bb"],"source":"trace-write-open"}]}}`},
 		{"release-gate-nilaway-judge-api.rego", `{"cmd":["jade","test","--check","nilaway-judge-api","--no-fetch","--nilaway-base","v4.7.0"],"exitcode":0}`},
 	} {
 		t.Run(c.policy+" "+c.input[:min(len(c.input), 30)], func(t *testing.T) {
