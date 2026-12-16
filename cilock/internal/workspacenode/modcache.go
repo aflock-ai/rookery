@@ -1364,16 +1364,42 @@ func dirSize(dir string) (int64, error) {
 	return size, err
 }
 
-// removeTree removes a launch's cache (go leaves module trees read-only, so
-// the fill takes write back first).
+// chmod is how removeTree takes write back (a test replaces it).
+var chmod = os.Chmod
+
+// removeTree removes a launch's cache, or the fill's home. go leaves module
+// trees read-only, so each directory gets write back as the walk enters it,
+// and each entry is removed as soon as its own subtree is: a removal stopped
+// part-way (cilockd's cleanWait) has removed every subtree it finished, and
+// the next pass starts from what is left rather than walking the whole tree
+// again before removing anything. A link is removed, never followed. An
+// entry that cannot be removed does not stop the rest; the first error is
+// returned.
 func removeTree(dir string) error {
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700) // #nosec G302 G122 -- the fill's own cache, about to be removed
-		}
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
-	})
-	return os.RemoveAll(dir)
+	}
+	if err != nil {
+		return err
+	}
+	var first error
+	if fi.IsDir() {
+		_ = chmod(dir, 0o700) // #nosec G302 -- the fill's own cache, about to be removed; Lstat said a directory, not a link
+		entries, rerr := os.ReadDir(dir)
+		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			first = rerr
+		}
+		for _, e := range entries {
+			if err := removeTree(filepath.Join(dir, e.Name())); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil {
+		first = err
+	}
+	return first
 }
 
 // groupReadable gives the group read (and search) on the tree and takes
