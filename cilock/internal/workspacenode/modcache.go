@@ -446,12 +446,12 @@ func (d Download) fill(ctx context.Context, dir string) (failed []string, verifi
 // modules go fetched for, holding at least one.
 func (d Download) attempt(ctx context.Context, goBin, dir, home string, mods, env []string, budget int64) (failed []string, ok bool, err error) {
 	fctx, cancel := context.WithCancel(ctx)
-	over := watchBudget(fctx, []string{dir, home}, budget, cancel)
+	stopped := watchBudget(fctx, []string{dir, home}, budget, cancel)
 	// Whatever path returns: the watcher is stopped and gone before attempt
 	// is (it reads the fill's paths and watchEvery).
 	defer func() {
 		cancel()
-		over()
+		stopped()
 	}()
 	// What each module's go fetched, with the sum files governing it: a
 	// module in the cache passes only on a hash those files record, never on
@@ -497,7 +497,10 @@ func (d Download) attempt(ctx context.Context, goBin, dir, home string, mods, en
 	if serr != nil {
 		return append(failed, "the cache's size could not be measured: "+serr.Error()), false, nil
 	}
-	if over() || size > budget {
+	switch why := stopped(); {
+	case why == unmeasured:
+		return append(failed, fmt.Sprintf("the cache's size could not be measured for %d checks in a row during the fill", maxMissed)), false, nil
+	case why == overBudget || size > budget:
 		return append(failed, fmt.Sprintf("the cache passed its %d byte budget during the fill", budget)), false, nil
 	}
 	bad, n, verr := verify(dir, claims)
@@ -529,38 +532,83 @@ func sizeOf(paths ...string) (int64, error) {
 	return total, nil
 }
 
+// measure is how the watcher sizes a fill (a test replaces it).
+var measure = sizeOf
+
+// measureTries is how many walks one tick makes while an entry vanishes
+// under it: go renames its temporary downloads into place mid-walk.
+const measureTries = 3
+
+// maxMissed is how many ticks in a row may end without a complete
+// measurement before the fill is stopped as unmeasured: an unchecked fill is
+// never left running until its final size.
+const maxMissed = 3
+
+// What watchBudget reports when it stops a fill.
+const (
+	overBudget = "over budget"
+	unmeasured = "unmeasured"
+)
+
 // watchBudget checks paths, together, against budget every watchEvery until
-// ctx ends, and cancels once they are over. over waits for the watcher to
-// stop and says whether it found them over budget.
-func watchBudget(ctx context.Context, paths []string, budget int64, cancel func()) (over func() bool) {
-	var found bool
+// ctx ends, and cancels once they are over or have gone maxMissed ticks
+// without a complete measurement. reason waits for the watcher to stop and
+// says why it cancelled ("" for not at all).
+func watchBudget(ctx context.Context, paths []string, budget int64, cancel func()) (reason func() string) {
+	var why string
 	var mu sync.Mutex
+	stop := func(r string) {
+		mu.Lock()
+		why = r
+		mu.Unlock()
+		cancel()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		t := time.NewTicker(watchEvery)
 		defer t.Stop()
+		missed := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if size, err := sizeOf(paths...); err == nil && size > budget {
-					mu.Lock()
-					found = true
-					mu.Unlock()
-					cancel()
+				size, err := measureOnce(ctx, paths)
+				switch {
+				case ctx.Err() != nil:
 					return
+				case err != nil:
+					if missed++; missed >= maxMissed {
+						stop(unmeasured)
+						return
+					}
+				case size > budget:
+					stop(overBudget)
+					return
+				default:
+					missed = 0
 				}
 			}
 		}
 	}()
-	return func() bool {
+	return func() string {
 		<-done
 		mu.Lock()
 		defer mu.Unlock()
-		return found
+		return why
 	}
+}
+
+// measureOnce is one tick's measurement: a walk that met a vanished entry is
+// retried, up to measureTries walks; any other error ends the tick.
+func measureOnce(ctx context.Context, paths []string) (size int64, err error) {
+	for range measureTries {
+		if size, err = measure(paths...); err == nil || !errors.Is(err, fs.ErrNotExist) || ctx.Err() != nil {
+			return size, err
+		}
+	}
+	return size, err
 }
 
 // limits is the budget and the go binary, defaults applied.
