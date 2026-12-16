@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"crypto"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -177,7 +178,7 @@ func isRPMDistribution(id, idLike string) bool {
 // readOSRelease parses the KEY=value lines of an os-release file, unquoting
 // each value.
 func readOSRelease(osReleaseFile string) (map[string]string, error) {
-	file, err := os.Open(osReleaseFile) //nolint:gosec // G304: os-release file path is system-determined
+	file, _, err := openRegular(osReleaseFile)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +296,8 @@ func databaseRecord(path string, b []byte, st *FileStat) *Database {
 	return &Database{Path: path, Digest: ds, Stat: st}
 }
 
-// readDatabase reads the first of the backend's DatabasePaths that is a regular file, once.
+// readDatabase reads the first of the backend's DatabasePaths that is a regular file, once. The path stat only picks
+// the candidate; readSteady checks the type again on the handle it reads.
 func (a *Attestor) readDatabase() (string, []byte, *FileStat) {
 	for _, p := range a.backend.DatabasePaths() {
 		full := filepath.Join(a.dbRoot, p)
@@ -312,18 +314,33 @@ func (a *Attestor) readDatabase() (string, []byte, *FileStat) {
 	return "", nil, nil
 }
 
+// openRegular opens path without blocking and returns the handle and its stat only when the handle names a regular
+// file. The type is checked on the opened handle, never the path, so a build that swaps in a FIFO, device or
+// directory between a path check and the open gets a refusal instead of a read that waits for a writer (#25892).
+func openRegular(path string) (*os.File, os.FileInfo, error) {
+	f, err := openNonblocking(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file (%s)", path, fi.Mode().Type())
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
 // readSteady reads a regular file through one handle and returns its identity, but only when the handle's stat is
 // the same before and after the read: a file written during the read yields torn bytes that no stat describes.
 func readSteady(path string) ([]byte, *FileStat, bool) {
-	f, err := os.Open(path) //nolint:gosec // G304: a fixed package database path
+	f, before, err := openRegular(path)
 	if err != nil {
 		return nil, nil, false
 	}
 	defer func() { _ = f.Close() }()
-	before, err := f.Stat()
-	if err != nil || !before.Mode().IsRegular() {
-		return nil, nil, false
-	}
 	b, err := io.ReadAll(f)
 	if err != nil {
 		return nil, nil, false

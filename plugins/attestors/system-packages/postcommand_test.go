@@ -28,6 +28,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/invopop/jsonschema"
 	"github.com/stretchr/testify/require"
 )
 
@@ -131,17 +132,35 @@ func TestAttestClearsAPreviousPostCommand(t *testing.T) {
 	require.Nil(t, a.PostCommand)
 }
 
-// The attestation context runs Finalize after the command stage, so a collection carries both reads.
+// upgradingCommand stands in for the build command: an execute-stage attestor that rewrites the package database.
+type upgradingCommand struct{ statusPath, body string }
+
+func (upgradingCommand) Name() string                 { return "upgrading-command" }
+func (upgradingCommand) Type() string                 { return "https://example.test/upgrading-command/v0.1" }
+func (upgradingCommand) RunType() attestation.RunType { return attestation.ExecuteRunType }
+func (upgradingCommand) Schema() *jsonschema.Schema   { return nil }
+func (c upgradingCommand) Attest(*attestation.AttestationContext) error {
+	return os.WriteFile(c.statusPath, []byte(c.body), 0o644) //nolint:gosec // G306: test fixture
+}
+
+// The attestation context runs Finalize after the command stage, so a collection carries both reads: the
+// pre-command record names the database before the command changed it and postCommand names it after (#25892). A
+// read moved before the command would record the old digest twice.
 func TestContextFinalizesThePostCommandRead(t *testing.T) {
-	a, _ := debianAttestor(t, dashStatus)
+	a, statusPath := debianAttestor(t, dashStatus)
 	a.backend.SetExecCommand(printing("ii \tdash\t0.5.12-2\n"))
-	ctx, err := attestation.NewContext("push-build", []attestation.Attestor{a}, attestation.WithWorkingDir(t.TempDir()))
+	upgraded := "Package: dash\nStatus: install ok installed\nVersion: 0.5.12-3\n"
+	cmd := upgradingCommand{statusPath: statusPath, body: upgraded}
+	ctx, err := attestation.NewContext("push-build", []attestation.Attestor{a, cmd}, attestation.WithWorkingDir(t.TempDir()))
 	require.NoError(t, err)
 	require.NoError(t, ctx.RunAttestors())
 	require.NotNil(t, a.Database)
 	require.NotNil(t, a.PostCommand)
 	require.NotNil(t, a.PostCommand.Database)
-	require.Equal(t, sha(a.Database), sha(a.PostCommand.Database))
+	before, after := sha256.Sum256([]byte(dashStatus)), sha256.Sum256([]byte(upgraded))
+	require.Equal(t, hex.EncodeToString(before[:]), sha(a.Database), "the pre-command read is before the command")
+	require.Equal(t, hex.EncodeToString(after[:]), sha(a.PostCommand.Database), "the post-command read is after it")
+	require.False(t, boundBeforeAndAfter(a))
 }
 
 // The mount table is recorded as the process saw it, with the kernel's octal escapes undone, so a mount over a
