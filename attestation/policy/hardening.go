@@ -14,6 +14,8 @@
 
 package policy
 
+import "sync/atomic"
+
 // HardeningOptions gates the opt-in ENFORCEMENT of the policy-verification
 // hardening findings tracked in issue #6266. Every field defaults to false: with
 // the zero value the verifier behaves exactly as it always has and only a loud
@@ -155,17 +157,26 @@ type HardeningOptions struct {
 	RequireDeclaredAlgorithms bool
 }
 
-// hardening holds the process-wide hardening options. Its zero value is the
-// warn-first default: no enforcement, behavior identical to pre-#6266.
-var hardening HardeningOptions
+// hardening holds the process-wide hardening options. Unset (nil) it reads as
+// the zero value, the warn-first default: no enforcement, behavior identical to
+// pre-#6266. Atomic (#25916): cilock's root command installs the options on
+// every run, and an in-process caller that runs two commands at once (the cli
+// tests' concurrent attaches) wrote them concurrently.
+var hardening atomic.Pointer[HardeningOptions]
 
 // Hardening returns the process-wide hardening options currently in effect.
-func Hardening() HardeningOptions { return hardening }
+func Hardening() HardeningOptions {
+	if h := hardening.Load(); h != nil {
+		return *h
+	}
+	return HardeningOptions{}
+}
 
 // SetHardening replaces the process-wide hardening options. Intended to be called
-// once at application startup to opt in to enforcement, and by tests. It is NOT
-// safe to call concurrently with verification.
-func SetHardening(h HardeningOptions) { hardening = h }
+// once at application startup to opt in to enforcement, and by tests. It is safe
+// to call concurrently with itself and with Hardening; a verification that is
+// already running may read the old options in one check and the new in another.
+func SetHardening(h HardeningOptions) { hardening.Store(&h) }
 
 // EnforcedHardening is the full #6266 enforcement set: every hardening flag this
 // package exposes, turned on, except the flags that wait on a replay of past

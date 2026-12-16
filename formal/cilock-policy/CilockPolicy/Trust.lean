@@ -277,7 +277,7 @@ def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String
     the policy's roots (`policy.go`); a root whose `leafAlgorithms` names an
     unregistered or unavailable id refuses the load, which only narrows.
     -- cite: attestation/policy/constraints.go:293-316 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
-    -- cite: attestation/policy/policy.go:238-254 sha256:bebfbf431b89dbe84f4c541cb8a92f1ce6a2280582e680aba9cf5f018efe985b
+    -- cite: attestation/policy/policy.go:238-254 sha256:62a15a00da3317ece44101dd398591e4f44267d9ba7bbd489853a5e0ea487ba9
     -/
 def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :=
   if cons.contains "*" then c.chainsTo.any policyRoots.contains
@@ -469,7 +469,7 @@ holder of an old envelope can re-timestamp it. With the flag on, a step whose
 timestampConstraint sets maxAge or notBefore needs a functionary-matched
 signer whose credential bounds its signing time from below. notAfter is an
 upper bound, which a token does prove, so it is not read.
-  -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
+  -- cite: attestation/policy/hardening.go:114-140 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
   -- cite: attestation/policy/hardening.go:162-178 sha256:28066bda4ec0e6ae3f479ef9616ff2374789b1fac71fa24ed46ea0c013c1f2c5
 -/
 

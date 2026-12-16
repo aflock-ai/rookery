@@ -143,9 +143,9 @@ deriving DecidableEq, Repr
     EnforceRegoTraceUndefined (both off, pending a replay) only add Rego
     refusals beside the missing-field check that runs after an admit; the
     evaluator model takes the combined report as an input.
-    -- cite: attestation/policy/hardening.go:39-186 sha256:ab07b5cb6dee4e2a333985d7e6ffc829a05b6a973cadaa73ba06906aaa44212a
+    -- cite: attestation/policy/hardening.go:41-197 sha256:c80bdadd94f0efff97e6cc8a6c7bdc812155f30026fa0e1ff5af202b47452115
     -- cite: cilock/cli/hardening.go:54-66 sha256:5bf7dcd3cc6f05480ecd9a6bba75fc3e49df12329a3bab28bca55de8941966e3
-    -- cite: attestation/policy/hardening.go:112-138 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
+    -- cite: attestation/policy/hardening.go:114-140 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/
 structure Hardening where
   keyIdCC       : Bool   -- EnforceCertConstraintOnKeyIDMatch (R3_184)

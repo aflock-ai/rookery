@@ -121,7 +121,7 @@ def DenyValue.nonEmpty : DenyValue → Bool
   | .collection n => n != 0
   | _ => false
 
--- cite: attestation/policy/hardening.go:55-60 sha256:d6eedfa047d5874d20eec2f9466a069f138103e5f86f015f8f0f701826fc00f0
+-- cite: attestation/policy/hardening.go:57-62 sha256:d6eedfa047d5874d20eec2f9466a069f138103e5f86f015f8f0f701826fc00f0
 -- cite: attestation/policy/rego.go:91-93 sha256:f7ad4788660ef2733252e69afa3d5557e9aa471420923b55606cc8459586b0ff
 -- cite: attestation/policy/rego.go:125-129 sha256:0e64ef6b6f918c2896be460470c9a9da5a72be10c9edcc84f5330f6ba94179d1
 -- cite: attestation/policy/rego.go:215-218 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a

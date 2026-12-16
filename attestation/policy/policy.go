@@ -113,7 +113,7 @@ type PublicKey struct {
 // and the PEM Signature-Scheme header do, or the KMS provider for a KMS key
 // with no embedded PEM.
 func publicKeyVerifier(key PublicKey, isKMSKey bool, ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (cryptoutil.Verifier, error) {
-	if key.Algorithm == "" && hardening.RequireDeclaredAlgorithms {
+	if key.Algorithm == "" && Hardening().RequireDeclaredAlgorithms {
 		return nil, fmt.Errorf("public key %s declares no algorithm, and hardening requires one", key.KeyID)
 	}
 	switch {
@@ -142,7 +142,7 @@ func publicKeyVerifier(key PublicKey, isKMSKey bool, ko map[string][]func(signer
 func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (map[string]cryptoutil.Verifier, error) {
 	verifiers := make(map[string]cryptoutil.Verifier)
 	for _, key := range p.PublicKeys {
-		if hardening.RejectDemoKey && key.KeyID == demokey.KeyID() {
+		if Hardening().RejectDemoKey && key.KeyID == demokey.KeyID() {
 			return nil, ErrDemoKeyTrusted{KeyID: key.KeyID}
 		}
 		isKMSKey := isKMSKeyID(key.KeyID)
@@ -237,7 +237,7 @@ type TrustBundle struct {
 // root that declares none (D-2: refused when the policy loads).
 func (p Policy) TrustBundles() (map[string]TrustBundle, error) {
 	for id, root := range p.Roots {
-		if len(root.LeafAlgorithms) == 0 && hardening.RequireDeclaredAlgorithms {
+		if len(root.LeafAlgorithms) == 0 && Hardening().RequireDeclaredAlgorithms {
 			return nil, fmt.Errorf("root %s declares no leaf algorithms, and hardening requires them", id)
 		}
 		for _, alg := range root.LeafAlgorithms {
