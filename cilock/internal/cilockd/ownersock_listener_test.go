@@ -39,7 +39,7 @@ import (
 // closes a peer when told the owner is another uid, before any HTTP is read.
 func TestOwnerListenerServesTheOwnerAndClosesOthers(t *testing.T) {
 	uid := os.Getuid()
-	serve := func(t *testing.T, owner int) (OwnerSocket, *bytes.Buffer) {
+	serve := func(t *testing.T, owner int) (OwnerSocket, *syncLog) {
 		s := sockAt(shortBase(t))
 		raw, err := ListenOwner(context.Background(), s, uid)
 		if err != nil {
@@ -49,7 +49,7 @@ func TestOwnerListenerServesTheOwnerAndClosesOthers(t *testing.T) {
 		if !id.Check(context.Background()) {
 			t.Fatal("the owner self-test failed on a socket cilockd just made")
 		}
-		log := &bytes.Buffer{}
+		log := &syncLog{} // Accept writes it on the server goroutine while the test reads it (#25469)
 		srv := &http.Server{
 			ConnContext: ConnContext,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
