@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 )
@@ -176,6 +177,12 @@ func (c OwnerChannel) guide(kind string) (string, string) {
 // SocketChannel is the owner's Unix socket as a channel: the path is verified
 // (owner, 0700 directory, 0600 socket, no link) before every dial.
 func SocketChannel(s OwnerSocket, uid int) OwnerChannel {
+	return socketChannel(s, uid, runtime.GOOS)
+}
+
+// socketChannel is SocketChannel with its hints for goos.
+func socketChannel(s OwnerSocket, uid int, goos string) OwnerChannel {
+	startHint := socketStartHint(goos)
 	return OwnerChannel{
 		Where: s.Path, Noun: NounSocket,
 		Check: func() error { return s.Verify(uid) },

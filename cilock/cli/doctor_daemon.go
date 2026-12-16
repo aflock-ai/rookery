@@ -134,9 +134,27 @@ func loginServiceRow(s cilockd.UserService, ops cilockd.ServiceOps) DoctorCheck 
 		} else {
 			c.Hint = "to start cilockd at every login: `" + cilockd.InstallCommand + "`"
 		}
+	default:
+		return installedServiceRow(c, path, manager, st, err)
+	}
+	return c
+}
+
+// installedServiceRow is daemon-login-service for install's own file at path:
+// whether the manager loads it and starts it at login.
+func installedServiceRow(c DoctorCheck, path, manager string, st cilockd.UserServiceStatus, err error) DoctorCheck {
+	switch {
 	case err != nil:
 		c.Detail = path + " is installed, but whether " + manager + " loads it could not be read: " + err.Error()
 		c.Hint = "run `cilock doctor` again"
+	case st.LoadedFrom == "" && st.Disabled:
+		// Install's bootstrap of a disabled label fails on macOS, so the
+		// enable comes first (#25937).
+		c.Detail = path + " is installed, but " + manager + " has not loaded it and lists it as disabled (" + st.DisabledHow + "), so cilockd does not start at login"
+		c.Hint = "`" + st.Enable + "` starts it at every login again"
+		if st.Enable != cilockd.InstallCommand {
+			c.Hint = "`" + st.Enable + "`, then `" + cilockd.InstallCommand + "`, starts it now and at every login"
+		}
 	case st.LoadedFrom == "":
 		c.Detail = path + " is installed, but " + manager + " has not loaded it, so cilockd does not start from it"
 		c.Hint = "`" + cilockd.InstallCommand + "` loads it again"

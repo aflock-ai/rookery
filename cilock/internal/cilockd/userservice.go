@@ -141,8 +141,9 @@ type UserServiceStatus struct {
 	// Disabled is a service loaded from Path that the manager will not start
 	// at the next login: a systemd unit that is not enabled (systemd keeps
 	// FragmentPath for a disabled unit), or a label launchd lists as disabled.
-	// It is read only when LoadedFrom is Path. DisabledHow is what the
-	// manager said, and Enable the command that makes it start at login again.
+	// It is read only for install's own file, loaded from Path or not loaded
+	// at all (#25937). DisabledHow is what the manager said, and Enable the
+	// command that makes it start at login again.
 	Disabled    bool
 	DisabledHow string
 	Enable      string
@@ -184,7 +185,9 @@ func (s UserService) Status(ops ServiceOps) (UserServiceStatus, error) {
 	} else {
 		st.LoadedFrom, err = s.loadedFrom(ops)
 	}
-	if err != nil || st.LoadedFrom != s.Path() {
+	// A file that is gone, or a service loaded from elsewhere, is not asked
+	// about: the row reports those from what was read already.
+	if err != nil || !st.Installed || (st.LoadedFrom != "" && st.LoadedFrom != s.Path()) {
 		return st, err
 	}
 	if s.GOOS == goosLinux {

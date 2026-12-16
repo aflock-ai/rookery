@@ -19,10 +19,19 @@
 package cilockd
 
 import (
+	"embed"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 )
+
+// realManagerOutput is what launchctl and systemctl printed on mint workers
+// (#25937), embedded because the cilockd-matrix legs run a compiled test
+// binary with no source tree.
+//
+//go:embed testdata/darwin/launchctl-*.txt testdata/linux/systemctl-*.txt
+var realManagerOutput embed.FS
 
 // Status is what `cilock doctor` reads (#25858): whether the file at Path
 // is install's, and where launchd or the systemd user manager loads the
@@ -163,5 +172,138 @@ func writeRendered(t *testing.T, s UserService) {
 	}
 	if _, err := os.Stat(s.Path()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An installed file the manager has not loaded is read for the disable
+// setting too (#25937): a LaunchAgent someone ran launchctl disable on is
+// not loaded at the next login, and install's bootstrap of a disabled label
+// fails, so the way back is the enable, not a reinstall.
+func TestUserServiceStatusReadsTheDisableSettingOfAnUnloadedFile(t *testing.T) {
+	for _, c := range []struct {
+		goos     string
+		disabled bool
+	}{{"darwin", true}, {"darwin", false}, {"linux", true}, {"linux", false}} {
+		s := userSvc(t, c.goos)
+		writeRendered(t, s)
+		state, line := "enabled", "\""+UserServiceLabel+"\" => enabled"
+		if c.disabled {
+			state, line = "disabled", "\""+UserServiceLabel+"\" => disabled"
+		}
+		r := &recorder{unitFileState: state, disabled: "\n\tdisabled services = {\n\t\t" + line + "\n\t}\n\n"}
+		st, err := s.Status(r.ops())
+		if err != nil {
+			t.Fatalf("%+v: %v", c, err)
+		}
+		if st.LoadedFrom != "" || st.Disabled != c.disabled || (c.disabled && st.Enable == "") {
+			t.Errorf("%+v: %+v", c, st)
+		}
+	}
+}
+
+// A file that is gone while the manager still has the service loaded from
+// it is not asked about enablement (#25937): that read can only fail or
+// mislead, and the loaded, deleted service is what the row must report.
+func TestUserServiceStatusAsksNoEnablementForADeletedFile(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		s := userSvc(t, goos)
+		r := &recorder{loaded: s.Path(), unit: func(bool) string { return s.Path() },
+			fail: map[string]int{"/bin/launchctl print-disabled gui/501": 1, "systemctl --user show --property=UnitFileState --value cilockd.service": 1}}
+		st, err := s.Status(r.ops())
+		if err != nil || st.Installed || st.LoadedFrom != s.Path() {
+			t.Errorf("%s: %+v %v", goos, st, err)
+		}
+		for _, argv := range r.argv {
+			if j := strings.Join(argv, " "); strings.Contains(j, "print-disabled") || strings.Contains(j, "UnitFileState") {
+				t.Errorf("%s: asked %q for a deleted file", goos, j)
+			}
+		}
+	}
+}
+
+// What launchctl really prints (macOS 27.2.1, captured on a mint worker for
+// #25937, testdata/darwin/launchctl-*.txt): the absent label exits 113 with
+// nothing on stdout, a present job names its plist on a top-level "path = "
+// line among nested blocks, and print-disabled lists labels as
+// "\"label\" => disabled".
+func TestLaunchdReadsRealLaunchctlOutput(t *testing.T) {
+	read := func(name string) string {
+		b, err := realManagerOutput.ReadFile("testdata/darwin/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	s := userSvc(t, "darwin")
+	answer := func(out string, code int) ServiceOps {
+		return ServiceOps{Output: func(...string) (string, error) {
+			if code != 0 {
+				return out, fmt.Errorf("launchctl: %w", exitErr(code))
+			}
+			return out, nil
+		}}
+	}
+	// 113 is what launchctl exited with on the worker, not the constant under test.
+	if from, err := s.loadedFrom(answer(read("launchctl-print-absent-macos27.txt"), 113)); err != nil || from != "" {
+		t.Errorf("absent: %q %v", from, err)
+	}
+	if from, err := s.loadedFrom(answer(read("launchctl-print-present-macos27.txt"), 0)); err != nil || from != "/System/Library/LaunchAgents/com.apple.syncdefaultsd.plist" {
+		t.Errorf("present: %q %v", from, err)
+	}
+	disabled := read("launchctl-print-disabled-macos27.txt")
+	var st UserServiceStatus
+	if err := s.launchdEnabled(answer(disabled, 0), &st); err != nil || st.Disabled {
+		t.Errorf("a label the real list does not name read as %+v %v", st, err)
+	}
+	// The same list with this label added in the list's own spelling.
+	ours := strings.Replace(disabled, "\t\t\"com.apple.Siri.agent\" => disabled\n", "\t\t\"com.apple.Siri.agent\" => disabled\n\t\t\""+UserServiceLabel+"\" => disabled\n", 1)
+	if ours == disabled {
+		t.Fatal("the fixture no longer has the line the test copies")
+	}
+	st = UserServiceStatus{}
+	if err := s.launchdEnabled(answer(ours, 0), &st); err != nil || !st.Disabled {
+		t.Errorf("this label disabled in the real format read as %+v %v", st, err)
+	}
+}
+
+// What systemctl --user really prints (systemd 255, Ubuntu, captured on a
+// mint worker for #25937, testdata/linux/systemctl-*.txt): an absent unit
+// answers an empty FragmentPath and an empty UnitFileState with exit 0, and a
+// present one its unit file and state. A state other than "enabled" (here a
+// static unit) does not start at login.
+func TestSystemdReadsRealSystemctlOutput(t *testing.T) {
+	read := func(name string) string {
+		b, err := realManagerOutput.ReadFile("testdata/linux/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	s := userSvc(t, "linux")
+	answer := func(out string) ServiceOps {
+		return ServiceOps{Output: func(...string) (string, error) { return out, nil }}
+	}
+	if from, err := s.loadedUnit(answer(read("systemctl-show-fragmentpath-absent-systemd255.txt"))); err != nil || from != "" {
+		t.Errorf("absent: %q %v", from, err)
+	}
+	if from, err := s.loadedUnit(answer(read("systemctl-show-fragmentpath-present-systemd255.txt"))); err != nil || from != "/usr/lib/systemd/user/dbus.service" {
+		t.Errorf("present: %q %v", from, err)
+	}
+	// A unit the manager has not loaded answers an empty state: no diagnosis,
+	// so the row keeps "not loaded" and its install hint. A loaded unit's
+	// state other than "enabled" does not start at login.
+	for _, c := range []struct {
+		name, loadedFrom string
+		disabled         bool
+	}{
+		{"systemctl-show-unitfilestate-absent-systemd255.txt", "", false},
+		{"systemctl-show-unitfilestate-absent-systemd255.txt", s.Path(), true},
+		{"systemctl-show-unitfilestate-present-systemd255.txt", "", true},
+		{"systemctl-show-unitfilestate-present-systemd255.txt", s.Path(), true},
+	} {
+		st := UserServiceStatus{LoadedFrom: c.loadedFrom}
+		if err := s.systemdEnabled(answer(read(c.name)), &st); err != nil || st.Disabled != c.disabled {
+			t.Errorf("%+v: %+v %v", c, st, err)
+		}
 	}
 }

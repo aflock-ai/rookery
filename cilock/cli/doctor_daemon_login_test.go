@@ -50,6 +50,8 @@ type fakeManager struct {
 	fail     error
 	ran      *[]string
 	disabled bool
+	// failEnable fails only the enablement read.
+	failEnable error
 }
 
 func (m fakeManager) ops() cilockd.ServiceOps {
@@ -66,6 +68,9 @@ func (m fakeManager) ops() cilockd.ServiceOps {
 			}
 			if m.fail != nil {
 				return "", m.fail
+			}
+			if m.failEnable != nil && strings.Contains(strings.Join(argv, " "), "UnitFileState") || m.failEnable != nil && len(argv) > 1 && argv[1] == "print-disabled" {
+				return "", m.failEnable
 			}
 			if argv[0] == "systemctl" && strings.Contains(strings.Join(argv, " "), "UnitFileState") {
 				if m.disabled {
@@ -232,5 +237,38 @@ func writeServiceFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An installed file that is disabled and not loaded is told how to enable it,
+// never only to reinstall (#25937): install's bootstrap of a disabled label
+// fails on macOS.
+func TestDoctorLoginServiceRowDisabledAndUnloaded(t *testing.T) {
+	for goos, enable := range map[string]string{"darwin": "/bin/launchctl enable gui/501/com.testifysec.cilockd", "linux": cilockd.InstallCommand} {
+		s := cilockd.UserService{GOOS: goos, Exe: "/opt/cilock/bin/cilock", Home: t.TempDir(), UID: 501}
+		content, err := s.Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeServiceFile(t, s.Path(), content)
+		c := loginServiceRow(s, fakeManager{disabled: true}.ops())
+		if c.Status != doctorWarn || !strings.Contains(c.Detail, "disabled") || !strings.Contains(c.Hint, "`"+enable+"`") {
+			t.Errorf("%s: %+v, want a warning naming `%s`", goos, c, enable)
+		}
+		if i, j := strings.Index(c.Hint, enable), strings.Index(c.Hint, cilockd.InstallCommand); goos == "darwin" && (j < 0 || i > j) {
+			t.Errorf("%s: hint %q must enable before it installs", goos, c.Hint)
+		}
+	}
+}
+
+// A deleted file the manager still loads warns even when the enablement read
+// would fail (#25937): the read is not made for a file that is gone.
+func TestDoctorLoginServiceRowDeletedFileWithAFailingEnablementRead(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		s := cilockd.UserService{GOOS: goos, Exe: "/opt/cilock/bin/cilock", Home: t.TempDir(), UID: 501}
+		c := loginServiceRow(s, fakeManager{from: s.Path(), failEnable: errors.New("Failed to connect to bus")}.ops())
+		if c.Status != doctorWarn || !strings.Contains(c.Detail, "no file there") || !strings.Contains(c.Hint, cilockd.UninstallCommand) {
+			t.Errorf("%s: %+v", goos, c)
+		}
 	}
 }

@@ -306,3 +306,23 @@ func TestSocketDownHintsNameTheLoginServiceInstall(t *testing.T) {
 		t.Errorf("a refused socket got a start hint: %q", h)
 	}
 }
+
+// The login-service install is named only where there is one (#25937):
+// macOS and Linux. Elsewhere the hint is the start command alone, and the
+// agent's instructions scope the install to macOS and Linux.
+func TestSocketStartHintNamesTheInstallOnlyOnMacOSAndLinux(t *testing.T) {
+	s := sockAt(shortBase(t))
+	for _, goos := range []string{"darwin", "linux", "freebsd", "openbsd", "netbsd", "dragonfly", "illumos", "solaris", "aix"} {
+		ch := socketChannel(s, os.Geteuid(), goos)
+		_, hint, _ := ch.NotRunning(os.ErrNotExist)
+		want := goos == "darwin" || goos == "linux"
+		for name, text := range map[string]string{"not-running hint": hint, "start hint": ch.StartHint} {
+			if !strings.Contains(text, "`"+StartCommand+"`") || strings.Contains(text, InstallCommand) != want {
+				t.Errorf("%s %s: %q", goos, name, text)
+			}
+		}
+	}
+	if !strings.Contains(DownInstructions, "On macOS and Linux, to have it start at every login") {
+		t.Errorf("the instructions offer the install on every OS: %q", DownInstructions)
+	}
+}

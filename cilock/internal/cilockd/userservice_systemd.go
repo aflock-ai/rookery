@@ -84,6 +84,11 @@ func (s UserService) systemdEnabled(ops ServiceOps, st *UserServiceStatus) error
 		return fmt.Errorf("cilock daemon: cannot ask systemd whether %s is enabled: %w", UserServiceUnit, err)
 	}
 	state := strings.TrimSpace(out)
+	// systemd answers an empty state for a unit it has not loaded (captured,
+	// systemd 255): that says nothing about enablement (#25937).
+	if state == "" && st.LoadedFrom == "" {
+		return nil
+	}
 	if state != "enabled" {
 		st.Disabled, st.DisabledHow, st.Enable = true, "UnitFileState="+state, InstallCommand
 	}
