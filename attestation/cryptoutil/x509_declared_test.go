@@ -376,6 +376,18 @@ func TestCheckLeafAlgorithmsComparesTheVerifiedScheme(t *testing.T) {
 	require.NoError(t, err)
 	leaves := declaredLeaves(t, root, rootPriv)
 
+	// The scheme compared is the one a real verify used: the undeclared
+	// verifier first verifies a P-384 leaf's SHA-256 signature, then agrees
+	// with ecdsa-p384-sha256 and refuses ecdsa-p384-sha384, which the key
+	// fits but the verify did not check.
+	msg := []byte("signed body")
+	p384 := leaves["p384-sha256"]
+	v, err := NewX509Verifier(p384.cert, nil, []*x509.Certificate{root}, time.Time{})
+	require.NoError(t, err)
+	require.NoError(t, v.Verify(bytes.NewReader(msg), p384.sign(msg)))
+	require.NoError(t, v.CheckLeafAlgorithms([]RootDeclaration{{Root: root, IDs: []string{"ecdsa-p384-sha256"}}}, other))
+	require.ErrorIs(t, v.CheckLeafAlgorithms([]RootDeclaration{{Root: root, IDs: []string{"ecdsa-p384-sha384"}}}, other), ErrLeafAlgorithmNotDeclared)
+
 	for _, c := range []struct {
 		leaf string
 		decl RootDeclaration
