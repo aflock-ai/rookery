@@ -1135,7 +1135,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		attestors[i] = updated
 	}
 	checkpoint := sessionCheckpoint(ctx, ro, attestors)
-	attestors = withSessionCheckpoint(attestors, checkpoint.attestor())
+	attestors = withSessionCheckpoint(attestors, checkpoint.records())
 	outcome := collectionUnwritten // no write of the collection carrying the checkpoint was tried
 	defer func() { checkpoint.resolve(outcome) }()
 	if ro.MaxProductsFromEnv != nil {

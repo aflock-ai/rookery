@@ -127,9 +127,7 @@ var membershipRules = []membershipRule{
 // not in the default binary and are not yet claimed to be, so the "every attestor" rule does not
 // count them as missing. An entry is removed in the change that imports the attestor from main.go;
 // TestStagedAttestorsAreNotLinked fails while one is still listed after that.
-var stagedAttestors = map[string]string{
-	"agent-session-usage": "cilock adds it beside the agent-session checkpoint in slice 3 of docs/design/planned/pushgate-compute/tokens-signed.md (#25890)",
-}
+var stagedAttestors = map[string]string{}
 
 // linkedPlugins reads what the release links: main.go's blank imports of
 // rookery attestor and signer plugins. An attestor directory main.go does not

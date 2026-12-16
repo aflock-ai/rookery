@@ -37,6 +37,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/sessionupload"
 	agentsession "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
+	agentsessionusage "github.com/aflock-ai/rookery/plugins/attestors/agent-session-usage"
 )
 
 // Checkpoints ride attested actions (agent-sessions.md section 4, 13.1): when
@@ -59,10 +60,11 @@ var checkpointOut io.Writer = os.Stderr
 var sessionSigner = func(ro options.RunOptions) string { return ro.ResolvedAgentPrincipal() }
 
 // pendingCheckpoint is the agent-session record of an action being signed,
-// which holds the session's checkpoint until resolve. The zero value is no
-// record.
+// which holds the session's checkpoint until resolve, and the usage record
+// beside it (nil when the count failed). The zero value is no record.
 type pendingCheckpoint struct {
 	cp      *agentsession.Attestor
+	usage   *agentsessionusage.Attestor
 	st      agentevent.Store
 	harness string
 	release func()
@@ -77,6 +79,18 @@ func (p pendingCheckpoint) attestor() attestation.Attestor {
 		return nil
 	}
 	return p.cp
+}
+
+// records are the records the action's collection carries: the checkpoint
+// and, when it was counted, its usage; none without a checkpoint.
+func (p pendingCheckpoint) records() []attestation.Attestor {
+	if p.cp == nil {
+		return nil
+	}
+	if p.usage == nil {
+		return []attestation.Attestor{p.cp}
+	}
+	return []attestation.Attestor{p.cp, p.usage}
 }
 
 // collectionOutcome is what became of the collection carrying a checkpoint.
@@ -144,20 +158,26 @@ func sessionCheckpoint(ctx context.Context, ro options.RunOptions, attestors []a
 	return p
 }
 
-// withSessionCheckpoint adds cp to attestors, in place of an agent-session
-// named with -a (which cannot attest unfilled), or returns attestors as they
-// are when cp is nil.
-func withSessionCheckpoint(attestors []attestation.Attestor, cp attestation.Attestor) []attestation.Attestor {
-	if cp == nil {
+// withSessionCheckpoint adds records (pendingCheckpoint.records) to
+// attestors, in place of an agent-session or agent-session-usage named with
+// -a (neither can attest unfilled), or returns attestors as they are when
+// there are none.
+func withSessionCheckpoint(attestors []attestation.Attestor, records []attestation.Attestor) []attestation.Attestor {
+	if len(records) == 0 {
 		return attestors
 	}
 	out := attestors[:0:0]
 	for _, a := range attestors {
-		if a.Name() != agentsession.Name {
+		if !isSessionRecord(a.Name()) {
 			out = append(out, a)
 		}
 	}
-	return append(out, cp)
+	return append(out, records...)
+}
+
+// isSessionRecord names the records cilock fills beside an action.
+func isSessionRecord(name string) bool {
+	return name == agentsession.Name || name == agentsessionusage.Name
 }
 
 // The actions of agent-sessions.md 13.1 that cilock itself signs.
@@ -201,7 +221,7 @@ func isPushSignerSet(attestors []attestation.Attestor) bool {
 	want := append([]string{attestorCommandRun, attestorNameMaterial, attestorNameProduct}, pushSignerAttestors...)
 	var names []string
 	for _, a := range attestors {
-		if n := a.Name(); n != agentsession.Name {
+		if n := a.Name(); !isSessionRecord(n) {
 			names = append(names, n)
 		}
 	}
@@ -266,20 +286,21 @@ func buildSessionCheckpoint(ctx context.Context, principal, action string, admit
 	if err != nil {
 		return pendingCheckpoint{}, err
 	}
-	cp, segment, err := heldCheckpoint(ctx, st, h, adapter, action, admitted, up)
+	cp, usage, segment, err := heldCheckpoint(ctx, st, h, adapter, action, admitted, up)
 	if err != nil {
 		release()
 		return pendingCheckpoint{}, err
 	}
-	return pendingCheckpoint{cp: cp, st: st, harness: h, release: release, up: up, segment: segment}, nil
+	return pendingCheckpoint{cp: cp, usage: usage, st: st, harness: h, release: release, up: up, segment: segment}, nil
 }
 
-// heldCheckpoint builds the record, and the segment it names, while the
-// action holds the checkpoint.
-func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action string, admitted admittedHeadFunc, up *sessionUploader) (*agentsession.Attestor, *sessionupload.Request, error) {
+// heldCheckpoint builds the record, the usage beside it and the segment it
+// names, while the action holds the checkpoint. A failed count is reported and
+// the checkpoint signed without its usage (decision 9 of tokens-signed.md).
+func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action string, admitted admittedHeadFunc, up *sessionUploader) (*agentsession.Attestor, *agentsessionusage.Attestor, *sessionupload.Request, error) {
 	synced, err := st.Checkpoint(h)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// The session as the sync read it, under the same lock: a resume by hand
 	// since Live has cleared the tier.
@@ -293,9 +314,14 @@ func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action
 	}
 	if err != nil {
 		// No collection carries this take: drop it.
-		return nil, nil, errors.Join(err, st.ResolveCheckpoint(h, synced.State.Epoch, synced.State.Head, false, ""))
+		return nil, nil, nil, errors.Join(err, st.ResolveCheckpoint(h, synced.State.Epoch, synced.State.Head, false, ""))
 	}
-	return cp, segment, nil
+	usage, err := sessionUsage(s, synced, cp)
+	if err != nil {
+		_, _ = fmt.Fprintf(checkpointOut, "cilock: agent-session-usage failed: %v; this action's checkpoint is signed without its token usage\n", err)
+		usage = nil
+	}
+	return cp, usage, segment, nil
 }
 
 // checkpointRecord is the record of synced for action: previous is the

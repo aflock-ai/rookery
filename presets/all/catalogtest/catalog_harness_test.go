@@ -27,6 +27,7 @@
 package catalogtest
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/testkit"
+	agentsessionusage "github.com/aflock-ai/rookery/plugins/attestors/agent-session-usage"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	_ "github.com/aflock-ai/rookery/presets/all" // register every attestor + signer
 	"github.com/aflock-ai/rookery/presets/all/internal/notcarried"
@@ -67,11 +69,12 @@ func TestCatalogContracts(t *testing.T) {
 				if skip != "" {
 					t.Skip(skip)
 				}
-				res := testkit.RunAttestorWithFixture(t, fx, withReplayedCommandRun)
+				opts := fixtureOptions(t, fx)
+				res := testkit.RunAttestorWithFixture(t, fx, opts...)
 				res.AssertContract(t, fx)
 				// Signed evidence must be reproducible: re-run and assert the
 				// predicate is identical (catches nondeterministic output).
-				testkit.AssertDeterministic(t, fx, res, withReplayedCommandRun)
+				testkit.AssertDeterministic(t, fx, res, opts...)
 			})
 		}
 	}
@@ -110,6 +113,34 @@ func uncarriedSkip(name string, isRegistered func(string) bool, notCarried map[s
 		return fmt.Sprintf("presets/all deliberately does not carry %q, so its fixture cannot run here: %s", name, reason), nil
 	}
 	return "", fmt.Errorf("attestor %q has a catalog fixture but is not registered by presets/all and is not in internal/notcarried: import its plugin in presets/all/imports.go, or exempt it there with a reason", name)
+}
+
+// agentSessionUsageReplay is the setup.env key the agent-session-usage fixture
+// records its predicate under.
+const agentSessionUsageReplay = "AGENT_SESSION_USAGE_TESTKIT_REPLAY"
+
+// fixtureOptions are the run options fx's attestor needs in this binary.
+// agent-session-usage reads its recorded record only in its own package's test
+// binary (its fixture_test.go), and a cilock, which registers it here, never
+// reads one from the environment; so its fixture's record is filled here
+// through NewUsage, held to every check a filled record is, and an absent or
+// malformed record fails the fixture.
+func fixtureOptions(t *testing.T, fx *testkit.Fixture) []testkit.RunOption {
+	t.Helper()
+	if fx.Attestor != agentsessionusage.Name {
+		return []testkit.RunOption{withReplayedCommandRun}
+	}
+	var rec agentsessionusage.Attestor
+	dec := json.NewDecoder(strings.NewReader(fx.Env[agentSessionUsageReplay]))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil {
+		t.Fatalf("the %s fixture's recorded record (%s): %v", fx.Name, agentSessionUsageReplay, err)
+	}
+	a, err := agentsessionusage.NewUsage(rec)
+	if err != nil {
+		t.Fatalf("the %s fixture's recorded record: %v", fx.Name, err)
+	}
+	return []testkit.RunOption{withReplayedCommandRun, testkit.WithAttestor(a)}
 }
 
 // withReplayedCommandRun lets a fixture that declares setup.command_run replay

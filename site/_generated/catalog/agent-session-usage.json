@@ -1,0 +1,31 @@
+{
+  "name": "agent-session-usage",
+  "source": "attestor-backed",
+  "description": "Records the model token usage of the coding-agent session an attested action ran in, cumulative over the session log up to the agent-session checkpoint's tree head, and of each descendant session at its own head. Counts only, no transcript text. Declared by the agent's harness, never identity or policy evidence.",
+  "title": "agent-session-usage",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [
+    "ci-context"
+  ],
+  "primaryCategory": "ci-context",
+  "upstream": null,
+  "gates": [],
+  "recommendedTrace": "off",
+  "triggers": [],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "Agent-session token usage. Display only: the harness's numbers as the signer counted them, bound to an agent-session checkpoint's tree head. Never proof of what the agent did and never satisfying a policy."
+  },
+  "predicateType": "https://aflock.ai/attestations/agent-session-usage/v0.1",
+  "runType": "prematerial",
+  "defaultOn": false,
+  "runExample": null,
+  "detectionCommand": null,
+  "positiveSetup": "no detector.yaml; this attestor is always-on or user-driven",
+  "negativeSetup": null,
+  "docSections": [],
+  "hasDoc": false
+}

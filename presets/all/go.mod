@@ -54,6 +54,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/gcp-iit => ../../plugins/
 
 replace github.com/aflock-ai/rookery/plugins/attestors/agent-session => ../../plugins/attestors/agent-session
 
+replace github.com/aflock-ai/rookery/plugins/attestors/agent-session-usage => ../../plugins/attestors/agent-session-usage
+
 replace github.com/aflock-ai/rookery/plugins/attestors/git => ../../plugins/attestors/git
 
 replace github.com/aflock-ai/rookery/plugins/attestors/github => ../../plugins/attestors/github
@@ -158,6 +160,7 @@ replace github.com/aflock-ai/rookery/plugins/signers/vault-transit => ../../plug
 require (
 	github.com/aflock-ai/rookery/attestation v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/cilock v0.0.0-20260526030653-bb247c9ce799
+	github.com/aflock-ai/rookery/plugins/attestors/agent-session-usage v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/alps-evidence v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/asff v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/aws-codebuild v0.0.0-00010101000000-000000000000

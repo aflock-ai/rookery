@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools list, tools show <name> and tools test-plan (--format json)",
-  "count": 173,
+  "count": 174,
   "withDoc": 75,
   "emittedBy": {
     "sbom": [
@@ -68,6 +68,19 @@
       "predicateType": "https://aflock.ai/attestations/agent-session/v0.2",
       "runType": "prematerial",
       "hasDoc": true
+    },
+    {
+      "name": "agent-session-usage",
+      "source": "attestor-backed",
+      "categories": [
+        "ci-context"
+      ],
+      "primaryCategory": "ci-context",
+      "description": "Records the model token usage of the coding-agent session an attested action ran in, cumulative over the session log up to the agent-session checkpoint's tree head, and of each descendant session at its own head. Counts only, no transcript text. Declared by the agent's harness, never identity or policy evidence.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/agent-session-usage/v0.1",
+      "runType": "prematerial",
+      "hasDoc": false
     },
     {
       "name": "alps-evidence",

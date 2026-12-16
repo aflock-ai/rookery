@@ -62,6 +62,18 @@ func signActionAs(t *testing.T, signer func(options.RunOptions) string, key stri
 // wrapped command fails after the collection is written.
 func signActionExit(t *testing.T, signer func(options.RunOptions) string, key string, ok bool, args ...string) map[string]any {
 	t.Helper()
+	for typ, a := range signedAttestations(t, signer, key, ok, args...) {
+		if strings.Contains(typ, "/agent-session/") {
+			require.Equal(t, "https://aflock.ai/attestations/agent-session/v0.2", typ)
+			return a
+		}
+	}
+	return nil
+}
+
+// signedAttestations is signActionExit's collection, every attestation by type.
+func signedAttestations(t *testing.T, signer func(options.RunOptions) string, key string, ok bool, args ...string) map[string]map[string]any {
+	t.Helper()
 	if signer != nil {
 		prev := sessionSigner
 		sessionSigner = signer
@@ -96,13 +108,12 @@ func signActionExit(t *testing.T, signer func(options.RunOptions) string, key st
 		} `json:"predicate"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &st))
+	got := map[string]map[string]any{}
 	for _, a := range st.Predicate.Attestations {
-		if strings.Contains(a.Type, "/agent-session/") {
-			require.Equal(t, "https://aflock.ai/attestations/agent-session/v0.2", a.Type)
-			return a.Attestation
-		}
+		require.NotContains(t, got, a.Type, "the collection carries %s twice", a.Type)
+		got[a.Type] = a.Attestation
 	}
-	return nil
+	return got
 }
 
 // TestAttestedActionsCarryTheSessionHead: while the agent's session is live,
