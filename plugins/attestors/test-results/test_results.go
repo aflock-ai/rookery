@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/invopop/jsonschema"
 )
 
@@ -47,6 +49,12 @@ const (
 	Name = "test-results"
 	// Type is the in-toto predicate type URL.
 	Type = "https://aflock.ai/attestations/test-results/v0.1"
+	// TypeV02 is v0.1 plus predicate.suites: every top-level suite the report
+	// names, with its counts (judge docs/design/planned/test-results-suites-v02.md).
+	// It is signed only under --attestor-test-results-v02, so a gate pinned to
+	// v0.1 keeps matching every body that switch does not ask for. Neither type
+	// reads as the other.
+	TypeV02 = "https://aflock.ai/attestations/test-results/v0.2"
 	// RunType marks this attestor as running after products are produced.
 	RunType = attestation.PostProductRunType
 
@@ -77,9 +85,22 @@ var (
 )
 
 func init() {
+	// A stored v0.2 envelope decodes through this factory. The alias adds no
+	// type equivalence, so a v0.1 pin never admits v0.2 nor the reverse.
+	defer attestation.RegisterLegacyAlias(TypeV02, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
-	})
+	},
+		registry.BoolConfigOption("v02", "Record every suite the report names, with its counts, and sign the body as "+TypeV02+". Only where no gate pins "+Type+" for this step.", false,
+			func(a attestation.Attestor, on bool) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.v02 = on
+				return att, nil
+			}),
+	)
 	detection.Register(Name, detectorYAML)
 }
 
@@ -96,6 +117,21 @@ type Predicate struct {
 	FailedTests  []FailedTest         `json:"failedTests,omitempty"`
 	ReportFile   string               `json:"reportFile"`
 	ReportDigest cryptoutil.DigestSet `json:"reportDigest"`
+	// Suites is v0.2 only: every top-level suite the report names, merged
+	// by name and sorted. For a Go report the name is the package import
+	// path. A v0.2 report that names no suite omits it.
+	Suites []SuiteResult `json:"suites,omitempty"`
+}
+
+// SuiteResult is one top-level suite's counts, taken from its cases at
+// every depth the way Summary is, so a suite reads no kinder than the run.
+type SuiteResult struct {
+	Name    string `json:"name"`
+	Total   int    `json:"total"`
+	Passed  int    `json:"passed"`
+	Failed  int    `json:"failed"`
+	Errors  int    `json:"errors"`
+	Skipped int    `json:"skipped"`
 }
 
 // Summary holds the aggregate counts. DurationSeconds is the wall-clock
@@ -131,6 +167,9 @@ type Attestor struct {
 	// so Subjects() can emit `test-suite:` graph edges without re-walking
 	// the source report.
 	suites []string
+	// v02 is --attestor-test-results-v02: sign the body as TypeV02, suites
+	// included.
+	v02 bool
 }
 
 // New constructs an empty Attestor ready for Attest().
@@ -141,8 +180,14 @@ func New() *Attestor {
 // Name returns the registered attestor name.
 func (a *Attestor) Name() string { return Name }
 
-// Type returns the in-toto predicate type URL.
-func (a *Attestor) Type() string { return Type }
+// Type returns the in-toto predicate type URL: v0.2 under the v02 switch,
+// v0.1 otherwise.
+func (a *Attestor) Type() string {
+	if a.v02 {
+		return TypeV02
+	}
+	return Type
+}
 
 // RunType returns the lifecycle phase this attestor wants to run in.
 func (a *Attestor) RunType() attestation.RunType { return RunType }
@@ -258,6 +303,9 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
+		if !a.v02 {
+			pred.Suites = nil // a v0.1 body is v0.1 byte for byte
+		}
 		pred.ReportFile = path
 		pred.ReportDigest = product.Digest
 		a.Predicate = pred
@@ -658,7 +706,55 @@ func parseJUnit(b []byte) (Predicate, []string, error) {
 		tally.reconcile("", root.Failures, root.Errors, Summary{})
 	}
 
-	return Predicate{Format: FormatJUnitXML, Summary: tally.summary, FailedTests: tally.failed}, suites, nil
+	return Predicate{Format: FormatJUnitXML, Summary: tally.summary, FailedTests: tally.failed,
+		Suites: junitSuiteResults(root.Suites)}, suites, nil
+}
+
+// junitSuiteResults counts each top-level suite on its own, with the same
+// walk and reconcile the summary uses; a suite with no case anywhere takes
+// its attributes, as a summary-only report does.
+func junitSuiteResults(top []junitTestsuite) []SuiteResult {
+	acc := map[string]*SuiteResult{}
+	for _, ts := range top {
+		if ts.Name == "" {
+			continue
+		}
+		var t junitTally
+		t.walk(ts)
+		s := t.summary
+		if t.cases == 0 {
+			c := subtreeCounts(ts)
+			s = Summary{Failed: c.failures, Errors: c.errors, Skipped: c.skipped,
+				Passed: max(c.tests-c.failures-c.errors-c.skipped, 0)}
+			s.Total = s.Passed + s.Failed + s.Errors + s.Skipped
+		}
+		addSuite(acc, ts.Name, s)
+	}
+	return sortedSuites(acc)
+}
+
+// addSuite sums a suite into acc under its name, so a failing run of a
+// package is never hidden behind a passing one of the same name.
+func addSuite(acc map[string]*SuiteResult, name string, s Summary) {
+	r, ok := acc[name]
+	if !ok {
+		r = &SuiteResult{Name: name}
+		acc[name] = r
+	}
+	r.Total += s.Total
+	r.Passed += s.Passed
+	r.Failed += s.Failed
+	r.Errors += s.Errors
+	r.Skipped += s.Skipped
+}
+
+func sortedSuites(acc map[string]*SuiteResult) []SuiteResult {
+	out := make([]SuiteResult, 0, len(acc))
+	for _, r := range acc {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // attrCounts is one level's failures/errors/tests/skipped attributes.
@@ -807,7 +903,32 @@ func parseCTRF(b []byte) (Predicate, []string, error) {
 		}
 	}
 	pred.FailedTests = failed
+	pred.Suites = ctrfSuiteResults(rep.Results.Tests)
 	return pred, suites, nil
+}
+
+// ctrfSuiteResults groups tests by their suite. A status other than passed,
+// failed, skipped or pending is an error, never a pass.
+func ctrfSuiteResults(tests []ctrfTest) []SuiteResult {
+	acc := map[string]*SuiteResult{}
+	for _, t := range tests {
+		if t.Suite == "" {
+			continue
+		}
+		s := Summary{Total: 1}
+		switch strings.ToLower(t.Status) {
+		case "passed":
+			s.Passed = 1
+		case "failed":
+			s.Failed = 1
+		case "skipped", "pending":
+			s.Skipped = 1
+		default:
+			s.Errors = 1
+		}
+		addSuite(acc, t.Suite, s)
+	}
+	return sortedSuites(acc)
 }
 
 // recomputeCTRFSummary aggregates a fresh ctrfSummary from a tests array.
