@@ -30,7 +30,7 @@ import (
 // (no verdict) when the refusal rests on records that could not be read. The
 // records are read at most once, at the first decision's time.
 func (c AlgorithmCutoff) PolicySignerDecision() func(context.Context, cryptoutil.Verifier) error {
-	ac := &algorithmCutoff{AlgorithmCutoff: c, reads: map[evidenceseal.Gitoid]*recordRead{}}
+	ac := &algorithmCutoff{cutoffState: &cutoffState{AlgorithmCutoff: c, reads: map[evidenceseal.Gitoid]*recordRead{}}}
 	return func(ctx context.Context, v cryptoutil.Verifier) error {
 		reason, readErr := ac.decide(ctx, v, c.PolicyStored)
 		if reason == "" {
