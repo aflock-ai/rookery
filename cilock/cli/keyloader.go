@@ -418,7 +418,7 @@ func loadSigners(ctx context.Context, so options.SignerOptions, ko options.KMSSi
 		if err != nil {
 			if signerProvider == signerProviderFile {
 				return nil, fmt.Errorf("failed to create %v signer: %w\n"+
-					"  check that --signer-file-key-path names a PEM private key (RSA, ECDSA or Ed25519) this user can read;\n"+
+					"  check that --signer-file-key-path names a PEM private key (RSA, ECDSA, Ed25519 or ML-DSA) this user can read;\n"+
 					"  a passphrase-protected key also needs --signer-file-key-passphrase-path", signerProvider, err)
 			}
 			return nil, fmt.Errorf("failed to create %v signer: %w", signerProvider, err)

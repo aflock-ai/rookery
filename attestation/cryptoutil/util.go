@@ -126,7 +126,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	// If no password, only attempt unencrypted formats and return.
 	if len(password) == 0 { //nolint:nestif
 		// Unencrypted formats.
-		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		key, pkcs8Err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if pkcs8Err == nil {
 			return key, nil
 		}
 		if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -148,7 +149,7 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 			return nil, err
 		}
 
-		return nil, ErrUnsupportedPEM{block.Type}
+		return nil, unsupportedPEMError(block.Type, pkcs8Err)
 	}
 
 	// Password provided: handle legacy-encrypted PEM, otherwise fall back to unencrypted parse.
@@ -174,7 +175,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	}
 
 	// Not legacy-encrypted despite a provided password; try unencrypted parses.
-	if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+	key, pkcs8Err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if pkcs8Err == nil {
 		return key, nil
 	}
 	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -196,7 +198,18 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 		return nil, err
 	}
 
-	return nil, ErrUnsupportedPEM{block.Type}
+	return nil, unsupportedPEMError(block.Type, pkcs8Err)
+}
+
+// unsupportedPEMError keeps the PKCS#8 parser's reason for a "PRIVATE KEY"
+// block. That reason is the only place a recognised key that Go refuses is
+// explained: crypto/x509 refuses an ML-DSA key that holds the expanded key
+// (OpenSSL's default output) and names the seed-only conversion.
+func unsupportedPEMError(pemType string, pkcs8Err error) error {
+	if pemType == "PRIVATE KEY" && pkcs8Err != nil {
+		return fmt.Errorf("%w: %w", ErrUnsupportedPEM{pemType}, pkcs8Err)
+	}
+	return ErrUnsupportedPEM{pemType}
 }
 
 // TryParseKeyFromReader parses a key/cert from reader without password
@@ -204,6 +217,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 func TryParseKeyFromReader(r io.Reader) (interface{}, error) {
 	return TryParseKeyFromReaderWithPassword(r, nil)
 }
+
+const sigstoreEncryptedKeyPEMType = "ENCRYPTED SIGSTORE PRIVATE KEY"
 
 // TryParseKeyFromReaderWithPassword parses a key/cert from reader, optionally
 // decrypting if a passphrase is provided.
@@ -217,6 +232,13 @@ func TryParseKeyFromReaderWithPassword(r io.Reader, password []byte) (interface{
 		// We may want to handle files with multiple PEM blocks in them, but for now...
 		pemBlock, _ := pem.Decode(bytes)
 		return TryParsePEMBlockWithPassword(pemBlock, password)
+	}
+
+	// cosign 2.x and sigstore's cryptoutils label their encrypted keys
+	// "ENCRYPTED SIGSTORE PRIVATE KEY". pemutil reads that envelope only under
+	// cosign's older "ENCRYPTED COSIGN PRIVATE KEY" label, so open it here.
+	if block, _ := pem.Decode(bytes); block != nil && block.Type == sigstoreEncryptedKeyPEMType {
+		return pemutil.ParseCosignPrivateKey(block.Bytes, password)
 	}
 
 	// Use smallstep's pemutil to parse and decrypt various PEM/DER key formats,
