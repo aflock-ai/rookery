@@ -38,6 +38,7 @@ var (
 	procOpenTrace     = advapi32.NewProc("OpenTraceW")
 	procProcessTrace  = advapi32.NewProc("ProcessTrace")
 	procCloseTrace    = advapi32.NewProc("CloseTrace")
+	procQueryAll      = advapi32.NewProc("QueryAllTracesW")
 )
 
 const (
@@ -162,6 +163,15 @@ type Counters struct {
 type Config struct {
 	// Name is the session's fixed name; an orphan of it is stopped first.
 	Name string
+	// SecureControl gives the session its own control GUID and a DACL of
+	// SYSTEM, Administrators and Performance Log Users only (secure_windows.go),
+	// so a token without those cannot query, update or stop it. The descriptor
+	// is removed when the session stops.
+	SecureControl bool
+	// ReapPrefix, when set, stops sessions of that name prefix followed by a
+	// pid that is no longer running: leftovers of a killed run, which would
+	// otherwise use up the host's few system logger slots.
+	ReapPrefix string
 	// Classic enables the classic kernel process class (command lines and
 	// rundown). Its failure is not fatal: Result.ClassicErr says why.
 	Classic bool
@@ -183,14 +193,19 @@ type Session struct {
 	events  chan rawEvent
 	done    chan uint32 // ProcessTrace's return
 	dropped atomic.Uint64
-	id      uint64 // the key the one process-wide callback finds this session by (the logfile's Context)
+	// controlGuid is the session's control GUID under SecureControl.
+	controlGuid windows.GUID
+	id          uint64 // the key the one process-wide callback finds this session by (the logfile's Context)
 
 	// Providers are the providers whose enable succeeded; EnableErrs the
 	// Windows error of each that failed, by name.
 	Providers  []string
 	EnableErrs map[string]uint32
 
+	// stopOnce runs the stop once; stopped and stopErr are its result, which every Stop returns.
 	stopOnce sync.Once
+	stopped  Counters
+	stopErr  error
 
 	// freq is the performance counter's frequency and anchor one instant on both clocks: events are
 	// stamped with the counter (monotonic) and converted to 100 ns ticks when the callback copies them
@@ -249,10 +264,21 @@ func Start(cfg Config) (*Session, error) {
 	}
 	s.props, s.name = buf, name
 
+	if cfg.ReapPrefix != "" {
+		reapAbandoned(cfg.ReapPrefix)
+	}
 	// An orphan of an earlier crashed run holds the name.
 	ob, _, _, _ := propsBuf(cfg.Name)
 	_, _, _ = procControlTrace.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&ob[0])), controlStop)
 
+	if cfg.SecureControl {
+		s.controlGuid = controlGUID()
+		if err := secureControl(s.controlGuid); err != nil {
+			removeControlSecurity(s.controlGuid)
+			return nil, fmt.Errorf("etw: securing the session: %w", err)
+		}
+		p.Wnode.GUID = s.controlGuid
+	}
 	p.Wnode.Flags = wnodeFlagTracedGUID
 	p.Wnode.ClientContext = 1 // performance counter: monotonic, where the system clock can step backward
 	p.BufferSize = 256        // KB
@@ -262,6 +288,9 @@ func Start(cfg Config) (*Session, error) {
 	p.LogFileMode = eventTraceRealTimeMode | eventTraceSystemLoggerMode
 	r, _, _ := procStartTrace.Call(uintptr(unsafe.Pointer(&s.handle)), uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&s.props[0])))
 	if e := errno(r); e != 0 {
+		if cfg.SecureControl {
+			removeControlSecurity(s.controlGuid)
+		}
 		return nil, fmt.Errorf("etw: StartTrace %q: %w", cfg.Name, windows.Errno(e))
 	}
 	var freq, qpc int64
@@ -322,6 +351,9 @@ func Start(cfg Config) (*Session, error) {
 
 func (s *Session) abort() {
 	_, _, _ = procControlTrace.Call(uintptr(s.handle), 0, uintptr(unsafe.Pointer(&s.props[0])), controlStop)
+	if s.cfg.SecureControl {
+		removeControlSecurity(s.controlGuid)
+	}
 }
 
 var (
@@ -373,11 +405,12 @@ func (s *Session) callback(rec *eventRecord) uintptr {
 
 // Stop flushes and stops the session, waits for the consumer to deliver the
 // tail, and returns the loss counters. Events delivered up to then are in
-// Events() until it closes.
+// Events() until it closes. A second or concurrent call waits for the first
+// and returns the same counters and error (review of slice 7a, 27151d658bb).
 func (s *Session) Stop() (Counters, error) {
-	var c Counters
-	var err error
 	s.stopOnce.Do(func() {
+		var c Counters
+		var err error
 		_, _, _ = procControlTrace.Call(uintptr(s.handle), 0, uintptr(unsafe.Pointer(&s.props[0])), controlFlush)
 		r, _, _ := procControlTrace.Call(uintptr(s.handle), 0, uintptr(unsafe.Pointer(&s.props[0])), controlStop)
 		if e := errno(r); e != 0 {
@@ -395,10 +428,14 @@ func (s *Session) Stop() (Counters, error) {
 			err = errors.Join(err, errors.New("etw: ProcessTrace did not return after stop"))
 		}
 		_, _, _ = procCloseTrace.Call(uintptr(s.consumer))
+		if s.cfg.SecureControl {
+			removeControlSecurity(s.controlGuid)
+		}
 		c.CallbackDropped = s.dropped.Load()
 		c.ClockMismatch = s.clockBad.Load()
+		s.stopped, s.stopErr = c, err
 	})
-	return c, err
+	return s.stopped, s.stopErr
 }
 
 // Clock is the session's start on both clocks, for turning an event's tick into a wall time to display.
@@ -406,3 +443,23 @@ func (s *Session) Clock() Anchor { return s.anchor }
 
 // Events is the stream of raw events; it closes after Stop.
 func (s *Session) Events() <-chan rawEvent { return s.events }
+
+// Decode reads one raw event into an Event with the TDH property reader.
+func (r rawEvent) Decode() (Event, error) {
+	rec := (*eventRecord)(unsafe.Pointer(&r.buf[0]))
+	n := int(unsafe.Sizeof(*rec))
+	rec.ExtendedData, rec.ExtendedDataCount = nil, 0
+	if rec.UserDataLength > 0 {
+		rec.UserData = unsafe.Pointer(&r.buf[n])
+	} else {
+		rec.UserData = nil
+	}
+	h := Header{Provider: guidString(rec.ProviderID), ID: rec.ID, Opcode: rec.Opcode, Version: rec.Version,
+		PID: rec.ProcessID, TID: rec.ThreadID, Time: uint64(rec.TimeStamp)}
+	return Decode(h, &tdhProps{rec: rec})
+}
+
+func guidString(g windows.GUID) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", g.Data1, g.Data2, g.Data3,
+		g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7])
+}
