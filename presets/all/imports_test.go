@@ -35,6 +35,9 @@ var notPresetAttestors = map[string]string{
 	"agent-session": "in cilock since its first PR (docs/design/planned/agent-work-provenance.md section 5.1, " +
 		"judge); like change-approval, the follow-up that adds it to this preset with its catalog entries and " +
 		"output contract removes this line.",
+	"agent-session-usage": "beside agent-session, which this preset does not carry either; cilock adds it in code " +
+		"next to the checkpoint (docs/design/planned/pushgate-compute/tokens-signed.md slice 3), and the " +
+		"follow-up that adds agent-session to this preset adds this one and removes this line.",
 	"change-approval": "in cilock since its first PR (docs/design/planned/policy-drafting.md section 6, judge); " +
 		"like design-signoff, the follow-up that adds it to this preset with its catalog entries and output " +
 		"contract removes this line.",
