@@ -26,7 +26,6 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"syscall"
 )
@@ -38,19 +37,6 @@ const maxFileBytes = 1 << 20
 // keyType is the evidence key naming what is at a path when it is not the
 // kind of file expected there.
 const keyType = "type"
-
-// Reader reads the host. Root prefixes every path so tests can use a temp
-// dir; the evidence always names the host path, the one a user can ls.
-// RootUID is the owner an installed file must have (0 on a host). Dial and
-// Lstat are nil on a host and replaced only by tests.
-type Reader struct {
-	Root    string
-	RootUID int
-	Dial    func(path string) error
-	Lstat   func(path string) (os.FileInfo, error)
-}
-
-func (r Reader) path(p string) string { return filepath.Join(r.Root, p) }
 
 // FileSpec is one root-owned file the node depends on: the bytes this cilock
 // installs there and, for the template, which digests a verifier credits.

@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build unix
-
 // Package nodestatus is what `cilock node status` shows: every component of
 // the ALPS 2 node on this host, each as a Fact read from the host at that
 // moment (docs/design/planned/alps2-node-visibility.md §1, §2). A fact whose
@@ -27,6 +25,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -207,13 +206,19 @@ const indent = "                          "
 // WriteHuman writes the report for a person: per fact a line of state and
 // evidence, then what it means, why it is unknown, and the command to check.
 func WriteHuman(w io.Writer, facts []Fact, at time.Time, uid int) error {
+	return WriteHumanAs(w, facts, at, "uid "+strconv.Itoa(uid), verdict(facts))
+}
+
+// WriteHumanAs is WriteHuman for a host whose reader is not a uid (a Windows
+// account) and whose last line is not the Linux launcher's verdict.
+func WriteHumanAs(w io.Writer, facts []Fact, at time.Time, reader, last string) error {
 	var b bytes.Buffer
 	n := CountUnknown(facts)
 	noun := "facts"
 	if n == 1 {
 		noun = "fact"
 	}
-	fmt.Fprintf(&b, "cilock node status   (read %s as uid %d; %d %s unknown)\n", at.UTC().Format("2006-01-02 15:04:05 UTC"), uid, n, noun)
+	fmt.Fprintf(&b, "cilock node status   (read %s as %s; %d %s unknown)\n", at.UTC().Format("2006-01-02 15:04:05 UTC"), reader, n, noun)
 	for _, f := range facts {
 		label := labels[f.ID]
 		if label == "" {
@@ -232,7 +237,7 @@ func WriteHuman(w io.Writer, facts []Fact, at time.Time, uid int) error {
 			fmt.Fprintf(&b, "%scheck: %s\n", indent, f.Check)
 		}
 	}
-	fmt.Fprintf(&b, "\n%s\n", verdict(facts))
+	fmt.Fprintf(&b, "\n%s\n", last)
 	_, err := w.Write(b.Bytes())
 	return err
 }
