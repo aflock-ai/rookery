@@ -16,6 +16,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -144,6 +145,14 @@ func loginServiceRow(s cilockd.UserService, ops cilockd.ServiceOps) DoctorCheck 
 // whether the manager loads it and starts it at login.
 func installedServiceRow(c DoctorCheck, path, manager string, st cilockd.UserServiceStatus, err error) DoctorCheck {
 	switch {
+	// The manager answered where it loads the service from; only the disable
+	// state is unknown, so the confirmed load state is kept (#25937).
+	case errors.Is(err, cilockd.ErrEnablementUnreadable) && st.LoadedFrom == "":
+		c.Detail = path + " is installed, but " + manager + " has not loaded it, so cilockd does not start from it; " + err.Error()
+		c.Hint = "`" + cilockd.InstallCommand + "` loads it again"
+	case errors.Is(err, cilockd.ErrEnablementUnreadable):
+		c.Detail = path + " is installed and " + manager + " loads cilockd from it, but " + err.Error() + ", so whether it starts at the next login is not known"
+		c.Hint = "run `cilock doctor` again"
 	case err != nil:
 		c.Detail = path + " is installed, but whether " + manager + " loads it could not be read: " + err.Error()
 		c.Hint = "run `cilock doctor` again"

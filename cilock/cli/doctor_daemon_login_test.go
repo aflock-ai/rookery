@@ -272,3 +272,39 @@ func TestDoctorLoginServiceRowDeletedFileWithAFailingEnablementRead(t *testing.T
 		}
 	}
 }
+
+// A load state the manager confirmed is kept when only the enablement read
+// fails (#25937): an unloaded service still says "not loaded" with its
+// install hint, a loaded one says it is loaded, and each adds only that the
+// disable state could not be read. Neither passes.
+func TestDoctorLoginServiceRowKeepsTheLoadStateWhenTheEnablementReadFails(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		for _, loaded := range []bool{false, true} {
+			s := cilockd.UserService{GOOS: goos, Exe: "/opt/cilock/bin/cilock", Home: t.TempDir(), UID: 501}
+			content, err := s.Render()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeServiceFile(t, s.Path(), content)
+			m := fakeManager{failEnable: errors.New("Failed to connect to bus")}
+			if loaded {
+				m.from = s.Path()
+			}
+			c := loginServiceRow(s, m.ops())
+			name := goos
+			if loaded {
+				name += "/loaded"
+			}
+			if c.Status != doctorWarn || strings.Contains(c.Detail, "loads it could not be read") ||
+				!strings.Contains(c.Detail, "whether it is disabled could not be read") || !strings.Contains(c.Detail, "Failed to connect to bus") {
+				t.Errorf("%s: %+v", name, c)
+			}
+			if !loaded && (!strings.Contains(c.Detail, "has not loaded it") || !strings.Contains(c.Hint, "`"+cilockd.InstallCommand+"`")) {
+				t.Errorf("%s: the confirmed unloaded state or its hint is lost: %+v", name, c)
+			}
+			if loaded && (!strings.Contains(c.Detail, "loads cilockd from it") || strings.Contains(c.Hint, cilockd.InstallCommand)) {
+				t.Errorf("%s: the confirmed loaded state is lost: %+v", name, c)
+			}
+		}
+	}
+}

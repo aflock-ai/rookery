@@ -161,6 +161,11 @@ func (s UserService) Manager() string {
 	return ""
 }
 
+// ErrEnablementUnreadable is Status's error when the manager answered where it
+// loads the service from but not whether the service is disabled: the load
+// state Status returns beside it is confirmed (#25937).
+var ErrEnablementUnreadable = errors.New("whether it is disabled could not be read")
+
 // Validate is the check install, uninstall and Status make before anything:
 // a GOOS with a login service and clean absolute paths.
 func (s UserService) Validate() error { return s.check() }
@@ -194,6 +199,9 @@ func (s UserService) Status(ops ServiceOps) (UserServiceStatus, error) {
 		err = s.systemdEnabled(ops, &st)
 	} else {
 		err = s.launchdEnabled(ops, &st)
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrEnablementUnreadable, err)
 	}
 	return st, err
 }

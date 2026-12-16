@@ -20,6 +20,7 @@ package cilockd
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -304,6 +305,38 @@ func TestSystemdReadsRealSystemctlOutput(t *testing.T) {
 		st := UserServiceStatus{LoadedFrom: c.loadedFrom}
 		if err := s.systemdEnabled(answer(read(c.name)), &st); err != nil || st.Disabled != c.disabled {
 			t.Errorf("%+v: %+v %v", c, st, err)
+		}
+	}
+}
+
+// An enablement read that fails after the load state was read is told apart
+// from a manager that could not be asked at all (#25937): the error is
+// ErrEnablementUnreadable and the load state already read is kept.
+func TestUserServiceStatusKeepsTheLoadStateWhenTheEnablementReadFails(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		for _, loaded := range []bool{false, true} {
+			s := userSvc(t, goos)
+			writeRendered(t, s)
+			r := &recorder{fail: map[string]int{"/bin/launchctl print-disabled gui/501": 1, "systemctl --user show --property=UnitFileState --value cilockd.service": 1}}
+			if loaded {
+				r.loaded = s.Path()
+				r.unit = func(bool) string { return s.Path() }
+			}
+			st, err := s.Status(r.ops())
+			want := ""
+			if loaded {
+				want = s.Path()
+			}
+			if !errors.Is(err, ErrEnablementUnreadable) || !st.Installed || st.LoadedFrom != want {
+				t.Errorf("%s loaded=%v: %+v %v", goos, loaded, st, err)
+			}
+		}
+		// A manager that could not be asked where it loads from is not that error.
+		s := userSvc(t, goos)
+		writeRendered(t, s)
+		r := &recorder{fail: map[string]int{lookup: 5, "systemctl --user show --property=FragmentPath --value cilockd.service": 1}}
+		if _, err := s.Status(r.ops()); err == nil || errors.Is(err, ErrEnablementUnreadable) {
+			t.Errorf("%s: an unreadable load state read as %v", goos, err)
 		}
 	}
 }
