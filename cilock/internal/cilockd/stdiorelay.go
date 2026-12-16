@@ -73,7 +73,8 @@ type StdioRelay struct {
 	// Bearer returns the agent's MCP token for the platform, or an error
 	// when none can be had (no enrolled agent).
 	Bearer func(context.Context) (string, error)
-	Log    io.Writer
+	// Log need not be safe for concurrent use: every write goes through logf.
+	Log io.Writer
 	// Version is the cilock version the degraded server reports.
 	Version string
 	// Platform is the canonical platform the Bearer's token is minted for. It
@@ -99,6 +100,7 @@ type StdioRelay struct {
 	restartListed atomic.Bool
 	warnOnce      sync.Once
 	out           sync.Mutex
+	logMu         sync.Mutex
 }
 
 // channel is the door this session uses.
@@ -183,6 +185,14 @@ func (r *StdioRelay) Run(ctx context.Context, in io.Reader, out io.Writer) error
 	}
 }
 
+// logf writes one line to Log. Requests are served on their own goroutines,
+// so the writes are serialized here (#25918).
+func (r *StdioRelay) logf(format string, args ...any) {
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+	_, _ = fmt.Fprintf(r.Log, "cilock mcp: "+format+"\n", args...)
+}
+
 func (r *StdioRelay) write(out io.Writer, b []byte) {
 	r.out.Lock()
 	defer r.out.Unlock()
@@ -204,7 +214,7 @@ type jsonrpcFailure struct {
 // to answer to, so its failure goes to the log.
 func (r *StdioRelay) fail(out io.Writer, q relayRequest, why string) {
 	if !q.hasID() {
-		_, _ = fmt.Fprintln(r.Log, "cilock mcp:", why)
+		r.logf("%s", why)
 		return
 	}
 	r.answerError(out, q.ID, why)
@@ -326,7 +336,7 @@ func (r *StdioRelay) newRequest(ctx context.Context, q relayRequest, msg []byte)
 	if q.needsToken() && r.Bearer != nil && r.Platform != "" {
 		if tok, err := r.Bearer(ctx); err != nil {
 			r.warnOnce.Do(func() {
-				_, _ = fmt.Fprintf(r.Log, "cilock mcp: no agent token (%v); the platform's tools are unavailable until an agent is enrolled\n", err)
+				r.logf("no agent token (%v); the platform's tools are unavailable until an agent is enrolled", err)
 			})
 		} else {
 			req.Header.Set(AgentTokenHeader, tok)

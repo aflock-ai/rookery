@@ -251,6 +251,47 @@ func TestStdioRelayNeverSendsATokenToASocketSwappedMidSession(t *testing.T) {
 	}
 }
 
+// Notifications the relay cannot carry are logged from their own request
+// goroutines at once. Log is the caller's writer, which need not be safe for
+// concurrent use (a bytes.Buffer here), so the relay serializes its writes
+// (#25918). Run under -race.
+func TestStdioRelayLogsConcurrentFailuresOneAtATime(t *testing.T) {
+	uid := os.Getuid()
+	s := sockAt(shortBase(t))
+	raw, err := ListenOwner(context.Background(), s, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewOwnerIdentity(s, uid, io.Discard)
+	id.Check(context.Background())
+	h, _ := Handler(Config{Identity: id, Registry: fixedRegistry(false), Tools: fakeTools{}, PlatformURL: "https://platform.example"})
+	srv := &http.Server{Handler: h, ConnContext: ConnContext}
+	go func() { _ = srv.Serve(OwnerListener(raw, id, uid, io.Discard)) }()
+	var log bytes.Buffer
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	r := &StdioRelay{Platform: testPlatform, Socket: s, UID: uid, Log: &log}
+	go func() { done <- r.Run(context.Background(), pr, io.Discard) }()
+	_, _ = pw.Write([]byte(initLine + "\n")) // read only after the probe found the daemon
+	_ = raw.Close()                          // the daemon goes away and removes its socket
+	_ = srv.Close()
+	const n = 4 * maxRelayInFlight
+	_, _ = pw.Write([]byte(strings.Repeat(initedMsg+"\n", n)))
+	_ = pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(log.String(), "\n"), "\n")
+	if len(lines) != n {
+		t.Fatalf("%d log lines for %d failed notifications: %q", len(lines), n, log.String())
+	}
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "cilock mcp: ") || strings.Count(l, "cilock mcp:") != 1 {
+			t.Fatalf("a log line is not one whole failure: %q", l)
+		}
+	}
+}
+
 // A 2026-07-28 client names its protocol in _meta; the relay turns that into
 // the headers the daemon reads.
 func TestStdioRelayCarriesAModernEraRequest(t *testing.T) {
