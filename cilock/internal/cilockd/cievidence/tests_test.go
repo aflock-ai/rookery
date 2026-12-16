@@ -19,6 +19,7 @@ package cievidence
 import (
 	"bytes"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -111,4 +112,56 @@ func TestCollectionTestResultsIsBounded(t *testing.T) {
 	require.LessOrEqual(t, len(f.Message), maxTestField)
 	require.True(t, bytes.Equal([]byte(f.Name), bytes.ToValidUTF8([]byte(f.Name), nil)), "a clipped field is valid UTF-8")
 	require.Equal(t, "s", f.Package)
+}
+
+// The failed tests past the ones kept are checked, never held: decoding a body
+// that lists fifty times the kept number allocates about what the kept ones
+// cost, not what the list costs (#25614).
+func TestTestResultsDecodeHoldsOnlyTheKeptTests(t *testing.T) {
+	msg := strings.Repeat("m", maxTestField)
+	alloc := func(n int) uint64 {
+		failing := make([]testresults.FailedTest, n)
+		for i := range failing {
+			failing[i] = testresults.FailedTest{Name: "TestX", Suite: "s", Message: msg}
+		}
+		body, err := json.Marshal(report(n, 0, n, 0, failing...))
+		require.NoError(t, err)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		p, ok := testResultsIn(body)
+		runtime.ReadMemStats(&after)
+		require.True(t, ok)
+		require.NotNil(t, p)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	few, many := alloc(maxFailedTests), alloc(50*maxFailedTests)
+	t.Logf("bytes allocated decoding %d failed tests: %d; %d failed tests: %d", maxFailedTests, few, 50*maxFailedTests, many)
+	require.Less(t, many, 2*few+1<<20, "decoding grows with the tests listed past the %d kept", maxFailedTests)
+}
+
+// A failed test past the kept ones is still checked for the attestor's shape:
+// a field of the wrong type anywhere in the list refuses the body, as decoding
+// the whole list did.
+func TestTestResultsPastTheKeptOnesAreStillChecked(t *testing.T) {
+	failing := make([]testresults.FailedTest, maxFailedTests+5)
+	for i := range failing {
+		failing[i] = testresults.FailedTest{Name: "TestX", Suite: "s"}
+	}
+	good, err := json.Marshal(report(len(failing), 0, len(failing), 0, failing...))
+	require.NoError(t, err)
+	got, ok := testResultsIn(good)
+	require.True(t, ok)
+	require.Len(t, got.FailedTests.kept, maxFailedTests)
+	require.Equal(t, maxFailedTests+5, got.FailedTests.listed, "every entry is counted")
+	for name, last := range map[string]string{
+		"a number for a name":  `{"name":5}`,
+		"an array for a test":  `[]`,
+		"an object for a text": `{"message":{}}`,
+	} {
+		bad := bytes.Replace(good, []byte(`{"name":"TestX","suite":"s"}]`), []byte(last+`]`), 1)
+		require.NotEqual(t, good, bad, name)
+		_, ok := testResultsIn(bad)
+		require.False(t, ok, name)
+	}
 }

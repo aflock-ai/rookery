@@ -15,7 +15,9 @@
 package cievidence
 
 import (
+	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
@@ -32,6 +34,7 @@ const (
 	maxFailedTests   = 100
 	maxTestField     = 4096
 	testsNotReported = "not-reported"
+	jsonNull         = "null"
 )
 
 // TestResults is what a collection's test-results attestation records.
@@ -54,12 +57,90 @@ type testResultsPredicate struct {
 		Failed int `json:"failed"`
 		Errors int `json:"errors"`
 	} `json:"summary"`
-	FailedTests []struct {
-		Name      string `json:"name"`
-		Suite     string `json:"suite"`
-		Classname string `json:"classname"`
-		Message   string `json:"message"`
-	} `json:"failedTests"`
+	FailedTests failedTests `json:"failedTests"`
+}
+
+// failedTests is the attestor's failedTests list read as a stream: the first
+// maxFailedTests entries are kept with each field clipped, and every later one
+// is checked for the same shape and counted without holding its text, so the
+// memory a long list costs is the kept entries plus one entry at a time.
+type failedTests struct {
+	kept   []failedTest
+	listed int
+}
+
+type failedTest struct {
+	Name      testField `json:"name"`
+	Suite     testField `json:"suite"`
+	Classname testField `json:"classname"`
+	Message   testField `json:"message"`
+}
+
+// failedTestShape checks an entry past the kept ones: the same fields, read
+// as strings, none of them held.
+type failedTestShape struct {
+	Name      stringShape `json:"name"`
+	Suite     stringShape `json:"suite"`
+	Classname stringShape `json:"classname"`
+	Message   stringShape `json:"message"`
+}
+
+// UnmarshalJSON reads the list as encoding/json reads a slice: null leaves
+// none, a second failedTests key replaces the first, and an entry that is not
+// an object of string fields refuses the whole body.
+func (l *failedTests) UnmarshalJSON(b []byte) error {
+	*l = failedTests{}
+	if string(b) == jsonNull {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return &json.UnmarshalTypeError{Value: "non-array", Type: reflect.TypeFor[[]failedTest]()}
+	}
+	for dec.More() {
+		if l.listed < maxFailedTests {
+			var f failedTest
+			if err := dec.Decode(&f); err != nil {
+				return err
+			}
+			l.kept = append(l.kept, f)
+		} else if err := dec.Decode(&failedTestShape{}); err != nil {
+			return err
+		}
+		l.listed++
+	}
+	_, err := dec.Token()
+	return err
+}
+
+// testField is one string field of a kept failed test, clipped to
+// maxTestField bytes as it is read.
+type testField struct {
+	s       string
+	clipped bool
+}
+
+func (f *testField) UnmarshalJSON(b []byte) error {
+	if string(b) == jsonNull {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	*f = testField{s: clipField(s), clipped: len(s) > maxTestField}
+	return nil
+}
+
+// stringShape accepts what a string field accepts, a string or null, and
+// keeps nothing.
+type stringShape struct{}
+
+func (stringShape) UnmarshalJSON(b []byte) error {
+	if string(b) == jsonNull || (len(b) > 0 && b[0] == '"') {
+		return nil
+	}
+	return &json.UnmarshalTypeError{Value: "non-string", Type: reflect.TypeFor[string]()}
 }
 
 // CollectionTestResults reads the test-results attestation of a collection
@@ -74,22 +155,19 @@ func CollectionTestResults(raw []byte) TestResults {
 	if !ok {
 		return TestResults{Status: testsNotReported}
 	}
-	out := TestResults{Failing: make([]cilockd.CIFailingTest, 0, min(len(p.FailedTests), maxFailedTests))}
-	for _, f := range p.FailedTests {
-		if len(out.Failing) == maxFailedTests {
-			break
-		}
+	out := TestResults{Failing: make([]cilockd.CIFailingTest, 0, len(p.FailedTests.kept))}
+	for _, f := range p.FailedTests.kept {
 		pkg := f.Suite
-		if pkg == "" {
+		if pkg.s == "" {
 			pkg = f.Classname
 		}
 		out.Failing = append(out.Failing, cilockd.CIFailingTest{
-			Name: clipField(f.Name), Package: clipField(pkg), Message: clipField(f.Message),
-			Clipped: len(f.Name) > maxTestField || len(pkg) > maxTestField || len(f.Message) > maxTestField,
+			Name: f.Name.s, Package: pkg.s, Message: f.Message.s,
+			Clipped: f.Name.clipped || pkg.clipped || f.Message.clipped,
 		})
 	}
 	switch {
-	case p.Summary.Failed > 0 || p.Summary.Errors > 0 || len(p.FailedTests) > 0:
+	case p.Summary.Failed > 0 || p.Summary.Errors > 0 || p.FailedTests.listed > 0:
 		out.Status = "failed"
 	case p.Summary.Total > 0 && p.Summary.Passed > 0:
 		out.Status = "passed"
@@ -120,8 +198,17 @@ func onlyTestResults(raw []byte) (*testResultsPredicate, bool) {
 			return nil, false
 		}
 	}
+	if len(found) != 1 {
+		return nil, false
+	}
+	return testResultsIn(found[0])
+}
+
+// testResultsIn is the predicate of one test-results attestation body, or
+// false for a body not in the attestor's shape.
+func testResultsIn(raw []byte) (*testResultsPredicate, bool) {
 	var body testResultsBody
-	if len(found) != 1 || json.Unmarshal(found[0], &body) != nil || body.Predicate == nil {
+	if json.Unmarshal(raw, &body) != nil || body.Predicate == nil {
 		return nil, false
 	}
 	return body.Predicate, true
