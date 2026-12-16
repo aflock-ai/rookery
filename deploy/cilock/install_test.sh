@@ -75,8 +75,8 @@
 #      runs it after the Sigstore check. A refused archive is never extracted;
 #   8. the Windows PowerShell recipe in installation.md: its shape on every
 #      run, and the recipe itself when INSTALL_TEST_PWSH names a pwsh.
-#  15. install.ps1, through its own harness install_test.ps1, when
-#      INSTALL_TEST_PWSH names a pwsh.
+#  15. install.ps1, through its own harness install_test.ps1, under
+#      INSTALL_TEST_PWSH, else the pwsh on PATH (a Linux ring requires one, #25935).
 #
 # No cilock binary, no network, no secrets: curl, tar, openssl, sha256sum or
 # shasum (a digest tool the host lacks gets a stand-in), dash and shellcheck
@@ -1157,12 +1157,18 @@ fi
 
 # 15. install.ps1, the Windows installer, has its own harness, install_test.ps1
 # (stand-in Sigstore, loopback distribution; see its header). It runs when
-# INSTALL_TEST_PWSH names a pwsh, as 8p does. The Windows legs of
+# INSTALL_TEST_PWSH names a pwsh, else under the pwsh on PATH: a Linux ring plans
+# this harness with pwsh as a required tool, so a ring run has one and a
+# change to install.ps1 is tested before it lands (#25935). The Windows legs of
 # cilockd-matrix.yml run it on Windows under PowerShell 5.1 and pwsh 7, where
 # the PE architecture check also runs.
-if [ -z "${INSTALL_TEST_PWSH:-}" ]; then
-  echo "NOT RUN[15]: set INSTALL_TEST_PWSH to a pwsh to run install_test.ps1"
-elif "$INSTALL_TEST_PWSH" -NoProfile -NonInteractive -File "$HERE/install_test.ps1" -Shells "$INSTALL_TEST_PWSH" > "$work/err" 2>&1; then
+# A judge mint worker keeps pwsh in its fleet Nix profile, off the ring's PATH.
+fleet_pwsh=/nix/var/nix/profiles/fleet/ci-worker/bin/pwsh
+ps15="${INSTALL_TEST_PWSH:-$(command -v pwsh || true)}"
+if [ -z "$ps15" ] && [ -x "$fleet_pwsh" ]; then ps15="$fleet_pwsh"; fi
+if [ -z "$ps15" ]; then
+  echo "NOT RUN[15]: no pwsh on PATH and INSTALL_TEST_PWSH unset, so install_test.ps1 did not run"
+elif "$ps15" -NoProfile -NonInteractive -File "$HERE/install_test.ps1" -Shells "$ps15" > "$work/err" 2>&1; then
   pass 15 "install_test.ps1: $(grep -c '^PASS' "$work/err") cases passed"
 else
   fail 15 "install_test.ps1 failed"
