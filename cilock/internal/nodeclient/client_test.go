@@ -164,7 +164,7 @@ type fakeNode struct {
 
 func newNode(t *testing.T, lines ...any) *fakeNode {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nc")
+	dir, err := os.MkdirTemp("/tmp", "cilock-nc-") // jade fleet tmp-reap allowlists this prefix (#25936)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	n := &fakeNode{path: filepath.Join(dir, "s"), req: make(chan nodeevidence.LaunchRequest, 1)}
