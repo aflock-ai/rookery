@@ -964,7 +964,7 @@ func TestAHeldExecThatExitedIsNotResumed(t *testing.T) {
 // had refused it.
 func parkOpenDiag(p *ptraceContext, procInfo *ProcessInfo, path string) string {
 	return fmt.Sprintf("served=%v namesUnproven=%d nameRaces=%d failed=%+v unhashed=%+v events=%+v",
-		p.userspaceServed[procInfo][path], p.namesUnproven, p.nameRaces, p.openFailed[procInfo][path], procInfo.UnhashedOpens, procInfo.SyscallEvents)
+		p.userspaceServed[procInfo], p.namesUnproven, p.nameRaces, p.openFailed[procInfo][path], procInfo.UnhashedOpens, procInfo.SyscallEvents)
 }
 
 // liveThread returns the tid of a thread of this process, never the

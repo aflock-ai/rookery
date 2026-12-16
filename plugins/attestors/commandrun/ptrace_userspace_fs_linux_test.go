@@ -98,8 +98,14 @@ func TestServedByUserspaceAtEMFILESaysServed(t *testing.T) {
 		}
 		held = append(held, fd)
 	}
-	if !servedByUserspace(os.Getpid(), link) {
+	// Nothing decided the file's filesystem, so the trace says undecided,
+	// not served by FUSE (#24816).
+	_, _, served, why := pinKernelServedReason(os.Getpid(), link)
+	if !served {
 		t.Fatalf("with no descriptor free the guard said kernel-served: the caller's stat would ask the file's filesystem")
+	}
+	if why != reasonUndecidedFS {
+		t.Fatalf("with no descriptor free the guard's reason is %q, want %q", why, reasonUndecidedFS)
 	}
 }
 
@@ -711,14 +717,19 @@ func TestPinOfADescriptorOnAFUSEMountAsksNothing(t *testing.T) {
 	defer func() { _ = unix.Close(fd) }()
 	link := fmt.Sprintf("/proc/self/fd/%d", fd)
 	landed := watchLandings(t)
+	why := ""
 	if !m.within(t, "the guard of "+link, func() bool {
-		pin, ok, served := pinKernelServed(os.Getpid(), link)
+		pin, ok, served, w := pinKernelServedReason(os.Getpid(), link)
 		if ok && !served {
 			_ = unix.Close(pin)
 		}
+		why = w
 		return ok && served
 	}) {
 		t.Fatalf("%s, a descriptor of a FUSE mount's root, came out kernel-served", link)
+	}
+	if why != reasonUserspaceFS {
+		t.Fatalf("%s, decided on a FUSE mount by its fdinfo, recorded %q, want %q", link, why, reasonUserspaceFS)
 	}
 	if got := landed(); len(got) != 0 {
 		t.Fatalf("the guard opened %q before it knew the descriptor was on a FUSE mount", got)
@@ -1046,5 +1057,27 @@ func TestImageDevServedDecidesByTheMappingsDevice(t *testing.T) {
 	}
 	if got := mappedDevs(maps, "/work/a\nb"); !slices.Equal(got, []string{"259:2"}) {
 		t.Errorf("mappedDevs of a name with a newline = %q", got)
+	}
+}
+
+// One file opened while its mount could not be decided and again once it
+// was decided FUSE keeps both observations: an undecided record does not
+// hide the FUSE one (#24816). The same reason twice is recorded once.
+func TestAUserspaceOpenIsRecordedOncePerReason(t *testing.T) {
+	p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{}}
+	const path = "/w/f"
+	gone := "/proc/self/fd/-1" // no such link: the name is the open's own
+	for _, why := range []string{reasonUndecidedFS, reasonUserspaceFS, reasonUserspaceFS, reasonUndecidedFS} {
+		p.recordUserspaceOpen(7, pendingOpen{path: path}, gone, why)
+	}
+	got := map[string]int{}
+	for _, u := range p.getProcInfo(7).UnhashedOpens {
+		if u.Path != path {
+			t.Fatalf("unhashed open of %q, want %q", u.Path, path)
+		}
+		got[u.Reason]++
+	}
+	if len(got) != 2 || got[reasonUndecidedFS] != 1 || got[reasonUserspaceFS] != 1 {
+		t.Fatalf("unhashed opens by reason %v, want each of the two reasons once", got)
 	}
 }

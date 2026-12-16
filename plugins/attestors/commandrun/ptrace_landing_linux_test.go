@@ -539,3 +539,92 @@ func TestALandingOnAKernelObjectReturnsIt(t *testing.T) {
 		t.Fatalf("/proc/self/status came out userspace-served")
 	}
 }
+
+// A cwd or root left on a lazily unmounted FUSE mount (umount -l): the
+// mount has left every mount table while the link still refers to it, and
+// its text is no longer under the FUSE mount point. Nothing may clear it by
+// its text: it is undecided, answered served without the stop thread
+// waiting on it, and recorded as undecided rather than as FUSE (#24816).
+func TestACwdOrRootOnALazilyUnmountedFUSEMountIsUndecided(t *testing.T) {
+	for _, tc := range []struct {
+		link   string
+		chroot bool
+	}{{"cwd", false}, {"root", true}} {
+		t.Run(tc.link, func(t *testing.T) {
+			m, tid := fuseRootThread(t, tc.chroot)
+			fuseUnmount(m.dir)
+			if _, still := fuseConnection(m.dir); still {
+				t.Fatalf("%s is still in this process's mount table after a lazy unmount", m.dir)
+			}
+			link := fmt.Sprintf("/proc/%d/%s", tid, tc.link)
+			landed := watchLandings(t)
+			why := ""
+			if !m.decides(t, "the guard of "+link, func() bool {
+				pin, ok, served, w := pinKernelServedReason(tid, link)
+				if ok && !served {
+					_ = unix.Close(pin)
+				}
+				why = w
+				return ok && served
+			}) {
+				t.Fatalf("%s, on a lazily unmounted FUSE mount, came out kernel-served", link)
+			}
+			if why != reasonUndecidedFS {
+				t.Fatalf("%s, on a mount no table lists, recorded %q, want %q", link, why, reasonUndecidedFS)
+			}
+			if m.decides(t, "the read of "+link, func() bool {
+				if tc.chroot {
+					_, ok := traceeView(tid)
+					return ok
+				}
+				_, ok := readMagicLink(tid, "", link)
+				return ok
+			}) {
+				t.Fatalf("%s, on a lazily unmounted FUSE mount, was believed", link)
+			}
+			if slices.Contains(landed(), link) {
+				t.Fatalf("the stop thread landed on %s as a decided link", link)
+			}
+		})
+	}
+}
+
+// A sibling sharing the tracee's descriptor table can dup2 a FUSE file onto
+// a number after its fdinfo was read kernel-served and before the landing.
+// The landing then reaches the FUSE file, and the re-check of the landed
+// object's own mount (a mount id other than the one cleared) answers
+// served, without the stop thread waiting on the server (#24816 item 7).
+func TestADescriptorSwappedOntoAFUSEFileBeforeItsLandingIsServed(t *testing.T) {
+	mnt := filepath.Join(fuseFixture(t), "mnt")
+	if err := os.Mkdir(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	num, err := unix.Open(filepath.Dir(mnt), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(num) }()
+	m := mountFuse(t, mnt)
+	fuseRoot := m.landOn(t)
+	defer func() { _ = unix.Close(fuseRoot) }()
+	link := fmt.Sprintf("/proc/self/fd/%d", num)
+	swapped, swapErr := false, error(nil)
+	landingHook = func(what string) {
+		if what == link && !swapped {
+			swapped, swapErr = true, unix.Dup3(fuseRoot, num, unix.O_CLOEXEC)
+		}
+	}
+	t.Cleanup(func() { landingHook = nil })
+	if !m.decides(t, "the guard of "+link, func() bool {
+		pin, ok, served := pinKernelServed(os.Getpid(), link)
+		if ok && !served {
+			_ = unix.Close(pin)
+		}
+		return ok && served
+	}) {
+		t.Fatalf("%s, swapped onto a FUSE mount's root before its landing, came out kernel-served", link)
+	}
+	if !swapped || swapErr != nil {
+		t.Fatalf("the swap before the landing did not run (ran %v, %v): the descriptor was not decided kernel-served first", swapped, swapErr)
+	}
+}

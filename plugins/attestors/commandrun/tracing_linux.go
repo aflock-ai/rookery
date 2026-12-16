@@ -61,9 +61,11 @@ type ptraceContext struct {
 	// stopSiginfo is ptraceStopSiginfo unless a test replaces it.
 	stopSiginfo func(tid int) (code, sender int32, ok bool)
 	// userspaceServed names, per record, the files recorded unhashed because
-	// a userspace filesystem serves them (ptrace_userspace_fs_linux.go). The
+	// a userspace filesystem serves them, or nothing decided their mount
+	// (ptrace_userspace_fs_linux.go), each under its reason: one open that
+	// was undecided does not hide a later one decided FUSE (#24816). The
 	// end-of-trace retry leaves them alone for the same reason.
-	userspaceServed map[*ProcessInfo]map[string]bool
+	userspaceServed map[*ProcessInfo]map[userspaceOpen]bool
 	// unhashedIdx indexes each record's UnhashedOpens by path for the eBPF
 	// record path's dedup (findUnhashed, unhashed_index.go). Guarded by mu.
 	unhashedIdx         map[*ProcessInfo]*unhashedIndex
@@ -1378,9 +1380,9 @@ func (p *ptraceContext) recordExec(pid int, program string) {
 	// An image a userspace filesystem serves (a container rootfs under
 	// fuse-overlayfs) is not read on the tracer thread (#15610): no digest,
 	// counted, rather than a hung build.
-	exePin, ok, served := pinKernelServed(pid, exeLocation)
+	exePin, ok, served, why := pinKernelServedReason(pid, exeLocation)
 	if served {
-		p.recordUserspaceImage(procInfo, exeLocation)
+		p.recordUserspaceImage(procInfo, exeLocation, why)
 		return
 	}
 	// Pin the image NOW, with the tracee held at its exec stop, so the bytes
@@ -1949,9 +1951,9 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	// checked, and every access below goes through the pin: a sibling
 	// sharing the descriptor table can put another file, a FUSE one, on the
 	// tracee's number at any moment.
-	pin, ok, served := pinKernelServed(pid, fdLink)
+	pin, ok, served, why := pinKernelServedReason(pid, fdLink)
 	if served {
-		p.recordUserspaceOpen(pid, po, fdLink)
+		p.recordUserspaceOpen(pid, po, fdLink, why)
 		return
 	}
 	if !ok {
@@ -2101,8 +2103,9 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 // recordUserspaceOpen records an open of a file a userspace filesystem
 // serves without reading anything of it: its name from the fd link (procfs,
 // which asks the filesystem nothing), a write if the flags grant one, and an
-// unhashed open with reasonUserspaceFS.
-func (p *ptraceContext) recordUserspaceOpen(pid int, po pendingOpen, fdLink string) {
+// unhashed open with why (reasonUserspaceFS, or reasonUndecidedFS when the
+// mount could not be decided).
+func (p *ptraceContext) recordUserspaceOpen(pid int, po pendingOpen, fdLink, why string) {
 	file, err := procReadlink(fdLink)
 	if err != nil || !filepath.IsAbs(file) {
 		file = po.path
@@ -2120,16 +2123,20 @@ func (p *ptraceContext) recordUserspaceOpen(pid int, po pendingOpen, fdLink stri
 		procInfo.OpenedFiles[file] = nil
 	}
 	if p.userspaceServed == nil {
-		p.userspaceServed = make(map[*ProcessInfo]map[string]bool)
+		p.userspaceServed = make(map[*ProcessInfo]map[userspaceOpen]bool)
 	}
 	if p.userspaceServed[procInfo] == nil {
-		p.userspaceServed[procInfo] = make(map[string]bool)
+		p.userspaceServed[procInfo] = make(map[userspaceOpen]bool)
 	}
-	if !p.userspaceServed[procInfo][file] {
-		p.userspaceServed[procInfo][file] = true
-		procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: file, Reason: reasonUserspaceFS})
+	if key := (userspaceOpen{path: file, why: why}); !p.userspaceServed[procInfo][key] {
+		p.userspaceServed[procInfo][key] = true
+		procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: file, Reason: why})
 	}
 }
+
+// userspaceOpen is a file recorded unhashed by recordUserspaceOpen and the
+// reason it was recorded under.
+type userspaceOpen struct{ path, why string }
 
 // openResult is the outcome of hashing one open: the digest and the
 // identity the bracket validated for it (digestFileWithIdentity). ok is
@@ -3088,9 +3095,9 @@ func (p *ptraceContext) measureExecutedImage(procInfo *ProcessInfo, exeLocation,
 	// name that is no tracee's magic link is opened as before.
 	open := exeLocation
 	if pid, ok := procPidOf(exeLocation); ok {
-		exePin, ok, served := pinKernelServed(pid, exeLocation)
+		exePin, ok, served, why := pinKernelServedReason(pid, exeLocation)
 		if served {
-			p.recordUserspaceImage(procInfo, exeLocation)
+			p.recordUserspaceImage(procInfo, exeLocation, why)
 			return
 		}
 		if !ok {
@@ -3109,13 +3116,14 @@ func (p *ptraceContext) measureExecutedImage(procInfo *ProcessInfo, exeLocation,
 }
 
 // recordUserspaceImage records an exec'd image a userspace filesystem serves:
-// no digest, and an unhashed open naming the image with reasonUserspaceFS.
-func (p *ptraceContext) recordUserspaceImage(procInfo *ProcessInfo, exeLocation string) {
+// no digest, and an unhashed open naming the image with why
+// (reasonUserspaceFS or reasonUndecidedFS).
+func (p *ptraceContext) recordUserspaceImage(procInfo *ProcessInfo, exeLocation, why string) {
 	name, err := os.Readlink(exeLocation)
 	if err != nil {
 		name = exeLocation
 	}
-	procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: name, Reason: reasonUserspaceFS})
+	procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: name, Reason: why})
 }
 
 // procPidOf returns the pid of a /proc/<pid>/... path.

@@ -56,11 +56,29 @@ import (
 // landed on there too, since its object can change between the decision
 // and the landing (a dup2 onto the number, #24684).
 // Every use of a userspace-served file is recorded as an unhashed open with
-// reasonUserspaceFS (the opens-unhashed gap), never silently dropped.
+// reasonUserspaceFS (the opens-unhashed gap), never silently dropped; one
+// whose mount could not be decided at all is recorded the same way with
+// reasonUndecidedFS (#24816).
 
 // reasonUserspaceFS is the UnhashedOpen reason for a file on a filesystem
 // served from userspace.
 const reasonUserspaceFS = "served by a userspace filesystem (FUSE), which a traced process may be serving; not read on the tracer thread"
+
+// reasonUndecidedFS is the UnhashedOpen reason for a file whose filesystem
+// could not be decided: a mount no mount table lists (a lazily unmounted
+// one), a landing that did not return by its deadline, or a descriptor or
+// fdinfo that could not be read. It is answered as served, a counted gap,
+// but the trace does not claim a userspace filesystem serves it (#24816).
+const reasonUndecidedFS = "filesystem not decided: its mount is in no mount table, its landing did not return in time, or it could not be read; it may be served from userspace, so it is not read on the tracer thread"
+
+// servedReason is the reason a served answer is recorded under: known says
+// a mount table or a mapping's device decided the file userspace-served.
+func servedReason(known bool) string {
+	if known {
+		return reasonUserspaceFS
+	}
+	return reasonUndecidedFS
+}
 
 // isUserspaceFSType reports whether a mountinfo filesystem type is served
 // from userspace.
@@ -582,7 +600,14 @@ func servedByUserspace(pid int, magicLink string) bool {
 // the check and any later use, and the pin cannot. ok is false when there is
 // no file to pin (ENOENT: nothing to read, and nothing is read).
 func pinKernelServed(pid int, magicLink string) (pin int, ok, served bool) {
-	return pinKernelServedIno(pid, magicLink, 0)
+	pin, ok, served, _ = pinKernelServedWhy(pid, magicLink, 0)
+	return pin, ok, served
+}
+
+// pinKernelServedReason is pinKernelServed with the reason a served answer
+// is recorded under (reasonUserspaceFS or reasonUndecidedFS).
+func pinKernelServedReason(pid int, magicLink string) (pin int, ok, served bool, why string) {
+	return pinKernelServedWhy(pid, magicLink, 0)
 }
 
 // pinKernelServedIno is pinKernelServed for a caller that wants one file:
@@ -596,6 +621,15 @@ func pinKernelServed(pid int, magicLink string) (pin int, ok, served bool) {
 // (ktorio/ktor, 29.6M events dropped). Without the "ino:" line (before
 // Linux 5.14) the table answers as before.
 func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok, served bool) {
+	pin, ok, served, _ = pinKernelServedWhy(pid, magicLink, wantIno)
+	return pin, ok, served
+}
+
+// pinKernelServedWhy is pinKernelServedIno with the reason a served answer
+// is recorded under: reasonUserspaceFS when a mount table or the image's
+// mappings decided the file userspace-served, reasonUndecidedFS when nothing
+// decided it (#24816). why is "" when served is false.
+func pinKernelServedWhy(pid int, magicLink string, wantIno uint64) (pin int, ok, served bool, why string) {
 	// A descriptor's link is decided from the tracee's fdinfo before it is
 	// opened: the open lands on the file, which under auditing asks a
 	// userspace server for its security.capability (#24676). The pin's own
@@ -611,13 +645,15 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 	decided := false
 	if info, isFD := fdinfoPathOf(magicLink); isFD {
 		id, ino, err := fdinfoAt(info)
-		switch {
-		case err != nil:
-			return -1, false, servedOnOpenError(err)
-		case wantIno != 0 && ino != 0 && ino != wantIno:
-			return -1, false, false
-		case servedByMountID(pid, id):
-			return -1, true, true
+		if err != nil {
+			served, why := undecidedOnOpenError(err)
+			return -1, false, served, why
+		}
+		if wantIno != 0 && ino != 0 && ino != wantIno {
+			return -1, false, false, ""
+		}
+		if served, known := mountServed(pid, id); served {
+			return -1, true, true, servedReason(known)
 		}
 		cleared, decided = id, true
 	} else if owner, isExe := procExeLink(magicLink); isExe {
@@ -626,7 +662,7 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 		if target, err := os.Readlink(magicLink); err == nil {
 			var served bool
 			if served, decided = imageDevServed(owner, target); decided && served {
-				return -1, true, true
+				return -1, true, true, reasonUserspaceFS
 			}
 		}
 	}
@@ -644,21 +680,28 @@ func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok,
 		fd, err = landLinkOffThread(pid, magicLink)
 	}
 	if errors.Is(err, errLandingStalled) {
-		return -1, true, true
+		return -1, true, true, reasonUndecidedFS
 	}
 	if err != nil {
-		return -1, false, servedOnOpenError(err)
+		served, why := undecidedOnOpenError(err)
+		return -1, false, served, why
 	}
 	id, ino, idOK := fdinfoOf(os.Getpid(), fd)
 	if idOK && wantIno != 0 && ino != 0 && ino != wantIno {
 		_ = unix.Close(fd)
-		return -1, false, false
+		return -1, false, false, ""
 	}
-	if !idOK || (id != cleared && servedByMountID(pid, id)) {
+	if !idOK {
 		_ = unix.Close(fd)
-		return -1, true, true
+		return -1, true, true, reasonUndecidedFS
 	}
-	return fd, true, false
+	if id != cleared {
+		if served, known := mountServed(pid, id); served {
+			_ = unix.Close(fd)
+			return -1, true, true, servedReason(known)
+		}
+	}
+	return fd, true, false, ""
 }
 
 // procExeLink is the pid of a /proc/<pid>/exe link.
@@ -753,19 +796,26 @@ func pinnedLink(pin int) string {
 // table. An id the cached table does not know is read once more afresh from
 // pid; one still unknown is served.
 func servedByMountID(pid, id int) bool {
+	served, _ := mountServed(pid, id)
+	return served
+}
+
+// mountServed is servedByMountID saying whether a table decided it: known
+// is false, and served true, when no table could be read or none lists id.
+func mountServed(pid, id int) (served, known bool) {
 	if servedByMountIDHook != nil {
 		servedByMountIDHook()
 	}
 	for _, fresh := range []bool{false, true} {
 		t, ok := mountsOf(pid, fresh)
 		if !ok {
-			return true
+			return true, false
 		}
-		if user, known := t.ids[id]; known {
-			return user
+		if user, listed := t.ids[id]; listed {
+			return user, true
 		}
 	}
-	return true
+	return true, false
 }
 
 // servedByMountIDHook, when set, runs at each servedByMountID call. Tests
@@ -779,6 +829,15 @@ var servedByMountIDHook func()
 // a stat, would ask its filesystem: so it answers served, a counted gap.
 func servedOnOpenError(err error) bool {
 	return !errors.Is(err, unix.ENOENT)
+}
+
+// undecidedOnOpenError is servedOnOpenError with its reason: a failure that
+// says nothing about the file is undecided, never FUSE (#24816).
+func undecidedOnOpenError(err error) (served bool, why string) {
+	if servedOnOpenError(err) {
+		return true, reasonUndecidedFS
+	}
+	return false, ""
 }
 
 // programServed resolves the exec'd name program as tracee pid sees it, by
