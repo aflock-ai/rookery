@@ -41,7 +41,7 @@ Policy functionaries can already constrain Fulcio extensions; an empty field
 allows every value, and a field containing a glob metacharacter is matched as
 a glob:
 -- cite: attestation/policy/constraints.go:109-116 sha256:208a832ff24c03297e7d791ec31ee1f2efa73d9ea1d6f0c8ce23af7f9878beae
--- cite: attestation/policy/constraints.go:376-383 sha256:9dbd6b15aae6492a30ef0b4324fa51cfdfe95a344410a4b9634430422e4be58f
+-- cite: attestation/policy/constraints.go:387-394 sha256:9dbd6b15aae6492a30ef0b4324fa51cfdfe95a344410a4b9634430422e4be58f
 `cilock verify --slsa-level 3` bypasses that matcher. Its decision function is
 `Accept` (and `linked`), which compares every field with exact string
 equality; `TriggerAllowed` is `Event.allowed`. `TestL3AcceptMatchesLeanModel`

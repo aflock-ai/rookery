@@ -307,6 +307,9 @@ func (st *policySignatureTrust) applyEmbedded(vo *options.VerifyOptions, emb *em
 		if len(cc.RequiredPolicyOIDs) > 0 {
 			return fmt.Errorf("embedded policy signer requires certificate policy OIDs (requiredpolicyoids %v), which policy-signature verification cannot enforce; refusing rather than ignoring them", cc.RequiredPolicyOIDs)
 		}
+		if len(cc.EDIPIs) > 0 || len(cc.Subjects) > 0 {
+			return fmt.Errorf("embedded policy signer pins edipis %v / subjects %v, which policy-signature verification cannot enforce; refusing rather than ignoring them", cc.EDIPIs, cc.Subjects)
+		}
 		vo.PolicyMinAssurance = cc.MinAssuranceLevel
 		vo.PolicyCommonName = cc.CommonName
 		vo.PolicyDNSNames = cc.DNSNames

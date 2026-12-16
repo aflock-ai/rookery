@@ -349,4 +349,16 @@ func TestSignatureTrust_EmbeddedSignerConstraintIsCarriedWhole(t *testing.T) {
 	var vo2 options.VerifyOptions
 	_, err = resolvePolicySignatureTrust(&vo2, emb, true)
 	require.ErrorContains(t, err, "requiredpolicyoids")
+
+	for _, pin := range []func(*policy.CertConstraint){
+		func(c *policy.CertConstraint) { c.EDIPIs = []string{"1234567890"} },
+		func(c *policy.CertConstraint) { c.Subjects = []string{"CN=x"} },
+	} {
+		s := releaseSigner()
+		pin(&s.CertConstraint)
+		emb, _, _ = trustTestEmbedded(t, s)
+		var vo3 options.VerifyOptions
+		_, err = resolvePolicySignatureTrust(&vo3, emb, true)
+		require.ErrorContains(t, err, "cannot enforce", "an embedded signer's identifier pin was dropped")
+	}
 }

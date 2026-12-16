@@ -130,6 +130,13 @@ type CertConstraint struct {
 	// extension must appear exactly once with a known value; absent, repeated or
 	// unknown fails closed. Empty means no constraint. See assurance.go.
 	MinAssuranceLevel string `json:"minassurancelevel,omitempty" jsonschema:"title=Minimum Assurance Level,description=Minimum NIST 800-63B authenticator assurance level (aal1 aal2 aal3) the platform Fulcio stamped on the signer's leaf (fail-closed; empty means no constraint)"`
+
+	// EDIPIs and Subjects pin a person by an identifier the enterprise CA
+	// put in the leaf (constraints_pki.go): the DoD EDIPI, or the whole
+	// subject DN. Exact match, or "*" for any leaf that has one. Empty means
+	// no constraint. Either one needs roots named by ID, never "*".
+	EDIPIs   []string `json:"edipis,omitempty" jsonschema:"title=EDIPIs,description=DoD EDIPIs (ten digits) read from the leaf's subject CN and @mil UPN; exact match; needs named roots"`
+	Subjects []string `json:"subjects,omitempty" jsonschema:"title=Subjects,description=Leaf subject DNs in RFC 4514 form; exact match; needs named roots"`
 }
 
 // IsSet reports whether the certificate constraint carries any configured field.
@@ -190,6 +197,10 @@ func (cc CertConstraint) Check(verifier *cryptoutil.X509Verifier, trustBundles m
 	}
 
 	if err := cc.checkTrustBundles(verifier, trustBundles); err != nil {
+		return ErrConstraintCheckFailed{[]error{err}}
+	}
+
+	if err := cc.checkPKIIdentifiers(cert); err != nil {
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 

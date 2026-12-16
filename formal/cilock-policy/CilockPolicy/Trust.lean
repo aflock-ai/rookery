@@ -12,7 +12,7 @@ namespace CilockPolicy
 /-! ## Strings and globs -/
 
 /-- normalizeGlobValue (`constraints.go`): lower-case.
-  -- cite: attestation/policy/constraints.go:694 sha256:e9ffc453e66125cd01e13cb3a7c37349107f86c9bd3d107669e0d861826e16e6
+  -- cite: attestation/policy/constraints.go:705 sha256:e9ffc453e66125cd01e13cb3a7c37349107f86c9bd3d107669e0d861826e16e6
 -/
 def lower (s : String) : List Char := s.toList.map Char.toLower
 
@@ -187,7 +187,7 @@ def namesRef (pat : String) : Bool := pat.toList.contains '@'
 /-- normalizeSANGlobValue (`constraints.go`) against a URI ref glob: fold what
     precedes the first `@` (host, owner, repo) and keep the rest, the ref,
     exactly as given. A ref may itself contain `@`.
-    -- cite: attestation/policy/constraints.go:701-719 sha256:b924dd179e1941851fffdd516c30a39858daba3920357767a3713e7e8069cf0a
+    -- cite: attestation/policy/constraints.go:712-730 sha256:b924dd179e1941851fffdd516c30a39858daba3920357767a3713e7e8069cf0a
     -/
 def foldRef (s : String) : String :=
   let (pre, post) := s.toList.span (· != '@')
@@ -197,7 +197,7 @@ def foldRef (s : String) : String :=
     `constraints.go`). In the URI list a ref glob is matched with `@` as the
     separator, both sides folded only before their first `@`; every other
     glob is matched with no separator, both sides folded.
-    -- cite: attestation/policy/constraints.go:651-665 sha256:1430367a83f3c2d140d372291c6a569e84b58580d9fb0a927168f450c5fe6979
+    -- cite: attestation/policy/constraints.go:662-676 sha256:1430367a83f3c2d140d372291c6a569e84b58580d9fb0a927168f450c5fe6979
     -/
 def sanGlob (uri : Bool) (g v : String) : Bool :=
   if uri && namesRef g then sepGlobOn '@' (foldRef g) (foldRef v).toList
@@ -211,12 +211,12 @@ def extGlob (pat v : String) : Bool :=
   else certGlob pat.toList v.toList
 
 /-! ## Certificate constraint (`constraints.go`)
-  -- cite: attestation/policy/constraints.go:145-747 sha256:0766a6016bc8cb7f666e70019f0df286647c4e96d5e1d7b88e9892f36ef6a777
+  -- cite: attestation/policy/constraints.go:152-758 sha256:b5ba362e0e31ae0cde739de609c14172b126e41fe372cb9a6ee5cbbcd70af896
 -/
 
 /-- checkCertConstraintGlob (`constraints.go`): `*` any, empty fails
     closed, glob on lower-cased values, else case-insensitive equality.
-    -- cite: attestation/policy/constraints.go:446-491 sha256:d7042a55ed81a4c0ed0d148332aa026c90b57d02a57e3085e7c7398ee750a190
+    -- cite: attestation/policy/constraints.go:457-502 sha256:d7042a55ed81a4c0ed0d148332aa026c90b57d02a57e3085e7c7398ee750a190
     -/
 def cnOk (con v : String) : Bool :=
   if con == "*" then true
@@ -226,7 +226,7 @@ def cnOk (con v : String) : Bool :=
 
 /-- The exact-constraint multiset consumption (`constraints.go`). Returns
     the values left for the globs, or `none` when an exact constraint is unmet.
-    -- cite: attestation/policy/constraints.go:577-594 sha256:727203ff7511347f81955cba90d85d5a855c80923098181b1d0dead6a66e49c3
+    -- cite: attestation/policy/constraints.go:588-605 sha256:727203ff7511347f81955cba90d85d5a855c80923098181b1d0dead6a66e49c3
     -/
 def consume : List String → List String → Option (List String)
   | [], vs => some vs
@@ -235,7 +235,7 @@ def consume : List String → List String → Option (List String)
 /-- assignValueToGlob (`constraints.go`): the first unused glob that
     matches takes the value. Greedy, exactly as the Go loop. `sanGlob` needs
     no empty-value rule here: listOk drops empty values before any reach it.
-    -- cite: attestation/policy/constraints.go:671-686 sha256:5e9f7d8ee510b6cad5d274fd50c78e276b11edcbe8f7d969938b8b0fa0a6ebeb
+    -- cite: attestation/policy/constraints.go:682-697 sha256:5e9f7d8ee510b6cad5d274fd50c78e276b11edcbe8f7d969938b8b0fa0a6ebeb
     -/
 def takeGlob (uri : Bool) : List (String × Bool) → String → Option (List (String × Bool))
   | [], _ => none
@@ -245,7 +245,7 @@ def takeGlob (uri : Bool) : List (String × Bool) → String → Option (List (S
 
 /-- matchGlobConstraints (`constraints.go`): every remaining value lands
     on a glob and every glob is used.
-    -- cite: attestation/policy/constraints.go:618-645 sha256:349460c8a5bdfb8b560ef11814f0eb7d2940cff8feb8751c6ce528ecf425deeb
+    -- cite: attestation/policy/constraints.go:629-656 sha256:349460c8a5bdfb8b560ef11814f0eb7d2940cff8feb8751c6ce528ecf425deeb
     -/
 def assignGlobs (uri : Bool) : List (String × Bool) → List String → Bool
   | gs, [] => gs.all (·.2)
@@ -254,13 +254,13 @@ def assignGlobs (uri : Bool) : List (String × Bool) → List String → Bool
     | some gs' => assignGlobs uri gs' vs
 
 /-- resolveEmptyConstraint (`constraints.go`).
-  -- cite: attestation/policy/constraints.go:502-522 sha256:2b7fff0e3870d8c267a011ced0d10b1dce0869d8995dd4b966350f43a92e384a
+  -- cite: attestation/policy/constraints.go:513-533 sha256:2b7fff0e3870d8c267a011ced0d10b1dce0869d8995dd4b966350f43a92e384a
 -/
 def emptyConstraintOk (h : Hardening) (pinned : Bool) (vals : List String) : Bool :=
   vals.isEmpty && (pinned || !h.emptyField)
 
 /-- checkSANConstraint (`constraints.go`); `uri` is the URI SAN list.
-  -- cite: attestation/policy/constraints.go:526-605 sha256:ea7f89c880f3e10419805ca17f42a8d5d1675f3b11aaa5381cb017eaefaace43
+  -- cite: attestation/policy/constraints.go:537-616 sha256:ea7f89c880f3e10419805ca17f42a8d5d1675f3b11aaa5381cb017eaefaace43
 -/
 def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String) : Bool :=
   if cons.contains "*" then true
@@ -276,7 +276,7 @@ def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String
 /-- checkTrustBundles (`constraints.go`). The trust bundles are exactly
     the policy's roots (`policy.go`); a root whose `leafAlgorithms` names an
     unregistered or unavailable id refuses the load, which only narrows.
-    -- cite: attestation/policy/constraints.go:293-316 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
+    -- cite: attestation/policy/constraints.go:304-327 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
     -- cite: attestation/policy/policy.go:247-263 sha256:62a15a00da3317ece44101dd398591e4f44267d9ba7bbd489853a5e0ea487ba9
     -/
 def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :=
@@ -285,7 +285,7 @@ def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :
 
 /-- checkExtensions (`constraints.go`), one field: empty constraint
     skipped; exact or glob (`extGlob`), NOT lower-cased.
-    -- cite: attestation/policy/constraints.go:370-428 sha256:5bfe3b576cbd0efd4eb368b1be173babbb07acda45a6a9f437f0b6f746f5a355
+    -- cite: attestation/policy/constraints.go:381-439 sha256:5bfe3b576cbd0efd4eb368b1be173babbb07acda45a6a9f437f0b6f746f5a355
     -/
 def extFieldOk (con v : String) : Bool :=
   con == "" || (if isGlob con then extGlob con v else con == v)
@@ -337,13 +337,16 @@ def sanPins (cons : List String) : Bool := !cons.contains "*" && !(cons.filter (
 
 /-- CertConstraint.pinsIdentity (`constraints.go`): the constraint names the
     signer on the common name or on some SAN list.
-  -- cite: attestation/policy/constraints.go:151-161 sha256:42860e754f4ed62b0626ec72981e8ebf18a739cbb259b9b52430172fcce3579e
+  -- cite: attestation/policy/constraints.go:158-168 sha256:42860e754f4ed62b0626ec72981e8ebf18a739cbb259b9b52430172fcce3579e
 -/
 def ccPins (cc : CertConstraint) : Bool :=
   (cc.cn != "" && cc.cn != "*") || sanPins cc.dns || sanPins cc.emails || sanPins cc.orgs || sanPins cc.uris
 
-/-- CertConstraint.Check (`constraints.go`), in the Go order.
-  -- cite: attestation/policy/constraints.go:163-209 sha256:6948e6aefeabe0f4a48e65dbc83652559f49fd3c1822fe81785baad2d345aa71
+/-- CertConstraint.Check (`constraints.go`), in the Go order. The Go check
+    also runs checkPKIIdentifiers (`edipis`, `subjects`, #24733) after the
+    roots; it is not modelled and only narrows acceptance: it is a further
+    conjunct, and an identifier pin does not count toward `ccPins`.
+  -- cite: attestation/policy/constraints.go:170-220 sha256:2293789b1b8230c1e2eccfbe98f8171b635df8d8f6f030fa06ce8fe1461d0478
 -/
 def ccCheck (h : Hardening) (policyRoots : List RootId) (cc : CertConstraint) (c : Cert) : Bool :=
   cnOk cc.cn c.cn && listOk h false (ccPins cc) cc.dns c.dns && listOk h false (ccPins cc) cc.emails c.emails &&

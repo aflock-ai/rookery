@@ -22,8 +22,10 @@ import CilockPolicy.Types
 namespace CilockPolicy
 
 /-- CertConstraint (`constraints.go`). `exts` lists the Fulcio extension
-    constraints; an empty value is "no constraint" for that field.
-    -- cite: attestation/policy/constraints.go:109-133 sha256:a754f2d42d8b27221036f620ca893a67d3e764c077288e6105d7183a4b57d579
+    constraints; an empty value is "no constraint" for that field. The
+    `edipis` and `subjects` pins (#24733) are not modelled: they add one
+    conjunct to Check and only narrow acceptance (see `ccCheck`).
+    -- cite: attestation/policy/constraints.go:109-140 sha256:366f4a8e576108c9171e56b12853803e3a9a80de09d9807f1c71ad3f8ae543ed
     -/
 structure CertConstraint where
   cn     : String := ""
@@ -39,7 +41,7 @@ structure CertConstraint where
 deriving DecidableEq, Repr
 
 /-- CertConstraint.IsSet (`constraints.go`): anything but the zero value.
-  -- cite: attestation/policy/constraints.go:141 sha256:76e124931953bfa3be191751652b90cbc17bcbe064713d643da240af1ea56de4
+  -- cite: attestation/policy/constraints.go:148 sha256:76e124931953bfa3be191751652b90cbc17bcbe064713d643da240af1ea56de4
 -/
 def CertConstraint.isSet (cc : CertConstraint) : Bool := cc != {}
 
