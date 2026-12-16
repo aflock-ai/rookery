@@ -28,7 +28,7 @@
   * A verify with an algorithm cutoff (`WithAlgorithmCutoff`,
     algorithm_cutoff.go, #25757) is outside this model: it drops refused
     signers at triage and can end the verify with no verdict.
-  -- cite: attestation/policy/policy.go:857-1033 sha256:006c9f0939ced04deb1fd0f117b0df10d60dfec89c2bd7f342bf6e13fb159e5d
+  -- cite: attestation/policy/policy.go:857-1033 sha256:2af7dd329193a8e52eef5cfc23ace43b28492b9ddf982fcf8c04478de299e971
   -- cite: attestation/policy/policy.go:1169 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1328 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e

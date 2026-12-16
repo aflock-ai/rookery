@@ -989,7 +989,7 @@ func (p Policy) verifyWithExternals(ctx context.Context, vo *verifyOptions) (boo
 	if err := refusedAIResults(stepResults, externalResults); err != nil {
 		return false, stepResults, externalResults, err
 	}
-	p.applyWaivers(vo, stepResults, exceptions, match)
+	p.applyWaivers(ctx, vo, stepResults, exceptions, match)
 
 	// A policy must affirmatively verify something to pass. A step imposes a real
 	// obligation; an external attestation only counts if it was actually

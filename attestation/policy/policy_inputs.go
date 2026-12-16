@@ -72,6 +72,9 @@ type VerifiedAddition struct {
 	Class  string
 	Commit string
 	Signer InputSigner
+
+	// signed is where Verify read the signature; nil outside Verify.
+	signed *inputSignature
 }
 
 // VerifiedException is a policy-exception statement whose signature
@@ -80,6 +83,9 @@ type VerifiedException struct {
 	Step, Head, Tree, Base string
 	Signer                 InputSigner
 	SignedAt, Expires      time.Time
+
+	// signed is where Verify read the signature; nil outside Verify.
+	signed *inputSignature
 }
 
 // signerMatcher reports whether a signer satisfies a functionary. Verify

@@ -130,7 +130,8 @@ func readAdditions(ctx context.Context, src source.VerifiedSourcer, cc ChangeCon
 			continue
 		}
 		for _, v := range env.Verifiers {
-			out = append(out, VerifiedAddition{Class: st.PolicyAddition.Class, Commit: st.Commit, Signer: inputSignerOf(v)})
+			out = append(out, VerifiedAddition{Class: st.PolicyAddition.Class, Commit: st.Commit, Signer: inputSignerOf(v),
+				signed: &inputSignature{stored: env.Stored}})
 		}
 	}
 	return out, nil
@@ -166,9 +167,15 @@ func parseInput(env source.StatementEnvelope) (policyinput.Statement, bool) {
 
 // exceptionsOf yields one exception per verifier whose signature carries
 // exactly one timestamp-authority time; a signature with none, or with
-// several that disagree, waives nothing.
+// several that disagree, waives nothing. Each keeps every verifier of the
+// envelope under its key id, so the algorithm cutoff can refuse a time a
+// retired signature of that key carries (admitExceptions).
 func exceptionsOf(env source.StatementEnvelope, pe policyinput.PolicyException) []VerifiedException {
 	var out []VerifiedException
+	sigs := map[string]*inputSignature{}
+	for kid, same := range verifiersByKeyID(env.Verifiers) {
+		sigs[kid] = &inputSignature{stored: env.Stored, sameKey: same}
+	}
 	for _, v := range env.Verifiers {
 		kid, err := v.KeyID()
 		if err != nil {
@@ -187,7 +194,8 @@ func exceptionsOf(env source.StatementEnvelope, pe policyinput.PolicyException) 
 			continue
 		}
 		out = append(out, VerifiedException{Step: pe.Step, Head: pe.Head, Tree: pe.Tree, Base: pe.Base,
-			Signer: inputSignerOf(v), SignedAt: at, Expires: pe.Expires})
+			Signer: inputSignerOf(v), SignedAt: at, Expires: pe.Expires,
+			signed: sigs[kid]})
 	}
 	return out
 }
@@ -239,8 +247,20 @@ func (p Policy) scopeWithAdditions(ctx context.Context, vo *verifyOptions, match
 	if err != nil {
 		return err
 	}
+	// Without a class scope every step already runs: no addition changes
+	// what is verified, so none is decided and no record is read.
+	if vo.classScope == nil {
+		return nil
+	}
+	// The algorithm cutoff decides the signer of every addition that would
+	// turn on a step (#25877): a refused one adds no class.
+	needed, err := p.classesThatTurnOnSteps(vo)
+	if err != nil {
+		return err
+	}
+	additions = vo.cutoff.admitAdditions(ctx, p, *vo.change, additions, match, needed)
 	requested := requestedClasses(p, *vo.change, additions, match)
-	if len(requested) == 0 || vo.classScope == nil {
+	if len(requested) == 0 {
 		return nil
 	}
 	scope := *vo.classScope
@@ -250,8 +270,10 @@ func (p Policy) scopeWithAdditions(ctx context.Context, vo *verifyOptions, match
 }
 
 // applyWaivers marks each failing step a valid exception waives, and records
-// on every step whether only a person can satisfy it.
-func (p Policy) applyWaivers(vo *verifyOptions, results map[string]StepResult, exceptions []VerifiedException, match signerMatcher) {
+// on every step whether only a person can satisfy it. The algorithm cutoff
+// decides the signer of every exception that would waive a failing step
+// before one is chosen (admitExceptions, #25877).
+func (p Policy) applyWaivers(ctx context.Context, vo *verifyOptions, results map[string]StepResult, exceptions []VerifiedException, match signerMatcher) {
 	if vo.change == nil {
 		for name, result := range results {
 			result.NeedsPerson = stepNeedsPerson(p.Steps[name])
@@ -264,7 +286,8 @@ func (p Policy) applyWaivers(vo *verifyOptions, results map[string]StepResult, e
 	for name, result := range results {
 		result.NeedsPerson = stepNeedsPerson(p.Steps[name])
 		if !result.HasPassed() {
-			if e, ok := waivingException(p, name, cc, exceptions, match); ok {
+			eligible := vo.cutoff.admitExceptions(ctx, p, name, cc, exceptions, match)
+			if e, ok := waivingException(p, name, cc, eligible, match); ok {
 				result.Waived = &StepWaived{Signer: e.Signer.ID, SignedAt: e.SignedAt, Expires: e.Expires}
 			}
 		}

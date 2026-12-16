@@ -134,6 +134,8 @@ type sfRun struct {
 	buildRego []RegoPolicy
 	// edit changes the policy before the verify
 	edit func(*Policy)
+	// opts are added to the verify's options
+	opts []VerifyOption
 }
 
 func sfVerify(t *testing.T, scanner, builder *invFixture, r sfRun) (bool, map[string]StepResult, map[string]ExternalResult, error) {
@@ -167,6 +169,7 @@ func sfVerify(t *testing.T, scanner, builder *invFixture, r sfRun) (bool, map[st
 			return r.reachable[commit], r.reachErr
 		}))
 	}
+	opts = append(opts, r.opts...)
 	pol := sfPolicy(scanner, builder)
 	if r.buildRego != nil {
 		e := pol.ExternalAttestations["main-build"]
