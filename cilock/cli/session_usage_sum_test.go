@@ -97,3 +97,38 @@ func TestACheckpointAtTheKeptHeadWritesNothing(t *testing.T) {
 	checkpointUsage(t, collectionWritten)
 	require.Equal(t, 2, writes)
 }
+
+// TestASumRecomputedUnderAnotherSaltIsRecounted: the sum is keyed by the
+// session's salt, so an entry summed under any other key is no base, its
+// fields untouched or a total edited; the next checkpoint counts from the
+// start. An unkeyed hash would pass both and resume the entry.
+func TestASumRecomputedUnderAnotherSaltIsRecounted(t *testing.T) {
+	for name, edit := range map[string]func(k *usageState){
+		"every field kept": func(*usageState) {},
+		"a total edited": func(k *usageState) {
+			k.Counter = json.RawMessage(bytes.Replace(k.Counter, []byte(`"input":3`), []byte(`"input":30000`), 1))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := sessionEnv(t, sessionTestPrincipal)
+			_, _, err := startHooked(t)
+			require.NoError(t, err)
+			appendLine(t, path, assistantLine("m1", "1", "1")+assistantLine("m2", "3", "4"))
+			checkpointUsage(t, collectionWritten)
+
+			p, k := keptState(t)
+			edit(&k)
+			k.Sum, err = usageSum(bytes.Repeat([]byte{0x5a}, 32), k)
+			require.NoError(t, err)
+			b, err := json.Marshal(k)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(p, b, 0o600))
+
+			appendLine(t, path, assistantLine("m3", "5", "6"))
+			reads := countReads(t)
+			got := checkpointUsage(t, collectionWritten)
+			require.Equal(t, []readSpan{{0, 5}}, *reads, "an entry summed under another salt was resumed")
+			requireSameCount(t, recount(t, path), got, name)
+		})
+	}
+}
