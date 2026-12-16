@@ -1,0 +1,41 @@
+{
+  "children": [
+    {
+      "epoch": 0,
+      "responses": 7,
+      "session": "5a1f0c2e-3b4d-5e6f-8a9b-0c1d2e3f4a5b",
+      "source": "claude-message",
+      "treeHead": {
+        "root": "abababababababababababababababababababababababababababababababab",
+        "size": 90
+      },
+      "unreadable": 0,
+      "usage": {
+        "claude-haiku-4": {
+          "cacheRead": 20511,
+          "cacheWrite": 4096,
+          "input": 7,
+          "output": 310
+        }
+      }
+    }
+  ],
+  "childrenComplete": true,
+  "epoch": 0,
+  "responses": 48,
+  "session": "c7d74a43-a7b3-51b8-9711-cea6dc0255e2",
+  "source": "claude-message",
+  "treeHead": {
+    "root": "3560191803028444b232018ac047fdb561c09c23a7a6876c85e08b5e4d48e9f3",
+    "size": 412
+  },
+  "unreadable": 0,
+  "usage": {
+    "claude-opus-4": {
+      "cacheRead": 3178677,
+      "cacheWrite": 83286,
+      "input": 92,
+      "output": 14517
+    }
+  }
+}

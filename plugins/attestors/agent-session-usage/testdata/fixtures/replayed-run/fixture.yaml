@@ -1,0 +1,23 @@
+schema_version: "0.1"
+attestor: agent-session-usage
+description: >-
+  An honest usage record, replayed. cilock fills agent-session-usage from its
+  own count of the session log and Attest() reads nothing from the machine, so
+  the hermetic replay sets the recorded record in
+  AGENT_SESSION_USAGE_TESTKIT_REPLAY, which only this package's test binary
+  reads (fixture_test.go), and the attestor fills itself through NewUsage: the
+  sessions are lowercase UUIDs, the roots 64 lowercase hex, every count a
+  non-negative integer below 2^53, and the one child is listed with
+  childrenComplete true. The golden pins the predicate byte for byte. The
+  numbers are the design's example (tokens-signed.md, decision 4).
+setup:
+  mode: env
+  env:
+    AGENT_SESSION_USAGE_TESTKIT_REPLAY: '{"session":"c7d74a43-a7b3-51b8-9711-cea6dc0255e2","epoch":0,"treeHead":{"size":412,"root":"3560191803028444b232018ac047fdb561c09c23a7a6876c85e08b5e4d48e9f3"},"source":"claude-message","usage":{"claude-opus-4":{"input":92,"output":14517,"cacheRead":3178677,"cacheWrite":83286}},"responses":48,"unreadable":0,"children":[{"session":"5a1f0c2e-3b4d-5e6f-8a9b-0c1d2e3f4a5b","epoch":0,"treeHead":{"size":90,"root":"abababababababababababababababababababababababababababababababab"},"source":"claude-message","usage":{"claude-haiku-4":{"input":7,"output":310,"cacheRead":20511,"cacheWrite":4096}},"responses":7,"unreadable":0}],"childrenComplete":true}'
+expect:
+  predicate_type: https://aflock.ai/attestations/agent-session-usage/v0.1
+  run_type: prematerial
+  subjects:
+    match: exact
+    keys: []
+  golden: golden.json

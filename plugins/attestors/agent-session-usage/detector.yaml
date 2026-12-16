@@ -1,0 +1,41 @@
+apiVersion: cilock.detection/v0.1
+name: agent-session-usage
+description: "Records the model token usage of the coding-agent session an attested action ran in, cumulative over the session log up to the agent-session checkpoint's tree head, and of each descendant session at its own head. Counts only, no transcript text. Declared by the agent's harness, never identity or policy evidence."
+
+category: [ci-context]
+
+# No detection gate (always_on): never auto-detected and never selected with
+# -a. cilock attaches it in code, filled, beside the agent-session checkpoint
+# of an attested action, and to no other run.
+always_on: true
+
+llm_hints:
+  on_match: "Agent-session token usage. Display only: the harness's numbers as the signer counted them, bound to an agent-session checkpoint's tree head. Never proof of what the agent did and never satisfying a policy."
+
+contract:
+  tier: recommended
+  predicate_type: https://aflock.ai/attestations/agent-session-usage/v0.1
+  run_type: prematerial
+  stability:
+    level: best-effort
+    notes: >-
+      Every value is counted from cilock's local session log, so the record is
+      byte-stable for the same session and transcript. The shape and the
+      honesty contract are what is stable: the session is a lowercase UUID,
+      the tree head root is 64 lowercase hex, every count is a non-negative
+      integer below 2^53, usage is absent rather than zero when the records
+      hold none, the source is a closed set, and children are listed only
+      when the list is complete (at most 64).
+    volatile_fields: []
+  # Deliberately NO subjects, backrefs, materials, products, or exports: the
+  # numbers are what the agent's own harness wrote, so they must never
+  # contribute to what a policy resolves or verifies. The key is in the
+  # platform's "satisfies nothing" family (agentObservationKeys), and the
+  # interface test in agent_session_usage_test.go pins the same decision.
+  schema_required: true
+  # The catalog's hermetic replay: a recorded record replayed through
+  # NewUsage by this package's own test binary (fixture_test.go).
+  fixtures:
+    - name: replayed-run
+      role: canonical
+  credentials: []
