@@ -187,7 +187,7 @@ def authorized (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelo
   e.payload.name == s.name && anchored o.seeds e.payload && triage h p o s e
 
 /-! ## Subject fan-out guard (`subject_fanout.go`), opt-in
-  -- cite: attestation/policy/subject_fanout.go:74-355 sha256:383b14018d981a978e3096e63fa50ba12fe87973f702d2d39b1c70a41e095e3e
+  -- cite: attestation/policy/subject_fanout.go:74-373 sha256:be241f3f34afccebd21e89bfa0011a07ce475dc407271335d5c6d27f6f5d4107
 -/
 
 /-- Admission over the functionary-AUTHORIZED set `auth`: a seed key hit by

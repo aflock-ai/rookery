@@ -462,15 +462,9 @@ func demotesAuthorized(guard *fanoutTracker, digests []map[string]struct{}, foun
 // would skip it for its name (gated) or refuse it for another commit before
 // any other check. guard is nil when the guard is off.
 func outOfScope(step Step, u unreadCandidate, guard *fanoutTracker, boundCommit string, gated bool) bool {
-	if guard != nil {
-		alone := guard
-		if !u.passed { // a collection the search authorized is counted already
-			alone = guard.clone()
-			alone.add(u.shadow.CollectionEnvelope)
-		}
-		if admitted, _ := classifyAdmission(closureIntersectOne(u.shadow.CollectionEnvelope, alone.closureSet), alone.hubs()); !admitted {
-			return true
-		}
+	// A collection the search authorized is counted already.
+	if guard != nil && !guard.admitsBeside(u.shadow.CollectionEnvelope, !u.passed) {
+		return true
 	}
 	if gated && u.shadow.Collection.Name != step.Name {
 		return true

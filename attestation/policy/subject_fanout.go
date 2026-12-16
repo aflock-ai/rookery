@@ -303,6 +303,24 @@ func (ft *fanoutTracker) clone() *fanoutTracker {
 	return &cp
 }
 
+// admitsBeside reports whether the guard admits ce once every candidate ft
+// holds is counted, plus ce itself when extra (ce is not among them yet):
+// classifyAdmission over the hubs of ft with ce added. Only ce's own closure
+// digests decide that, so ft's counts are read, never copied (#25898).
+func (ft *fanoutTracker) admitsBeside(ce source.CollectionEnvelope, extra bool) bool {
+	counted := extra && carriesRequiredTypes(ce.Collection, ft.required)
+	for d := range closureIntersectOne(ce, ft.closureSet) {
+		n := ft.fanout[d]
+		if counted {
+			n++
+		}
+		if n <= ft.maxFanout || isBoundCommitDigest(d, ft.boundCommit) {
+			return true
+		}
+	}
+	return false
+}
+
 // guardOver is the fan-out guard's tracker over the authorized candidates,
 // even none, with each one's closure digests in order; a nil tracker when the
 // guard is off (newFanoutTracker).
