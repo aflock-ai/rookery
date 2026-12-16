@@ -3,6 +3,8 @@ package commandrun
 import (
 	"errors"
 	"fmt"
+
+	"github.com/aflock-ai/rookery/attestation"
 )
 
 // ErrNotAttestable is the one answer every process-tracing refusal shares:
@@ -73,6 +75,19 @@ func (e *causedError) Error() string { return e.msg }
 func (e *causedError) Unwrap() error { return e.cause }
 
 func notAttestable(msg string) error { return &notAttestableError{err: errors.New(msg)} }
+
+// ErrCommandNotStarted marks an error from runCmd that happened before the command
+// ran (see attestation.ErrCommandNotStarted).
+var ErrCommandNotStarted = attestation.ErrCommandNotStarted
+
+// notStarted wraps err so errors.Is(err, ErrCommandNotStarted) holds and the error's
+// own type and text are kept.
+func notStarted(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", attestation.ErrCommandNotStarted, err)
+}
 
 // notAttestablef is fmt.Errorf for a refusal to sign; %w wrapping is preserved.
 func notAttestablef(format string, a ...any) error {

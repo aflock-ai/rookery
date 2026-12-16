@@ -741,7 +741,16 @@ func signCompanions(ro runOptions, r attestation.CompletedAttestor) ([]RunResult
 // An attestor whose error is a DetectionError still has its evidence signed
 // (evidenceIsRecordable), so its guard still runs: cred-leak's guard must hold
 // in the strict mode too, where any finding is a DetectionError (#25645).
+//
+// A step whose command never started (attestation.ErrCommandNotStarted) has
+// nothing to attest: nothing is signed, companions and sidecars included,
+// whatever else ran.
 func checkBeforeSigning(runCtx *attestation.AttestationContext) error {
+	for _, completed := range runCtx.CompletedAttestors() {
+		if completed.Error != nil && errors.Is(completed.Error, attestation.ErrCommandNotStarted) {
+			return fmt.Errorf("refusing to sign: attestor %s: %w", completed.Attestor.Name(), completed.Error)
+		}
+	}
 	for _, completed := range runCtx.CompletedAttestors() {
 		if !evidenceIsRecordable(completed.Error) {
 			continue

@@ -5345,8 +5345,15 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// defaults to context.Background() (never nil), so when no cancellable
 	// context is plumbed the command simply never cancels and Cancel never
 	// fires; WaitDelay remains the sole anti-hang guarantee on that path.
-	c := exec.CommandContext(ctx.Context(), r.Cmd[0], r.Cmd[1:]...) //nolint:gosec // G204: command is user-specified by design
-	c.Dir = resolvedWorkdir(ctx.WorkingDir())
+	workdir, workdirErr := r.traceWorkdir(ctx.WorkingDir())
+	if workdirErr != nil {
+		return notStarted(workdirErr)
+	}
+	c, nameErr := r.newCommand(ctx.Context(), r.Cmd[0], r.Cmd[1:], workdir)
+	if nameErr != nil {
+		return notStarted(nameErr)
+	}
+	c.Dir = workdir
 	defer func() { r.waitState = c.ProcessState }()
 	// Explicit Env, never inherited: withhold the CI OIDC credential variables
 	// so the step cannot mint the signer's workflow identity (#9822). cilock's
@@ -5445,7 +5452,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		defer r.closeBPFRunStats()
 		enableTracing(c, r.traceFileContent)
 		if err := fileCapEnvCheck(); err != nil {
-			return err
+			return notStarted(err)
 		}
 		// For the eBPF mode we MUST attach kprobes before the child
 		// runs, otherwise we race the child's first openat. This
@@ -5456,7 +5463,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// is one of the few things that runs privileged, and only on its
 		// own thread (filecap.Privileged).
 		if err := filecap.Privileged(func() error { return r.preStartTracingSetup(c) }); err != nil {
-			return err
+			return notStarted(err)
 		}
 		// The close record preStartTracingSetup took, when no fanotify
 		// session took it over.
@@ -5609,7 +5616,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		}
 	}
 	if !recording && startErr == nil {
-		startErr = startWithoutCollector(c, r.fanotifySession != nil)
+		startErr = r.startUnderBuildIdentity(c, func() error { return startWithoutCollector(c, r.fanotifySession != nil) })
 	}
 	// The child has inherited the build mount namespace (or never started);
 	// this thread goes back to the host's. If it cannot, its root or working
@@ -5636,6 +5643,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		r.recordTraceeExec(c.Process.Pid)
 	}
 	if err := startErr; err != nil {
+		if r.enableTracing {
+			r.abortTracingSetup(c)
+		}
 		// If eBPF was pre-opened but Start failed, release the consumer.
 		if r.ebpfConsumer != nil {
 			_ = r.ebpfConsumer.Close()
@@ -5645,7 +5655,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			_, _, _, _ = r.fanotifySession.stop()
 			r.fanotifySession = nil
 		}
-		return err
+		return notStarted(err)
 	}
 
 	// Scope the fanotify hash to the build's own process group now that the

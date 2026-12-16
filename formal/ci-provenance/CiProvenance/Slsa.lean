@@ -19,7 +19,7 @@ environment too:
 -- cite: plugins/signers/fulcio/fulcio.go:410-419 sha256:65e0e25b096b1f251676a72d48b77dcbe12af624d4dd6ba24f77a51811082054
 and runs the tenant's build step as a child whose explicit `Env` withholds
 the CI OIDC credential variables (#9822):
--- cite: plugins/attestors/commandrun/commandrun.go:5349-5354 sha256:6cbd7ebbdd2d775e740b3c5eecb458b2f65ab00a600c52791d8b5b4692e8f837
+-- cite: plugins/attestors/commandrun/commandrun.go:5358-5363 sha256:486ca2da1236daaef46739544b7b12e4bdca745678b61c4e09ef629c42560d2b
 That scrub covers the wrapped child only. Every other step of the same job
 still holds the token-request credential, and a token under a name or issuer
 the scrub does not know, or in a file, reaches the child anyway:
