@@ -52,7 +52,7 @@ func daemonInstallCmds() []*cobra.Command {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "cilockd is installed for this user: %s starts %s -d at login and restarts it if it stops.\n"+
-				"`CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon uninstall` removes it; `cilock doctor` reports whether it answers.\n", s.Path(), s.Exe)
+				"`%s` removes it; `cilock doctor` reports whether it is loaded and answers.\n", s.Path(), s.Exe, cilockd.UninstallCommand)
 			return err
 		},
 	}
@@ -119,6 +119,16 @@ func thisUserService(pin bool) (cilockd.UserService, error) {
 		cfg = ""
 	}
 	return cilockd.UserService{GOOS: runtime.GOOS, Exe: exe, Home: home, ConfigHome: cfg, UID: os.Getuid()}, nil
+}
+
+// doctorLoginService is the daemon-login-service row for this user. It never
+// pins the binary: doctor reads where the file is, not what it would start.
+func doctorLoginService() DoctorCheck {
+	s, err := thisUserService(false)
+	if err != nil {
+		return DoctorCheck{Name: checkNameDaemonLoginService, Status: doctorWarn, Detail: "could not name this user's login service: " + err.Error()}
+	}
+	return loginServiceRow(s, serviceOps)
 }
 
 // serviceOps runs the plan's commands on this machine.

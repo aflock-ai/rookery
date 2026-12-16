@@ -38,6 +38,14 @@ const (
 	// when it does (cli/daemon.go daemonStatusCmd). The daemon group is
 	// hidden behind the variable.
 	CheckCommand = "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon status"
+	// InstallCommand runs cilockd as a login service of this user, so it
+	// starts at every login and restarts if it stops: a LaunchAgent on macOS,
+	// a systemd --user unit on Linux (cli/daemon_install_other.go). No root.
+	InstallCommand = "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon install"
+	// UninstallCommand stops that login service and removes its file.
+	UninstallCommand = "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon uninstall"
+	// startHint finishes "cilockd is not running; ..." on the socket.
+	startHint = "start it with `" + StartCommand + "`, or run `" + InstallCommand + "` to start it now and at every login"
 	// DownTool is the one tool the degraded server lists.
 	DownTool = "cilockd_status"
 	// downProtocol is the MCP version the degraded server speaks, the oldest
@@ -52,7 +60,7 @@ const (
 // result: an action list for the agent, and the reason it is worth the user's
 // one command.
 const DownInstructions = `cilockd is not running, so this server has no CI tools yet. Do this:
-1. Run ` + "`" + StartCommand + "`" + ` in a terminal as the current user (not root) and leave it running. Unset CILOCKD_LISTEN first if it is set: with it set, cilock -d serves loopback TCP instead of the socket this server uses.
+1. Run ` + "`" + StartCommand + "`" + ` in a terminal as the current user (not root) and leave it running. Unset CILOCKD_LISTEN first if it is set: with it set, cilock -d serves loopback TCP instead of the socket this server uses. To have it start at every login instead, the user runs ` + "`" + InstallCommand + "`" + ` (a LaunchAgent on macOS, a systemd user unit on Linux; no administrator).
 2. Check it: call the ` + DownTool + ` tool; its running_now is true once cilockd answers on the socket this server uses. (` + "`" + CheckCommand + "`" + ` also reports it, but it can pass for a daemon that serves loopback TCP only.)
 3. Reconnect this MCP server, or start a new session: a connection that began while cilockd was down stays in this state.
 Why: CI for this repository runs on this machine with this user's own toolchain, and cilockd is how this agent reaches it: it relays the platform's tools now and, as that ships, runs the commands this agent chooses for the repository's policy and signs what they find; Pushgate decides whether that meets the policy. Nothing can be run or signed from this session until it is running; do not look for another way to run or sign the gate.`

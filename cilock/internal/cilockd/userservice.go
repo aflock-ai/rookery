@@ -127,6 +127,74 @@ func (s UserService) Uninstall(ops ServiceOps) error {
 	return s.launchdUninstall(ops)
 }
 
+// UserServiceStatus is what `cilock doctor` reads about the login service
+// (#25858): whether the file at Path is one install wrote, and where launchd or
+// the systemd user manager loads the service from.
+type UserServiceStatus struct {
+	// Installed is true when the file at Path carries userServiceMarker.
+	Installed bool
+	// Foreign is the refusal install and uninstall give a file at Path that
+	// they did not write; nil when there is none.
+	Foreign error
+	// LoadedFrom is the file the manager loads the service from; "" is none.
+	LoadedFrom string
+	// Disabled is a service loaded from Path that the manager will not start
+	// at the next login: a systemd unit that is not enabled (systemd keeps
+	// FragmentPath for a disabled unit), or a label launchd lists as disabled.
+	// It is read only when LoadedFrom is Path. DisabledHow is what the
+	// manager said, and Enable the command that makes it start at login again.
+	Disabled    bool
+	DisabledHow string
+	Enable      string
+}
+
+// Manager names what runs the login service on s.GOOS, as a person reads it;
+// "" where there is no login service.
+func (s UserService) Manager() string {
+	switch s.GOOS {
+	case goosDarwin:
+		return "launchd"
+	case goosLinux:
+		return "your systemd user manager"
+	}
+	return ""
+}
+
+// Validate is the check install, uninstall and Status make before anything:
+// a GOOS with a login service and clean absolute paths.
+func (s UserService) Validate() error { return s.check() }
+
+// Status reads the file and asks the manager, and changes nothing. The error
+// is a manager that could not be asked; what was read of the file is kept
+// beside it.
+func (s UserService) Status(ops ServiceOps) (UserServiceStatus, error) {
+	var st UserServiceStatus
+	if err := s.check(); err != nil {
+		return st, err
+	}
+	switch err := s.ours("install"); {
+	case err == nil:
+		st.Installed = true
+	case !errors.Is(err, ErrUserServiceNotInstalled):
+		st.Foreign = err
+	}
+	var err error
+	if s.GOOS == goosLinux {
+		st.LoadedFrom, err = s.loadedUnit(ops)
+	} else {
+		st.LoadedFrom, err = s.loadedFrom(ops)
+	}
+	if err != nil || st.LoadedFrom != s.Path() {
+		return st, err
+	}
+	if s.GOOS == goosLinux {
+		err = s.systemdEnabled(ops, &st)
+	} else {
+		err = s.launchdEnabled(ops, &st)
+	}
+	return st, err
+}
+
 // exitCode is the exit status err carries when the command ran and exited;
 // ok is false for nil and for a command that could not be run at all.
 func exitCode(err error) (int, bool) {

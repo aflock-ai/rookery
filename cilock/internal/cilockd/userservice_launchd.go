@@ -109,6 +109,29 @@ func (s UserService) loadedFrom(ops ServiceOps) (string, error) {
 	return "", fmt.Errorf("cilock daemon: launchd has %s loaded but does not say from which plist, so nothing is changed", target)
 }
 
+// launchdEnabled reads whether launchd lists the label as disabled in this
+// user's gui domain (`launchctl disable`), which keeps a loaded job loaded
+// but stops it at the next login. launchctl print-disabled spells disabled
+// "=> disabled" (macOS 13 and later) or "=> true" (earlier); a label it does
+// not list is enabled.
+func (s UserService) launchdEnabled(ops ServiceOps, st *UserServiceStatus) error {
+	domain, target := s.domain()
+	out, err := ops.Output(launchctl, "print-disabled", domain)
+	if err != nil {
+		return fmt.Errorf("cilock daemon: cannot ask launchd whether %s is disabled: %w", target, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), `"`+UserServiceLabel+`" =>`)
+		if !ok {
+			continue
+		}
+		if v = strings.TrimSpace(v); v == "disabled" || v == "true" {
+			st.Disabled, st.DisabledHow, st.Enable = true, strings.TrimSpace(line), launchctl+" enable "+target
+		}
+	}
+	return nil
+}
+
 // notOurJob refuses when launchd has the label loaded from any plist but the
 // one install writes: an administrator's /Library/LaunchAgents job of the same
 // label is theirs.

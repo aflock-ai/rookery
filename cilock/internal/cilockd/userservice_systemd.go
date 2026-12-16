@@ -76,6 +76,20 @@ func (s UserService) loadedUnit(ops ServiceOps) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// systemdEnabled reads whether the unit starts at the next login: only
+// UnitFileState "enabled" does ("enabled-runtime" is gone at the next boot).
+func (s UserService) systemdEnabled(ops ServiceOps, st *UserServiceStatus) error {
+	out, err := ops.Output(systemctl("show", "--property=UnitFileState", "--value", UserServiceUnit)...)
+	if err != nil {
+		return fmt.Errorf("cilock daemon: cannot ask systemd whether %s is enabled: %w", UserServiceUnit, err)
+	}
+	state := strings.TrimSpace(out)
+	if state != "enabled" {
+		st.Disabled, st.DisabledHow, st.Enable = true, "UnitFileState="+state, InstallCommand
+	}
+	return nil
+}
+
 // notOurUnit refuses when the manager loads cilockd.service from any file but
 // the one install writes: a unit in /etc/systemd/user, or under another
 // XDG_CONFIG_HOME than this shell's, is not this install's.

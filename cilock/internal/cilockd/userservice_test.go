@@ -43,6 +43,10 @@ type recorder struct {
 	// unit is what systemctl show says cilockd.service is loaded from,
 	// before and after a daemon-reload ran; nil is nowhere.
 	unit func(reloaded bool) string
+	// unitFileState is systemctl's UnitFileState for the unit; disabled is
+	// launchctl print-disabled's output for the domain.
+	unitFileState string
+	disabled      string
 }
 
 type exitErr int
@@ -66,6 +70,12 @@ func (r *recorder) ops() ServiceOps {
 		if err := r.run(argv...); err != nil {
 			return "", err
 		}
+		if argv[0] == "systemctl" && strings.Contains(strings.Join(argv, " "), "--property=UnitFileState") {
+			return r.unitFileState + "\n", nil
+		}
+		if len(argv) > 1 && argv[1] == "print-disabled" {
+			return r.disabled, nil
+		}
 		if argv[0] == "systemctl" {
 			if r.unit == nil {
 				return "\n", nil
@@ -87,7 +97,7 @@ func (r *recorder) ops() ServiceOps {
 func (r *recorder) changed() [][]string {
 	var out [][]string
 	for _, argv := range r.argv {
-		if (len(argv) < 2 || argv[1] != "print") && (len(argv) < 3 || argv[2] != "show") {
+		if (len(argv) < 2 || !strings.HasPrefix(argv[1], "print")) && (len(argv) < 3 || argv[2] != "show") {
 			out = append(out, argv)
 		}
 	}

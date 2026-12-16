@@ -20,6 +20,7 @@ package cilockd
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -278,4 +279,30 @@ func (zeroReader) Read(p []byte) (int, error) {
 		p[i] = 'x'
 	}
 	return len(p), nil
+}
+
+// When no cilockd answers on the socket, every hint names the one command
+// that keeps it running across logins as well as the one that starts it now
+// (#25858): the relay's not-running answer, the start hint and the
+// instructions an agent reads.
+func TestSocketDownHintsNameTheLoginServiceInstall(t *testing.T) {
+	if InstallCommand != "CILOCK_EXPERIMENTAL_DAEMON=1 cilock daemon install" {
+		t.Fatalf("InstallCommand %q: cli/daemon_install_other.go is `install` under the hidden daemon group", InstallCommand)
+	}
+	s := sockAt(shortBase(t))
+	ch := SocketChannel(s, os.Geteuid())
+	detail, hint, ok := ch.NotRunning(fmt.Errorf("stat: %w", os.ErrNotExist))
+	if !ok || !strings.Contains(detail, s.Path) {
+		t.Fatalf("an absent socket is not read as not running: %q %v", detail, ok)
+	}
+	for name, text := range map[string]string{"not-running hint": hint, "start hint": ch.StartHint, "relay answer": ch.unreachable(os.ErrNotExist), "instructions": DownInstructions} {
+		if !strings.Contains(text, "`"+StartCommand+"`") || !strings.Contains(text, "`"+InstallCommand+"`") {
+			t.Errorf("%s does not name both `%s` and `%s`: %q", name, StartCommand, InstallCommand, text)
+		}
+	}
+	// A socket that is there but refused is not "start it": no install hint
+	// for what is someone else's.
+	if _, h, ok := ch.NotRunning(os.ErrPermission); ok || strings.Contains(h, InstallCommand) {
+		t.Errorf("a refused socket got a start hint: %q", h)
+	}
 }

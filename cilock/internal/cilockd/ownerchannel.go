@@ -181,7 +181,7 @@ func SocketChannel(s OwnerSocket, uid int) OwnerChannel {
 		Check: func() error { return s.Verify(uid) },
 		NotRunning: func(err error) (string, string, bool) {
 			if errors.Is(err, os.ErrNotExist) {
-				return "no socket at " + s.Path, "start it with `" + StartCommand + "`", true
+				return "no socket at " + s.Path, startHint, true
 			}
 			return "", "", false
 		},
@@ -193,7 +193,7 @@ func SocketChannel(s OwnerSocket, uid int) OwnerChannel {
 		},
 		Probe:        func(ctx context.Context) (ListenerState, bool) { return ProbeOwnerSocket(ctx, s, uid) },
 		Instructions: DownInstructions,
-		StartHint:    "start it with `" + StartCommand + "`",
+		StartHint:    startHint,
 		StartCommand: StartCommand,
 		CheckCommand: CheckCommand,
 		Checked:      "checked: owner, a 0700 directory, a 0600 socket, no symlink",

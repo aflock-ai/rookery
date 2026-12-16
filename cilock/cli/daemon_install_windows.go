@@ -34,6 +34,12 @@ import (
 const installNotice = "cilockd runs as its own system user so your agent cannot read its keys or change what it measures.\n" +
 	"Windows will now ask you once to approve that (an administrator prompt). Nothing else needs it after this.\n"
 
+// doctorLoginService is daemon-login-service on Windows, where cilockd is a
+// service and daemon-reachable reports it.
+func doctorLoginService() DoctorCheck {
+	return DoctorCheck{Name: checkNameDaemonLoginService, Status: doctorSkip, Detail: "on Windows cilockd is a service under its own account, not a login service; " + checkNameDaemonReachable + " reports it"}
+}
+
 // daemonInstallCmds are `cilock daemon install` and `uninstall`: the install
 // plan `render --platform windows` prints, executed. Run unelevated, each
 // relaunches itself once through the Windows administrator prompt; run from

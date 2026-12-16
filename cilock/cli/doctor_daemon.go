@@ -26,12 +26,13 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
 )
 
-// The caller's view of cilockd: eight stable names under one prefix, so a
-// prompt rule over daemon-* covers all of them (docs/design/cilockd/
-// cilockd-ux.md, the `cilock doctor` row). `cilock daemon status` is the
-// daemon's view of itself and has its own names.
+// The caller's view of cilockd: stable names under one prefix, so a prompt
+// rule over daemon-* covers all of them (docs/design/cilockd/cilockd-ux.md, the
+// `cilock doctor` row; daemon-login-service is #25858's). `cilock daemon
+// status` is the daemon's view of itself and has its own names.
 const (
 	checkNameDaemonReachable           = "daemon-reachable"
+	checkNameDaemonLoginService        = "daemon-login-service"
 	checkNameDaemonIdentitySelftest    = "daemon-identity-selftest"
 	checkNameDaemonCallerRegistered    = "daemon-caller-registered"
 	checkNameDaemonAgentPrincipal      = "daemon-agent-principal"
@@ -45,6 +46,7 @@ const (
 // never dropped (ux: "`skip` is reported, never dropped").
 var daemonCheckNames = []string{
 	checkNameDaemonReachable,
+	checkNameDaemonLoginService,
 	checkNameDaemonIdentitySelftest,
 	checkNameDaemonCallerRegistered,
 	checkNameDaemonAgentPrincipal,
@@ -80,6 +82,7 @@ func daemonChecks(ctx context.Context, addr string) []DoctorCheck {
 	notEnrolled := "this cilock does not enroll through a daemon; `cilock run` signs in-process with today's identity"
 	return []DoctorCheck{
 		reach,
+		loginServiceCheck(),
 		{Name: checkNameDaemonIdentitySelftest, Status: doctorSkip, Detail: "the caller-identity self-test runs inside the daemon: " + behind},
 		{Name: checkNameDaemonCallerRegistered, Status: doctorSkip, Detail: notEnrolled},
 		{Name: checkNameDaemonAgentPrincipal, Status: doctorSkip, Detail: notEnrolled},
@@ -88,6 +91,63 @@ func daemonChecks(ctx context.Context, addr string) []DoctorCheck {
 		{Name: checkNameDaemonWorkspaceRegistered, Status: doctorSkip, Detail: notEnrolled},
 		{Name: checkNameDaemonUIDSeparation, Status: doctorSkip, Detail: "the signer runs as the caller's own uid; uid separation exists only once a daemon signs: " + behind},
 	}
+}
+
+// loginServiceCheck is the daemon-login-service row for this user and
+// machine; a variable only so the other doctor tests do not read the host's
+// real launchd or systemd.
+var loginServiceCheck = doctorLoginService
+
+// loginServiceRow is daemon-login-service: whether `cilock daemon install`'s
+// file is at s.Path() and whether launchd or the systemd user manager loads the
+// service from it. It only reads. A machine without the service is skip, as
+// every daemon row is on a machine that signs in-process; install's own file,
+// loaded from there, passes; anything else warns, and the install hint is
+// given only where install would act.
+func loginServiceRow(s cilockd.UserService, ops cilockd.ServiceOps) DoctorCheck {
+	c := DoctorCheck{Name: checkNameDaemonLoginService, Status: doctorWarn}
+	manager := s.Manager()
+	if manager == "" {
+		c.Status, c.Detail = doctorSkip, "cilock daemon install has no login service on "+s.GOOS
+		return c
+	}
+	if err := s.Validate(); err != nil {
+		c.Detail = "could not name this user's login service: " + err.Error()
+		return c
+	}
+	path := s.Path()
+	st, err := s.Status(ops)
+	switch {
+	case st.Foreign != nil:
+		c.Detail = st.Foreign.Error()
+	case err == nil && st.LoadedFrom != "" && st.LoadedFrom != path:
+		c.Detail = manager + " loads cilockd from " + st.LoadedFrom + ", not " + path + ", the file cilock daemon install writes, so that service is not this install's"
+	case !st.Installed && err == nil && st.LoadedFrom == path:
+		c.Detail = manager + " still has cilockd loaded from " + path + ", but there is no file there now"
+		c.Hint = "`" + cilockd.UninstallCommand + "` stops it"
+	case !st.Installed:
+		c.Status = doctorSkip
+		c.Detail = "cilockd is not installed as a login service for this user (no " + path + "); `" + cilockd.StartCommand + "` starts it by hand"
+		if err != nil {
+			// The install needs the manager that could not be asked.
+			c.Detail += "; " + manager + " could not be asked whether it has cilockd loaded: " + err.Error()
+		} else {
+			c.Hint = "to start cilockd at every login: `" + cilockd.InstallCommand + "`"
+		}
+	case err != nil:
+		c.Detail = path + " is installed, but whether " + manager + " loads it could not be read: " + err.Error()
+		c.Hint = "run `cilock doctor` again"
+	case st.LoadedFrom == "":
+		c.Detail = path + " is installed, but " + manager + " has not loaded it, so cilockd does not start from it"
+		c.Hint = "`" + cilockd.InstallCommand + "` loads it again"
+	case st.Disabled:
+		c.Detail = path + " is installed and " + manager + " loads it, but it is disabled (" + st.DisabledHow + "), so cilockd does not start at the next login"
+		c.Hint = "`" + st.Enable + "` starts it at every login again"
+	default:
+		c.Status = doctorPass
+		c.Detail = path + " is installed, " + manager + " loads cilockd from it and starts it at login (" + checkNameDaemonReachable + " reports whether it answers)"
+	}
+	return c
 }
 
 // portState is what the daemon-reachable probe learned about the port.
