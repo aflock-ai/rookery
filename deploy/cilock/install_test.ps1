@@ -11,6 +11,8 @@
 #   1. install with the manifest's per-file sha256 and print every check,
 #      upgrade in place, refuse to downgrade a newer recorded install or to
 #      replace (or run) an unrecorded cilock.exe unless CILOCK_VERSION asks,
+#      finish the record of an install a restart stopped after cilock.exe
+#      moved in (and drop a pending record that names other bytes),
 #      keep a %VAR% PATH entry and add the directory once (Windows), and read a relative CILOCK_BIN_DIR from PowerShell's
 #      location;
 #   2. refuse a tampered archive (sha256 mismatch) and install nothing;
@@ -174,17 +176,33 @@ function Zip([string]$out, [hashtable]$members) {
   try { foreach ($m in $members.Keys) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $members[$m], $m) } } finally { $z.Dispose() }
 }
 
-# --- the loopback distribution: a listener in its own runspace serves $dist.
+# --- the loopback distribution: a TCP listener in its own runspace serves $dist
+# over HTTP/1.1, one request per connection. Not HttpListener: on Windows that
+# needs a URL reservation (netsh http add urlacl) an unelevated account lacks.
+# The body goes out chunked, with no Content-Length, so the installer's size
+# cap is met while it reads, as it would be from a server that sends none.
 $dist = Join-Path $work 'dist'
-$port = Get-Random -Minimum 20000 -Maximum 60000
-$listener = New-Object Net.HttpListener; $listener.Prefixes.Add("http://127.0.0.1:$port/"); $listener.Start()
+$listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0); $listener.Start()
+$port = $listener.LocalEndpoint.Port
 $rs = [PowerShell]::Create()
 [void]$rs.AddScript({ param($l, $root)
-    while ($l.IsListening) {
-      try { $c = $l.GetContext() } catch { break }
-      $p = Join-Path $root ($c.Request.Url.AbsolutePath.TrimStart('/') -replace '/', [IO.Path]::DirectorySeparatorChar)
-      if (Test-Path -LiteralPath $p -PathType Leaf) { $b = [IO.File]::ReadAllBytes($p); $c.Response.OutputStream.Write($b, 0, $b.Length) } else { $c.Response.StatusCode = 404 }
-      $c.Response.Close()
+    while ($true) {
+      try { $c = $l.AcceptTcpClient() } catch { break }
+      try {
+        $s = $c.GetStream(); $r = New-Object IO.StreamReader ($s, [Text.Encoding]::ASCII)
+        $target = ([string]$r.ReadLine() -split ' ')[1]
+        while ($r.ReadLine()) { }
+        $p = Join-Path $root ([Uri]::UnescapeDataString(($target -split '\?')[0]).TrimStart('/') -replace '/', [IO.Path]::DirectorySeparatorChar)
+        $ascii = [Text.Encoding]::ASCII
+        if ($target -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+          $b = [IO.File]::ReadAllBytes($p)
+          $h = $ascii.GetBytes("HTTP/1.1 200 OK`r`nTransfer-Encoding: chunked`r`nConnection: close`r`n`r`n")
+          $s.Write($h, 0, $h.Length)
+          if ($b.Length) { $h = $ascii.GetBytes(('{0:x}' -f $b.Length) + "`r`n"); $s.Write($h, 0, $h.Length); $s.Write($b, 0, $b.Length); $h = $ascii.GetBytes("`r`n"); $s.Write($h, 0, $h.Length) }
+          $h = $ascii.GetBytes("0`r`n`r`n"); $s.Write($h, 0, $h.Length)
+        } else { $h = $ascii.GetBytes("HTTP/1.1 404 Not Found`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"); $s.Write($h, 0, $h.Length) }
+        $s.Flush()
+      } catch { } finally { $c.Close() }
     } }).AddArgument($listener).AddArgument($dist)
 $handle = $rs.BeginInvoke()
 
@@ -344,6 +362,35 @@ try {
     Check "1p/$tag" ($code -ne 0 -and (Flat $out).Contains('has no record of it') -and -not (Test-Path $plantedMark)) 'an unrecorded cilock.exe is refused without being run'
     Run $sh 'file' @{ CILOCK_VERSION = $VERSION } -sameBin
     Check "1p2/$tag" ($code -eq 0 -and (Sha256File (Join-Path $script:bin 'cilock.exe')) -eq (Sha256File "$bins/cilock.exe") -and -not (Test-Path $plantedMark)) 'CILOCK_VERSION replaces it, still without running it'
+    # 1i: a restart between replacing cilock.exe and replacing its record (#25415)
+    # leaves the new binary, the old record and the pending record the install
+    # wrote first. The next unpinned install finishes the record, not refuses.
+    $exeAt = Join-Path $script:bin 'cilock.exe'; $recAt = Join-Path $script:bin 'cilock.install'
+    $onlyBinAndRecord = { @(Get-ChildItem -Force $script:bin | Where-Object { $_.Name -ne 'cilock.exe' -and $_.Name -ne 'cilock.install' }).Count -eq 0 }
+    Seed "$bins/older/cilock.exe" '9.9.8'
+    Copy-Item "$bins/cilock.exe" $exeAt -Force
+    [IO.File]::WriteAllText("$recAt.pending", "$CLEAN $(Sha256File "$bins/cilock.exe")")
+    Run $sh 'file' -sameBin
+    Check "1i/$tag" ($code -eq 0 -and $out.Contains("recovered the record of an interrupted install of cilock $CLEAN") -and [IO.File]::ReadAllText($recAt) -eq "$CLEAN $(Sha256File "$bins/cilock.exe")" -and (& $onlyBinAndRecord)) 'an install a restart stopped after cilock.exe moved in is finished by the next unpinned install'
+    # Stopped before cilock.exe moved: the pending record names other bytes, so
+    # it is dropped and the old record still holds.
+    Seed "$bins/older/cilock.exe" '9.9.8'
+    [IO.File]::WriteAllText("$recAt.pending", "$CLEAN $(Sha256File "$bins/cilock.exe")")
+    Run $sh 'file' -sameBin
+    Check "1i-before/$tag" ($code -eq 0 -and -not $out.Contains('recovered') -and (Sha256File $exeAt) -eq (Sha256File "$bins/cilock.exe") -and (& $onlyBinAndRecord)) 'a pending record for bytes that never moved in is dropped, and the upgrade goes on'
+    # A pending record is no record for a binary it does not name: an unrecorded
+    # cilock.exe beside a pending record for other bytes still refuses.
+    Copy-Item "$bins/planted/cilock.exe" $exeAt -Force; Remove-Item -Force $recAt
+    [IO.File]::WriteAllText("$recAt.pending", "9.9.11 $(Sha256File "$bins/newer/cilock.exe")")
+    Remove-Item -Force -ErrorAction SilentlyContinue $plantedMark
+    Run $sh 'file' -sameBin
+    Check "1i-other/$tag" ($code -ne 0 -and (Flat $out).Contains('has no record of it') -and -not (Test-Path "$recAt.pending") -and -not (Test-Path $plantedMark)) 'a pending record naming other bytes recovers nothing'
+    # A malformed pending record is dropped too.
+    Seed "$bins/older/cilock.exe" '9.9.8'
+    Copy-Item "$bins/cilock.exe" $exeAt -Force
+    [IO.File]::WriteAllText("$recAt.pending", "v$CLEAN $(Sha256File "$bins/cilock.exe")")
+    Run $sh 'file' -sameBin
+    Check "1i-malformed/$tag" ($code -ne 0 -and (Flat $out).Contains('has no record of it') -and -not (Test-Path "$recAt.pending")) 'a malformed pending record recovers nothing'
     if ($isWin) {
       # A record held open without delete sharing stops the record move: the
       # install fails and the previous cilock.exe and record stay as they were.

@@ -296,14 +296,44 @@ function FirstOnPath([string]$dir) {
 # or nothing. The installed file is never run: a binary this installer did not
 # verify might be anything a checkout placed there.
 function InstalledRecord([string]$exe) {
-  $rec = Join-Path (Split-Path -Parent $exe) 'cilock.install'
-  if (-not (Test-Path -LiteralPath $rec)) { return $null }
+  $f = ReadRecord (Join-Path (Split-Path -Parent $exe) 'cilock.install') $exe
+  if ($f) { $f[0] }
+}
+
+# ReadRecord returns the version and SHA-256 a record file names, only while
+# that SHA-256 is $exe's, or nothing.
+function ReadRecord([string]$rec, [string]$exe) {
+  if (-not (Test-Path -LiteralPath $rec) -or -not (Test-Path -LiteralPath $exe)) { return $null }
   # Delete sharing, so a concurrent install can still move a new record in.
   $fs = New-Object IO.FileStream ($rec, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
   try { $text = (New-Object IO.StreamReader ($fs)).ReadToEnd() } finally { $fs.Dispose() }
   $f = $text.Trim() -split ' '
   if ($f.Count -ne 2 -or $f[0] -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' -or $f[1] -cne (Hex (FileSha256 $exe))) { return $null }
-  $f[0]
+  , $f
+}
+
+# Recover finishes or drops an install that stopped (a restart, a killed
+# shell) between replacing cilock.exe and replacing its record. The install
+# writes cilock.install.pending to disk before it touches cilock.exe and moves
+# it over cilock.install last. Run under the install lock: a pending record
+# naming the cilock.exe in place means the binary moved in and its record did
+# not, so the record moves in now; any other pending record is stale.
+function Recover([string]$dest) {
+  $pending = Join-Path (Split-Path -Parent $dest) 'cilock.install.pending'
+  if (-not (Test-Path -LiteralPath $pending)) { return }
+  $f = ReadRecord $pending $dest
+  if (-not $f) { [IO.File]::Delete($pending); return }
+  $record = Join-Path (Split-Path -Parent $dest) 'cilock.install'
+  if (Test-Path -LiteralPath $record) { [IO.File]::Replace($pending, $record, [Management.Automation.Language.NullString]::Value) }
+  else { [IO.File]::Move($pending, $record) }
+  Say "  recovered the record of an interrupted install of cilock $($f[0]) in $(Split-Path -Parent $dest)"
+}
+
+# Durable writes $text to $path and flushes it to the disk, so a restart
+# cannot leave the name pointing at missing bytes.
+function Durable([string]$path, [string]$text) {
+  $fs = New-Object IO.FileStream ($path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough)
+  try { $b = [Text.Encoding]::ASCII.GetBytes($text); $fs.Write($b, 0, $b.Length); $fs.Flush($true) } finally { $fs.Dispose() }
 }
 
 # NoDowngrade refuses, unless CILOCK_VERSION names the release, to replace a
@@ -467,7 +497,7 @@ try {
   # never even fetched. Under the install lock, so a concurrent upgrade is never
   # seen half done.
   $lockName = 'Global\cilock-install-' + (Hex ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($dest.ToLowerInvariant())))).Substring(0, 32)
-  Locked $lockName { NoDowngrade $dest $versionClean }
+  Locked $lockName { Recover $dest; NoDowngrade $dest $versionClean }
 
   $archive = "cilock-$versionClean-windows-$arch.zip"
   $base = "$distBase/dl/$version"
@@ -545,15 +575,20 @@ try {
   $state = @{ keepOld = $false }
   try {
     # Again under the lock: another install may have finished since the first check.
+    Recover $dest
     NoDowngrade $dest $versionClean
     # The binary and its record change together: the old binary is kept as
     # .old until the record is in place, and comes back if either step fails.
+    # The new record is on disk as cilock.install.pending first, so an install
+    # a restart stops after cilock.exe moved in is finished by the next (Recover).
     $record = Join-Path $binDir 'cilock.install'
+    $pending = "$record.pending"
     # The bytes that move in, and the digest recorded, are the signed ones.
     Copy-Item -LiteralPath "$tmp/cilock.exe" -Destination "$dest.$run.new" -Force
+    $h = [IO.File]::Open("$dest.$run.new", 'Open', 'ReadWrite'); try { $h.Flush($true) } finally { $h.Dispose() }
     $staged = Hex (FileSha256 "$dest.$run.new")
     if ($staged -cne $signedSha) { Fail "the staged $dest.$run.new hashes to $staged, not the signed $signedSha; refusing" }
-    [IO.File]::WriteAllText("$record.$run.new", "$versionClean $signedSha")
+    Durable $pending "$versionClean $signedSha"
     $hadOld = Test-Path -LiteralPath $dest
     $restore = {
       if (-not $hadOld) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue; return }
@@ -581,14 +616,17 @@ try {
       }
     }
     try {
-      if (Test-Path -LiteralPath $record) { [IO.File]::Replace("$record.$run.new", $record, [Management.Automation.Language.NullString]::Value) }
-      else { [IO.File]::Move("$record.$run.new", $record) }
+      if (Test-Path -LiteralPath $record) { [IO.File]::Replace($pending, $record, [Management.Automation.Language.NullString]::Value) }
+      else { [IO.File]::Move($pending, $record) }
     } catch {
       Say "  could not record the install ($($_.Exception.Message)); putting the previous cilock.exe back"
       & $restore; throw
     }
   } finally {
-    Remove-Item -LiteralPath "$dest.$run.new", "$record.$run.new" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$dest.$run.new" -Force -ErrorAction SilentlyContinue
+    # A pending record outlives a failed install only while it names the
+    # cilock.exe in place (the old one could not be put back): Recover needs it.
+    try { if ($pending -and (Test-Path -LiteralPath $pending) -and -not (ReadRecord $pending $dest)) { [IO.File]::Delete($pending) } } catch { }
     if (-not $state.keepOld) { Remove-Item -LiteralPath "$dest.$run.old" -Force -ErrorAction SilentlyContinue }
     $lock.ReleaseMutex(); $lock.Dispose()
   }
