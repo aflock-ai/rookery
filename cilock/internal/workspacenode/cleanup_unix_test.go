@@ -97,16 +97,33 @@ func TestRemoveTreeMakesProgressBeforeItIsStopped(t *testing.T) {
 				}
 				return old(p, m)
 			}
-			func() {
+			caught := func() (caught bool) {
 				defer func() {
-					if r := recover(); r != nil && r != (stopped{}) {
+					r := recover()
+					if r != nil && r != (stopped{}) {
 						panic(r)
 					}
+					caught = r != nil
 				}()
 				_ = removeTree(root)
+				return false
 			}()
-			if left := countFiles(root); left >= total {
-				t.Fatalf("stopped at chmod %d of %d, the removal had removed nothing (%d of %d files left)", stopAt, dirs, left, total)
+			// The stop fired part-way: had it never fired, a whole removal
+			// would pass the progress check below without testing it.
+			if !caught {
+				t.Fatalf("the removal was never stopped at chmod %d (%d calls)", stopAt, calls)
+			}
+			left := countFiles(root)
+			if left == 0 || left >= total {
+				t.Fatalf("stopped at chmod %d of %d, %d of %d files left: want some removed and some left", stopAt, dirs, left, total)
+			}
+			// The next pass finishes from what is left.
+			chmod = old
+			if err := removeTree(root); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(root); !os.IsNotExist(err) {
+				t.Fatalf("the next pass left the cache: %v", err)
 			}
 		})
 	}
