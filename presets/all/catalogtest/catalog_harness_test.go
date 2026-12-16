@@ -27,6 +27,7 @@
 package catalogtest
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/testkit"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	_ "github.com/aflock-ai/rookery/presets/all" // register every attestor + signer
+	"github.com/aflock-ai/rookery/presets/all/internal/notcarried"
 )
 
 func TestCatalogContracts(t *testing.T) {
@@ -58,6 +60,13 @@ func TestCatalogContracts(t *testing.T) {
 		for _, fx := range fxs {
 			total++
 			t.Run(fx.Attestor+"/"+fx.Name, func(t *testing.T) {
+				skip, err := uncarriedSkip(fx.Attestor, registered, notcarried.Attestors)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if skip != "" {
+					t.Skip(skip)
+				}
 				res := testkit.RunAttestorWithFixture(t, fx, withReplayedCommandRun)
 				res.AssertContract(t, fx)
 				// Signed evidence must be reproducible: re-run and assert the
@@ -74,6 +83,33 @@ func TestCatalogContracts(t *testing.T) {
 		t.Fatalf("no catalog fixtures found under %s — the fixture glob is broken (expected the committed proven fixtures); a skip here would be a false green", root)
 	}
 	t.Logf("verified %d catalog fixture(s) across %d attestor(s) with fixtures", total, len(fixtureDirs))
+}
+
+// registered reports whether this test binary registered an attestor under
+// name, by the same name-then-type lookup testkit uses to build it.
+func registered(name string) bool {
+	if _, ok := attestation.FactoryByName(name); ok {
+		return true
+	}
+	_, ok := attestation.FactoryByType(name)
+	return ok
+}
+
+// uncarriedSkip decides a fixture whose attestor may not be registered here.
+// A registered attestor runs (""), whether or not presets/all imports it: this
+// binary also links cilock, which registers some the preset leaves out. An
+// unregistered one is skipped only when presets/all's own exemption list
+// (internal/notcarried, the list its import-drift test reads) names it with a
+// reason; any other unregistered attestor is an error, so a fixture whose plugin
+// the preset forgot to import still fails the gate.
+func uncarriedSkip(name string, isRegistered func(string) bool, notCarried map[string]string) (string, error) {
+	if isRegistered(name) {
+		return "", nil
+	}
+	if reason := notCarried[name]; reason != "" {
+		return fmt.Sprintf("presets/all deliberately does not carry %q, so its fixture cannot run here: %s", name, reason), nil
+	}
+	return "", fmt.Errorf("attestor %q has a catalog fixture but is not registered by presets/all and is not in internal/notcarried: import its plugin in presets/all/imports.go, or exempt it there with a reason", name)
 }
 
 // withReplayedCommandRun lets a fixture that declares setup.command_run replay
@@ -118,5 +154,41 @@ func TestReplayedCommandRunCarriesTheExitStatus(t *testing.T) {
 	res := testkit.RunAttestorWithFixture(t, &failed, withReplayedCommandRun)
 	if res.RunErr == nil || !strings.Contains(res.RunErr.Error(), "exited with status 1") {
 		t.Fatalf("a recorded exit status of 1 must refuse the scan, got error %v", res.RunErr)
+	}
+}
+
+// TestUncarriedSkipFailsClosed pins the three answers of uncarriedSkip: a
+// registered attestor runs even when exempt, an exempt unregistered one skips
+// with its reason, and an unregistered one the list does not name fails, as
+// does one whose exemption carries no reason.
+func TestUncarriedSkipFailsClosed(t *testing.T) {
+	reg := map[string]bool{"carried": true, "exempt-but-linked": true}
+	isReg := func(n string) bool { return reg[n] }
+	exempt := map[string]string{"exempt-but-linked": "x", "left-out": "cilock adds it", "no-reason": ""}
+
+	for _, name := range []string{"carried", "exempt-but-linked"} {
+		if skip, err := uncarriedSkip(name, isReg, exempt); skip != "" || err != nil {
+			t.Errorf("%s: a registered attestor must run, got skip=%q err=%v", name, skip, err)
+		}
+	}
+	if skip, err := uncarriedSkip("left-out", isReg, exempt); err != nil || !strings.Contains(skip, "cilock adds it") {
+		t.Errorf("left-out: an exempt unregistered attestor must skip with its reason, got skip=%q err=%v", skip, err)
+	}
+	for _, name := range []string{"forgotten", "no-reason", ""} {
+		if skip, err := uncarriedSkip(name, isReg, exempt); err == nil || skip != "" {
+			t.Errorf("%q: an unregistered attestor with no exemption reason must fail, got skip=%q err=%v", name, skip, err)
+		}
+	}
+}
+
+// TestUncarriedSkipReadsTheLiveRegistry runs the real lookup and the real list:
+// an attestor the preset imports runs, and a name nothing registers fails
+// closed with the exemption list in force.
+func TestUncarriedSkipReadsTheLiveRegistry(t *testing.T) {
+	if skip, err := uncarriedSkip("command-run", registered, notcarried.Attestors); skip != "" || err != nil {
+		t.Errorf("command-run is imported by presets/all and must run, got skip=%q err=%v", skip, err)
+	}
+	if _, err := uncarriedSkip("no-such-attestor", registered, notcarried.Attestors); err == nil {
+		t.Error("an unregistered attestor outside internal/notcarried must fail the harness")
 	}
 }

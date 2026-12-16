@@ -24,36 +24,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/presets/all/internal/notcarried"
 )
 
 const attestorImportPrefix = "github.com/aflock-ai/rookery/plugins/attestors/"
-
-// notPresetAttestors are plugin modules that deliberately are not blank-imported
-// by this preset. Each entry needs its reason: an unexplained exemption is how a
-// forgotten import hides.
-var notPresetAttestors = map[string]string{
-	"agent-session": "in cilock since its first PR (docs/design/planned/agent-work-provenance.md section 5.1, " +
-		"judge); like change-approval, the follow-up that adds it to this preset with its catalog entries and " +
-		"output contract removes this line.",
-	"agent-session-usage": "beside agent-session, which this preset does not carry either; cilock adds it in code " +
-		"next to the checkpoint (docs/design/planned/pushgate-compute/tokens-signed.md slice 3), and the " +
-		"follow-up that adds agent-session to this preset adds this one and removes this line.",
-	"change-approval": "in cilock since its first PR (docs/design/planned/policy-drafting.md section 6, judge); " +
-		"like design-signoff, the follow-up that adds it to this preset with its catalog entries and output " +
-		"contract removes this line.",
-	"compliance-evidence": "in cilock since its first PR; like change-approval, the follow-up that adds it " +
-		"to this preset with its catalog entries and output contract removes this line.",
-	"design-signoff": "in cilock since its first PR (#16593, design-signoff-attestation.md PR A); " +
-		"the follow-up that adds it to this preset with its catalog entries and output contract " +
-		"removes this line.",
-	"network-flows": "in cilock since its first PR (docs/design/planned/network-flows-attestor.md); the follow-up that adds it to this preset with its catalog entries and output contract removes this line.",
-	"platform": "a library, not a self-registering plugin: it has no init(). The cilock " +
-		"adapter (cilock/internal/attestors/platform) supplies the session binding and " +
-		"registers the name, and cilock/internal cannot be imported from here, so " +
-		"importing the package into this preset would register nothing. A cilock-all " +
-		"binary therefore has no platform attestor, and dropDefaultPlatformAttestor in " +
-		"cilock/internal/options/run.go trims it from the auto defaults.",
-}
 
 // attestorImportDrift compares the attestor modules on disk under pluginsRoot
 // (every directory holding a go.mod) with the attestor blank imports in
@@ -113,15 +88,15 @@ func attestorImportDrift(t *testing.T, pluginsRoot, importsFile string, exempt m
 // tree is the list of attestors, and imports.go must equal it, so a new plugin
 // cannot ship unreachable from `cilock-all -a <name>`.
 func TestPresetImportsEveryAttestorModule(t *testing.T) {
-	missing, extra, stale := attestorImportDrift(t, filepath.Join("..", "..", "plugins", "attestors"), "imports.go", notPresetAttestors)
+	missing, extra, stale := attestorImportDrift(t, filepath.Join("..", "..", "plugins", "attestors"), "imports.go", notcarried.Attestors)
 	if len(missing) > 0 {
-		t.Errorf("plugins/attestors modules not imported by presets/all/imports.go (add the blank import plus the go.mod replace and require, or exempt it in notPresetAttestors with a reason): %v", missing)
+		t.Errorf("plugins/attestors modules not imported by presets/all/imports.go (add the blank import plus the go.mod replace and require, or exempt it in internal/notcarried with a reason): %v", missing)
 	}
 	if len(extra) > 0 {
 		t.Errorf("presets/all/imports.go imports attestors with no module under plugins/attestors: %v", extra)
 	}
 	if len(stale) > 0 {
-		t.Errorf("notPresetAttestors lists modules that no longer exist: %v", stale)
+		t.Errorf("notcarried.Attestors lists modules that no longer exist: %v", stale)
 	}
 }
 
