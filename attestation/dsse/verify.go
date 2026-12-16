@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"fmt"
 	"time"
@@ -83,8 +84,9 @@ type verificationOptions struct {
 	// Sigstore public-good root every cert-based signature is checked
 	// against (cryptoutil.WithCTTrustRoots, #10032).
 	ctTrustRoots []cryptoutil.CTTrustRoot
-	// leafAlgorithms are the roots' leaf algorithm declarations
-	// (VerifyWithLeafAlgorithms).
+	// leafAlgorithms are the roots' leaf declarations: algorithms
+	// (VerifyWithLeafAlgorithms) and extended key usages
+	// (VerifyWithLeafExtKeyUsages).
 	leafAlgorithms []cryptoutil.X509VerifierOption
 }
 
@@ -154,6 +156,16 @@ func VerifyWithCTTrustRoots(roots ...cryptoutil.CTTrustRoot) VerificationOption 
 func VerifyWithLeafAlgorithms(root *x509.Certificate, ids ...string) VerificationOption {
 	return func(vo *verificationOptions) {
 		vo.leafAlgorithms = append(vo.leafAlgorithms, cryptoutil.WithLeafAlgorithms(root, ids...))
+	}
+}
+
+// VerifyWithLeafExtKeyUsages declares the extended key usages a certificate
+// leaf that chains to root may carry instead of codeSigning
+// (cryptoutil.WithLeafExtKeyUsages). It admits nothing unless root is also
+// passed to VerifyWithRoots.
+func VerifyWithLeafExtKeyUsages(root *x509.Certificate, oids ...asn1.ObjectIdentifier) VerificationOption {
+	return func(vo *verificationOptions) {
+		vo.leafAlgorithms = append(vo.leafAlgorithms, cryptoutil.WithLeafExtKeyUsages(root, oids...))
 	}
 }
 

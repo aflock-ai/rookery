@@ -156,8 +156,8 @@ theorem tspVerifyReq_iff (A : List Nat) (tok : Token) (now : Time) :
     the whole `X509Verifier.Verify` (path checks with keyUsage, #10097, and
     CT, #10124, which `verifyX509Time` passes the configured CT roots to) at
     the time the TSA verified. -/
--- cite: attestation/dsse/verify.go:325-343 sha256:031be89f1ae34452
--- cite: attestation/dsse/verify.go:444-453 sha256:edd5b5be4a763ecb
+-- cite: attestation/dsse/verify.go:337-355 sha256:031be89f1ae34452
+-- cite: attestation/dsse/verify.go:456-465 sha256:edd5b5be4a763ecb
 def dsseCertOk (tsaAnchors : List Nat) (tok : Token) (signer : Path) (ct : Ct) (now : Time) : Bool :=
   match tspVerify tsaAnchors tok now with
   | none => false

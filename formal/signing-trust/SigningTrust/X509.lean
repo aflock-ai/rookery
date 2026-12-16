@@ -124,9 +124,12 @@ def x509Verify (p : Path) (t : Time) : Bool :=
 /-- The path half of `X509Verifier.Verify` as built (#10097): also refuse a
     leaf whose keyUsage does not assert digitalSignature or asserts a CA
     usage (`checkSigningLeaf`), then Go's chain check (`verifyChain`). The
-    whole verifier adds the CT check: `x509VerifyCT`. -/
+    whole verifier adds the CT check: `x509VerifyCT`. A root's extended key
+    usage allowance (`WithLeafExtKeyUsages`, #24733) is tried only after
+    this codeSigning check refuses and is not modelled: this is the verifier
+    given no such option. -/
 -- cite: attestation/cryptoutil/x509.go:65-79 sha256:d9d3f0fd484ca053
--- cite: attestation/cryptoutil/x509.go:107-119 sha256:905682691cbbbae8
+-- cite: attestation/cryptoutil/x509.go:123-143 sha256:9e368c698a13f7df
 -- cite: attestation/cryptoutil/x509_keyusage.go:27-54 sha256:8c93d0ffdb62bcf4
 def x509VerifyReq (p : Path) (t : Time) : Bool :=
   x509Verify p t && p.leaf.kuDigSig
@@ -155,7 +158,7 @@ def Ct.ok (c : Ct) : Bool :=
     runs CT only after the chain verified; a conjunction has the same
     verdict.) The signature itself is a separate, ideal check. -/
 -- The RSA floor `Verify` also applies to the chain (#24608) is not modelled; it only narrows acceptance.
--- cite: attestation/cryptoutil/x509.go:89-117 sha256:100c00c481d995f9
+-- cite: attestation/cryptoutil/x509.go:92-120 sha256:100c00c481d995f9
 def x509VerifyCT (p : Path) (t : Time) (c : Ct) : Bool :=
   x509VerifyReq p t && c.ok
 

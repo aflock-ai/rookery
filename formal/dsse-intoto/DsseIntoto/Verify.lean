@@ -102,14 +102,16 @@ def SpecValid (o : Opts) (e : Envelope) : Prop :=
 def ins (k : Key) (acc : List Key) : List Key := if k ∈ acc then acc else acc ++ [k]
 
 /-- The key a certificate signature contributes, if it passes. -/
--- cite: attestation/dsse/verify.go:233-234 sha256:77839f1e0c0abea4
--- cite: attestation/dsse/verify.go:267-274 sha256:1cc28699ade467c3
--- cite: attestation/dsse/verify.go:293-295 sha256:302575c07fb8d8cc
--- cite: attestation/dsse/verify.go:325-343 sha256:031be89f1ae34452
--- cite: attestation/dsse/verify.go:361-367 sha256:600eebabb9690009
--- cite: attestation/dsse/verify.go:444-453 sha256:edd5b5be4a763ecb
+-- cite: attestation/dsse/verify.go:245-246 sha256:77839f1e0c0abea4
+-- cite: attestation/dsse/verify.go:279-286 sha256:1cc28699ade467c3
+-- cite: attestation/dsse/verify.go:305-307 sha256:302575c07fb8d8cc
+-- cite: attestation/dsse/verify.go:337-355 sha256:031be89f1ae34452
+-- cite: attestation/dsse/verify.go:373-379 sha256:600eebabb9690009
+-- cite: attestation/dsse/verify.go:456-465 sha256:edd5b5be4a763ecb
 -- The RSA floor `X509Verifier.Verify` applies to the chain (#24608) is not modelled; it only narrows acceptance.
--- cite: attestation/cryptoutil/x509.go:73-132 sha256:076b117bcf4e0af8
+-- A root's extended key usage allowance (`WithLeafExtKeyUsages`, #24733) widens the chain check for leaves
+-- under that root and is not modelled: this is the verifier given no such option, whose chain check is unchanged.
+-- cite: attestation/cryptoutil/x509.go:76-143 sha256:0452666808a4db5f
 def certPasses (o : Opts) (m : Bytes) (s : EnvSig) : Option Key :=
   match s.cert with
   | none => none
@@ -125,7 +127,7 @@ def certPasses (o : Opts) (m : Bytes) (s : EnvSig) : Option Key :=
 /-- The raw verifier loop, run for every signature whatever the cert path did.
     It also verifies the signature's RFC3161 tokens (verifyRawKeyTimestamps);
     the times it records do not change which keys verified, the set modelled. -/
--- cite: attestation/dsse/verify.go:399-417 sha256:d8b8521a6f79035e9ab2a11e143c2559233d9f2b33611534296a92c0100f4089
+-- cite: attestation/dsse/verify.go:411-429 sha256:d8b8521a6f79035e9ab2a11e143c2559233d9f2b33611534296a92c0100f4089
 def rawStep (o : Opts) (m : Bytes) (acc : List Key) (s : EnvSig) : List Key :=
   o.verifiers.foldl (fun acc k => if sigVerifies k m s.sig then ins k acc else acc) acc
 
@@ -135,7 +137,7 @@ def sigStep (o : Opts) (m : Bytes) (acc : List Key) (s : EnvSig) : List Key :=
     | none => acc
   rawStep o m acc s
 
--- cite: attestation/dsse/verify.go:194-197 sha256:99797e46b3dc3fca
+-- cite: attestation/dsse/verify.go:206-209 sha256:99797e46b3dc3fca
 def verifiedIds (o : Opts) (e : Envelope) : List Key :=
   e.sigs.foldl (sigStep o (preauthEncode e.payloadType e.payload)) []
 
@@ -147,8 +149,8 @@ inductive Verdict where
   | ok (n : Nat)
 deriving DecidableEq, Repr
 
--- cite: attestation/dsse/verify.go:187-189 sha256:4bafdf7fb04492b9
--- cite: attestation/dsse/verify.go:420-431 sha256:9a4befc24a4f8d60
+-- cite: attestation/dsse/verify.go:199-201 sha256:4bafdf7fb04492b9
+-- cite: attestation/dsse/verify.go:432-443 sha256:9a4befc24a4f8d60
 def verify (o : Opts) (e : Envelope) : Verdict :=
   if o.threshold ≤ 0 then .invalidThreshold
   else if e.sigs = [] then .noSignatures

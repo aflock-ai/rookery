@@ -14,7 +14,7 @@
   Policy.evidenceCarry (evidence_carry.go) is likewise read by the platform that evaluates a
   release, after this engine answered for the pushed commit, and never by the engine: it changes
   no verdict here (formal/direct-review EvidenceCarry.lean models it).
-  -- cite: attestation/policy/policy.go:50-86 sha256:7a2e42f7b73ba98e87769598bbe8836687c3f957b43dd7a232ca7310ef59ae53
+  -- cite: attestation/policy/policy.go:51-87 sha256:7a2e42f7b73ba98e87769598bbe8836687c3f957b43dd7a232ca7310ef59ae53
   -- cite: attestation/policy/step.go:39-163 sha256:17e93207d5e072ec8f0ad19d4a1d4f1fd55f181f5cf91186b66ac5bad08122c2
 -/
 import CilockPolicy.Types
@@ -113,7 +113,7 @@ deriving DecidableEq, Repr
 
 /-- Policy (`policy.go`). Steps are listed in the engine's topological
     order (`policy.go`); see `stepsOrdered`.
-    -- cite: attestation/policy/policy.go:50-86 sha256:7a2e42f7b73ba98e87769598bbe8836687c3f957b43dd7a232ca7310ef59ae53
+    -- cite: attestation/policy/policy.go:51-87 sha256:7a2e42f7b73ba98e87769598bbe8836687c3f957b43dd7a232ca7310ef59ae53
     -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
     -/
 structure Policy where
@@ -164,7 +164,7 @@ def Hardening.le (g h : Hardening) : Prop :=
     (g.sigFresh → h.sigFresh)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:281-332 sha256:8a8e406d31fb794d9cf719f536dd33d45d7341d065195329b64543b6119909fe
+  -- cite: attestation/policy/policy.go:296-351 sha256:c77ef67365defee8675aca96af14ae74b245146b40f643388a549d82cc1f3e8d
 -/
 structure Options where
   now       : Time

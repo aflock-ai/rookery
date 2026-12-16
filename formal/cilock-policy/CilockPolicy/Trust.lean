@@ -277,7 +277,7 @@ def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String
     the policy's roots (`policy.go`); a root whose `leafAlgorithms` names an
     unregistered or unavailable id refuses the load, which only narrows.
     -- cite: attestation/policy/constraints.go:293-316 sha256:be7d6ea4e7dfba8712afc063b680ba8ca00947d407a49195bb96ed14da0194d1
-    -- cite: attestation/policy/policy.go:238-254 sha256:62a15a00da3317ece44101dd398591e4f44267d9ba7bbd489853a5e0ea487ba9
+    -- cite: attestation/policy/policy.go:247-263 sha256:62a15a00da3317ece44101dd398591e4f44267d9ba7bbd489853a5e0ea487ba9
     -/
 def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :=
   if cons.contains "*" then c.chainsTo.any policyRoots.contains
@@ -390,7 +390,7 @@ def policySignerOk (h : Hardening) (policyRoots : List RootId) (minAssurance : S
   an SCT that verifies. That check is modelled, and differentially tested, in
   formal/signing-trust (`x509VerifyCT_iff`); here it is part of what
   `chainsTo` reports.
-  -- cite: attestation/dsse/verify.go:178-432 sha256:21a05d229efdee83d7322cdbe83897de1122562aa6516b1839b26f2ad277e668
+  -- cite: attestation/dsse/verify.go:190-444 sha256:21a05d229efdee83d7322cdbe83897de1122562aa6516b1839b26f2ad277e668
 -/
 
 /-- A verifier that passed: the credential and its TSA-verified times. -/
@@ -402,7 +402,7 @@ deriving DecidableEq, Repr
 /-- The TSA-verified times of a certificate signature: a token that verified
     against a policy TSA, at a time inside the certificate's validity window
     (verifyX509Time at tsTime, `verify.go`).
-    -- cite: attestation/dsse/verify.go:325-367 sha256:23a496076e2dd3038e9b60144a8c3d244d1d68d7416bd4272d01cb844bf04bce
+    -- cite: attestation/dsse/verify.go:337-379 sha256:23a496076e2dd3038e9b60144a8c3d244d1d68d7416bd4272d01cb844bf04bce
     -/
 def certTimes (p : Policy) (c : Cert) (s : Sig) : List Time :=
   (s.tokens.filter fun t => t.ok && p.tsas.contains t.tsa && decide (c.notBefore ≤ t.time) &&
@@ -411,7 +411,7 @@ def certTimes (p : Policy) (c : Cert) (s : Sig) : List Time :=
 /-- The TSA-verified times of a raw-key signature: a token that verified
     against a policy TSA (verifyRawKeyTimestamps, `verify.go`). A raw key has
     no validity window; the token's imprint covers the signature bytes.
-    -- cite: attestation/dsse/verify.go:455-472 sha256:e147b4447c4b3e27edcc440127fe792317653638788135b8572824fb34b441ed
+    -- cite: attestation/dsse/verify.go:467-484 sha256:e147b4447c4b3e27edcc440127fe792317653638788135b8572824fb34b441ed
     -/
 def keyTimes (p : Policy) (s : Sig) : List Time :=
   (s.tokens.filter fun t => t.ok && p.tsas.contains t.tsa).map (·.time)
@@ -422,8 +422,8 @@ def keyTimes (p : Policy) (s : Sig) : List Time :=
     since policyverify never enables the current-time fallback
     (`verify.go`); otherwise the chain must reach a policy root and
     some token must verify at a time the certificate was valid.
-    -- cite: attestation/dsse/verify.go:399-417 sha256:d8b8521a6f79035e9ab2a11e143c2559233d9f2b33611534296a92c0100f4089
-    -- cite: attestation/dsse/verify.go:267-292 sha256:1a5b9fa4aa7e2465c2103c1e6bc9fc2c10e1b9ce6e4972592305ff38af719500
+    -- cite: attestation/dsse/verify.go:411-429 sha256:d8b8521a6f79035e9ab2a11e143c2559233d9f2b33611534296a92c0100f4089
+    -- cite: attestation/dsse/verify.go:279-304 sha256:1a5b9fa4aa7e2465c2103c1e6bc9fc2c10e1b9ce6e4972592305ff38af719500
     -/
 def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
   match s.cred with
@@ -435,7 +435,7 @@ def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
 /-- The passing verifiers of an envelope (`verified.go`). Empty means the
     envelope failed (`verify.go`).
     -- cite: attestation/source/verified.go:587-602 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
-    -- cite: attestation/dsse/verify.go:420-426 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
+    -- cite: attestation/dsse/verify.go:432-438 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
     -/
 def verifiers (p : Policy) (e : Envelope) : List Verifier := e.sigs.filterMap (sigVerifier p)
 

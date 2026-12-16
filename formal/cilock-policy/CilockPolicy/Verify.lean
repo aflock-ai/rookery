@@ -28,7 +28,7 @@
   * A verify with an algorithm cutoff (`WithAlgorithmCutoff`,
     algorithm_cutoff.go, #25757) is outside this model: it drops refused
     signers at triage and can end the verify with no verdict.
-  -- cite: attestation/policy/policy.go:857-1033 sha256:2af7dd329193a8e52eef5cfc23ace43b28492b9ddf982fcf8c04478de299e971
+  -- cite: attestation/policy/policy.go:876-1052 sha256:2af7dd329193a8e52eef5cfc23ace43b28492b9ddf982fcf8c04478de299e971
   -- cite: attestation/policy/policy.go:1169 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1328 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:691-747 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
@@ -259,7 +259,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1233-1412 sha256:d985ccd131970a719961e03a2f25e695324a5b9724ec2734fa779cacbf0045bc
+    -- cite: attestation/policy/policy.go:1252-1431 sha256:d985ccd131970a719961e03a2f25e695324a5b9724ec2734fa779cacbf0045bc
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=
@@ -470,7 +470,7 @@ def admissible (p : Policy) (o : Options) : Bool :=
 
 /-- Verdict over final step results (`policy.go`): every step has a
     surviving collection, every external passes, and SOMETHING was verified.
-    -- cite: attestation/policy/policy.go:994-1030 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
+    -- cite: attestation/policy/policy.go:1013-1049 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
     -/
 def verdictOn (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (F : State) : Bool :=

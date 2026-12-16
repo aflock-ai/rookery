@@ -2,7 +2,7 @@
 -- cite: attestation/policy/policy.go:2165-2314 sha256:11f0506c7b516b94b996dbfc0234900042e264fcdcfc6819cde51dde89ae6b0f
 -- cite: attestation/policy/policy.go:2191-2232 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:701-706 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:857-1064 sha256:7140b34f863aa9dfd199a475e8beb17a90bcfae063391a736f59f512f840dc84
+-- cite: attestation/policy/policy.go:876-1083 sha256:7140b34f863aa9dfd199a475e8beb17a90bcfae063391a736f59f512f840dc84
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -325,7 +325,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:857-1064 sha256:7140b34f863aa9dfd199a475e8beb17a90bcfae063391a736f59f512f840dc84
+-- cite: attestation/policy/policy.go:876-1083 sha256:7140b34f863aa9dfd199a475e8beb17a90bcfae063391a736f59f512f840dc84
 /-! ## Aggregation (`VerifyWithExternals`, policy.go)
 A verify with an algorithm cutoff (`WithAlgorithmCutoff`, #25757) has one
 more no-verdict exit, `algorithmCutoff.unreadRefusal`, which this model does not
@@ -368,7 +368,7 @@ def extRefused : ExtOutcome → Bool
   | .result false true => true
   | _ => false
 
--- cite: attestation/policy/policy.go:858-940 sha256:f3dfa40b0d62d9ff031a9a767a118977f64a597ca76250e3493dcdea20bf5869
+-- cite: attestation/policy/policy.go:877-959 sha256:f3dfa40b0d62d9ff031a9a767a118977f64a597ca76250e3493dcdea20bf5869
 /-- `policyOk` covers everything before evaluation: options, expiry,
 `Validate`, `checkStepAbout`, the appliesTo and waiver/additions refusals,
 reading policy inputs and scoping, trust bundles (policy.go). A waived step
@@ -383,10 +383,10 @@ def verify (policyOk : Bool) (steps : List StepSummary) (exts : List ExtOutcome)
     -- cite: attestation/policy/regorefusal.go:33-45 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
     then .failed true                                                            -- policy.go
   else .accepted (steps.all StepSummary.analyze && exts.all extAnalyze &&
-      -- cite: attestation/policy/policy.go:994-1030 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
+      -- cite: attestation/policy/policy.go:1013-1049 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
       (!steps.isEmpty || exts.any extVerified))                                  -- policy.go
 
--- cite: attestation/policy/policy.go:994-1030 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
+-- cite: attestation/policy/policy.go:1013-1049 sha256:23a9935ae83a667091442b8b66e1837bcd21fc6bcd214893e7f5a71e47436881
 /-- A completed passing verdict needs every step to analyze true, every
 external to analyze true, and at least one real obligation (no vacuous pass,
 GHSA-rgp5-33mp-jhfm, policy.go). -/

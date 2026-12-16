@@ -36,6 +36,9 @@ type X509Verifier struct {
 	// leafAlgorithms are the trusted roots' leaf algorithm declarations
 	// (x509_declared.go, WithLeafAlgorithms).
 	leafAlgorithms []rootLeafAlgorithms
+	// leafEKUs are the trusted roots' extended key usage allowances
+	// (x509_leaf_eku.go, WithLeafExtKeyUsages).
+	leafEKUs []rootLeafEKUs
 }
 
 // ErrCACertificateAsLeaf is returned when the certificate presented as the
@@ -118,7 +121,7 @@ func (v *X509Verifier) Verify(body io.Reader, sig []byte) error {
 }
 
 func (v *X509Verifier) verifyChain() ([][]*x509.Certificate, error) {
-	return v.cert.Verify(x509.VerifyOptions{
+	chains, err := v.cert.Verify(x509.VerifyOptions{
 		CurrentTime:   v.trustedTime,
 		Roots:         certificatesToPool(v.roots),
 		Intermediates: certificatesToPool(v.intermediates),
@@ -129,6 +132,14 @@ func (v *X509Verifier) verifyChain() ([][]*x509.Certificate, error) {
 		// extension stays valid (Go treats an absent EKU as unrestricted).
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	})
+	if err == nil || len(v.leafEKUs) == 0 {
+		return chains, err
+	}
+	// A root that declares other extended key usages may admit the leaf.
+	if declared, derr := v.declaredEKUChains(nil); derr == nil {
+		return declared, nil
+	}
+	return nil, err
 }
 
 func (v *X509Verifier) BelongsToRoot(root *x509.Certificate) error {
@@ -144,7 +155,13 @@ func (v *X509Verifier) BelongsToRoot(root *x509.Certificate) error {
 		// Same code-signing EKU requirement as Verify (see note there).
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	})
-
+	if err == nil || len(v.leafEKUs) == 0 {
+		return err
+	}
+	// Only root's own allowance, and only when root is a trusted root.
+	if _, derr := v.declaredEKUChains(root); derr == nil {
+		return nil
+	}
 	return err
 }
 

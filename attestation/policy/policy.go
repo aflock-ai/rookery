@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -95,6 +96,12 @@ type Root struct {
 	// several refuses it. Empty keeps the scheme inferred from the leaf's key.
 	// Roots only: a timestamp authority may not declare.
 	LeafAlgorithms []string `json:"leafAlgorithms,omitempty" jsonschema:"title=Leaf algorithms,description=Registry ids of the signature algorithms a leaf under this root may sign with (e.g. ecdsa-p384-sha384); empty infers it from the leaf key"`
+	// LeafExtKeyUsages are dotted-decimal extended key usage OIDs a signing
+	// leaf chaining to this root may carry instead of codeSigning, such as
+	// emailProtection on a PIV signature certificate
+	// (docs/design/planned/cilock-piv-pki-roots.md §4.1). Empty keeps
+	// codeSigning. Roots only: a timestamp authority may not declare.
+	LeafExtKeyUsages []string `json:"leafExtKeyUsages,omitempty" jsonschema:"title=Leaf extended key usages,description=Dotted-decimal extended key usage OIDs a signing leaf under this root may carry instead of codeSigning (e.g. 1.3.6.1.5.5.7.3.4); empty requires codeSigning"`
 }
 
 // +kubebuilder:object:generate=true
@@ -229,6 +236,8 @@ type TrustBundle struct {
 	Intermediates []*x509.Certificate
 	// LeafAlgorithms is the root's declaration (Root.LeafAlgorithms).
 	LeafAlgorithms []string
+	// LeafExtKeyUsages is the root's parsed Root.LeafExtKeyUsages.
+	LeafExtKeyUsages []asn1.ObjectIdentifier
 }
 
 // TrustBundles returns the policy's x509 roots and intermediates grouped by
@@ -261,6 +270,9 @@ func (p Policy) TimestampAuthorityTrustBundles() (map[string]TrustBundle, error)
 		if len(root.LeafAlgorithms) > 0 {
 			return nil, fmt.Errorf("timestamp authority %s declares leaf algorithms, which only a root may", id)
 		}
+		if len(root.LeafExtKeyUsages) > 0 {
+			return nil, fmt.Errorf("timestamp authority %s declares leaf extended key usages, which only a root may", id)
+		}
 	}
 	return trustBundlesFromRoots(p.TimestampAuthorities)
 }
@@ -273,6 +285,9 @@ func trustBundlesFromRoots(roots map[string]Root) (map[string]TrustBundle, error
 		bundle.Root, err = cryptoutil.TryParseCertificate(root.Certificate)
 		if err != nil {
 			return bundles, err
+		}
+		if bundle.LeafExtKeyUsages, err = cryptoutil.ParseExtKeyUsageOIDs(root.LeafExtKeyUsages); err != nil {
+			return nil, fmt.Errorf("root %s: leaf %w", id, err)
 		}
 
 		for _, intBytes := range root.Intermediates {
@@ -291,13 +306,17 @@ func trustBundlesFromRoots(roots map[string]Root) (map[string]TrustBundle, error
 }
 
 // LeafAlgorithmOptions is the dsse option for every bundle whose root
-// declares leaf algorithms. Every verifier that checks envelopes under a
-// policy's roots passes it, or the declaration binds nowhere.
+// declares leaf algorithms or leaf extended key usages. Every verifier that
+// checks envelopes under a policy's roots passes it, or the declaration binds
+// nowhere.
 func LeafAlgorithmOptions(bundles map[string]TrustBundle) []dsse.VerificationOption {
 	var opts []dsse.VerificationOption
 	for _, b := range bundles {
 		if len(b.LeafAlgorithms) > 0 {
 			opts = append(opts, dsse.VerifyWithLeafAlgorithms(b.Root, b.LeafAlgorithms...))
+		}
+		if len(b.LeafExtKeyUsages) > 0 {
+			opts = append(opts, dsse.VerifyWithLeafExtKeyUsages(b.Root, b.LeafExtKeyUsages...))
 		}
 	}
 	return opts
