@@ -55,6 +55,10 @@ const (
 	// v0.1 keeps matching every body that switch does not ask for. Neither type
 	// reads as the other.
 	TypeV02 = "https://aflock.ai/attestations/test-results/v0.2"
+	// TypeV03 is v0.2 plus, on each suite, the source go list resolved it to
+	// (source_v03.go). Signed
+	// only under --attestor-test-results-v03.
+	TypeV03 = "https://aflock.ai/attestations/test-results/v0.3"
 	// RunType marks this attestor as running after products are produced.
 	RunType = attestation.PostProductRunType
 
@@ -88,6 +92,7 @@ func init() {
 	// A stored v0.2 envelope decodes through this factory. The alias adds no
 	// type equivalence, so a v0.1 pin never admits v0.2 nor the reverse.
 	defer attestation.RegisterLegacyAlias(TypeV02, Type)
+	defer attestation.RegisterLegacyAlias(TypeV03, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -98,6 +103,24 @@ func init() {
 					return a, fmt.Errorf("invalid attestor type: %T", a)
 				}
 				att.v02 = on
+				return att, nil
+			}),
+		registry.BoolConfigOption("v03", "Record for every suite where the go list output (--attestor-test-results-go-list) says its package resolved, and sign the body as "+TypeV03+". Only where no gate pins "+Type+" or "+TypeV02+" for this step.", false,
+			func(a attestation.Attestor, on bool) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.v03 = on
+				return att, nil
+			}),
+		registry.StringConfigOption("go-list", "Path, relative to the working directory, of the go list -json output this step's command wrote for the packages it tested. Requires --attestor-test-results-v03.", "",
+			func(a attestation.Attestor, p string) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.goList = p
 				return att, nil
 			}),
 	)
@@ -121,6 +144,10 @@ type Predicate struct {
 	// by name and sorted. For a Go report the name is the package import
 	// path. A v0.2 report that names no suite omits it.
 	Suites []SuiteResult `json:"suites,omitempty"`
+	// Checkout, GoListFile and GoListDigest are v0.3 only (source_v03.go).
+	Checkout     *Checkout            `json:"checkout,omitempty"`
+	GoListFile   string               `json:"goListFile,omitempty"`
+	GoListDigest cryptoutil.DigestSet `json:"goListDigest,omitempty"`
 }
 
 // SuiteResult is one top-level suite's counts, taken from its cases at
@@ -132,6 +159,8 @@ type SuiteResult struct {
 	Failed  int    `json:"failed"`
 	Errors  int    `json:"errors"`
 	Skipped int    `json:"skipped"`
+	// Source is v0.3 only: where go list resolved this suite's package.
+	Source *SuiteSource `json:"source,omitempty"`
 }
 
 // Summary holds the aggregate counts. DurationSeconds is the wall-clock
@@ -170,6 +199,10 @@ type Attestor struct {
 	// v02 is --attestor-test-results-v02: sign the body as TypeV02, suites
 	// included.
 	v02 bool
+	// v03 is --attestor-test-results-v03 and goList its
+	// --attestor-test-results-go-list product path.
+	v03    bool
+	goList string
 }
 
 // New constructs an empty Attestor ready for Attest().
@@ -183,6 +216,9 @@ func (a *Attestor) Name() string { return Name }
 // Type returns the in-toto predicate type URL: v0.2 under the v02 switch,
 // v0.1 otherwise.
 func (a *Attestor) Type() string {
+	if a.v03 {
+		return TypeV03
+	}
 	if a.v02 {
 		return TypeV02
 	}
@@ -200,6 +236,9 @@ func (a *Attestor) Schema() *jsonschema.Schema {
 // Attest scans the product set for a JUnit-XML or CTRF-JSON report and
 // records a normalized summary plus the source digest.
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
+	if a.goList != "" && !a.v03 {
+		return fmt.Errorf("--attestor-test-results-go-list needs --attestor-test-results-v03: the listing would be read and not signed")
+	}
 	if err := a.getCandidate(ctx); err != nil {
 		log.Debugf("(attestation/test-results) error getting candidate: %v", err)
 		return err
@@ -303,11 +342,16 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
-		if !a.v02 {
+		if !a.v02 && !a.v03 {
 			pred.Suites = nil // a v0.1 body is v0.1 byte for byte
 		}
 		pred.ReportFile = path
 		pred.ReportDigest = product.Digest
+		if a.v03 {
+			if err := bindSources(ctx, a.goList, &pred); err != nil {
+				return err
+			}
+		}
 		a.Predicate = pred
 		a.suites = suites
 		return nil

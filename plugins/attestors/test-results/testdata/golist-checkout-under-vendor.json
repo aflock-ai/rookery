@@ -1,0 +1,42 @@
+{
+	"Dir": "@ROOT@/vendor",
+	"ImportPath": "example.com/app",
+	"Name": "app",
+	"Root": "@ROOT@/vendor",
+	"Module": {
+		"Path": "example.com/app",
+		"Main": true,
+		"Dir": "@ROOT@/vendor",
+		"GoMod": "@ROOT@/vendor/go.mod",
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"./..."
+	],
+	"Stale": true,
+	"StaleReason": "build ID mismatch",
+	"GoFiles": [
+		"app.go"
+	]
+}
+{
+	"Dir": "@ROOT@/vendor/lib",
+	"ImportPath": "example.com/app/lib",
+	"Name": "lib",
+	"Root": "@ROOT@/vendor",
+	"Module": {
+		"Path": "example.com/app",
+		"Main": true,
+		"Dir": "@ROOT@/vendor",
+		"GoMod": "@ROOT@/vendor/go.mod",
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"./..."
+	],
+	"Stale": true,
+	"StaleReason": "build ID mismatch",
+	"GoFiles": [
+		"x.go"
+	]
+}

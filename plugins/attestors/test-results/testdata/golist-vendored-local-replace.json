@@ -1,0 +1,83 @@
+{
+	"Dir": "@ROOT@/cmd",
+	"ImportPath": "example.com/app/cmd",
+	"Name": "main",
+	"Target": "@ROOT@/bin/cmd",
+	"Root": "@ROOT@",
+	"Module": {
+		"Path": "example.com/app",
+		"Main": true,
+		"Dir": "@ROOT@",
+		"GoMod": "@ROOT@/go.mod",
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"./..."
+	],
+	"DefaultGODEBUG": "containermaxprocs=0,cryptocustomrand=1,decoratemappings=0,gotestjsonbuildtext=1,httpcookiemaxnum=0,httpservecontentkeepheaders=1,httpservecontentmaxranges=1,multipathtcp=0,randseednop=0,rsa1024min=0,tlsmlkem=0,tlssecpmlkem=0,tlssha1=1,tracebacklabels=0,updatemaxprocs=0,urlmaxqueryparams=0,urlstrictcolons=0,winreadlinkvolume=0,winsymlink=0,x509negativeserial=1,x509rsacrt=0,x509sha256skid=0,x509sslcertoverrideplatform=0,x509usepolicies=0",
+	"Stale": true,
+	"StaleReason": "stale dependency: example.com/v",
+	"GoFiles": [
+		"main.go"
+	],
+	"Imports": [
+		"example.com/v"
+	],
+	"Deps": [
+		"example.com/v",
+		"internal/abi",
+		"internal/asan",
+		"internal/bytealg",
+		"internal/byteorder",
+		"internal/chacha8rand",
+		"internal/coverage/rtcov",
+		"internal/cpu",
+		"internal/goarch",
+		"internal/godebugs",
+		"internal/goexperiment",
+		"internal/goos",
+		"internal/msan",
+		"internal/profilerecord",
+		"internal/race",
+		"internal/runtime/atomic",
+		"internal/runtime/cgroup",
+		"internal/runtime/exithook",
+		"internal/runtime/gc",
+		"internal/runtime/gc/scan",
+		"internal/runtime/maps",
+		"internal/runtime/math",
+		"internal/runtime/pprof/label",
+		"internal/runtime/sys",
+		"internal/runtime/syscall/linux",
+		"internal/strconv",
+		"internal/stringslite",
+		"internal/trace/tracev2",
+		"math/bits",
+		"runtime",
+		"unsafe"
+	]
+}
+{
+	"Dir": "@ROOT@/vendor/example.com/v",
+	"ImportPath": "example.com/v",
+	"Name": "v",
+	"Module": {
+		"Path": "example.com/v",
+		"Version": "v0.1.0",
+		"Replace": {
+			"Path": "./v",
+			"Dir": "@ROOT@/v",
+			"GoMod": "@ROOT@/v/go.mod",
+			"GoVersion": "1.22"
+		},
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"example.com/v"
+	],
+	"Stale": true,
+	"StaleReason": "build ID mismatch",
+	"GoFiles": [
+		"v.go"
+	]
+}
