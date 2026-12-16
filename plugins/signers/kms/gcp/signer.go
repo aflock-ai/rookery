@@ -79,6 +79,18 @@ func (g *SignerVerifier) Sign(message io.Reader) ([]byte, error) {
 	ctx := context.Background()
 	var digest []byte
 
+	ckv, err := g.client.getCKV()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get KMS key version: %w", err)
+	}
+	if isMLDSA(ckv.CryptoKeyVersion.GetAlgorithm()) {
+		msg, err := io.ReadAll(message)
+		if err != nil {
+			return nil, err
+		}
+		return signMLDSA(ctx, g.client.asymmetricSign, ckv, msg)
+	}
+
 	var signerOpts crypto.SignerOpts
 	signerOpts, err = g.client.getHashFunc()
 	if err != nil {

@@ -56,6 +56,12 @@ const (
 	AlgorithmRSAPSS3072SHA256      = "rsa-pss-3072-sha256"
 	AlgorithmRSAPSS4096SHA256      = "rsa-pss-4096-sha256"
 	AlgorithmRSAPSS4096SHA512      = "rsa-pss-4096-sha512"
+	AlgorithmMLDSA44               = "ml-dsa-44"
+	AlgorithmMLDSA65               = "ml-dsa-65"
+	AlgorithmMLDSA87               = "ml-dsa-87"
+	AlgorithmMLDSA44ExternalMu     = "ml-dsa-44-external-mu"
+	AlgorithmMLDSA65ExternalMu     = "ml-dsa-65-external-mu"
+	AlgorithmMLDSA87ExternalMu     = "ml-dsa-87-external-mu"
 )
 
 var algorithmMap = map[string]kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm{
@@ -69,6 +75,12 @@ var algorithmMap = map[string]kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm{
 	AlgorithmRSAPSS3072SHA256:      kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
 	AlgorithmRSAPSS4096SHA256:      kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256,
 	AlgorithmRSAPSS4096SHA512:      kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512,
+	AlgorithmMLDSA44:               kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44,
+	AlgorithmMLDSA65:               kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+	AlgorithmMLDSA87:               kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87,
+	AlgorithmMLDSA44ExternalMu:     kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44_EXTERNAL_MU,
+	AlgorithmMLDSA65ExternalMu:     kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65_EXTERNAL_MU,
+	AlgorithmMLDSA87ExternalMu:     kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87_EXTERNAL_MU,
 }
 
 var (
@@ -267,7 +279,7 @@ func (g *gcpClient) keyVersionName(ctx context.Context) (*cryptoKeyVersion, erro
 		}
 	}
 
-	pubKey, err := g.fetchPublicKey(ctx, kv.Name)
+	pubKey, err := g.fetchPublicKey(ctx, kv.Name, kv.Algorithm)
 	if err != nil {
 		return nil, fmt.Errorf("unable to fetch public key while creating signer: %w", err)
 	}
@@ -289,6 +301,11 @@ func (g *gcpClient) keyVersionName(ctx context.Context) (*cryptoKeyVersion, erro
 // keyVersionVerifier returns the hash a key version signs with and the local
 // verifier for its signatures, in the padding the key version signs with.
 func keyVersionVerifier(alg kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm, pubKey crypto.PublicKey) (crypto.Hash, cryptoutil.Verifier, error) {
+	if isMLDSA(alg) {
+		v, err := mldsaVerifier(alg, pubKey)
+		return 0, v, err
+	}
+
 	var h crypto.Hash
 	pkcs1 := false
 	switch alg {
@@ -328,15 +345,26 @@ func keyVersionVerifier(alg kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm, pu
 	return h, v, nil
 }
 
-func (g *gcpClient) fetchPublicKey(ctx context.Context, name string) (crypto.PublicKey, error) {
-	// Build the request.
-	pkreq := &kmspb.GetPublicKeyRequest{Name: name}
-	// Call the API.
-	pk, err := g.client.GetPublicKey(ctx, pkreq)
+func (g *gcpClient) fetchPublicKey(ctx context.Context, name string, alg kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) (crypto.PublicKey, error) {
+	pk, err := g.client.GetPublicKey(ctx, publicKeyRequest(name, alg))
 	if err != nil {
 		return nil, fmt.Errorf("public key: %w", err)
 	}
+	if isMLDSA(alg) {
+		return mldsaPublicKeyFromResponse(alg, pk)
+	}
 	return cryptoutil.UnmarshalPEMToPublicKey([]byte(pk.GetPem()))
+}
+
+// publicKeyRequest asks for an ML-DSA key in NIST_PQC form (the raw FIPS 204
+// encoding), the format Cloud KMS defines for PQC keys; other keys keep the
+// default PEM response.
+func publicKeyRequest(name string, alg kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) *kmspb.GetPublicKeyRequest {
+	req := &kmspb.GetPublicKeyRequest{Name: name}
+	if isMLDSA(alg) {
+		req.PublicKeyFormat = kmspb.PublicKey_NIST_PQC
+	}
+	return req
 }
 
 func (g *gcpClient) getHashFunc() (crypto.Hash, error) {
