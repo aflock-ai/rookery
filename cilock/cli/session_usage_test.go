@@ -104,17 +104,17 @@ func TestARecordWithoutUsageIsStillSigned(t *testing.T) {
 // the checkpoint is still signed, without the usage record, and the command's
 // output says so.
 func TestAFailedCountSignsTheCheckpointWithoutUsage(t *testing.T) {
-	for name, fail := range map[string]func(path string, salt []byte, leaves []agentevent.Hash, from, to uint64) ([][]byte, error){
-		"the records changed": func(string, []byte, []agentevent.Hash, uint64, uint64) ([][]byte, error) {
-			return nil, agentevent.ErrRecordsChanged
+	for name, fail := range map[string]recordsReader{
+		"the records changed": func(string, []byte, []agentevent.Hash, uint64, uint64, int64) ([][]byte, int64, error) {
+			return nil, 0, agentevent.ErrRecordsChanged
 		},
 		// More usage records than the head covers: check refuses it.
-		"a malformed record": func(_ string, _ []byte, _ []agentevent.Hash, _, to uint64) ([][]byte, error) {
+		"a malformed record": func(_ string, _ []byte, _ []agentevent.Hash, _, to uint64, _ int64) ([][]byte, int64, error) {
 			var lines [][]byte
 			for i := uint64(0); i <= to; i++ {
 				lines = append(lines, []byte(assistantLine(string(rune('a'+i)), "1", "1")))
 			}
-			return lines, nil
+			return lines, 0, nil
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

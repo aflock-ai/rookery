@@ -16,8 +16,12 @@ package cli
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 
+	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/cilock/agentevent"
 	agentsession "github.com/aflock-ai/rookery/plugins/attestors/agent-session"
 	agentsessionusage "github.com/aflock-ai/rookery/plugins/attestors/agent-session-usage"
@@ -30,10 +34,18 @@ import (
 // epoch, bound to the checkpoint's session, epoch and head. This slice signs
 // the root session only, so the record lists no children and does not claim
 // the list complete.
+//
+// The count is kept between checkpoints (usageState, beside the session's
+// record), so a checkpoint reads only the records added since the last one
+// counted: a session of n actions reads its log once, not n times. The kept
+// count is a base only for the same session and epoch, and only while the
+// epoch's leaves still hash to the head it was counted at; otherwise it is
+// dropped and the log counted from its start. It is local state, worth what
+// the transcript beside it is worth: the numbers are the harness's either way.
 
 // usageRecords reads the records the usage is counted over; tests replace it.
 // It is not readRecords, whose calls the segment tests count.
-var usageRecords = agentevent.ReadRecords
+var usageRecords = agentevent.ReadRecordsAt
 
 // usageHarness is usagecount's harness for a checkpoint's adapter.
 var usageHarness = map[string]string{
@@ -41,12 +53,29 @@ var usageHarness = map[string]string{
 	agentevent.AdapterCodex:      usagecount.HarnessCodex,
 }
 
-// sessionUsage is the usage record beside cp, read from the records synced's
-// head covers, which are checked against its leaves. One leaf is one
-// transcript line (agentevent/transcript.go), and Count reads at most one
-// response or one unreadable record from a line, so the record's
-// responses + unreadable <= treeHead.size holds for an honest count.
-func sessionUsage(s agentevent.Session, synced agentevent.Synced, cp *agentsession.Attestor) (*agentsessionusage.Attestor, error) {
+// usageState is a session's running count at one head of one epoch; Offset
+// is the transcript bytes Head covers, newlines included.
+type usageState struct {
+	Session string          `json:"session"`
+	Epoch   int             `json:"epoch"`
+	Head    agentevent.Head `json:"head"`
+	Offset  int64           `json:"offset"`
+	Counter json.RawMessage `json:"counter"`
+}
+
+// usageStatePath is where harness's session keeps its running count.
+func usageStatePath(st agentevent.Store, harness string) string {
+	return filepath.Join(st.Dir, harness+".usage")
+}
+
+// sessionUsage is the usage record beside cp, counted from the records
+// synced's head covers, which are checked against its leaves: the kept count
+// plus the records since its head, or every record when no kept count is a
+// base for this head. One leaf is one transcript line
+// (agentevent/transcript.go), and the counter reads at most one response or
+// one unreadable record from a line, so the record's responses + unreadable
+// <= treeHead.size holds for an honest count.
+func sessionUsage(st agentevent.Store, h string, s agentevent.Session, synced agentevent.Synced, cp *agentsession.Attestor) (*agentsessionusage.Attestor, error) {
 	harness, ok := usageHarness[cp.Capture.Adapter]
 	if !ok {
 		return nil, fmt.Errorf("adapter %q has no usage counter", cp.Capture.Adapter)
@@ -54,18 +83,28 @@ func sessionUsage(s agentevent.Session, synced agentevent.Synced, cp *agentsessi
 	if agentevent.Head(cp.TreeHead) != synced.State.Head || cp.Epoch != synced.State.Epoch {
 		return nil, fmt.Errorf("the checkpoint's head is not the head this sync read")
 	}
-	var lines [][]byte
-	if size := synced.State.Head.Size; size > 0 {
-		salt, err := hex.DecodeString(s.Salt)
+	salt, err := hex.DecodeString(s.Salt)
+	if err != nil {
+		return nil, err
+	}
+	path := usageStatePath(st, h)
+	size := synced.State.Head.Size
+	c, from, offset := keptUsage(path, harness, s.ID, synced)
+	if size > from {
+		lines, end, err := usageRecords(synced.State.Transcript, salt, synced.Leaves, from, size, offset)
+		if err != nil && from > 0 {
+			// The kept count's records are not where it said: count from the start.
+			c = usagecount.NewCounter(harness)
+			lines, end, err = usageRecords(synced.State.Transcript, salt, synced.Leaves, 0, size, 0)
+		}
 		if err != nil {
 			return nil, err
 		}
-		if lines, err = usageRecords(synced.State.Transcript, salt, synced.Leaves, 0, size); err != nil {
-			return nil, err
-		}
+		c.Add(lines)
+		offset = end
 	}
-	u := usagecount.Count(harness, lines)
-	return agentsessionusage.NewUsage(agentsessionusage.Attestor{Rollup: agentsessionusage.Rollup{
+	u := c.Usage()
+	rec, err := agentsessionusage.NewUsage(agentsessionusage.Attestor{Rollup: agentsessionusage.Rollup{
 		Session:    cp.Session.ID,
 		Epoch:      cp.Epoch,
 		TreeHead:   agentsessionusage.Head{Size: cp.TreeHead.Size, Root: cp.TreeHead.Root},
@@ -74,4 +113,65 @@ func sessionUsage(s agentevent.Session, synced agentevent.Synced, cp *agentsessi
 		Responses:  u.Responses,
 		Unreadable: u.Unreadable,
 	}})
+	if err != nil {
+		return nil, err
+	}
+	keepUsage(path, usageState{Session: s.ID, Epoch: synced.State.Epoch, Head: synced.State.Head, Offset: offset}, c)
+	return rec, nil
+}
+
+// keptUsage is the kept count, the records it covers and the bytes they span,
+// when it is a base for synced: the same session and epoch, a head that is a
+// prefix of the epoch's leaves, and a counter that read exactly that head's
+// records. Anything else (none kept, unreadable, another epoch, a head the
+// leaves no longer extend) is a new counter from the start.
+func keptUsage(path, harness, session string, synced agentevent.Synced) (*usagecount.Counter, uint64, int64) {
+	fresh := func() (*usagecount.Counter, uint64, int64) { return usagecount.NewCounter(harness), 0, 0 }
+	b, err := os.ReadFile(path) // #nosec G304 -- <store dir>/<validated UUID>.usage
+	if err != nil {
+		return fresh()
+	}
+	var k usageState
+	if json.Unmarshal(b, &k) != nil || k.Session != session || k.Epoch != synced.State.Epoch || k.Offset < 0 ||
+		k.Head.Size > uint64(len(synced.Leaves)) || agentevent.HeadOf(synced.Leaves[:k.Head.Size]) != k.Head {
+		return fresh()
+	}
+	c, err := usagecount.Resume(harness, k.Counter)
+	if err != nil || c.Lines() != k.Head.Size {
+		return fresh()
+	}
+	return c, k.Head.Size, k.Offset
+}
+
+// keepUsage replaces the kept count with c at k's head, whole or not at all.
+// A count that cannot be kept is recounted at the next checkpoint.
+func keepUsage(path string, k usageState, c *usagecount.Counter) {
+	var err error
+	if k.Counter, err = json.Marshal(c); err == nil {
+		err = writeWhole(path, k)
+	}
+	if err != nil {
+		log.Warnf("agent-session-usage: keeping the session's count: %v; the next checkpoint counts the log from its start", err)
+	}
+}
+
+// writeWhole replaces path with v's JSON through a rename.
+func writeWhole(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".usage-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }

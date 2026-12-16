@@ -85,10 +85,9 @@ func (u *Usage) count(model string, t Tokens) {
 // Count reads the usage of lines, the raw records of one window of one
 // session, in log order.
 func Count(harness string, lines [][]byte) Usage {
-	if harness == HarnessCodex {
-		return codexUsage(lines)
-	}
-	return claudeUsage(lines)
+	c := NewCounter(harness)
+	c.Add(lines)
+	return c.Usage()
 }
 
 // maxCount bounds one usage number, well under 2^53 so a sum over the record
@@ -158,54 +157,10 @@ type claudeUsageRecord struct {
 	} `json:"message"`
 }
 
+// claudeResponse is one message's counts, as its last line held them.
 type claudeResponse struct {
-	model  string
-	tokens Tokens
-}
-
-// claudeUsage counts each assistant message once: Claude Code writes one line
-// per content block with the message's usage repeated, and the last line of
-// a message holds its final counts. A line with no message id counts alone.
-func claudeUsage(lines [][]byte) Usage {
-	var u Usage
-	var order []string
-	byID := map[string]claudeResponse{}
-	var loose []claudeResponse
-	for _, l := range lines {
-		if redacted(l) {
-			u.Redacted++
-			continue
-		}
-		var r claudeUsageRecord
-		if json.Unmarshal(l, &r) != nil || r.Type != claudeAssistant || r.Message.Usage == nil {
-			continue
-		}
-		m := r.Message.Usage
-		n, ok := counts(m.Input, m.Output, m.CacheRead, m.CacheWrite)
-		if !ok {
-			u.Unreadable++
-			continue
-		}
-		resp := claudeResponse{ModelName(r.Message.Model), Tokens{n[0], n[1], n[2], n[3]}}
-		if r.Message.ID == "" {
-			loose = append(loose, resp)
-			continue
-		}
-		if _, seen := byID[r.Message.ID]; !seen {
-			order = append(order, r.Message.ID)
-		}
-		byID[r.Message.ID] = resp
-	}
-	for _, id := range order {
-		u.count(byID[id].model, byID[id].tokens)
-	}
-	for _, r := range loose {
-		u.count(r.model, r.tokens)
-	}
-	if u.Captured() {
-		u.Source = UsageClaudeMessage
-	}
-	return u
+	Model  string `json:"model"`
+	Tokens Tokens `json:"tokens"`
 }
 
 type codexCounts struct {
@@ -239,97 +194,4 @@ type codexUsageRecord struct {
 			Last  *codexCounts `json:"last_token_usage"`
 		} `json:"info"`
 	} `json:"payload"`
-}
-
-// codexUsage counts token_usage_record per response id when the window
-// holds any, else the rises of token_count's running total.
-func codexUsage(lines [][]byte) Usage {
-	var u Usage
-	var recs []codexUsageRecord
-	perResponse := false
-	for _, l := range lines {
-		if redacted(l) {
-			u.Redacted++
-			continue
-		}
-		var r codexUsageRecord
-		if json.Unmarshal(l, &r) != nil {
-			continue
-		}
-		switch {
-		case r.Type == "token_usage_record":
-			perResponse = true
-		case r.Type == "turn_context", r.Type == "event_msg" && r.Payload.Type == "token_count" && r.Payload.Info != nil:
-		default:
-			continue
-		}
-		recs = append(recs, r)
-	}
-	if perResponse {
-		codexResponses(&u, recs)
-	} else {
-		codexCumulative(&u, recs)
-	}
-	return u
-}
-
-func codexResponses(u *Usage, recs []codexUsageRecord) {
-	seen := map[string]bool{}
-	for _, r := range recs {
-		if r.Type != "token_usage_record" {
-			continue
-		}
-		t, ok := r.Payload.Usage.tokens()
-		if !ok {
-			u.Unreadable++
-			continue
-		}
-		if r.Payload.ResponseID != "" {
-			if seen[r.Payload.ResponseID] {
-				continue
-			}
-			seen[r.Payload.ResponseID] = true
-		}
-		u.count(ModelName(r.Payload.Model), t)
-	}
-	if u.Captured() {
-		u.Source = UsageCodexResponse
-	}
-}
-
-func codexCumulative(u *Usage, recs []codexUsageRecord) {
-	model := ""
-	var prev *Tokens
-	for _, r := range recs {
-		if r.Type == "turn_context" {
-			// A turn that names no model keeps the session's model.
-			if r.Payload.Model != "" {
-				model = r.Payload.Model
-			}
-			continue
-		}
-		total, okT := r.Payload.Info.Total.tokens()
-		last, okL := r.Payload.Info.Last.tokens()
-		if !okT || !okL {
-			u.Unreadable++
-			continue
-		}
-		var add Tokens
-		switch {
-		case prev == nil:
-			add = last
-		case total == *prev:
-			continue // the same total again: no new response
-		default:
-			add = Tokens{total.Input - prev.Input, total.Output - prev.Output, total.CacheRead - prev.CacheRead, total.CacheWrite - prev.CacheWrite}
-			if add.Input < 0 || add.Output < 0 || add.CacheRead < 0 || add.CacheWrite < 0 {
-				add = last // the running total restarted
-			}
-		}
-		prev = &total
-		u.count(ModelName(model), add)
-	}
-	if u.Captured() {
-		u.Source = UsageCodexCumulative
-	}
 }

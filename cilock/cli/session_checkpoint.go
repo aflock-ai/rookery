@@ -316,7 +316,7 @@ func heldCheckpoint(ctx context.Context, st agentevent.Store, h, adapter, action
 		// No collection carries this take: drop it.
 		return nil, nil, nil, errors.Join(err, st.ResolveCheckpoint(h, synced.State.Epoch, synced.State.Head, false, ""))
 	}
-	usage, err := sessionUsage(s, synced, cp)
+	usage, err := sessionUsage(st, h, s, synced, cp)
 	if err != nil {
 		_, _ = fmt.Fprintf(checkpointOut, "cilock: agent-session-usage failed: %v; this action's checkpoint is signed without its token usage\n", err)
 		usage = nil

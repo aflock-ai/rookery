@@ -37,18 +37,11 @@ func ReadRecords(path string, salt []byte, leaves []Hash, from, to uint64) ([][]
 	if from > to || to > uint64(len(leaves)) {
 		return nil, fmt.Errorf("records [%d, %d) of a log of %d", from, to, len(leaves))
 	}
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path) // #nosec G304 -- CheckTranscript bound the path to the harness's transcript directory
+	f, err := openTranscript(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	if got, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, got) {
-		return nil, fmt.Errorf("transcript %s is not the regular file it named", path)
-	}
 	out := make([][]byte, 0, to-from)
 	r := bufio.NewReaderSize(f, 64<<10)
 	var line bytes.Buffer
@@ -86,4 +79,66 @@ func leafOf(salt, line []byte) Hash {
 	var out Hash
 	h.Sum(out[:0])
 	return out
+}
+
+// ReadRecordsAt is ReadRecords for a reader that knows where record from
+// starts: offset is the transcript bytes before it, newlines included (what
+// LogState.Offset is for a head of size from). It reads lines [from, to) and
+// nothing before them, each checked against leaves, and returns the offset
+// after record to-1. A wrong offset reads bytes that do not hash to the
+// leaves, and fails with ErrRecordsChanged.
+func ReadRecordsAt(path string, salt []byte, leaves []Hash, from, to uint64, offset int64) ([][]byte, int64, error) {
+	if from > to || to > uint64(len(leaves)) || offset < 0 {
+		return nil, 0, fmt.Errorf("records [%d, %d) at byte %d of a log of %d", from, to, offset, len(leaves))
+	}
+	f, err := openTranscript(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, 0, err
+	}
+	out := make([][]byte, 0, to-from)
+	r := bufio.NewReaderSize(f, 64<<10)
+	var line bytes.Buffer
+	for i := from; i < to; {
+		chunk, err := r.ReadSlice('\n')
+		line.Write(chunk)
+		offset += int64(len(chunk))
+		switch {
+		case err == nil:
+			rec := bytes.Clone(line.Bytes()[:line.Len()-1])
+			if leafOf(salt, rec) != leaves[i] {
+				return nil, 0, fmt.Errorf("record %d: %w", i, ErrRecordsChanged)
+			}
+			out = append(out, rec)
+			line.Reset()
+			i++
+		case errors.Is(err, bufio.ErrBufferFull):
+		case errors.Is(err, io.EOF):
+			return nil, 0, fmt.Errorf("record %d: %w", i, ErrRecordsChanged)
+		default:
+			return nil, 0, err
+		}
+	}
+	return out, offset, nil
+}
+
+// openTranscript opens the regular file path names, not a file swapped in
+// for it between the check and the open.
+func openTranscript(path string) (*os.File, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path) // #nosec G304 -- CheckTranscript bound the path to the harness's transcript directory
+	if err != nil {
+		return nil, err
+	}
+	if got, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, got) {
+		_ = f.Close()
+		return nil, fmt.Errorf("transcript %s is not the regular file it named", path)
+	}
+	return f, nil
 }
